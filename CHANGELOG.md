@@ -7,6 +7,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+## [0.8.0] - 2026-11-29
+
 ### Changed
 
 - The terminal shows what a change to a file would do before it asks: an
