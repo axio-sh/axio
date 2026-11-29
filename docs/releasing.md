@@ -42,7 +42,8 @@ changelog section and `SHA256SUMS`:
 
 `axio update` downloads the asset for its platform from the latest release
 and refuses it unless its SHA-256 matches `SHA256SUMS`.
-`scripts/get.sh` does the same check before it installs anything.
+`scripts/get.sh` and `scripts/get.ps1` do the same check before they install
+anything.
 
 ## After the release
 
@@ -55,3 +56,12 @@ sh scripts/formula.sh X.Y.Z
 
 The formula cannot ship in the release commit itself, because the sums exist
 only once the release workflow has built the binaries.
+
+`https://axio.sh/install` and `https://axio.sh/install.ps1` serve copies of
+`scripts/get.sh` and `scripts/get.ps1`. When either script changed in this
+release, update the copies from a checkout of `umbra-me/axio-sh` and merge
+that there:
+
+```sh
+node scripts/sync-installers.mjs ../axio
+```

@@ -28,6 +28,13 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # The PowerShell installer, against a release served from a local folder.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python e2e/get.py target/debug/axio.exe "$RUNNER_TEMP/get" | tee "$RUNNER_TEMP/get.txt"
+          grep -q PASS "$RUNNER_TEMP/get.txt"
+          ! grep -q FAIL "$RUNNER_TEMP/get.txt"
 
   terminal:
     strategy:

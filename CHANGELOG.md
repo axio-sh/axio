@@ -9,6 +9,10 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Changed
 
+- Installing: `scripts/get.sh` says which `axio` your `PATH` starts when it
+  is not the copy just installed, ends with what to run next, and builds
+  from source with cargo where no release binary is published. In a Windows
+  shell it points at the PowerShell installer (#126).
 - ACP: a permission question comes with the call it is about: its kind,
   its input, the files it works on and, for Write and Edit, the change as a
   diff. Before, a client learned these only once the call had been allowed,
@@ -16,6 +20,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `scripts/get.ps1` installs the Windows release binary from PowerShell
+  (`irm … | iex`), checked against `SHA256SUMS` like `get.sh` (#126).
 - `axio acp` answers `_axio/rewind`: the conversation goes back to before
   the last few of your messages, so a client that undoes a turn's files can
   take the agent's memory of it back too; advertised as

@@ -1,30 +1,75 @@
-"""scripts/get.sh installs a release binary only when SHA256SUMS agrees.
-Serves a fake release from a local folder; nothing is downloaded."""
+"""scripts/get.sh, and scripts/get.ps1 on Windows, install a release binary
+only when SHA256SUMS agrees. Serves a fake release from a local folder;
+nothing is downloaded and nothing is compiled."""
 import functools, hashlib, http.server, os, platform, shutil, subprocess, sys, threading
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-m = platform.machine()
-arch = 'aarch64' if m in ('arm64', 'aarch64') else 'x86_64'
-target = f'{arch}-apple-darwin' if sys.platform == 'darwin' else f'{arch}-unknown-linux-musl'
+WIN = sys.platform == 'win32'
+if WIN:
+    asset, exe, script = 'axio-x86_64-pc-windows-msvc.exe', 'axio.exe', 'get.ps1'
+    shell = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']
+else:
+    arch = 'aarch64' if platform.machine() in ('arm64', 'aarch64') else 'x86_64'
+    target = f'{arch}-apple-darwin' if sys.platform == 'darwin' else f'{arch}-unknown-linux-musl'
+    asset, exe, script, shell = f'axio-{target}', 'axio', 'get.sh', ['sh']
 rel = os.path.join(HOME, 'release'); os.makedirs(rel)
-shutil.copy(BIN, os.path.join(rel, f'axio-{target}'))
+shutil.copy(BIN, os.path.join(rel, asset))
 digest = hashlib.sha256(open(BIN, 'rb').read()).hexdigest()
-def sums(d): open(os.path.join(rel, 'SHA256SUMS'), 'w').write(f'{d}  axio-{target}\n')
+def sums(d): open(os.path.join(rel, 'SHA256SUMS'), 'w').write(f'{d}  {asset}\n')
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
 handler = functools.partial(Quiet, directory=rel)
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-def run(dest):
-    env = dict(os.environ, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest)
-    return subprocess.run(['sh', os.path.join(ROOT, 'scripts/get.sh')], env=env, capture_output=True, text=True)
-ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + 'get.sh ' + name)
+def run(dest, **more):
+    env = dict(os.environ, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest, **more)
+    return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)], env=env, capture_output=True, text=True)
+ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + script + ' ' + name)
+def tool(folder, name, body):
+    """An executable shell script, standing in for a program on PATH."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    open(path, 'w').write('#!/bin/sh\n' + body)
+    os.chmod(path, 0o755)
+
 sums('0' * 64)
 bad = os.path.join(HOME, 'bad')
 r = run(bad)
-ok('refuses a wrong checksum', r.returncode != 0 and 'does not match' in r.stderr and not os.path.exists(os.path.join(bad, 'axio')))
+ok('refuses a wrong checksum', r.returncode != 0 and 'does not match' in r.stderr and not os.path.exists(os.path.join(bad, exe)))
 sums(digest)
 good = os.path.join(HOME, 'good')
-r = run(good)
-ok('installs a matching binary', r.returncode == 0 and os.access(os.path.join(good, 'axio'), os.X_OK))
-ok('adds the short names', all(os.readlink(os.path.join(good, n)) == 'axio' for n in ('ax', 'axio-full', 'axio-min')))
+r = run(good, PATH=good + os.pathsep + os.environ['PATH'])
+ok('installs a matching binary', r.returncode == 0 and os.access(os.path.join(good, exe), os.X_OK))
+if not WIN:
+    ok('adds the short names', all(os.readlink(os.path.join(good, n)) == 'axio' for n in ('ax', 'axio-full', 'axio-min')))
+ok('says what to run next', 'axio --help' in r.stdout)
+ok('is quiet about PATH when this copy comes first', 'on your PATH' not in r.stdout)
+
+# Another axio earlier on PATH: the person would keep running the old one.
+other = os.path.join(HOME, 'other')
+if WIN:
+    os.makedirs(other); shutil.copy(BIN, os.path.join(other, exe))
+else:
+    tool(other, 'axio', 'echo axio 0.0.1\n')
+r = run(good, PATH=other + os.pathsep + good + os.pathsep + os.environ['PATH'])
+ok('names another axio that comes first', r.returncode == 0 and os.path.join(other, exe) in r.stdout and 'not this copy' in r.stdout)
+
+if not WIN:
+    # A platform with no release binary: built with cargo, into the same folder.
+    fake = os.path.join(HOME, 'fake')
+    log = os.path.join(HOME, 'cargo.log')
+    tool(fake, 'uname', 'case "$1" in -s) echo Plan9 ;; -m) echo mips ;; esac\n')
+    built = os.path.join(HOME, 'built')
+    r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin')
+    ok('without a binary or cargo, says to install Rust', r.returncode != 0 and 'rustup.rs' in r.stderr and not os.path.exists(os.path.join(built, 'axio')))
+    tool(fake, 'cargo', 'echo "$@" > "$CARGO_LOG"\nwhile [ "$1" != --root ]; do shift; done\n'
+         'mkdir -p "$2/bin" && printf \'#!/bin/sh\\necho axio 9.9.9\\n\' > "$2/bin/axio" && chmod 755 "$2/bin/axio"\n')
+    r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin', CARGO_LOG=log)
+    args = open(log).read() if os.path.exists(log) else ''
+    ok('without a binary, builds from source', r.returncode == 0 and 'install --git https://github.com/umbra-me/axio --locked' in args
+       and 'axio 9.9.9' in r.stdout and os.path.islink(os.path.join(built, 'ax')))
+    r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin', CARGO_LOG=log, AXIO_VERSION='1.2.3')
+    ok('builds the version asked for', r.returncode == 0 and '--tag v1.2.3' in open(log).read())
+    tool(fake, 'uname', 'case "$1" in -s) echo MINGW64_NT-10.0 ;; -m) echo x86_64 ;; esac\n')
+    r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin')
+    ok('in a Windows shell, points at the PowerShell installer', r.returncode != 0 and 'install.ps1' in r.stderr)
