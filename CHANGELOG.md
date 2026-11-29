@@ -25,6 +25,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `axio app` opens the desktop app on a Mac, and says where the app stands
+  when it is not installed (#128).
 - `scripts/get.ps1` installs the Windows release binary from PowerShell
   (`irm … | iex`), checked against `SHA256SUMS` like `get.sh` (#126).
 - `axio acp` answers `_axio/rewind`: the conversation goes back to before

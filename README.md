@@ -35,6 +35,7 @@ git diff | axio -p "review this"
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
 axio update               # install the latest release (--check only looks)
+axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
 
 Release binaries for macOS, Linux and Windows are on the

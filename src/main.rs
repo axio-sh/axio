@@ -58,6 +58,7 @@ Usage: axio [options] [prompt...]
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio update [--check]   (install the latest release)
+       axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
 
 ax is the same as axio; axio-full, axio-min (or any axio-<profile>) start
@@ -1475,6 +1476,16 @@ fn run() -> Result<ExitCode, String> {
     if all.first().is_some_and(|a| a == "update") {
         return update::main(&all[1..]);
     }
+    if all.first().is_some_and(|a| a == "app") {
+        open_app(std::env::consts::OS, |program, args| {
+            std::process::Command::new(program)
+                .args(args)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if all.first().is_some_and(|a| a == "profile") {
         let home = context::home();
         match all.get(1) {
@@ -1876,9 +1887,46 @@ fn run() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `axio app`: opens the desktop app, which is a Mac app so far. `run`
+/// starts a program and says whether it succeeded.
+fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), String> {
+    if os != "macos" {
+        return Err("the desktop app is in development and runs on macOS only so far".into());
+    }
+    if run("open", &["-b", "me.umbra.axio"]) {
+        return Ok(());
+    }
+    Err("the desktop app is not installed. It is in development and has no download yet: https://axio.sh/products/agent#app".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_opens_the_desktop_app_by_its_identifier() {
+        let mut seen = Vec::new();
+        let opened = open_app("macos", |program, args| {
+            seen.push((program.to_string(), args.join(" ")));
+            true
+        });
+        assert_eq!(opened, Ok(()));
+        assert_eq!(seen, [("open".to_string(), "-b me.umbra.axio".to_string())]);
+        // Not installed: `open` fails, and the message says where it stands.
+        let missing = open_app("macos", |_, _| false).unwrap_err();
+        assert!(
+            missing.contains("not installed") && missing.contains("https://axio.sh"),
+            "{missing}"
+        );
+        // Anywhere else nothing is run.
+        let mut ran = false;
+        let other = open_app("linux", |_, _| {
+            ran = true;
+            true
+        })
+        .unwrap_err();
+        assert!(!ran && other.contains("macOS"), "{other}");
+    }
 
     #[test]
     fn status_counts_one_turn_in_the_singular() {
