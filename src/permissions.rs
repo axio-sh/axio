@@ -1698,9 +1698,11 @@ mod tests {
                 _ => panic!("default mode asks"),
             }
         };
-        let inside = c.join("src").join("main.rs").display().to_string();
-        assert_eq!(ask("Edit", inside.clone()), "Edit src/main.rs?");
-        assert_eq!(ask("Write", inside), "Write src/main.rs?");
+        // As this platform writes it: `src/main.rs`, or `src\main.rs` on Windows.
+        let shown = Path::new("src").join("main.rs").display().to_string();
+        let inside = c.join(&shown).display().to_string();
+        assert_eq!(ask("Edit", inside.clone()), format!("Edit {shown}?"));
+        assert_eq!(ask("Write", inside), format!("Write {shown}?"));
         // Outside the project the whole path matters, so it stays whole.
         assert_eq!(ask("Edit", "/etc/hosts".into()), "Edit /etc/hosts?");
     }
