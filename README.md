@@ -108,7 +108,8 @@ the one binary. Your own go in
 ## Permissions
 
 axio asks before it runs a command, changes a file, fetches a page or uses an
-MCP tool. Reading and searching never ask. The answer can be yes, yes and
+MCP tool. Reading and searching never ask. A change to a file is shown above
+its question: an edit as the lines it would change, a write by its size. The answer can be yes, yes and
 don't ask again in this project (saved in `~/.axio/agent/permissions.json`,
 never in the repository, so a cloned project cannot grant itself anything),
 yes for the rest of the session, or no.

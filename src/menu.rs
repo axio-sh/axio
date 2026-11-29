@@ -228,15 +228,36 @@ impl Picker {
         self.top = 0;
     }
 
-    /// The rows to draw, each cut to fit `width` so none wraps.
-    pub fn lines(&self, width: usize, color: bool) -> Vec<String> {
+    /// The rows above the filter line: the title, wrapped so that a long
+    /// question is read whole, with the hint beside its last row when there
+    /// is room and under it when there is not.
+    fn head(&self, width: usize, color: bool) -> Vec<String> {
         let dim = |s: &str| crate::ui::paint(color, crate::ui::DIM, s);
         let hint = match (&self.hint, self.effort.is_some()) {
             (Some(h), _) => h.as_str(),
             (None, true) => "type to filter · ↑↓ move",
             (None, false) => "type to filter · ↑↓ move · Enter choose · Esc cancel",
         };
-        let mut out = vec![format!("{}  {}", self.title, dim(hint))];
+        let mut rows = wrap(&self.title, width);
+        let last = rows.last_mut().expect("wrap gives a row");
+        if crate::term::text_width(last) + 2 + crate::term::text_width(hint) <= width {
+            last.push_str(&format!("  {}", dim(hint)));
+        } else {
+            rows.extend(wrap(hint, width).iter().map(|row| dim(row)));
+        }
+        rows
+    }
+
+    /// Which of `lines` is the filter line, where the cursor waits.
+    pub fn filter_row(&self, width: usize) -> usize {
+        self.head(width, false).len()
+    }
+
+    /// The rows to draw, none wider than `width`: a row that wrapped would
+    /// be redrawn from the wrong place and leave lines behind.
+    pub fn lines(&self, width: usize, color: bool) -> Vec<String> {
+        let dim = |s: &str| crate::ui::paint(color, crate::ui::DIM, s);
+        let mut out = self.head(width, color);
         out.extend(self.body(width, color));
         if self.effort.is_some() {
             out.push(String::new());
@@ -679,6 +700,46 @@ fn fit(s: &str, width: usize) -> String {
     out
 }
 
+/// `text` in rows of at most `width` columns, broken at spaces where it can
+/// be and inside a word longer than a row.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let cols = crate::term::text_width;
+    let width = width.max(1);
+    let mut rows = vec![String::new()];
+    for word in text.split(' ') {
+        let mut word = word;
+        loop {
+            let row = rows.last_mut().expect("starts with a row");
+            let gap = usize::from(!row.is_empty());
+            if cols(row) + gap + cols(word) <= width {
+                row.push_str(&" "[..gap]);
+                row.push_str(word);
+                break;
+            }
+            if !row.is_empty() {
+                rows.push(String::new());
+                continue;
+            }
+            let mut used = 0;
+            let cut = word
+                .char_indices()
+                .find(|(_, c)| {
+                    used += cols(c.encode_utf8(&mut [0; 4]));
+                    used > width
+                })
+                .map_or(word.len(), |(i, _)| i)
+                .max(word.chars().next().map_or(0, char::len_utf8));
+            row.push_str(&word[..cut]);
+            word = &word[cut..];
+            if word.is_empty() {
+                break;
+            }
+            rows.push(String::new());
+        }
+    }
+    rows
+}
+
 /// Draws `lines` over the ones drawn last time, whose first row is `up`
 /// rows above the cursor, and puts the cursor at `(row, col)` of the new
 /// lines. Returns that row, the next call's `up`.
@@ -719,8 +780,9 @@ pub fn pick(keys: &mut Keys, mut picker: Picker, color: bool) -> Option<usize> {
 pub fn choose(keys: &mut Keys, picker: &mut Picker, color: bool) -> Step {
     // The cursor waits on the filter line, after what has been typed.
     let show = |p: &Picker, up| {
-        let at = (1, 2 + crate::term::text_width(&p.query));
-        draw(&p.lines(crate::term::width(), color), up, at)
+        let width = crate::term::width();
+        let at = (p.filter_row(width), 2 + crate::term::text_width(&p.query));
+        draw(&p.lines(width, color), up, at)
     };
     let mut rows = show(picker, 0);
     loop {
@@ -783,6 +845,37 @@ pub fn ask(keys: &mut Keys, question: &str, hidden: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_title_wraps_and_the_filter_row_follows_it() {
+        let title = format!("? Edit {}?", "/a/very/long/path".repeat(6));
+        let choices = [
+            "Yes",
+            "Yes, and accept all edits for the rest of this session",
+            "No",
+        ]
+        .iter()
+        .map(|c| Choice::new(c.to_string(), ""))
+        .collect();
+        let p =
+            Picker::new(&title, choices, None).with_hint("↑↓ move · Enter choose · Esc means no");
+        for width in [20, 40, 78, 200] {
+            let lines = p.lines(width, false);
+            // A row wider than the terminal wraps, and then the picker is
+            // redrawn from the wrong row and leaves lines behind.
+            assert!(
+                lines.iter().all(|l| crate::term::text_width(l) <= width),
+                "{width}: {lines:#?}"
+            );
+            let row = p.filter_row(width);
+            assert!(lines[row].starts_with('›'), "{width}: {lines:#?}");
+            let head = lines[..row].concat().replace(' ', "");
+            assert!(head.contains(&title.replace(' ', "")), "{width}: {head}");
+            assert!(head.contains("Escmeansno"), "{width}: {head}");
+        }
+        // A title that fits keeps its hint beside it, on one row.
+        assert_eq!(p.filter_row(200), 1);
+    }
 
     #[test]
     fn choices_cannot_carry_terminal_sequences() {
@@ -876,11 +969,12 @@ mod tests {
             .collect();
         let mut p = Picker::new("Model", many, Some(25));
         let lines = p.lines(30, false);
-        assert_eq!(lines.len(), 2 + ROWS + 1);
+        // The title and its hint, the filter line, the rows and the count.
+        assert_eq!(lines.len(), p.filter_row(30) + 1 + ROWS + 1);
         assert!(lines.iter().any(|l| l.starts_with("› model-25")));
         assert_eq!(lines.last().unwrap(), "  26 of 30");
         assert!(
-            lines[2..].iter().all(|l| crate::term::text_width(l) <= 30),
+            lines.iter().all(|l| crate::term::text_width(l) <= 30),
             "{lines:?}"
         );
         p.key(Key::Char('0'));

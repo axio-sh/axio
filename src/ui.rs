@@ -39,6 +39,9 @@ pub struct Term {
     tool: Option<(String, Value)>,
     /// Where an Edit's old text began, read before it ran.
     edit_at: Option<usize>,
+    /// The call shown above its permission question, header and change
+    /// already printed, so that running it does not print them again.
+    previewed: Option<Value>,
     /// Lines the user sent during this turn, not yet given to the model.
     queued: Vec<String>,
     /// Notes to print once the running tool's output is shown.
@@ -78,6 +81,7 @@ impl Term {
             frame: 0,
             tool: None,
             edit_at: None,
+            previewed: None,
             last_output: None,
             queued: Vec::new(),
             held_notes: Vec::new(),
@@ -110,6 +114,21 @@ impl Term {
     }
 
     /// Changes the label without restarting the clock.
+    /// A tool call's header line: its name and what it works on.
+    fn header(&self, name: &str, input: &Value) {
+        let (title, detail) = tool_title(name, input, &self.cwd);
+        eprintln!(
+            "{} {}{}",
+            self.paint(CYAN, "●"),
+            self.paint(BOLD, &title),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", self.dim(&detail))
+            }
+        );
+    }
+
     fn relabel(&mut self, label: String) {
         match &mut self.spinner {
             Some((l, _)) if *l != label => {
@@ -645,6 +664,43 @@ pub fn paint(color: bool, code: &str, s: &str) -> String {
     }
 }
 
+/// What a yes to this call would do, to show above the question: an edit
+/// as the change it would make, a write by its size. It reads the file and
+/// changes nothing.
+fn preview(name: &str, input: &Value, color: bool) -> Option<Vec<String>> {
+    let now = std::fs::read_to_string(input["file_path"].as_str()?).ok();
+    let lines = |s: &str| s.lines().count();
+    match name {
+        "Edit" => {
+            let now = now?;
+            let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+            let at = now.find(old)?;
+            let after = format!("{}{new}{}", &now[..at], &now[at + old.len()..]);
+            let places = Ok(format!("in {} places", now.matches(old).count()));
+            Some(tool_lines(
+                name,
+                input,
+                &places,
+                Some((&after, Some(at))),
+                color,
+            ))
+        }
+        "Write" => {
+            let new = lines(input["content"].as_str()?);
+            let size = format!("{new} line{}", if new == 1 { "" } else { "s" });
+            Some(vec![paint(
+                color,
+                DIM,
+                &match now {
+                    Some(old) => format!("{size}, replacing {}", lines(&old)),
+                    None => format!("{size}, a new file"),
+                },
+            )])
+        }
+        _ => None,
+    }
+}
+
 /// Result lines under a tool header, already coloured when `color` is set.
 pub fn tool_lines(
     name: &str,
@@ -823,22 +879,32 @@ impl Ui for Term {
         }
     }
 
+    fn asking(&mut self, name: &str, input: &Value) {
+        let (name, input) = (&term::clean(name), &term::clean_value(input));
+        let Some(lines) = preview(name, input, self.color) else {
+            return;
+        };
+        self.writing = None;
+        self.settle();
+        self.shown(Shown::Tool);
+        self.header(name, input);
+        for line in lines {
+            eprintln!("  {line}");
+        }
+        self.previewed = Some(input.clone());
+    }
+
     fn tool_start(&mut self, name: &str, input: &Value) {
         let (name, input) = (&term::clean(name), &term::clean_value(input));
         self.writing = None;
         self.settle();
         self.shown(Shown::Tool);
         let (title, detail) = tool_title(name, input, &self.cwd);
-        eprintln!(
-            "{} {}{}",
-            self.paint(CYAN, "●"),
-            self.paint(BOLD, &title),
-            if detail.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", self.dim(&detail))
-            }
-        );
+        // Asked about and shown already: its header is above the question.
+        if self.previewed.as_ref() != Some(input) {
+            self.previewed = None;
+            self.header(name, input);
+        }
         self.edit_at = (name == "Edit")
             .then(|| {
                 let file = std::fs::read_to_string(input["file_path"].as_str()?).ok()?;
@@ -875,8 +941,12 @@ impl Ui for Term {
         self.last_output = Some((format!("{title} {detail}").trim_end().to_string(), text));
         let at = self.edit_at.take();
         let view = after.as_deref().map(|a| (a, at));
+        // An edit shown above its question is not printed a second time.
+        let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
         for line in tool_lines(&name, &input, result, view, self.color) {
-            eprintln!("  {line}");
+            if !shown {
+                eprintln!("  {line}");
+            }
         }
         // Lines queued while the tool ran, shown after its output.
         for line in std::mem::take(&mut self.held_notes) {
@@ -953,6 +1023,9 @@ impl Ui for Term {
             .with_hint("↑↓ move · Enter choose · Esc means no");
         let picked = crate::menu::pick(keys, picker, color);
         let answer = picked.map_or("No".to_string(), |i| options[i].clone());
+        if !answer.starts_with("Yes") {
+            self.previewed = None;
+        }
         eprintln!(
             "{} {question} {}",
             self.paint(YELLOW, "?"),
@@ -1271,6 +1344,45 @@ mod tests {
             tool_lines("Edit", &input, &Ok("ok".into()), Some((after, at)), false),
             ["3   fn b() {", "4 -     todo!();", "4   }"]
         );
+    }
+
+    #[test]
+    fn an_edit_is_previewed_as_the_change_it_would_make() {
+        let dir = std::env::temp_dir().join(format!("axio-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.rs");
+        let before = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n";
+        std::fs::write(&file, before).unwrap();
+        let path = file.display().to_string();
+        let edit = json!({"file_path": path, "old_string": "1", "new_string": "2"});
+        assert_eq!(
+            preview("Edit", &edit, false).unwrap(),
+            [
+                "1   fn main() {",
+                "2 -     let x = 1;",
+                "2 +     let x = 2;",
+                "3       println!(\"{x}\");"
+            ]
+        );
+        // Looking changes nothing.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        // An edit that cannot apply has nothing to show; the tool says why.
+        let missing = json!({"file_path": path, "old_string": "nowhere", "new_string": "x"});
+        assert_eq!(preview("Edit", &missing, false), None);
+
+        let over = json!({"file_path": path, "content": "one\ntwo\n"});
+        assert_eq!(
+            preview("Write", &over, false).unwrap(),
+            ["2 lines, replacing 4"]
+        );
+        let fresh =
+            json!({"file_path": dir.join("new.rs").display().to_string(), "content": "one\n"});
+        assert_eq!(
+            preview("Write", &fresh, false).unwrap(),
+            ["1 line, a new file"]
+        );
+        assert_eq!(preview("Bash", &json!({"command": "ls"}), false), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
