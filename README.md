@@ -6,17 +6,24 @@ A minimal, fast coding agent. One small Rust binary, no runtime, no daemon.
 versions, each listed in [CHANGELOG.md](CHANGELOG.md) with breaking ones
 called out. [docs/releasing.md](docs/releasing.md) explains the numbering.
 
-Install a release (macOS or Linux; checked against the release's `SHA256SUMS`):
+Install a release (checked against the release's `SHA256SUMS`):
 
 ```sh
+# macOS and Linux
 curl -fsSL https://raw.githubusercontent.com/umbra-me/axio/main/scripts/get.sh | sh
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/umbra-me/axio/main/scripts/get.ps1 | iex
 # or with Homebrew (the formula lives in this repository):
 brew tap umbra-me/axio https://github.com/umbra-me/axio && brew install umbra-me/axio/axio
 ```
 
-`get.sh` puts axio, ax, axio-full and axio-min in `~/.local/bin`
-(`AXIO_INSTALL_DIR` changes that, `AXIO_VERSION=X.Y.Z` picks a version). With
-Homebrew, upgrade with `brew upgrade axio` rather than `axio update`.
+`get.sh` puts axio, ax, axio-full and axio-min in `~/.local/bin`, and
+`get.ps1` puts `axio.exe` in `%LOCALAPPDATA%\Programs\axio`
+(`AXIO_INSTALL_DIR` changes the folder, `AXIO_VERSION=X.Y.Z` picks a
+version). Neither changes your `PATH`: each says so when another `axio`
+comes first on it. Where no binary is published, `get.sh` builds from source
+with cargo. With Homebrew, upgrade with `brew upgrade axio` rather than
+`axio update`.
 
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
