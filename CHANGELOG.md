@@ -9,6 +9,11 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Changed
 
+- The terminal shows what a change to a file would do before it asks: an
+  edit as its numbered diff, a write by its size and whether it replaces a
+  file. Before, the question came first and the diff after a yes. The
+  question names the file from the working directory when it is in it
+  (#127).
 - Installing: `scripts/get.sh` says which `axio` your `PATH` starts when it
   is not the copy just installed, ends with what to run next, and builds
   from source with cargo where no release binary is published. In a Windows
@@ -29,6 +34,11 @@ requests in `umbra-me/axio`. Versions follow
 - `--session` takes a session's id as well as its file, so a session a
   client started can be opened in the terminal by the id the client holds
   (#124).
+
+### Fixed
+
+- A permission question wider than the terminal wraps, with its hint under
+  it. Before, answering one left its wrapped lines on the screen (#127).
 
 ## [0.7.0] - 2026-11-27
 

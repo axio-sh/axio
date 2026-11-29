@@ -2,7 +2,8 @@
 import http.server, json, os, pty, select, sys, threading, time
 BIN, HOME = sys.argv[1], sys.argv[2]
 work = os.path.join(HOME, 'work'); os.makedirs(work, exist_ok=True)
-ran, edited, sub = (os.path.join(work, n) for n in ('ran.txt', 'edited.txt', 'sub.txt'))
+ran, edited, sub, note = (os.path.join(work, n) for n in ('ran.txt', 'edited.txt', 'sub.txt', 'note.txt'))
+open(note, 'w').write('alpha\nbeta\ngamma\n')
 def sse(delta, fin):
     return ''.join(f'data: {json.dumps(c)}\n\n' for c in [{'choices': [{'delta': delta}]}, {'choices': [{'delta': {}, 'finish_reason': fin}]}]) + 'data: [DONE]\n\n'
 def call(name, args):
@@ -20,7 +21,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
             out = call('Bash', {'command': f'mkdir {sub}'})
         else:
             said = json.dumps(last)
-            if 'delegate' in said:
+            if 'change' in said:
+                out = call('Edit', {'file_path': note, 'old_string': 'beta', 'new_string': 'BETA'})
+            elif 'delegate' in said:
                 out = call('Agent', {'description': 'touch', 'prompt': 'touch it', 'subagent_type': 'runner'})
             elif 'edit' in said:
                 out = call('Write', {'file_path': edited, 'content': 'x'})
@@ -64,6 +67,8 @@ session_yes = os.path.exists(ran)
 os.remove(ran)
 again = step([b'run\r'], 2)
 no_second_ask = os.path.exists(ran) and 'Run `touch' not in again
+shown = step([b'change\r'], 1.5)            # an edit: its change, then the question
+answered = step([b'\r'], 1.5)               # Yes
 edits = step([b'\x1b[Z'], 0.5)
 step([b'edit\r'], 2)
 plan = step([b'\x1b[Z'], 0.5)
@@ -78,6 +83,9 @@ checks = [
     ('No means it does not run', declined),
     ('yes for the session runs it', session_yes),
     ('and does not ask again', no_second_ask),
+    ('an edit shows its change before it asks', '2 - beta' in shown and '2 + BETA' in shown and 'Edit note.txt?' in shown
+        and shown.index('2 + BETA') < shown.index('Edit note.txt?')),
+    ('and does not print it again once allowed', 'BETA' in open(note).read() and '2 + BETA' not in answered),
     ('Shift+Tab turns on accept edits', 'accept edits (shift+tab)' in edits),
     ('accepted edits run without asking', os.path.exists(edited)),
     ('Shift+Tab again is plan mode', 'plan mode (shift+tab)' in plan),

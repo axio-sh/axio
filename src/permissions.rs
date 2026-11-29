@@ -934,7 +934,17 @@ impl Permissions {
                 (format!("Run `{}`?", first_line(shown)), rule)
             }
             "Write" | "Edit" => (
-                format!("{} {}?", tool, s("file_path")),
+                // From the working directory when the file is in it; a
+                // file anywhere else keeps its whole path.
+                format!(
+                    "{} {}?",
+                    tool,
+                    Path::new(&s("file_path"))
+                        .strip_prefix(cwd)
+                        .ok()
+                        .filter(|rel| !rel.as_os_str().is_empty())
+                        .map_or_else(|| s("file_path"), |rel| rel.display().to_string())
+                ),
                 Some(Rule {
                     tool: "Edit".into(),
                     spec: None,
@@ -1675,6 +1685,24 @@ mod tests {
             panic!("default mode asks")
         };
         assert_eq!(question, format!("Run `{elsewhere}`?"));
+    }
+
+    #[test]
+    fn a_question_names_a_file_from_the_working_directory() {
+        let c = cwd();
+        let ask = |tool: &str, path: String| {
+            let input =
+                json!({"file_path": path, "content": "x", "old_string": "a", "new_string": "b"});
+            match Permissions::default().decide(tool, &input, &c) {
+                Verdict::Ask { question, .. } => question,
+                _ => panic!("default mode asks"),
+            }
+        };
+        let inside = c.join("src").join("main.rs").display().to_string();
+        assert_eq!(ask("Edit", inside.clone()), "Edit src/main.rs?");
+        assert_eq!(ask("Write", inside), "Write src/main.rs?");
+        // Outside the project the whole path matters, so it stays whole.
+        assert_eq!(ask("Edit", "/etc/hosts".into()), "Edit /etc/hosts?");
     }
 
     #[test]
