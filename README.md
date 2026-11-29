@@ -10,15 +10,16 @@ Install a release (checked against the release's `SHA256SUMS`):
 
 ```sh
 # macOS and Linux
-curl -fsSL https://raw.githubusercontent.com/umbra-me/axio/main/scripts/get.sh | sh
+curl -fsSL https://axio.sh/install | sh
 # Windows, in PowerShell
-irm https://raw.githubusercontent.com/umbra-me/axio/main/scripts/get.ps1 | iex
+irm https://axio.sh/install.ps1 | iex
 # or with Homebrew (the formula lives in this repository):
 brew tap umbra-me/axio https://github.com/umbra-me/axio && brew install umbra-me/axio/axio
 ```
 
-`get.sh` puts axio, ax, axio-full and axio-min in `~/.local/bin`, and
-`get.ps1` puts `axio.exe` in `%LOCALAPPDATA%\Programs\axio`
+Those are this repository's `scripts/get.sh` and `scripts/get.ps1`, served
+by axio.sh. `get.sh` puts axio, ax, axio-full and axio-min in `~/.local/bin`,
+and `get.ps1` puts `axio.exe` in `%LOCALAPPDATA%\Programs\axio`
 (`AXIO_INSTALL_DIR` changes the folder, `AXIO_VERSION=X.Y.Z` picks a
 version). Neither changes your `PATH`: each says so when another `axio`
 comes first on it. Where no binary is published, `get.sh` builds from source
@@ -35,6 +36,7 @@ git diff | axio -p "review this"
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
 axio update               # install the latest release (--check only looks)
+axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
 
 Release binaries for macOS, Linux and Windows are on the
