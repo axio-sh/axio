@@ -61,12 +61,37 @@ impl Session {
     }
 }
 
+/// One step of a session as it was said, for reading back.
+pub enum Entry {
+    Said(Message),
+    /// The history before this was replaced by this summary.
+    Compacted(String),
+}
+
 /// Loads a transcript. Compaction entries replay the same summary the live
 /// session applied, and a tool call left without a result by an interrupted
 /// run is closed wherever it sits, so the provider accepts the history.
 pub fn load(path: &Path) -> Result<Vec<Message>, String> {
+    Ok(replay(path, false)?.0)
+}
+
+/// Everything said in a session, in order: what came before a compaction is
+/// kept and the compaction marked, and what a rewind took back is left out.
+/// `load` gives the history the model continues from instead.
+pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
+    Ok(replay(path, true)?.1)
+}
+
+/// Reads a transcript once for both views, so they cannot disagree about
+/// what a line means. `said` is filled only when `keep_said`.
+fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut messages = Vec::new();
+    // Each entry with the history's length once it was in, which is what a
+    // rewind counts in.
+    let mut said: Vec<(usize, Entry)> = Vec::new();
+    // Entries before this predate the last compaction; no rewind reaches them.
+    let mut floor = 0;
     for line in BufReader::new(file).lines() {
         let line = line.map_err(|e| e.to_string())?;
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -76,25 +101,39 @@ pub fn load(path: &Path) -> Result<Vec<Message>, String> {
             Some("message") => {
                 if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
                     close_open_calls(&mut messages, Some(&m));
-                    compact::append(&mut messages, m);
+                    if keep_said {
+                        compact::append(&mut messages, m.clone());
+                        said.push((messages.len(), Entry::Said(m)));
+                    } else {
+                        compact::append(&mut messages, m);
+                    }
                 }
             }
             Some("compaction") => {
                 if let Some(summary) = v["summary"].as_str() {
                     close_open_calls(&mut messages, None);
                     compact::apply(&mut messages, summary);
+                    if keep_said {
+                        said.push((messages.len(), Entry::Compacted(summary.into())));
+                        floor = said.len();
+                    }
                 }
             }
             Some("rewind") => {
                 if let Some(keep) = v["keep"].as_u64() {
                     messages.truncate(keep as usize);
+                    let cut = said[floor..]
+                        .iter()
+                        .position(|(len, _)| *len > keep as usize)
+                        .map_or(said.len(), |i| floor + i);
+                    said.truncate(cut);
                 }
             }
             _ => {}
         }
     }
     close_open_calls(&mut messages, None);
-    Ok(messages)
+    Ok((messages, said.into_iter().map(|(_, e)| e).collect()))
 }
 
 /// Adds error results for calls in the last message that `next` does not answer.

@@ -9,6 +9,7 @@ mod context;
 mod cost;
 mod crypto;
 mod editor;
+mod export;
 mod hooks;
 mod import;
 mod interactive;
@@ -58,6 +59,7 @@ Usage: axio [options] [prompt...]
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio update [--check]   (install the latest release)
+       axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
 
@@ -1484,6 +1486,11 @@ fn run() -> Result<ExitCode, String> {
                 .status()
                 .is_ok_and(|s| s.success())
         })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "export") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        export::main(&all[1..], &context::home(), &cwd)?;
         return Ok(ExitCode::SUCCESS);
     }
     if all.first().is_some_and(|a| a == "profile") {

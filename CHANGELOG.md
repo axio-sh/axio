@@ -7,6 +7,13 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+### Added
+
+- `axio export` prints a saved session as Markdown, to read or to pass on:
+  what was said, and each tool call as one line. A call's input and output
+  are added only with `--full`, because they hold whatever the tool saw
+  (#132).
+
 ## [0.8.0] - 2026-11-29
 
 ### Changed
