@@ -312,6 +312,8 @@ a folder in `~/.axio/agent/plugins/` (or a trusted project's
 `.axio/plugins/`) with `hooks/hooks.json`, in the Claude Code plugin layout.
 [`examples/plugins/guard`](examples/plugins/guard) blocks destructive commands
 and asks before `git push`.
+[`examples/plugins/review`](examples/plugins/review) shows the other parts
+of a plugin: a command, a skill and a sub-agent role.
 
 ```sh
 axio plugin install ./examples/plugins/guard     # a folder
@@ -559,6 +561,11 @@ matters.
 
 Axio started as a Rust CLI agent in 2026. This repository is a fresh start on
 that idea; the desktop app that grew out of it is Axio Atrium.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says what axio turns down, how to run
+the checks and what a change needs.
 
 ## Licence
 

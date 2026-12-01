@@ -9,6 +9,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `examples/plugins/review`, a second plugin to copy from: a `/review`
+  command, a `commit-message` skill and a `tester` sub-agent role (#133).
 - `axio export` prints a saved session as Markdown, to read or to pass on:
   what was said, and each tool call as one line. A call's input and output
   are added only with `--full`, because they hold whatever the tool saw

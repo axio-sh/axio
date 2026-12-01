@@ -1,0 +1,67 @@
+# Contributing to axio
+
+Thanks for looking. axio is small on purpose, so the most useful thing to
+know first is what it turns down.
+
+## Before you write code
+
+- **A feature earns its place only when it cannot live in a prompt, an
+  `AGENTS.md` file, a hook, a plugin or a shell command.** If it can, the
+  answer is usually an example in [`examples/`](examples) rather than code.
+  Open an issue before a feature, so nobody builds something that will not
+  be merged.
+- **Three dependencies: `serde`, `serde_json` and `ureq`.** A new crate
+  needs a strong reason, and a line in the README saying why.
+- **No async runtime.** Blocking I/O and threads are enough for one agent.
+- A sub-agent is the same binary started again, so everything added to
+  axio is carried by every sub-agent. Start-up work counts.
+
+Bug fixes need no issue first.
+
+## Building and checking
+
+The compiler is pinned in `rust-toolchain.toml`; `rustup` installs it.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+For a change to the terminal, the keys or the turn loop, also run the
+terminal checks. They drive the real binary in pseudo-terminals against
+local stand-in servers:
+
+```sh
+cargo build --release --locked && sh e2e/all.sh target/release/axio
+```
+
+[`e2e/README.md`](e2e/README.md) says what each check covers, and
+`sh e2e/linux.sh` repeats everything on Linux in a disposable container.
+
+## Making a change
+
+- **Start with a failing test.** Every change in behaviour has one.
+- **Tests never call a model.** Provider streams are tested from recorded
+  server-sent events, and whole runs against a local stand-in server, as
+  `tests/print_json.rs` does. A live run spends someone's money.
+- **Never edit history in place.** Anthropic binds thinking blocks to the
+  exact prefix: append, or compact between prompts.
+- **Add a line to `CHANGELOG.md`** under `## Unreleased` for anything a
+  user would notice, with the pull request's number.
+- **Title the pull request as a Conventional Commit**, such as
+  `fix(mcp): restart a server that exited`. The type decides the next
+  version: see [`docs/releasing.md`](docs/releasing.md).
+
+[`AGENTS.md`](AGENTS.md) maps the source files, and is also what a coding
+agent reads when it works here.
+
+## Security
+
+Report a vulnerability privately, as [`SECURITY.md`](SECURITY.md) says. Do
+not open a public issue for one.
+
+## Licence
+
+axio is licensed under the [Apache License, Version 2.0](LICENSE). As its
+section 5 says, a contribution you submit is under the same licence.
