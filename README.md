@@ -504,7 +504,8 @@ before, in a terminal, or when the client starts `axio acp --trust`;
   start with, once the model list is in. Nothing starts for it: no session
   file, MCP server or sandbox. Clients use it to offer the options before
   the first prompt. Its `_meta.axio.signedIn` lists the providers that have
-  a credential; when it is empty a first prompt would fail, and a client
+  a credential, the session's own among them when it was set up through
+  the environment; when it is empty a first prompt would fail, and a client
   can open axio in a terminal, where the first run offers every way to
   sign in.
 - Write and Edit show a diff of the whole file; TodoWrite becomes the client's

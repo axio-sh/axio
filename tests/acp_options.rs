@@ -117,13 +117,15 @@ fn options_come_before_a_session_and_start_nothing() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-/// One `_axio/options` answer from an `axio acp` with `home` as its home.
-fn options_of(home: &std::path::Path, project: &std::path::Path) -> Value {
+/// One `_axio/options` answer from an `axio acp` with `home` as its home
+/// and `env` added to its environment.
+fn options_of(home: &std::path::Path, project: &std::path::Path, env: &[(&str, &str)]) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
         .arg("acp")
         .current_dir(project)
         .env("AXIO_HOME", home)
         .env_remove("AXIO_MODEL")
+        .envs(env.iter().copied())
         .env_remove("AXIO_PROFILE")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN")
@@ -171,10 +173,26 @@ fn options_say_who_is_signed_in() {
         json!({"anthropic": {"apiKey": "k", "baseUrl": "http://127.0.0.1:9"}}).to_string(),
     )
     .unwrap();
-    let r = options_of(&home, &project);
+    let r = options_of(&home, &project, &[]);
     assert_eq!(
         r["result"]["_meta"]["axio"]["signedIn"],
         json!(["anthropic"]),
+        "{r:#}"
+    );
+
+    // An endpoint set up only through the environment has no saved entry,
+    // but a session on it would work, so it counts.
+    let r = options_of(
+        &home,
+        &project,
+        &[
+            ("AXIO_MODEL", "local/m"),
+            ("LOCAL_BASE_URL", "http://127.0.0.1:9/v1"),
+        ],
+    );
+    assert_eq!(
+        r["result"]["_meta"]["axio"]["signedIn"],
+        json!(["anthropic", "local"]),
         "{r:#}"
     );
 }

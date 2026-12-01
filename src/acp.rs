@@ -664,9 +664,16 @@ fn set_mode(a: &Agent, id: &str) -> Result<(), (i64, String)> {
 /// with, and the providers with a credential. An empty `signedIn` is how a
 /// client learns that a first prompt would fail for want of a sign-in.
 fn offer(agent: &Agent, models: &[String]) -> Value {
+    let mut signed_in = crate::provider::signed_in();
+    // An endpoint set up only through the environment has no saved entry,
+    // but the session would run on it.
+    let own = &agent.model.provider;
+    if !signed_in.contains(own) && !crate::auth::missing_key(own) {
+        signed_in.push(own.clone());
+    }
     json!({
         "configOptions": options(agent, models),
-        "_meta": {"axio": {"signedIn": crate::provider::signed_in()}},
+        "_meta": {"axio": {"signedIn": signed_in}},
     })
 }
 
