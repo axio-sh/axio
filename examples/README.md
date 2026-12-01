@@ -1,7 +1,8 @@
 # Examples
 
-Two plugins to copy from. Each is a folder in the Claude Code plugin layout,
-so it also works in the other harnesses that read that layout.
+Two plugins and a workflow to copy from. Each plugin is a folder in the
+Claude Code plugin layout, so it also works in the other harnesses that
+read that layout.
 
 | Plugin | Shows | Gives you |
 | --- | --- | --- |
@@ -17,6 +18,13 @@ axio plugin list
 Installing runs nothing. It copies the folder to `~/.axio/agent/plugins/`
 and lists what the plugin will run from the next session. `--project`
 installs into the project's `.axio/plugins/` instead.
+
+## In a workflow
+
+[`workflows/review.yml`](workflows/review.yml) reviews a pull request with
+`axio -p --output-format json` and posts the answer as a comment. Copy it to
+`.github/workflows/` and add your provider's key as a secret. With `-p`
+there is no one to ask, so axio can read the checkout and nothing else.
 
 ## What goes where
 

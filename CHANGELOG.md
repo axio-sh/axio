@@ -9,6 +9,9 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `examples/workflows/review.yml`, a GitHub Actions workflow that reviews a
+  pull request with `axio -p --output-format json` and posts the answer as
+  a comment (#135).
 - A session on OpenRouter shows what it cost, on any model: OpenRouter
   says what each reply cost, and axio adds those up. Before, only Claude
   models through Anthropic had a price, and the rest showed tokens (#134).

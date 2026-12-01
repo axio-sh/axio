@@ -103,6 +103,10 @@ and `reason`, so a script can tell an answer from one that was held back.
 `session` is null with `--no-session`. A mistake before the turn starts,
 such as an unknown option, is still a message on stderr.
 
+[`examples/workflows/review.yml`](examples/workflows/review.yml) is a GitHub
+Actions workflow built on this: it installs axio, reviews a pull request's
+diff and posts the answer as a comment.
+
 ## Profiles and modules
 
 A profile picks built-in modules, which plugins load, and defaults.

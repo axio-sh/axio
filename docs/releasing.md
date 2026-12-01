@@ -65,3 +65,13 @@ that there:
 ```sh
 node scripts/sync-installers.mjs ../axio
 ```
+
+The site's docs pages and changelog are copies of this repository's
+`README.md` and `CHANGELOG.md` as the release tagged them. After every
+release, from the same checkout, move `AXIO_VERSION` in
+`src/lib/products.ts` and copy them again; the site's tests fail until the
+two agree:
+
+```sh
+node scripts/sync-docs.mjs ../axio vX.Y.Z
+```
