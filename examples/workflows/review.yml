@@ -1,0 +1,56 @@
+# Reviews a pull request with axio and posts what it finds as a comment.
+#
+# Copy this file to .github/workflows/ in your repository, and add your
+# provider's key as a repository secret (ANTHROPIC_API_KEY here; see the
+# README for other providers and their variables).
+#
+# What it can do: axio runs with `-p`, so there is no one to ask, and any
+# call that needs a permission is refused. It can read and search the
+# checkout and nothing else. The diff is text someone else wrote, so the
+# job gets no write access to the repository's contents.
+name: axio review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: axio-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # A pull request from a fork is given no secrets, so there is no key.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Checked against the release's SHA256SUMS before it is installed.
+      # Add AXIO_VERSION=X.Y.Z before `sh` to keep runs on one release.
+      - name: Install axio
+        run: curl -fsSL https://axio.sh/install | sh
+
+      - name: Review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          git diff "origin/$BASE...HEAD" |
+            "$HOME/.local/bin/axio" -p --no-session --output-format json \
+              "Review this diff of a pull request. Report bugs, missed cases and risks, most serious first, each with its file and line. Say so when you find nothing. Do not restate the diff." \
+              > review.json || { cat review.json; exit 1; }
+
+      - name: Comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          jq -r .text review.json > review.md
+          gh pr comment "$NUMBER" --body-file review.md
