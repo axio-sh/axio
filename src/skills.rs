@@ -335,4 +335,22 @@ mod tests {
         assert!(section.contains("- pdf: Fill PDF forms ("));
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn the_example_review_plugin_loads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/review");
+        let mut lib = Library::default();
+        lib.add_dir(&root, Some("review"));
+        assert!(lib.shadowed.is_empty(), "{:?}", lib.shadowed);
+        let asked = lib.expand("review", "main").expect("the /review command");
+        assert!(asked.contains("main"), "{asked}");
+        assert!(lib.expand("review:review", "").is_some());
+        let skill = &lib.skills[0];
+        assert_eq!(skill.name, "commit-message");
+        assert!(skill.invocable && !skill.description.is_empty());
+        let (roles, errors) = crate::roles::load(&[root.join("agents")]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let tester = roles.iter().find(|r| r.name == "tester").expect("tester");
+        assert!(tester.tools.as_ref().unwrap().contains(&"Bash".to_string()));
+        assert!(!tester.instructions.is_empty());
+    }
 }

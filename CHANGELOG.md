@@ -9,6 +9,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `examples/plugins/review`, a second plugin to copy from: a `/review`
+  command, a `commit-message` skill and a `tester` sub-agent role (#133).
 - `axio -p --output-format json` prints the turn as one JSON object for a
   script: the answer, the model, the session, token counts, what it cost
   and the calls refused for want of a permission. `stream-json` prints a
