@@ -1,0 +1,29 @@
+name: Feature
+description: Something axio cannot do yet
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        axio is small on purpose. A feature is added only when it cannot live in a prompt, an AGENTS.md file, a hook, a plugin or a shell command.
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to do
+      description: The task, not the option you would add.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you get it done now, and where that falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: outside
+    attributes:
+      label: Why it cannot live outside axio
+      description: What a hook, a plugin, a skill or a shell command cannot do here.
+    validations:
+      required: true
