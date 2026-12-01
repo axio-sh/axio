@@ -7,6 +7,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-01
+
 ### Changed
 
 - A first run with no one signed in offers every way to sign in: a ChatGPT
