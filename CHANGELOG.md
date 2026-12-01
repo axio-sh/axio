@@ -9,6 +9,10 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- `axio export` prints a saved session as Markdown, to read or to pass on:
+  what was said, and each tool call as one line. A call's input and output
+  are added only with `--full`, because they hold whatever the tool saw
+  (#132).
 - `axio -p --output-format json` prints the turn as one JSON object for a
   script: the answer, the model, the session, token counts, what it cost
   and the calls refused for want of a permission. `stream-json` prints a

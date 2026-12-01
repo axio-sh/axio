@@ -63,4 +63,5 @@ disposable container. See `e2e/README.md`.
 - `src/message.rs`, `src/sse.rs`: message and block types; the server-sent events reader
 - `src/tools.rs`: read, write, edit, bash
 - `src/session.rs`: append-only JSONL transcripts
+- `src/export.rs`: `axio export`, a saved session as Markdown
 - `src/context.rs`: system prompt and AGENTS.md discovery
