@@ -134,6 +134,9 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// What the provider says the reply cost, in billionths of a US
+    /// dollar, when it says.
+    pub cost_nanos: Option<u64>,
 }
 
 impl Usage {
@@ -401,7 +404,17 @@ pub fn retry_wait(err: &str, attempt: u32, unit: Duration) -> Duration {
 
 #[cfg(test)]
 pub(crate) fn with_request<T>(cancelled: bool, f: impl FnOnce(&Request) -> T) -> T {
-    let model = Model::parse("claude-test");
+    with(Model::parse("claude-test"), cancelled, f)
+}
+
+/// A request to `spec`, for what depends on the provider.
+#[cfg(test)]
+pub(crate) fn with_model<T>(spec: &str, f: impl FnOnce(&Request) -> T) -> T {
+    with(Model::parse(spec), false, f)
+}
+
+#[cfg(test)]
+fn with<T>(model: Model, cancelled: bool, f: impl FnOnce(&Request) -> T) -> T {
     let cancel = AtomicBool::new(cancelled);
     f(&Request {
         model: &model,

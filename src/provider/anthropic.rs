@@ -394,7 +394,8 @@ data: {"type":"message_stop"}
                 input: 10,
                 output: 7,
                 cache_read: 4,
-                cache_write: 3
+                cache_write: 3,
+                cost_nanos: None,
             }
         );
         assert_eq!(

@@ -9,6 +9,9 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- A session on OpenRouter shows what it cost, on any model: OpenRouter
+  says what each reply cost, and axio adds those up. Before, only Claude
+  models through Anthropic had a price, and the rest showed tokens (#134).
 - `axio export` prints a saved session as Markdown, to read or to pass on:
   what was said, and each tool call as one line. A call's input and output
   are added only with `--full`, because they hold whatever the tool saw
