@@ -22,6 +22,7 @@ mod permissions;
 mod plan;
 mod plugin_cli;
 mod plugins;
+mod print;
 mod private;
 mod profile;
 mod provider;
@@ -66,6 +67,8 @@ that profile.
 
 Options:
   -p, --print           Answer one prompt (argument or stdin) and exit
+      --output-format <format>  With -p: text (default), json (one object
+                        at the end) or stream-json (a line for each step)
   -m, --model <model>   provider/model, e.g. anthropic/claude-opus-5-5,
                         openai/<id>, openrouter/<vendor>/<id> (env AXIO_MODEL)
   -e, --effort <level>  low, medium, high, xhigh or max (env AXIO_EFFORT)
@@ -100,6 +103,7 @@ ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
 #[derive(Default)]
 struct Args {
     print: bool,
+    format: print::Format,
     model: Option<String>,
     effort: Option<String>,
     resume_latest: bool,
@@ -138,6 +142,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "-p" | "--print" => a.print = true,
+            "--output-format" => a.format = print::Format::parse(&value(&arg)?)?,
             "-m" | "--model" => a.model = Some(value(&arg)?),
             "-e" | "--effort" => a.effort = Some(value(&arg)?),
             "-c" | "--continue" => a.resume_latest = true,
@@ -1552,6 +1557,9 @@ fn run() -> Result<ExitCode, String> {
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
     let interactive = !args.print && io::stdin().is_terminal();
+    if interactive && args.format != print::Format::Text {
+        return Err("--output-format json and stream-json need -p".into());
+    }
     let Some(Prepared {
         mut agent,
         library,
@@ -1595,12 +1603,24 @@ fn run() -> Result<ExitCode, String> {
         if prompt.is_empty() {
             return Err("no prompt".into());
         }
-        agent.start(source, &mut term)?;
-        let prompt = match command(&library, &prompt) {
-            Some(Ok(expanded)) => expanded,
-            Some(Err(e)) => return Err(e),
-            None => prompt,
+        let expand = |prompt: String| match command(&library, &prompt) {
+            Some(Ok(expanded)) => Ok(expanded),
+            Some(Err(e)) => Err(e),
+            None => Ok(prompt),
         };
+        if args.format != print::Format::Text {
+            let prompt = expand(prompt)?;
+            let out = &mut io::stdout().lock();
+            let ok = print::run(&mut agent, source, &prompt, args.format, out);
+            background::stop_all();
+            return Ok(if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
+        agent.start(source, &mut term)?;
+        let prompt = expand(prompt)?;
         let result = agent.prompt(&prompt, &mut term);
         agent.end("other", &mut term);
         background::stop_all();
