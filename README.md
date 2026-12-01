@@ -33,6 +33,7 @@ axio                      # interactive; asks for a key on first run
 axio auth set anthropic   # or set or change it here, or export ANTHROPIC_API_KEY
 axio -p "explain src/"    # one answer, then exit
 git diff | axio -p "review this"
+axio -p --output-format json "list the TODOs"   # the answer as JSON, for a script
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
 axio export -o session.md # the last session here as Markdown, to read or pass on
@@ -80,6 +81,27 @@ read-only sub-agents are held to read-only by permission rules instead.
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on
   demand; `AXIO_CONTEXT_WINDOW` and `AXIO_COMPACT_AT` override the numbers.
+
+## In scripts
+
+`axio -p` prints the answer as text. `--output-format json` prints one
+object when the turn ends instead, and `--output-format stream-json` prints
+a line for each step first: `start`, then `text` as the answer streams,
+`tool` and `tool_end` around each call, `notice`, and the same last object.
+
+```json
+{"type": "result", "text": "…", "model": "anthropic/claude-opus-5-5",
+ "session": "/…/sessions/…jsonl", "refused": [],
+ "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+ "spend": {"usd": 0.0, "unpricedTokens": 0, "onPlan": false}}
+```
+
+A turn that fails ends with `"type": "error"` and a `message` in place of
+`text`, and axio exits with a failure. `refused` lists the calls that
+needed a permission no one was there to give, each with its `name`, `input`
+and `reason`, so a script can tell an answer from one that was held back.
+`session` is null with `--no-session`. A mistake before the turn starts,
+such as an unknown option, is still a message on stderr.
 
 ## Profiles and modules
 
