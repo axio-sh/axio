@@ -1635,13 +1635,6 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if agent.model.provider == chatgpt::PROVIDER {
-        if auth::missing_key(chatgpt::PROVIDER) {
-            eprintln!("axio: not signed in to ChatGPT yet; run /login chatgpt");
-        }
-    } else if auth::missing_key(&agent.model.provider) {
-        auth::first_run(&agent.model.provider, &home)?;
-    }
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
@@ -1679,6 +1672,22 @@ fn run() -> Result<ExitCode, String> {
     editor.commands = command_list(&library);
     let mut models = interactive::ModelCache::new();
     editor.color = term.color;
+    // With no credential for the model's provider there is nothing to talk
+    // to yet: offer every way to sign in, a subscription included, before
+    // the first prompt. Leaving the list still gets a prompt.
+    if auth::missing_key(&agent.model.provider) {
+        eprintln!(
+            "{}",
+            term.dim(&format!("not signed in to {} yet", agent.model.provider))
+        );
+        interactive::login(&mut agent, &mut term, &mut models, "");
+        if auth::missing_key(&agent.model.provider) {
+            eprintln!(
+                "{}",
+                term.dim("still not signed in: /login signs in, and /model picks another provider's model")
+            );
+        }
+    }
     loop {
         if prompt.is_empty() {
             println!();

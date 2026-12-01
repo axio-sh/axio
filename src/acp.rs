@@ -309,10 +309,7 @@ impl Server {
                 };
                 match (agent, &mut self.waiting) {
                     (Ok(agent), Some(waiting)) => waiting.push((id, agent)),
-                    (Ok(agent), None) => self.peer.reply(
-                        &id,
-                        Ok(json!({"configOptions": options(&agent, &self.models)})),
-                    ),
+                    (Ok(agent), None) => self.peer.reply(&id, Ok(offer(&agent, &self.models))),
                     (Err(e), _) => self.peer.reply(&id, Err(e)),
                 }
                 return;
@@ -320,10 +317,7 @@ impl Server {
             "_axio/models" => {
                 self.models = serde_json::from_value(params["models"].clone()).unwrap_or_default();
                 for (id, agent) in self.waiting.take().unwrap_or_default() {
-                    self.peer.reply(
-                        &id,
-                        Ok(json!({"configOptions": options(&agent, &self.models)})),
-                    );
+                    self.peer.reply(&id, Ok(offer(&agent, &self.models)));
                 }
                 for (sid, s) in &self.sessions {
                     self.peer.update(
@@ -664,6 +658,16 @@ fn set_mode(a: &Agent, id: &str) -> Result<(), (i64, String)> {
         .ok_or_else(|| (INVALID_PARAMS, format!("unknown mode {id}")))?;
     a.set_mode(mode);
     Ok(())
+}
+
+/// The answer to `_axio/options`: the options a new session would start
+/// with, and the providers with a credential. An empty `signedIn` is how a
+/// client learns that a first prompt would fail for want of a sign-in.
+fn offer(agent: &Agent, models: &[String]) -> Value {
+    json!({
+        "configOptions": options(agent, models),
+        "_meta": {"axio": {"signedIn": crate::provider::signed_in()}},
+    })
 }
 
 /// Model, effort and mode as select options.

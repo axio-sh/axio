@@ -156,31 +156,6 @@ pub fn missing_key(provider: &str) -> bool {
     }
 }
 
-/// First run without a key: asks for one and saves it to auth.json.
-pub fn first_run(provider: &str, home: &Path) -> Result<(), String> {
-    let path = home.join("auth.json");
-    let env = format!("{}_API_KEY", provider.to_uppercase());
-    eprintln!("axio needs an API key for {provider}.");
-    eprintln!(
-        "Paste it below; it is saved to {} (readable only by you).\nOr press Enter, then set {env}.",
-        path.display()
-    );
-    let value = read_secret("API key: ", true)?;
-    if value.is_empty() {
-        return Err(format!(
-            "no key entered; set {env} or run `axio auth set {provider}`"
-        ));
-    }
-    let mut all = read(&path);
-    let entry = all
-        .entry(provider.to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    entry["apiKey"] = Value::String(value);
-    write(&path, &all)?;
-    eprintln!("saved; `axio auth list` shows it and `axio auth remove {provider}` deletes it\n");
-    Ok(())
-}
-
 fn mask(v: &str) -> String {
     let tail: String = v
         .chars()

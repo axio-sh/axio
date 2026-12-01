@@ -7,8 +7,19 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+### Changed
+
+- A first run with no one signed in offers every way to sign in: a ChatGPT
+  subscription, an Anthropic, OpenAI or OpenRouter key, or another
+  endpoint, and then that provider's models. Before, it asked for an
+  Anthropic key and ended when none was given, so there was no way to
+  reach `/login chatgpt`. Leaving the list still gets a prompt (#136).
+
 ### Added
 
+- `axio acp`: the answer to `_axio/options` lists the providers that have
+  a credential in `_meta.axio.signedIn`, so a client can tell that no one
+  is signed in before a first prompt fails (#136).
 - `examples/workflows/review.yml`, a GitHub Actions workflow that reviews a
   pull request with `axio -p --output-format json` and posts the answer as
   a comment (#135).

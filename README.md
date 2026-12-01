@@ -29,7 +29,7 @@ with cargo. With Homebrew, upgrade with `brew upgrade axio` rather than
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
 cargo install --git https://github.com/umbra-me/axio --locked   # just axio
-axio                      # interactive; asks for a key on first run
+axio                      # interactive; offers every way to sign in on first run
 axio auth set anthropic   # or set or change it here, or export ANTHROPIC_API_KEY
 axio -p "explain src/"    # one answer, then exit
 git diff | axio -p "review this"
@@ -503,7 +503,10 @@ before, in a terminal, or when the client starts `axio acp --trust`;
   with a `cwd` answers with the `configOptions` a new session there would
   start with, once the model list is in. Nothing starts for it: no session
   file, MCP server or sandbox. Clients use it to offer the options before
-  the first prompt.
+  the first prompt. Its `_meta.axio.signedIn` lists the providers that have
+  a credential; when it is empty a first prompt would fail, and a client
+  can open axio in a terminal, where the first run offers every way to
+  sign in.
 - Write and Edit show a diff of the whole file; TodoWrite becomes the client's
   plan; `/compact`, your commands and skills appear as slash commands.
 - An Agent call stays open while its sub-agent works: an update names the
