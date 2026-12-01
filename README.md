@@ -36,6 +36,7 @@ git diff | axio -p "review this"
 axio -p --output-format json "list the TODOs"   # the answer as JSON, for a script
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
+axio export -o session.md # the last session here as Markdown, to read or pass on
 axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
@@ -70,6 +71,12 @@ read-only sub-agents are held to read-only by permission rules instead.
   `CLAUDE.md`) from the filesystem root down to the working directory.
 - **Sessions**: append-only JSONL under `~/.axio/agent/sessions/`, grouped by
   directory. `-c` continues the latest; `-s <file>` opens one.
+  `axio export` prints a session as Markdown: what you and the agent said,
+  and each tool call as one line. What came before a compaction is kept,
+  and what a rewind took back is left out. It is the latest session in the
+  directory unless `-s` names one, and `-o <file>` writes it to a file.
+  A call's input and output are left out, because they hold whatever the
+  tool saw, secrets included; `--full` adds them.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on
