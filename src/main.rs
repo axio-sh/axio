@@ -464,7 +464,7 @@ fn cost_label(agent: &Agent) -> String {
     }
     if agent.model.provider == chatgpt::PROVIDER {
         "ChatGPT plan".into()
-    } else if cost::price(&agent.model, false, 0).is_none() {
+    } else if cost::price(&agent.model, false, 0).is_none() && !cost::reports(&agent.model) {
         "no price list".into()
     } else {
         spent.label()
@@ -2014,7 +2014,9 @@ mod tests {
         };
         assert_eq!(at("anthropic/claude-opus-5-5"), "$0.00");
         assert_eq!(at("chatgpt/gpt-6-luna"), "ChatGPT plan");
-        assert_eq!(at("openrouter/x/y"), "no price list");
+        // OpenRouter says what each reply cost, so its spend is known.
+        assert_eq!(at("openrouter/x/y"), "$0.00");
+        assert_eq!(at("openai/gpt-x"), "no price list");
     }
 
     #[test]

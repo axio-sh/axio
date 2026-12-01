@@ -1,5 +1,6 @@
-//! What a session has cost: published per-million-token prices for the
-//! models axio knows (checked 2026-11), applied to each reply's usage. An
+//! What a session has cost: what the provider says a reply cost, where it
+//! says, and otherwise published per-million-token prices for the models
+//! axio knows (checked 2026-11), applied to each reply's usage. An
 //! estimate: it leaves out anything the provider bills that the reply does
 //! not report.
 
@@ -62,8 +63,18 @@ pub fn price(model: &Model, fast: bool, prompt_tokens: u64) -> Option<Price> {
     })
 }
 
-/// The dollars one reply cost, when the model's price is known.
+/// Whether the provider says what each reply cost. OpenRouter does, in
+/// `usage.cost`, in US dollars; no other provider documents one.
+pub fn reports(model: &Model) -> bool {
+    model.provider == "openrouter"
+}
+
+/// The dollars one reply cost: what the provider reported, or else the
+/// model's price when it is known.
 pub fn of(model: &Model, fast: bool, u: &Usage) -> Option<f64> {
+    if let Some(nanos) = u.cost_nanos {
+        return Some(nanos as f64 / 1e9);
+    }
     let p = price(model, fast, u.input + u.cache_read + u.cache_write)?;
     Some(
         (u.input as f64 * p.input
@@ -139,6 +150,7 @@ mod tests {
             output,
             cache_read,
             cache_write,
+            cost_nanos: None,
         }
     }
 
@@ -162,6 +174,26 @@ mod tests {
         assert!((of(&haiku, false, &usage(50_000, 0, 0, 0)).unwrap() - 0.005).abs() < 1e-9);
         assert!((of(&haiku, false, &usage(200_000, 0, 0, 0)).unwrap() - 0.10).abs() < 1e-9);
         assert_eq!(of(&Model::parse("openai/gpt-x"), false, &u), None);
+    }
+
+    #[test]
+    fn a_cost_the_provider_reports_is_used_as_it_is() {
+        let model = Model::parse("openrouter/vendor/m");
+        let reported = Usage {
+            cost_nanos: Some(484_000),
+            ..usage(194, 2, 0, 0)
+        };
+        assert!((of(&model, false, &reported).unwrap() - 0.000484).abs() < 1e-12);
+        let mut s = Spend::default();
+        s.add(&model, false, &reported);
+        assert_eq!(s.unpriced_tokens, 0);
+        assert!(s.usd > 0.0);
+        // A reply without one is still counted in tokens.
+        s.add(&model, false, &usage(194, 2, 0, 0));
+        assert_eq!(s.unpriced_tokens, 196);
+        // A reported cost wins over the price list: it is what was charged.
+        let opus = Model::parse("anthropic/claude-opus-5-5");
+        assert!((of(&opus, false, &reported).unwrap() - 0.000484).abs() < 1e-12);
     }
 
     #[test]

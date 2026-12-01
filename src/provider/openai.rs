@@ -181,6 +181,12 @@ fn parse_stream<R: BufRead>(
                 .unwrap_or(0)
                 .saturating_sub(usage.cache_read);
             usage.output = u["completion_tokens"].as_u64().unwrap_or(0);
+            if crate::cost::reports(req.model) {
+                usage.cost_nanos = u["cost"]
+                    .as_f64()
+                    .filter(|usd| usd.is_finite() && *usd >= 0.0)
+                    .map(|usd| (usd * 1e9).round() as u64);
+            }
         }
         let Some(choice) = ev["choices"].get(0) else {
             return Ok(true);
@@ -282,6 +288,26 @@ data: [DONE]
                 input: json!({"path": "a"})
             }
         );
+    }
+
+    #[test]
+    fn openrouter_says_what_a_reply_cost() {
+        let stream = r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":194,"completion_tokens":2,"cost":0.000484}}
+
+data: [DONE]
+
+"#;
+        let cost = |spec: &str| {
+            super::super::with_model(spec, |r| parse_stream(stream.as_bytes(), r, &mut |_| {}))
+                .unwrap()
+                .usage
+                .cost_nanos
+        };
+        assert_eq!(cost("openrouter/vendor/m"), Some(484_000));
+        // Only OpenRouter documents the field and its unit.
+        assert_eq!(cost("other/m"), None);
     }
 
     #[test]

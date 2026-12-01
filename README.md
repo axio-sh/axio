@@ -435,8 +435,10 @@ Commands:
 - A dim status line under the prompt shows the model, how full the context
   is and what the session has cost so far: an estimate from each reply's
   token counts and the published prices of Claude models (fast mode, cache
-  reads and writes, side jobs and sub-agents included). A ChatGPT sign-in
-  shows "ChatGPT plan"; models without a known price show their tokens.
+  reads and writes, side jobs and sub-agents included). On OpenRouter it
+  is what OpenRouter says each reply cost, whichever model answered. A
+  ChatGPT sign-in shows "ChatGPT plan"; models without a known price show
+  their tokens.
   `/status` repeats it.
 - The line after each turn shows the output speed (output tokens a second,
   timed from each reply's first token to its end) and the wait for the first
