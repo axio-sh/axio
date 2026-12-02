@@ -74,6 +74,7 @@ Options:
   -m, --model <model>   provider/model, e.g. anthropic/claude-opus-5-5,
                         openai/<id>, openrouter/<vendor>/<id> (env AXIO_MODEL)
   -e, --effort <level>  low, medium, high, xhigh or max (env AXIO_EFFORT)
+      --ultra           Turn ultra on, on a model whose list offers it
   -c, --continue        Continue the most recent session in this directory
   -r, --resume          Pick one of this directory's recent sessions
   -s, --session <file>  Continue a session, by its file or its id
@@ -94,7 +95,7 @@ completes a /command or an @path, Up/Down walk history, Ctrl-R searches it,
 Esc or Ctrl-C stops a running turn, Enter during one sends what you typed to
 the model at its next step, Ctrl-D exits. @path attaches a file.
 Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, /init,
-/model <model>, /effort <level>, /fast, /permissions, /settings, /mcp, /skills, /agents,
+/model <model>, /effort <level>, /ultra, /fast, /permissions, /settings, /mcp, /skills, /agents,
 /hooks, /plugins, /session, /help, /quit, plus your own
 
 Credentials come from the environment (ANTHROPIC_API_KEY or
@@ -108,6 +109,7 @@ struct Args {
     format: print::Format,
     model: Option<String>,
     effort: Option<String>,
+    ultra: bool,
     resume_latest: bool,
     pick_session: bool,
     session: Option<PathBuf>,
@@ -147,6 +149,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--output-format" => a.format = print::Format::parse(&value(&arg)?)?,
             "-m" | "--model" => a.model = Some(value(&arg)?),
             "-e" | "--effort" => a.effort = Some(value(&arg)?),
+            "--ultra" => a.ultra = true,
             "-c" | "--continue" => a.resume_latest = true,
             "-r" | "--resume" => a.pick_session = true,
             "-s" | "--session" => a.session = Some(value(&arg)?.into()),
@@ -215,10 +218,13 @@ fn pick_session(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| format!("there is no session {n}"))
 }
 
-/// The model with its effort, for the header and /model.
+/// The model with its effort, for the header and /model. Ultra shows in
+/// the level's place, since it is what a request then carries.
 fn model_line(agent: &Agent) -> String {
     let mut s = agent.model.id.clone();
-    if let Some(e) = &agent.effort {
+    if agent.ultra_on() {
+        s.push_str(" ultra");
+    } else if let Some(e) = &agent.effort {
         s.push_str(&format!(" {e}"));
     }
     let refused = agent
@@ -244,6 +250,11 @@ fn status_lines(
         (Some(_), true) => "on".to_string(),
         (Some(_), false) => "off (/fast)".to_string(),
     };
+    let ultra = match (agent.model.ultra(), agent.ultra) {
+        (None, _) => "not available for this model".to_string(),
+        (Some(_), true) => "on".to_string(),
+        (Some(_), false) => "off (/ultra)".to_string(),
+    };
     let modules = agent.modules.names().join(", ");
     let running = agent.mcp().servers().len();
     let needs = failed.iter().filter(|f| f.contains(mcp::SIGN_IN)).count();
@@ -260,6 +271,7 @@ fn status_lines(
             agent.model,
             agent.effort.as_deref().unwrap_or("default effort")
         ),
+        format!("ultra      {ultra}"),
         format!("fast mode  {fast}"),
         format!(
             "profile    {} · {}",
@@ -469,6 +481,33 @@ fn cost_label(agent: &Agent) -> String {
     } else {
         spent.label()
     }
+}
+
+/// `/ultra`: turns ultra on or off for this session, on a model whose list
+/// offers it, and says what the list says it does.
+fn toggle_ultra(agent: &mut Agent) -> String {
+    let Some(note) = agent.model.ultra() else {
+        agent.ultra = false;
+        return format!("{} has no ultra", agent.model);
+    };
+    agent.ultra = !agent.ultra;
+    match (agent.ultra, note.is_empty()) {
+        (false, _) => "ultra off for this session".into(),
+        (true, true) => "ultra on for this session".into(),
+        (true, false) => format!("ultra on for this session: {note}"),
+    }
+}
+
+/// `/effort <level>` and `--effort`: sets the level. Ultra is a switch and
+/// not a level, so asking for it here turns the switch on and keeps the
+/// level.
+fn set_effort(agent: &mut Agent, level: &str) -> String {
+    if level == provider::ULTRA {
+        agent.ultra = false;
+        return toggle_ultra(agent);
+    }
+    agent.effort = Some(level.to_string());
+    format!("effort: {level} for this session")
 }
 
 /// `/fast`: turns fast mode on or off for this session, on models that
@@ -829,7 +868,7 @@ fn command(lib: &skills::Library, input: &str) -> Option<Result<String, String>>
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 29] = [
+const BUILTINS: [(&str, &str, &str, &str); 30] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
     ("compact", "", "summarize the conversation now", "Session"),
@@ -874,6 +913,12 @@ const BUILTINS: [(&str, &str, &str, &str); 29] = [
     ),
     ("permissions", "", "the permission mode and rules", "Model"),
     ("effort", "[level]", "pick or set reasoning effort", "Model"),
+    (
+        "ultra",
+        "",
+        "ultra on or off, on models that have it",
+        "Model",
+    ),
     (
         "fast",
         "",
@@ -1199,6 +1244,13 @@ fn prepare(
         .or_else(|| std::env::var("AXIO_EFFORT").ok())
         .or(config.effort)
         .or(profile.effort.clone());
+    // Ultra saved or passed as an effort level, as it was before it became
+    // a switch, turns the switch on.
+    if agent.effort.as_deref() == Some(provider::ULTRA) {
+        agent.effort = None;
+        agent.ultra = true;
+    }
+    agent.ultra |= args.ultra;
     agent.compact_ratio = profile.compact_at;
     agent.compact_model = config.compact_model.clone();
     agent.fast = config.fast_mode.unwrap_or(false);
@@ -1755,6 +1807,7 @@ fn run() -> Result<ExitCode, String> {
                 Err(e) => eprintln!("{}", term.dim(&e)),
             },
             ("/fast", _) => eprintln!("{}", term.dim(&toggle_fast(&mut agent))),
+            ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
             ("/mcp", _) => interactive::mcp(&agent, &mut term, &servers.servers, &mcp_failed),
             ("/skills", _) => {
                 if let Some(run) = interactive::skills(&mut term, &library) {
@@ -1851,10 +1904,7 @@ fn run() -> Result<ExitCode, String> {
                     eprintln!("  {l}");
                 }
             }
-            ("/effort", level) => {
-                agent.effort = Some(level.to_string());
-                eprintln!("{}", term.dim(&format!("effort: {level} for this session")));
-            }
+            ("/effort", level) => eprintln!("{}", term.dim(&set_effort(&mut agent, level))),
             ("/model", m) => {
                 agent.model = Model::parse(m);
                 eprintln!("{}", term.dim(&format!("model: {}", agent.model)));
@@ -2050,6 +2100,45 @@ mod tests {
             "claude-sonnet-5-5",
             "no label where it has no effect"
         );
+    }
+
+    #[test]
+    fn ultra_toggles_only_on_models_that_list_it() {
+        provider::learn(
+            "chatgpt/gpt-ultra-main",
+            provider::Info {
+                efforts: vec!["low".into(), "high".into(), "ultra".into()],
+                notes: vec!["quick".into(), "deep".into(), "the most reasoning".into()],
+                ..Default::default()
+            },
+        );
+        let mut a = Agent::new(
+            Model::parse("chatgpt/gpt-ultra-main"),
+            std::env::temp_dir(),
+            String::new(),
+        );
+        a.effort = Some("high".into());
+        assert_eq!(model_line(&a), "gpt-ultra-main high");
+        assert_eq!(
+            toggle_ultra(&mut a),
+            "ultra on for this session: the most reasoning"
+        );
+        assert!(a.ultra);
+        assert_eq!(
+            model_line(&a),
+            "gpt-ultra-main ultra",
+            "it replaces the level"
+        );
+        assert_eq!(toggle_ultra(&mut a), "ultra off for this session");
+        assert_eq!(model_line(&a), "gpt-ultra-main high");
+        // Ultra asked for as an effort level turns the switch on instead.
+        assert!(set_effort(&mut a, "ultra").contains("ultra on"));
+        assert!(a.ultra);
+        assert_eq!(a.effort.as_deref(), Some("high"), "the level is kept");
+        a.model = Model::parse("anthropic/claude-opus-5-5");
+        assert!(toggle_ultra(&mut a).contains("has no ultra"));
+        assert!(!a.ultra);
+        assert_eq!(model_line(&a), "claude-opus-5-5 high");
     }
 
     #[test]

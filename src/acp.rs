@@ -712,6 +712,21 @@ fn options(a: &Agent, models: &[String]) -> Value {
             efforts.iter().map(|e| (e.clone(), e.clone())).collect(),
         ));
     }
+    // Ultra is a switch beside the level, on a model whose list offers it.
+    if let Some(note) = a.model.ultra() {
+        let on = |on: bool| if on { "on" } else { "off" };
+        let mut ultra = select(
+            "ultra",
+            "Ultra",
+            "_switch",
+            on(a.ultra),
+            vec![("off".into(), "Off".into()), ("on".into(), "On".into())],
+        );
+        if !note.is_empty() {
+            ultra["description"] = json!(note);
+        }
+        out.push(ultra);
+    }
     out.push(select(
         "mode",
         "Mode",
@@ -738,10 +753,25 @@ fn set_option(a: &mut Agent, key: &str, value: &Value) -> Result<(), (i64, Strin
             {
                 a.effort = None;
             }
+            // The switch belongs to the model it was turned on for.
+            a.ultra = false;
             Ok(())
         }
+        "ultra" if a.model.ultra().is_some() && matches!(v, "on" | "off") => {
+            a.ultra = v == "on";
+            Ok(())
+        }
+        "ultra" if a.model.ultra().is_some() => {
+            Err((INVALID_PARAMS, "ultra is on or off".to_string()))
+        }
+        "ultra" => Err((INVALID_PARAMS, format!("{} has no ultra", a.model))),
         "effort" if a.model.efforts().iter().any(|e| e == v) => {
             a.effort = Some(v.to_string());
+            Ok(())
+        }
+        // A client that still sends ultra as a level gets the switch.
+        "effort" if v == crate::provider::ULTRA && a.model.ultra().is_some() => {
+            a.ultra = true;
             Ok(())
         }
         "effort" => Err((INVALID_PARAMS, format!("{} has no effort {v}", a.model))),
@@ -1956,6 +1986,65 @@ mod tests {
         );
         assert_eq!(r["result"]["stopReason"], "end_turn");
         assert!(dir.join("out.txt").exists(), "{:#?}", c.lines());
+    }
+
+    #[test]
+    fn ultra_is_its_own_option_on_models_that_list_it() {
+        let dir = temp("ultra");
+        let mut c = Client::start(&dir, |_| reply(Stop::EndTurn, vec![]));
+        crate::provider::learn(
+            "chatgpt/gpt-ultra-acp",
+            crate::provider::Info {
+                efforts: vec!["low".into(), "high".into(), "ultra".into()],
+                notes: vec!["quick".into(), "deep".into(), "the most reasoning".into()],
+                ..Default::default()
+            },
+        );
+        let r = c.call("session/new", json!({"cwd": dir, "mcpServers": []}));
+        let sid = r["result"]["sessionId"].clone();
+        let set = |c: &mut Client, key: &str, value: &str| {
+            c.call(
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": key, "value": value}),
+            )
+        };
+        let option = |r: &Value, id: &str| -> Option<Value> {
+            let all = r["result"]["configOptions"].as_array()?;
+            all.iter().find(|o| o["id"] == id).cloned()
+        };
+        let values = |o: &Value| -> Vec<String> {
+            let all = o["options"].as_array().unwrap();
+            all.iter()
+                .map(|v| v["value"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(option(&r, "ultra").is_none(), "the first model has none");
+        assert_eq!(set(&mut c, "ultra", "on")["error"]["code"], INVALID_PARAMS);
+
+        let r = set(&mut c, "model", "chatgpt/gpt-ultra-acp");
+        assert_eq!(values(&option(&r, "effort").unwrap()), ["low", "high"]);
+        let ultra = option(&r, "ultra").unwrap();
+        assert_eq!(ultra["currentValue"], "off");
+        assert_eq!(values(&ultra), ["off", "on"]);
+        assert_eq!(ultra["description"], "the most reasoning");
+        let r = set(&mut c, "ultra", "on");
+        assert_eq!(option(&r, "ultra").unwrap()["currentValue"], "on");
+        // A client that still sends ultra as a level gets the switch, and
+        // the level stays what it was.
+        set(&mut c, "ultra", "off");
+        let level = option(&r, "effort").unwrap()["currentValue"].clone();
+        let r = set(&mut c, "effort", "ultra");
+        assert_eq!(option(&r, "ultra").unwrap()["currentValue"], "on");
+        assert_eq!(option(&r, "effort").unwrap()["currentValue"], level);
+        assert_eq!(
+            set(&mut c, "ultra", "maybe")["error"]["code"],
+            INVALID_PARAMS
+        );
+        // Leaving the model turns it off, so coming back does not turn it
+        // on unasked.
+        set(&mut c, "model", "openai/gpt-test");
+        let r = set(&mut c, "model", "chatgpt/gpt-ultra-acp");
+        assert_eq!(option(&r, "ultra").unwrap()["currentValue"], "off");
     }
 
     #[test]

@@ -185,6 +185,9 @@ pub type Complete = dyn Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, Str
 pub struct Agent {
     pub model: Model,
     pub effort: Option<String>,
+    /// The ultra switch. It takes effect only on a model whose list offers
+    /// ultra, where it replaces the effort level sent.
+    pub ultra: bool,
     pub cwd: PathBuf,
     pub system: String,
     pub messages: Vec<Message>,
@@ -255,6 +258,7 @@ impl Agent {
         Agent {
             model,
             effort: None,
+            ultra: false,
             cwd,
             system,
             messages: Vec::new(),
@@ -560,6 +564,20 @@ impl Agent {
         self.tools.extend(specs);
     }
 
+    /// Whether the ultra switch is on and this model has it.
+    pub fn ultra_on(&self) -> bool {
+        self.ultra && self.model.ultra().is_some()
+    }
+
+    /// The effort a request carries: ultra when its switch is on, and the
+    /// chosen level otherwise.
+    fn effort_sent(&self) -> Option<String> {
+        if self.ultra_on() {
+            return Some(crate::provider::ULTRA.to_string());
+        }
+        self.effort.clone()
+    }
+
     /// A model for a side job: `fast`, `inherit` (`None`) or a model.
     fn side_model(&self, pick: &str) -> Option<Model> {
         match pick {
@@ -748,7 +766,7 @@ impl Agent {
             if side.is_some() {
                 None
             } else {
-                self.effort.clone()
+                self.effort_sent()
             },
             cancel.clone(),
         );
@@ -2484,6 +2502,41 @@ mod tests {
         assert!(
             matches!(&content[0], Block::ToolResult { id, output, is_error: true } if id == "a" && output.contains("not run")),
             "{content:?}"
+        );
+    }
+
+    #[test]
+    fn ultra_replaces_the_effort_sent_on_models_that_list_it() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let mut agent = agent(move |req, _| {
+            got.lock().unwrap().push(req.effort.map(String::from));
+            reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 10)
+        });
+        crate::provider::learn(
+            "chatgpt/gpt-ultra-agent",
+            crate::provider::Info {
+                efforts: vec!["low".into(), "high".into(), "ultra".into()],
+                ..Default::default()
+            },
+        );
+        agent.model = Model::parse("chatgpt/gpt-ultra-agent");
+        agent.effort = Some("high".into());
+        agent.prompt("one", &mut Log::default()).unwrap();
+        agent.ultra = true;
+        agent.prompt("two", &mut Log::default()).unwrap();
+        // A model without ultra keeps its level: the switch has nothing to
+        // turn on there.
+        agent.model = Model::parse("anthropic/claude-opus-5-5");
+        agent.prompt("three", &mut Log::default()).unwrap();
+        let sent: Vec<Option<String>> = seen.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            [
+                Some("high".to_string()),
+                Some("ultra".to_string()),
+                Some("high".to_string())
+            ]
         );
     }
 
