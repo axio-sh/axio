@@ -7,6 +7,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-02
+
 ### Changed
 
 - Ultra is a switch and no longer the top effort level. On a model whose
