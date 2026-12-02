@@ -71,11 +71,16 @@ impl Model {
     }
 }
 
+/// A level some model lists put above their ordinary ones. axio offers it as
+/// a switch beside the effort level, not as the top of the scale.
+pub const ULTRA: &str = "ultra";
+
 impl Model {
-    /// The effort levels this model takes, lowest first; empty when it takes none.
+    /// The effort levels this model takes, lowest first; empty when it takes
+    /// none. Ultra is not one of them: see [`Model::ultra`].
     pub fn efforts(&self) -> Vec<String> {
         if let Some(i) = info(&self.to_string()).filter(|i| !i.efforts.is_empty()) {
-            return i.efforts;
+            return i.efforts.into_iter().filter(|e| e != ULTRA).collect();
         }
         let levels: &[&str] = match self.api {
             Api::Anthropic => anthropic::effort_levels(&self.id),
@@ -87,7 +92,23 @@ impl Model {
 
     /// What each level does, when the model list says.
     pub fn effort_notes(&self) -> Vec<String> {
-        info(&self.to_string()).map(|i| i.notes).unwrap_or_default()
+        let Some(i) = info(&self.to_string()) else {
+            return Vec::new();
+        };
+        let ultra = i.efforts.iter().position(|e| e == ULTRA);
+        let mut notes = i.notes;
+        if let Some(at) = ultra.filter(|at| *at < notes.len()) {
+            notes.remove(at);
+        }
+        notes
+    }
+
+    /// Whether the model list offers ultra for this model, with what the
+    /// list says it does (empty when it says nothing).
+    pub fn ultra(&self) -> Option<String> {
+        let i = info(&self.to_string())?;
+        let at = i.efforts.iter().position(|e| e == ULTRA)?;
+        Some(i.notes.get(at).cloned().unwrap_or_default())
     }
 
     /// Fast mode's price per million tokens (input / output) and whether
@@ -101,8 +122,11 @@ impl Model {
 
     /// The level the provider uses when none is sent.
     pub fn default_effort(&self) -> Option<String> {
-        if let Some(d) = info(&self.to_string()).and_then(|i| i.default_effort) {
-            return Some(d);
+        match info(&self.to_string()).and_then(|i| i.default_effort) {
+            // A list that defaults to ultra still starts with the switch off.
+            Some(d) if d == ULTRA => return self.efforts().pop(),
+            Some(d) => return Some(d),
+            None => {}
         }
         match self.api {
             _ if self.efforts().is_empty() => None,
@@ -494,6 +518,26 @@ mod tests {
             error_body("  <html>gateway</html> "),
             "<html>gateway</html>"
         );
+    }
+
+    #[test]
+    fn ultra_is_a_switch_and_not_an_effort_level() {
+        learn(
+            "chatgpt/gpt-ultra-levels",
+            Info {
+                efforts: vec!["low".into(), "high".into(), "ultra".into()],
+                notes: vec!["fast".into(), "deep".into(), "deepest".into()],
+                default_effort: Some("ultra".into()),
+                ..Info::default()
+            },
+        );
+        let m = Model::parse("chatgpt/gpt-ultra-levels");
+        assert_eq!(m.efforts(), ["low", "high"]);
+        assert_eq!(m.effort_notes(), ["fast", "deep"]);
+        assert_eq!(m.ultra().as_deref(), Some("deepest"));
+        assert_eq!(m.default_effort().as_deref(), Some("high"));
+        assert_eq!(Model::parse("anthropic/claude-opus-5-5").ultra(), None);
+        assert_eq!(Model::parse("chatgpt/gpt-never-listed").ultra(), None);
     }
 
     #[test]

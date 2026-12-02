@@ -7,6 +7,17 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+### Changed
+
+- Ultra is a switch and no longer the top effort level. On a model whose
+  list offers ultra, `/effort` and the model browser show the ordinary
+  levels, `/ultra` turns ultra on or off for the session, and `--ultra`
+  starts with it on. While it is on, a request carries ultra in the
+  level's place, and the level comes back when it goes off. `axio acp`
+  offers it as its own session option, `ultra`, with `off` and `on`. An
+  effort of `ultra` that was saved, passed or sent by a client still
+  turns it on (#139).
+
 ## [0.9.0] - 2026-12-01
 
 ### Changed

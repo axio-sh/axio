@@ -284,7 +284,9 @@ shows `fast` while it applies. Sub-agents and side jobs (compaction, WebFetch
 prompts) never use it unless `"subagents": {"fast": true}`. If the provider
 refuses fast mode with a rate limit (zero without preview access), axio
 continues at standard speed for the rest of the session.
-`/effort <level>` changes reasoning effort for the session. A
+`/effort <level>` changes reasoning effort for the session, and `/ultra`
+turns ultra on or off on a model whose list offers it (`--ultra` starts with
+it on). A
 project's `.axio/settings.json` overrides them, but project configuration
 (`.axio/`, `.mcp.json`) can make axio run programs, so it loads only after you
 trust the project: axio asks once, remembers the answer in
@@ -428,6 +430,10 @@ Commands:
   level's description when the provider gives one); `/effort <level>` sets it.
   The model browser also shows the effort under the list: Left and Right
   change it for the highlighted model.
+- `/ultra` turns ultra on or off, on a model whose list offers it. Ultra is
+  a switch beside the effort level and not the top of the scale: while it
+  is on, a request carries ultra in the level's place, and the level comes
+  back when it goes off.
 - `/resume` picks a saved session from this directory to continue.
 - Esc twice on an empty prompt (or `/rewind`) lists your messages in this
   session; choosing one cuts the conversation back to just before it and
@@ -497,7 +503,8 @@ before, in a terminal, or when the client starts `axio acp --trust`;
   terminal offers. The call a question is about is announced first, with
   its input and, for Write and Edit, the change as a diff, so the client
   can show what a yes would do. The modes are axio's permission modes.
-- Model, effort and mode are session options. The model list fills in once
+- Model, effort and mode are session options, and so is ultra (`off` or
+  `on`) on a model whose list offers it. The model list fills in once
   the signed-in providers have answered.
 - `_axio/options` (advertised as `agentCapabilities._meta.axio.options`)
   with a `cwd` answers with the `configOptions` a new session there would
