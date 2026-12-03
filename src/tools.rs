@@ -26,7 +26,14 @@ pub struct Modules {
     pub sandbox: bool,
     /// The Agent tool: sub-agents.
     pub agents: bool,
+    /// The provider's own web search (Anthropic's), which runs inside a
+    /// reply: no tool of axio's, so nothing here asks before a search.
+    pub websearch: bool,
 }
+
+/// The name rules, roles and the interface know the provider's web search
+/// by.
+pub const WEB_SEARCH: &str = "WebSearch";
 
 impl Modules {
     pub fn from_names(names: &[&str]) -> Result<Modules, String> {
@@ -37,9 +44,10 @@ impl Modules {
                 "plan" => m.plan = true,
                 "background" => m.background = true,
                 "agents" => m.agents = true,
+                "websearch" => m.websearch = true,
                 other => {
                     return Err(format!(
-                        "unknown module {other}: known are search, plan, background, agents"
+                        "unknown module {other}: known are search, plan, background, agents, websearch"
                     ));
                 }
             }
@@ -53,6 +61,7 @@ impl Modules {
             ("plan", self.plan),
             ("background", self.background),
             ("agents", self.agents),
+            ("websearch", self.websearch),
         ]
         .into_iter()
         .filter_map(|(n, on)| on.then_some(n))
@@ -856,5 +865,22 @@ mod tests {
             "b b"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn web_search_is_a_module_of_its_own_with_no_tool_of_axios() {
+        let m = Modules::from_names(&["websearch"]).unwrap();
+        assert!(m.websearch && !m.web);
+        assert_eq!(m.names(), ["websearch"]);
+        // The provider runs it: axio has nothing to offer or to run.
+        assert_eq!(specs_for(m).len(), specs().len());
+        let modules = |profile: &str| {
+            crate::profile::load(Path::new("/nonexistent"), profile)
+                .unwrap()
+                .modules
+        };
+        assert!(modules("standard").websearch && !modules("standard").web);
+        assert!(modules("full").websearch);
+        assert!(!modules("minimal").websearch);
     }
 }

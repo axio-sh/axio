@@ -28,6 +28,7 @@ fn builtin(name: &str) -> Option<Profile> {
             plan: true,
             background: true,
             agents: true,
+            websearch: true,
             ..Modules::default()
         },
         "full" => Modules {
@@ -37,6 +38,7 @@ fn builtin(name: &str) -> Option<Profile> {
             web: true,
             sandbox: true,
             agents: true,
+            websearch: true,
         },
         _ => return None,
     };

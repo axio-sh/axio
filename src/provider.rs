@@ -149,6 +149,9 @@ pub enum Stop {
     ToolUse,
     MaxTokens,
     Refusal,
+    /// The provider paused a long turn of its own tools (Anthropic's web
+    /// search); the same history sent again goes on from there.
+    Pause,
     Other(String),
 }
 
@@ -158,6 +161,12 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// Web searches the provider ran in the reply, which it bills apart.
+    pub searches: u64,
+    /// Prompt tokens counted more than once: after each search the provider
+    /// reads the prompt again and bills it again. They are in the counts
+    /// above for the price, and are no part of the context's size.
+    pub resent: u64,
     /// What the provider says the reply cost, in billionths of a US
     /// dollar, when it says.
     pub cost_nanos: Option<u64>,
@@ -166,7 +175,7 @@ pub struct Usage {
 impl Usage {
     /// Tokens the next request starts from: everything sent plus this reply.
     pub fn context(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write + self.output
+        (self.input + self.cache_read + self.cache_write + self.output).saturating_sub(self.resent)
     }
 }
 
@@ -199,6 +208,10 @@ pub enum Delta<'a> {
     ToolCall(&'a str),
     /// A piece of the tool call's JSON input as it streams.
     ToolInput(&'a str),
+    /// A web search the provider runs itself started: its query.
+    Search(&'a str),
+    /// That search ended: its results as lines, or why it failed.
+    Found(Result<&'a str, &'a str>),
 }
 
 pub struct Request<'a> {
@@ -209,6 +222,8 @@ pub struct Request<'a> {
     pub effort: Option<&'a str>,
     /// Fast mode, sent only to models that have it.
     pub fast: bool,
+    /// Offer the provider's own web search, where it has one.
+    pub web_search: bool,
     /// Set when the user stops the turn; streams check it between events.
     pub cancel: &'a AtomicBool,
 }
@@ -447,6 +462,7 @@ fn with<T>(model: Model, cancelled: bool, f: impl FnOnce(&Request) -> T) -> T {
         tools: &[],
         effort: None,
         fast: false,
+        web_search: false,
         cancel: &cancel,
     })
 }

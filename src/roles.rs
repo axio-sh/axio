@@ -16,7 +16,7 @@ const BUILT_IN: [(&str, &str); 4] = [
 ];
 
 /// Tools a sub-agent's process can offer.
-pub const CHILD_TOOLS: [&str; 8] = [
+pub const CHILD_TOOLS: [&str; 9] = [
     "Read",
     "Write",
     "Edit",
@@ -25,6 +25,7 @@ pub const CHILD_TOOLS: [&str; 8] = [
     "Glob",
     "TodoWrite",
     "WebFetch",
+    crate::tools::WEB_SEARCH,
 ];
 
 /// Where a model or effort comes from.

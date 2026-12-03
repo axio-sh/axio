@@ -42,6 +42,24 @@ pub fn fast_mode(id: &str) -> Option<Fast> {
     Some(Fast { price, preview })
 }
 
+/// Anthropic's own web search. It runs inside a reply, on their servers:
+/// axio offers it and never runs it. This version calls the search
+/// directly; the later ones filter results through code execution, whose
+/// blocks axio does not read.
+const SEARCH_TOOL: &str = "web_search_20250305";
+/// Searches in one turn. Each is billed, and its results are read as input.
+const SEARCH_USES: u64 = 5;
+/// The type of the block that keeps what a text block cites (see
+/// `parse_stream`). It is axio's own and never reaches the API.
+const CITED: &str = "axio_citations";
+
+/// Whether `base` is Anthropic's own API. Another host of this API (a
+/// gateway, another vendor's endpoint) may not know the search tool, or may
+/// bill it another way.
+fn first_party(base: &str) -> bool {
+    base == "https://api.anthropic.com"
+}
+
 fn beta_headers(req: &Request) -> Vec<String> {
     match fast_mode(&req.model.id) {
         Some(f) if req.fast && f.preview => vec![FAST_BETA.to_string()],
@@ -54,6 +72,10 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
     for beta in beta_headers(req) {
         headers.push(("anthropic-beta", beta));
     }
+    let req = &Request {
+        web_search: req.web_search && first_party(&base),
+        ..*req
+    };
     let reader = post_stream(&format!("{base}/v1/messages"), &headers, &body(req))?;
     parse_stream(reader, req, on)
 }
@@ -77,7 +99,7 @@ pub fn models() -> Result<Vec<String>, String> {
 }
 
 fn body(req: &Request) -> Value {
-    let tools: Vec<Value> = req
+    let mut tools: Vec<Value> = req
         .tools
         .iter()
         .map(|t| {
@@ -89,6 +111,9 @@ fn body(req: &Request) -> Value {
             })
         })
         .collect();
+    if req.web_search {
+        tools.push(json!({"type": SEARCH_TOOL, "name": "web_search", "max_uses": SEARCH_USES}));
+    }
     let mut body = json!({
         "model": req.model.id,
         "max_tokens": 64000,
@@ -166,9 +191,11 @@ fn message(m: &Message) -> Value {
         Message::User { content } => ("user", content),
         Message::Assistant { content } => ("assistant", content),
     };
-    let blocks: Vec<Value> = content
-        .iter()
-        .filter_map(|b| match b {
+    let mut blocks: Vec<Value> = Vec::new();
+    // Whether the block before this one was text that was sent.
+    let mut after_text = false;
+    for b in content {
+        let sent = match b {
             Block::Text { text } if text.is_empty() => None,
             Block::Text { text } => Some(json!({"type": "text", "text": text})),
             Block::ToolCall { id, name, input } => {
@@ -195,19 +222,76 @@ fn message(m: &Message) -> Value {
             })),
             Block::Opaque { provider, value } if provider == PROVIDER => Some(value.clone()),
             Block::Opaque { .. } => None,
-        })
-        .collect();
+        };
+        match sent {
+            // What the text before it cites goes back inside that text.
+            Some(cited) if cited["type"] == CITED => {
+                if let (true, Some(text)) = (after_text, blocks.last_mut()) {
+                    text["citations"] = cited["citations"].clone();
+                }
+            }
+            Some(block) => blocks.push(block),
+            None => {}
+        }
+        after_text = matches!(b, Block::Text { text } if !text.is_empty());
+    }
     json!({"role": role, "content": blocks})
 }
 
 enum Building {
-    Text(String),
+    Text {
+        text: String,
+        citations: Vec<Value>,
+    },
     Tool {
         id: String,
         name: String,
         json: String,
     },
+    /// A tool the provider runs itself: its block as it started, and its
+    /// input as it streams.
+    Server {
+        block: Value,
+        json: String,
+    },
     Opaque(Value),
+}
+
+fn opaque(value: Value) -> Block {
+    Block::Opaque {
+        provider: PROVIDER.into(),
+        value,
+    }
+}
+
+/// A server tool's block with the input that streamed after it started.
+fn served(mut block: Value, json: &str) -> Value {
+    if !json.trim().is_empty() {
+        block["input"] = parse_input(json);
+    }
+    block
+}
+
+/// What a finished search says of itself: a line for each result, or the
+/// provider's word for why it failed.
+fn found(block: &Value) -> Result<String, String> {
+    let content = &block["content"];
+    let Some(results) = content.as_array() else {
+        return Err(format!(
+            "the search failed: {}",
+            content["error_code"].as_str().unwrap_or("no reason given")
+        ));
+    };
+    let mut out = match results.len() {
+        0 => "no results".to_string(),
+        1 => "1 result".to_string(),
+        n => format!("{n} results"),
+    };
+    for r in results {
+        let s = |k: &str| r[k].as_str().unwrap_or("");
+        out.push_str(&format!("\n{} — {}", s("title"), s("url")));
+    }
+    Ok(out)
 }
 
 pub(crate) fn parse_stream<R: BufRead>(
@@ -218,6 +302,8 @@ pub(crate) fn parse_stream<R: BufRead>(
     let mut blocks: Vec<Option<Building>> = Vec::new();
     let mut stop = None;
     let mut usage = Usage::default();
+    // The prompt's size when the reply began.
+    let mut prompt = None;
 
     sse::read(reader, |data| {
         req.check()?;
@@ -230,11 +316,19 @@ pub(crate) fn parse_stream<R: BufRead>(
                 usage.input = u["input_tokens"].as_u64().unwrap_or(0);
                 usage.cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
                 usage.cache_write = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                prompt = Some(usage.input + usage.cache_read + usage.cache_write);
             }
             "content_block_start" => {
                 let cb = &ev["content_block"];
                 let b = match cb["type"].as_str().unwrap_or("") {
-                    "text" => Building::Text(cb["text"].as_str().unwrap_or("").to_string()),
+                    "text" => Building::Text {
+                        text: cb["text"].as_str().unwrap_or("").to_string(),
+                        citations: Vec::new(),
+                    },
+                    "server_tool_use" => Building::Server {
+                        block: cb.clone(),
+                        json: String::new(),
+                    },
                     "tool_use" => {
                         let name = cb["name"].as_str().unwrap_or("").to_string();
                         on(Delta::ToolCall(&name));
@@ -244,9 +338,14 @@ pub(crate) fn parse_stream<R: BufRead>(
                             json: String::new(),
                         }
                     }
-                    _ => {
-                        if cb["type"] == "thinking" || cb["type"] == "redacted_thinking" {
+                    kind => {
+                        if kind == "thinking" || kind == "redacted_thinking" {
                             on(Delta::Thinking);
+                        }
+                        // A search's results arrive whole.
+                        if kind == "web_search_tool_result" {
+                            let found = found(cb);
+                            on(Delta::Found(found.as_deref().map_err(String::as_str)));
                         }
                         Building::Opaque(cb.clone())
                     }
@@ -259,10 +358,17 @@ pub(crate) fn parse_stream<R: BufRead>(
             "content_block_delta" => {
                 let d = &ev["delta"];
                 match blocks.get_mut(index).and_then(Option::as_mut) {
-                    Some(Building::Text(t)) => {
-                        let s = d["text"].as_str().unwrap_or("");
-                        t.push_str(s);
-                        on(Delta::Text(s));
+                    Some(Building::Text { text, citations }) => {
+                        if d["type"] == "citations_delta" {
+                            citations.push(d["citation"].clone());
+                        } else {
+                            let s = d["text"].as_str().unwrap_or("");
+                            text.push_str(s);
+                            on(Delta::Text(s));
+                        }
+                    }
+                    Some(Building::Server { json, .. }) => {
+                        json.push_str(d["partial_json"].as_str().unwrap_or(""));
                     }
                     Some(Building::Tool { json, .. }) => {
                         let part = d["partial_json"].as_str().unwrap_or("");
@@ -280,6 +386,20 @@ pub(crate) fn parse_stream<R: BufRead>(
                     None => {}
                 }
             }
+            "content_block_stop" => {
+                if let Some(slot) = blocks.get_mut(index)
+                    && let Some(Building::Server { block, json }) =
+                        slot.take_if(|b| matches!(b, Building::Server { .. }))
+                {
+                    let block = served(block, &json);
+                    if block["name"] == "web_search" {
+                        on(Delta::Search(
+                            block["input"]["query"].as_str().unwrap_or(""),
+                        ));
+                    }
+                    *slot = Some(Building::Opaque(block));
+                }
+            }
             "message_delta" => {
                 if let Some(r) = ev["delta"]["stop_reason"].as_str() {
                     stop = Some(match r {
@@ -287,12 +407,26 @@ pub(crate) fn parse_stream<R: BufRead>(
                         "tool_use" => Stop::ToolUse,
                         "max_tokens" => Stop::MaxTokens,
                         "refusal" => Stop::Refusal,
+                        "pause_turn" => Stop::Pause,
                         other => Stop::Other(other.to_string()),
                     });
                 }
-                if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
-                    usage.output = n;
-                }
+                // These counts are the whole reply's so far: after a search
+                // the provider has read the prompt again, with the results.
+                let u = &ev["usage"];
+                let take = |count: &mut u64, n: &Value| {
+                    if let Some(n) = n.as_u64() {
+                        *count = n;
+                    }
+                };
+                take(&mut usage.output, &u["output_tokens"]);
+                take(&mut usage.input, &u["input_tokens"]);
+                take(&mut usage.cache_read, &u["cache_read_input_tokens"]);
+                take(&mut usage.cache_write, &u["cache_creation_input_tokens"]);
+                take(
+                    &mut usage.searches,
+                    &u["server_tool_use"]["web_search_requests"],
+                );
             }
             "message_stop" => return Ok(false),
             "error" => {
@@ -308,22 +442,29 @@ pub(crate) fn parse_stream<R: BufRead>(
     })?;
 
     let stop = stop.ok_or("stream ended before the model finished")?;
-    let content = blocks
-        .into_iter()
-        .flatten()
-        .map(|b| match b {
-            Building::Text(text) => Block::Text { text },
-            Building::Tool { id, name, json } => Block::ToolCall {
+    let sent = usage.input + usage.cache_read + usage.cache_write;
+    usage.resent = prompt.map_or(0, |p| sent.saturating_sub(p));
+    let mut content = Vec::new();
+    for b in blocks.into_iter().flatten() {
+        match b {
+            Building::Text { text, citations } => {
+                content.push(Block::Text { text });
+                // What the text cites is kept beside it: the API wants the
+                // sources back inside that text block, and every other
+                // reader of a reply wants plain text.
+                if !citations.is_empty() {
+                    content.push(opaque(json!({"type": CITED, "citations": citations})));
+                }
+            }
+            Building::Tool { id, name, json } => content.push(Block::ToolCall {
                 id,
                 name,
                 input: parse_input(&json),
-            },
-            Building::Opaque(value) => Block::Opaque {
-                provider: PROVIDER.into(),
-                value,
-            },
-        })
-        .collect();
+            }),
+            Building::Server { block, json } => content.push(opaque(served(block, &json))),
+            Building::Opaque(value) => content.push(opaque(value)),
+        }
+    }
     Ok(Reply {
         content,
         stop,
@@ -395,7 +536,7 @@ data: {"type":"message_stop"}
                 output: 7,
                 cache_read: 4,
                 cache_write: 3,
-                cost_nanos: None,
+                ..Usage::default()
             }
         );
         assert_eq!(
@@ -525,5 +666,217 @@ data: {"type":"message_stop"}
         let stopped =
             super::super::with_request(true, |r| parse_stream(STREAM.as_bytes(), r, &mut |_| {}));
         assert_eq!(stopped.unwrap_err(), crate::agent::ABORTED);
+    }
+
+    /// A reply with one search, as the API's streaming guide records it, cut
+    /// to one result. The guide leaves the cited sentence out of its
+    /// recording: block 3 is written after its citations guide.
+    const SEARCHED: &str = r#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_01G","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2679,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":3}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I'll check the current weather in New York City for you."}}
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srvtoolu_014hJH82Qum7Td6UV8gDXThB","name":"web_search","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"query"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\": \"weather NYC today\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1 }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_014hJH82Qum7Td6UV8gDXThB","content":[{"type":"web_search_result","title":"Weather in New York City in May 2025 (New York) - detailed Weather Forecast for a month","url":"https://world-weather.info/forecast/usa/new_york/may-2025/","encrypted_content":"Ev0DCioIAxgCIiQ3NmU4ZmI4OC1k","page_age":null}]}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2}
+
+event: content_block_start
+data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":"","citations":[]}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","cited_text":"Sunny, with a high of 68.","url":"https://world-weather.info/forecast/usa/new_york/may-2025/","title":"Weather in New York City in May 2025 (New York) - detailed Weather Forecast for a month","encrypted_index":"Eo8BCioIAhgBIiQyYjQ0OWJmZi1lNm"}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"It is sunny, with a high of 68."}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":3}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":10682,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":510,"server_tool_use":{"web_search_requests":1}}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+
+    const PAGE: &str =
+        "Weather in New York City in May 2025 (New York) - detailed Weather Forecast for a month";
+    const ADDRESS: &str = "https://world-weather.info/forecast/usa/new_york/may-2025/";
+
+    fn searched() -> (Vec<String>, Reply) {
+        let mut seen = Vec::new();
+        let reply = super::super::with_request(false, |r| {
+            parse_stream(SEARCHED.as_bytes(), r, &mut |d| match d {
+                Delta::Text(t) => seen.push(format!("text {t}")),
+                Delta::Search(q) => seen.push(format!("search {q}")),
+                Delta::Found(r) => seen.push(format!("found {r:?}")),
+                _ => {}
+            })
+        })
+        .unwrap();
+        (seen, reply)
+    }
+
+    #[test]
+    fn a_search_is_shown_as_it_runs_and_counted() {
+        let (seen, reply) = searched();
+        assert_eq!(
+            seen,
+            [
+                "text I'll check the current weather in New York City for you.".to_string(),
+                "search weather NYC today".to_string(),
+                format!(
+                    "found {:?}",
+                    Ok::<_, &str>(format!("1 result\n{PAGE} — {ADDRESS}"))
+                ),
+                "text It is sunny, with a high of 68.".to_string(),
+            ]
+        );
+        assert_eq!(reply.stop, Stop::EndTurn);
+        // The counts at the end are the whole reply's: after the search the
+        // prompt was read again, with the results.
+        assert_eq!(
+            reply.usage,
+            Usage {
+                input: 10682,
+                output: 510,
+                searches: 1,
+                resent: 10682 - 2679,
+                ..Usage::default()
+            }
+        );
+        assert_eq!(reply.usage.context(), 2679 + 510);
+    }
+
+    #[test]
+    fn a_search_goes_back_to_the_api_as_it_came() {
+        let (_, reply) = searched();
+        let said = Message::Assistant {
+            content: reply.content,
+        };
+        // To every other reader the reply is its text, in two paragraphs
+        // around the search.
+        assert_eq!(
+            said.text(),
+            "I'll check the current weather in New York City for you.\n\nIt is sunny, with a high of 68."
+        );
+        let id = "srvtoolu_014hJH82Qum7Td6UV8gDXThB";
+        assert_eq!(
+            message(&said)["content"],
+            json!([
+                {"type": "text", "text": "I'll check the current weather in New York City for you."},
+                {"type": "server_tool_use", "id": id, "name": "web_search",
+                 "input": {"query": "weather NYC today"}},
+                {"type": "web_search_tool_result", "tool_use_id": id, "content": [
+                    {"type": "web_search_result", "title": PAGE, "url": ADDRESS,
+                     "encrypted_content": "Ev0DCioIAxgCIiQ3NmU4ZmI4OC1k", "page_age": null}]},
+                {"type": "text", "text": "It is sunny, with a high of 68.", "citations": [
+                    {"type": "web_search_result_location", "cited_text": "Sunny, with a high of 68.",
+                     "url": ADDRESS, "title": PAGE,
+                     "encrypted_index": "Eo8BCioIAhgBIiQyYjQ0OWJmZi1lNm"}]},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_failed_search_and_a_paused_turn_are_told_apart() {
+        // The error block and the stop reason are the web search guide's.
+        let stream = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_a93jad","name":"web_search","input":{}}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"x\"}"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_a93jad","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"pause_turn"},"usage":{"output_tokens":2}}
+
+data: {"type":"message_stop"}
+
+"#;
+        let mut found = Vec::new();
+        let reply = super::super::with_request(false, |r| {
+            parse_stream(stream.as_bytes(), r, &mut |d| {
+                if let Delta::Found(r) = d {
+                    found.push(r.map(str::to_string).map_err(str::to_string));
+                }
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            found,
+            [Err("the search failed: max_uses_exceeded".to_string())]
+        );
+        assert_eq!(reply.stop, Stop::Pause);
+        // A failed search is not billed: none counted, nothing read twice.
+        assert_eq!((reply.usage.searches, reply.usage.resent), (0, 0));
+    }
+
+    #[test]
+    fn the_search_tool_is_sent_only_when_asked_for() {
+        super::super::with_request(false, |r| {
+            let tools = |b: &Value| b["tools"].as_array().unwrap().clone();
+            assert!(tools(&body(r)).is_empty());
+            let b = body(&Request {
+                web_search: true,
+                ..*r
+            });
+            assert_eq!(
+                tools(&b),
+                [json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5})]
+            );
+        });
+        // Another host of this API may not know the tool, or bill it another
+        // way.
+        assert!(first_party("https://api.anthropic.com"));
+        assert!(!first_party("https://gateway.example/anthropic"));
+    }
+
+    #[test]
+    fn citations_go_back_only_inside_the_text_they_follow() {
+        let cited = |n: u64| Block::Opaque {
+            provider: "anthropic".into(),
+            value: json!({"type": "axio_citations", "citations": [n]}),
+        };
+        let text = |t: &str| Block::Text { text: t.into() };
+        let m = Message::Assistant {
+            content: vec![text("a"), text(""), cited(1), text("b"), cited(2)],
+        };
+        // The empty text is not sent, and what it cited is not given to "a".
+        assert_eq!(
+            message(&m)["content"],
+            json!([{"type": "text", "text": "a"},
+                   {"type": "text", "text": "b", "citations": [2]}])
+        );
     }
 }

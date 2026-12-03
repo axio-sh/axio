@@ -63,6 +63,10 @@ pub fn price(model: &Model, fast: bool, prompt_tokens: u64) -> Option<Price> {
     })
 }
 
+/// What Anthropic bills for one web search, on top of the tokens its
+/// results are read as: $10 for 1,000 (checked 2026-12).
+const SEARCH_USD: f64 = 0.01;
+
 /// Whether the provider says what each reply cost. OpenRouter does, in
 /// `usage.cost`, in US dollars; no other provider documents one.
 pub fn reports(model: &Model) -> bool {
@@ -81,7 +85,8 @@ pub fn of(model: &Model, fast: bool, u: &Usage) -> Option<f64> {
             + u.output as f64 * p.output
             + u.cache_read as f64 * p.cache_read
             + u.cache_write as f64 * p.cache_write)
-            / 1_000_000.0,
+            / 1_000_000.0
+            + u.searches as f64 * SEARCH_USD,
     )
 }
 
@@ -150,7 +155,7 @@ mod tests {
             output,
             cache_read,
             cache_write,
-            cost_nanos: None,
+            ..Usage::default()
         }
     }
 
@@ -226,5 +231,15 @@ mod tests {
         let mut total = Spend::default();
         total.merge(s);
         assert_eq!(total, s);
+    }
+
+    #[test]
+    fn each_web_search_costs_a_cent_on_top_of_its_tokens() {
+        let opus = Model::parse("anthropic/claude-opus-5-5");
+        let searched = Usage {
+            searches: 3,
+            ..usage(100_000, 10_000, 0, 0)
+        };
+        assert!((of(&opus, false, &searched).unwrap() - 0.63).abs() < 1e-9);
     }
 }

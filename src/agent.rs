@@ -215,6 +215,8 @@ pub struct Agent {
     /// Set when the provider refused fast mode with a rate limit; turning
     /// fast mode on again clears it.
     pub fast_refused: AtomicBool,
+    /// The provider refused web search in this session.
+    search_refused: AtomicBool,
     /// Files the latest turn wrote or edited, with what they held before
     /// (`None`: the turn created them), for /undo.
     changed: std::sync::Mutex<Vec<(PathBuf, Option<Vec<u8>>)>>,
@@ -243,12 +245,24 @@ pub struct Agent {
     complete: Arc<Complete>,
 }
 
+/// How often one turn sends a paused reply back before it gives up.
+const MAX_PAUSES: usize = 5;
+
+/// Whether `err` is the provider refusing a request because it offered web
+/// search: an account or a model without it answers 400 and names it.
+fn search_refused(err: &str) -> bool {
+    let said = err.to_ascii_lowercase();
+    err.starts_with("400") && (said.contains("web search") || said.contains("web_search"))
+}
+
 enum Event {
     Text(String),
     Thinking,
     ThinkingText(String),
     ToolCall(String),
     ToolInput(String),
+    Search(String),
+    Found(Result<String, String>),
     /// The reply, and when its first token arrived.
     Done(Result<Reply, String>, Option<std::time::Instant>),
 }
@@ -279,6 +293,7 @@ impl Agent {
             fast_model: None,
             fast: false,
             fast_refused: AtomicBool::new(false),
+            search_refused: AtomicBool::new(false),
             changed: Default::default(),
             tool_images: Default::default(),
             file_log: Default::default(),
@@ -347,6 +362,20 @@ impl Agent {
     /// The MCP tools the conversation has loaded.
     pub fn loaded_mcp(&self) -> Vec<String> {
         self.loaded(None).into_iter().map(String::from).collect()
+    }
+
+    /// Whether requests offer the provider's own web search: its module is
+    /// on, no rule denies `WebSearch` and the provider has not refused it.
+    /// The provider runs each search inside a reply, so there is no call to
+    /// ask about: the rule is the only say.
+    fn web_search(&self) -> bool {
+        self.modules.websearch
+            && !self.search_refused.load(Ordering::Relaxed)
+            && !matches!(
+                self.permissions()
+                    .decide(tools::WEB_SEARCH, &json!({}), &self.cwd),
+                crate::permissions::Verdict::Deny(_)
+            )
     }
 
     /// What the next request offers: the tools, then the loaded held ones.
@@ -711,6 +740,15 @@ impl Agent {
                 ));
                 continue;
             }
+            // An account or a model without web search refuses the whole
+            // request, and answers the same one without the tool.
+            if side.is_none() && stream && self.web_search() && search_refused(&err) {
+                self.search_refused.store(true, Ordering::Relaxed);
+                ui.notice(
+                    "the provider refused web search; going on without it for the rest of this session",
+                );
+                continue;
+            }
             let reason = provider::retry_reason(&err).filter(|_| !shown);
             let Some(reason) = reason.filter(|_| attempt < self.max_retries) else {
                 return Err(match (reason, attempt) {
@@ -759,6 +797,7 @@ impl Agent {
         let (tx, rx) = mpsc::channel();
         // A side job runs on its own model without the main effort.
         let fast = self.fast && side.is_none() && !self.fast_refused.load(Ordering::Relaxed);
+        let web_search = stream && side.is_none() && self.web_search();
         let (complete, model, system, effort, flag) = (
             self.complete.clone(),
             side.cloned().unwrap_or_else(|| self.model.clone()),
@@ -778,6 +817,7 @@ impl Agent {
                 tools: &tools,
                 effort: effort.as_deref(),
                 fast,
+                web_search,
                 cancel: &flag,
             };
             let deltas = tx.clone();
@@ -790,17 +830,28 @@ impl Agent {
                     Delta::ThinkingText(t) => Event::ThinkingText(t.to_string()),
                     Delta::ToolCall(n) => Event::ToolCall(n.to_string()),
                     Delta::ToolInput(p) => Event::ToolInput(p.to_string()),
+                    Delta::Search(q) => Event::Search(q.to_string()),
+                    Delta::Found(r) => Event::Found(r.map(str::to_string).map_err(str::to_string)),
                 });
             });
             let _ = tx.send(Event::Done(result, first));
         });
+        // A search shown as started, whose end has not come.
+        let mut searching = false;
+        let unfinished: Result<String, String> = Err("the search did not finish".into());
         loop {
             if ui.interrupted() {
                 cancel.store(true, Ordering::Relaxed);
+                if searching {
+                    ui.tool_end(&unfinished);
+                }
                 return Err(ABORTED.into());
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(Event::Done(result, first)) => {
+                    if searching {
+                        ui.tool_end(&unfinished);
+                    }
                     if let (Ok(reply), Some(first), None) = (&result, first, side) {
                         let secs = first.elapsed().as_secs_f64();
                         let wait = first.duration_since(started).as_secs_f64();
@@ -821,6 +872,17 @@ impl Agent {
                 Ok(Event::ThinkingText(t)) => ui.delta(Delta::ThinkingText(&t)),
                 Ok(Event::ToolCall(n)) => ui.delta(Delta::ToolCall(&n)),
                 Ok(Event::ToolInput(p)) => ui.delta(Delta::ToolInput(&p)),
+                // A search shows as a tool call, though the provider ran
+                // it. It is billed, so its reply is not asked for twice.
+                Ok(Event::Search(query)) => {
+                    *shown = true;
+                    searching = true;
+                    ui.tool_start(tools::WEB_SEARCH, &json!({ "query": query }));
+                }
+                Ok(Event::Found(result)) => {
+                    searching = false;
+                    ui.tool_end(&result);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err("the model call ended without a reply".into());
@@ -1003,8 +1065,13 @@ impl Agent {
     fn run_turn(&mut self, ui: &mut dyn Ui) -> Result<(), String> {
         let mut continuations = 0;
         let mut rounds = 0;
+        let mut pauses = 0;
+        let mut resuming = false;
         loop {
-            if self.modules.background {
+            // A paused reply goes back as the last message, with nothing
+            // after it.
+            let resumed = std::mem::take(&mut resuming);
+            if self.modules.background && !resumed {
                 for note in crate::background::finished() {
                     ui.notice(&note);
                     self.push(Message::user_text(note))?;
@@ -1042,6 +1109,13 @@ impl Agent {
                 return Err(format!(
                     "reached the turn limit ({max}) without a final answer"
                 ));
+            }
+            // The provider paused its own search: the same history, sent
+            // again, goes on from where it stopped.
+            if stop == Stop::Pause && calls.is_empty() && pauses < MAX_PAUSES {
+                pauses += 1;
+                resuming = true;
+                continue;
             }
             if calls.is_empty() {
                 let active = continuations > 0;
@@ -3145,6 +3219,153 @@ mod tests {
             !log.events.iter().any(|e| e.starts_with("permission")),
             "{:?}",
             log.events
+        );
+    }
+
+    /// A reply as the provider leaves it when it pauses its own search.
+    fn searching() -> Vec<Block> {
+        vec![Block::Opaque {
+            provider: "anthropic".into(),
+            value: json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search",
+                          "input": {"query": "axio"}}),
+        }]
+    }
+
+    #[test]
+    fn a_paused_search_goes_on_from_the_same_history() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut agent = agent(move |req, _| {
+            let mut seen = log.lock().unwrap();
+            seen.push(req.messages.to_vec());
+            match seen.len() {
+                1 => reply(searching(), Stop::Pause, 1),
+                _ => reply(
+                    vec![Block::Text {
+                        text: "found".into(),
+                    }],
+                    Stop::EndTurn,
+                    1,
+                ),
+            }
+        });
+        let mut ui = Log::default();
+        agent.prompt("look it up", &mut ui).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        // Nothing is added for the provider to go on: the paused reply is
+        // the last message.
+        assert_eq!(seen[1].len(), 2);
+        assert_eq!(
+            seen[1][1],
+            Message::Assistant {
+                content: searching()
+            }
+        );
+        assert_eq!(ui.events.last().unwrap(), "stop EndTurn");
+    }
+
+    #[test]
+    fn a_search_that_keeps_pausing_ends_the_turn() {
+        let calls = Arc::new(Mutex::new(0));
+        let n = calls.clone();
+        let mut agent = agent(move |_, _| {
+            *n.lock().unwrap() += 1;
+            reply(searching(), Stop::Pause, 1)
+        });
+        let mut ui = Log::default();
+        agent.prompt("look it up", &mut ui).unwrap();
+        assert_eq!(*calls.lock().unwrap(), 1 + MAX_PAUSES);
+        assert_eq!(ui.events.last().unwrap(), "stop Pause");
+    }
+
+    #[test]
+    fn web_search_is_offered_with_its_module_unless_a_rule_denies_it() {
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let log = offered.clone();
+        let mut agent = agent(move |req, _| {
+            log.lock().unwrap().push(req.web_search);
+            let text = if req.system == SUMMARY_SYSTEM {
+                "<summary>s</summary>"
+            } else {
+                "ok"
+            };
+            reply(vec![Block::Text { text: text.into() }], Stop::EndTurn, 1)
+        });
+        agent.prompt("one", &mut Log::default()).unwrap();
+        agent.modules.websearch = true;
+        agent.prompt("two", &mut Log::default()).unwrap();
+        // A side job, here the summary for compaction, never searches.
+        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        let mut p = agent.permissions();
+        p.deny
+            .push(crate::permissions::Rule::parse("WebSearch").unwrap());
+        agent.set_permissions(p);
+        agent.prompt("three", &mut Log::default()).unwrap();
+        assert_eq!(*offered.lock().unwrap(), [false, true, false, false]);
+    }
+
+    #[test]
+    fn a_search_shows_as_a_tool_call_and_its_reply_is_not_tried_twice() {
+        let calls = Arc::new(Mutex::new(0));
+        let n = calls.clone();
+        let mut agent = agent(move |_, on| {
+            *n.lock().unwrap() += 1;
+            on(Delta::Search("axio agent"));
+            on(Delta::Found(Ok("1 result\naxio — https://axio.sh")));
+            // The stream breaks after the search ran and was billed.
+            Err("529 from u: busy".into())
+        });
+        agent.retry_unit = Duration::from_millis(1);
+        let mut ui = Log::default();
+        assert_eq!(
+            agent.prompt("look", &mut ui).unwrap_err(),
+            "529 from u: busy"
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+        let at = |e: &str| ui.events.iter().position(|x| x == e);
+        assert!(
+            matches!((at("tool WebSearch"), at("ok true")), (Some(a), Some(b)) if a < b),
+            "{:?}",
+            ui.events
+        );
+    }
+
+    #[test]
+    fn a_provider_that_refuses_the_search_tool_is_asked_again_without_it() {
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let log = offered.clone();
+        let mut agent = agent(move |req, _| {
+            log.lock().unwrap().push(req.web_search);
+            if req.web_search {
+                // Not the API's own words: its guide says only that the
+                // 400 says web search is not enabled.
+                return Err("400 from u: invalid_request_error: web search is not enabled".into());
+            }
+            reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+        });
+        agent.modules.websearch = true;
+        let mut ui = Log::default();
+        agent.prompt("one", &mut ui).unwrap();
+        agent.prompt("two", &mut ui).unwrap();
+        assert_eq!(*offered.lock().unwrap(), [true, false, false]);
+        let told = ui.events.iter().filter(|e| e.contains("web search"));
+        assert_eq!(told.count(), 1, "{:?}", ui.events);
+    }
+
+    #[test]
+    fn a_search_cut_off_by_a_broken_stream_is_closed_as_failed() {
+        let mut agent = agent(|_, on| {
+            on(Delta::Search("axio agent"));
+            Err("400 from u: bad".into())
+        });
+        let mut ui = Log::default();
+        assert!(agent.prompt("look", &mut ui).is_err());
+        let at = |e: &str| ui.events.iter().position(|x| x == e);
+        assert!(
+            matches!((at("tool WebSearch"), at("ok false")), (Some(a), Some(b)) if a < b),
+            "{:?}",
+            ui.events
         );
     }
 }

@@ -7,6 +7,20 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+### Added
+
+- Web search, on by default. With a model on Anthropic's own API, the model
+  can search the web from inside a reply, up to five times a turn. A search
+  shows as a `WebSearch` call with the pages it found, and what an answer
+  cites goes back to the API with the conversation. Anthropic runs the
+  search and bills a cent for each on top of the tokens its results are
+  read as. Both are in the session's cost, which now counts a prompt as
+  often as the provider read it. It is the new `websearch` module, in the
+  `standard` and `full` profiles, and the `research` role has it. No tool
+  of axio's runs, so nothing asks before a search and hooks do not see it:
+  `"deny": ["WebSearch"]` turns it off. A provider that refuses the tool is
+  asked again without it (#146).
+
 ## [0.11.0] - 2026-12-03
 
 ### Changed

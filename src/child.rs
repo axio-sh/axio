@@ -114,6 +114,7 @@ fn modules_for(tools: &[String]) -> Modules {
         search: has("Grep") || has("Glob"),
         plan: has("TodoWrite"),
         web: has("WebFetch"),
+        websearch: has(crate::tools::WEB_SEARCH),
         ..Modules::default()
     }
 }
@@ -540,8 +541,9 @@ mod tests {
     #[test]
     fn tools_pick_their_modules_but_never_background() {
         let m = modules_for(&["Grep".into(), "Bash".into()]);
-        assert!(m.search && !m.web && !m.plan && !m.background);
+        assert!(m.search && !m.web && !m.plan && !m.background && !m.websearch);
         assert!(modules_for(&["WebFetch".into()]).web);
+        assert!(modules_for(&["WebSearch".into()]).websearch);
         assert!(modules_for(&["TodoWrite".into()]).plan);
     }
 

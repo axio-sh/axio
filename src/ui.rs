@@ -507,6 +507,7 @@ pub fn tool_title(name: &str, input: &Value, cwd: &Path) -> (String, String) {
         ),
         "Glob" => s("pattern").to_string(),
         "WebFetch" => s("url").to_string(),
+        "WebSearch" => s("query").to_string(),
         "TaskStop" => s("task_id").to_string(),
         "TodoWrite" => String::new(),
         "Agent" => s("description").to_string(),
@@ -817,6 +818,18 @@ pub fn tool_lines(
             }
             out
         }
+        // The count, then the first pages found.
+        "WebSearch" => {
+            let mut out: Vec<String> = text
+                .lines()
+                .take(4)
+                .map(|l| paint(DIM, &clip(l, 160)))
+                .collect();
+            if count(text) > 4 {
+                out.push(paint(DIM, "… Ctrl-O shows all"));
+            }
+            out
+        }
         _ => {
             let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
             if lines.is_empty() {
@@ -876,6 +889,8 @@ impl Ui for Term {
                     self.relabel(label);
                 }
             }
+            // The agent shows a search as a tool call.
+            Delta::Search(_) | Delta::Found(_) => {}
         }
     }
 
@@ -960,6 +975,7 @@ impl Ui for Term {
             Stop::EndTurn | Stop::ToolUse => return,
             Stop::MaxTokens => "stopped: the reply hit the output limit".to_string(),
             Stop::Refusal => "stopped: the model declined".to_string(),
+            Stop::Pause => "stopped: the search was paused too many times".to_string(),
             Stop::Other(r) => format!("stopped: {}", term::clean(r)),
         };
         eprintln!("{}", self.paint(YELLOW, &note));
@@ -1273,6 +1289,31 @@ mod tests {
                 "src/main.rs",
                 "/etc/hosts"
             ]
+        );
+    }
+
+    #[test]
+    fn a_web_search_shows_its_count_and_its_first_pages() {
+        let found = "5 results\na — https://a.test\nb — https://b.test\nc — https://c.test\nd — https://d.test\ne — https://e.test";
+        assert_eq!(
+            tool_lines("WebSearch", &json!({}), &Ok(found.into()), None, false),
+            [
+                "5 results",
+                "a — https://a.test",
+                "b — https://b.test",
+                "c — https://c.test",
+                "… Ctrl-O shows all"
+            ]
+        );
+        assert_eq!(
+            tool_lines(
+                "WebSearch",
+                &json!({}),
+                &Ok("no results".into()),
+                None,
+                false
+            ),
+            ["no results"]
         );
     }
 
