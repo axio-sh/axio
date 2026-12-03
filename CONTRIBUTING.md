@@ -18,6 +18,9 @@ know first is what it turns down.
 
 Bug fixes need no issue first.
 
+Questions, and ideas that are not yet a proposal, go to
+[Discussions](https://github.com/umbra-me/axio/discussions).
+
 ## Building and checking
 
 The compiler is pinned in `rust-toolchain.toml`; `rustup` installs it.

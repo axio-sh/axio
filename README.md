@@ -583,6 +583,8 @@ that idea; the desktop app that grew out of it is Axio Atrium.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says what axio turns down, how to run
 the checks and what a change needs.
+Questions and feedback go to
+[Discussions](https://github.com/umbra-me/axio/discussions).
 
 ## Licence
 
