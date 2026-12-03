@@ -60,17 +60,73 @@ impl Message {
         }
     }
 
+    /// The message's text. What is said before and after a call the
+    /// provider ran inside the reply (a web search) is two paragraphs; the
+    /// pieces a cited answer arrives in are one.
     pub fn text(&self) -> String {
         let content = match self {
             Message::User { content } | Message::Assistant { content } => content,
         };
-        content
-            .iter()
-            .filter_map(|b| match b {
-                Block::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("")
+        let mut out = String::new();
+        let mut called = false;
+        for b in content {
+            match b {
+                Block::Text { text } if !text.is_empty() => {
+                    if called && !out.is_empty() {
+                        out.push_str("\n\n");
+                    }
+                    called = false;
+                    out.push_str(text);
+                }
+                Block::Opaque { value, .. } if value["type"] == "server_tool_use" => called = true,
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn text(text: &str) -> Block {
+        Block::Text { text: text.into() }
+    }
+
+    fn opaque(value: Value) -> Block {
+        Block::Opaque {
+            provider: "anthropic".into(),
+            value,
+        }
+    }
+
+    #[test]
+    fn text_around_a_search_is_two_paragraphs_and_a_cited_answer_is_one() {
+        let reply = Message::Assistant {
+            content: vec![
+                text("I'll look that up."),
+                opaque(json!({"type": "server_tool_use", "name": "web_search"})),
+                opaque(json!({"type": "web_search_tool_result"})),
+                text("It was "),
+                text("1916"),
+                opaque(json!({"type": "axio_citations", "citations": []})),
+                text(", in Petoskey."),
+            ],
+        };
+        assert_eq!(
+            reply.text(),
+            "I'll look that up.\n\nIt was 1916, in Petoskey."
+        );
+        // A search before any text, or after the last of it, adds nothing.
+        let bare = Message::Assistant {
+            content: vec![
+                opaque(json!({"type": "server_tool_use"})),
+                text("Found."),
+                opaque(json!({"type": "server_tool_use"})),
+            ],
+        };
+        assert_eq!(bare.text(), "Found.");
     }
 }

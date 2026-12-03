@@ -1810,8 +1810,7 @@ mod tests {
                 input: 100,
                 output: 20,
                 cache_read: 30,
-                cache_write: 0,
-                cost_nanos: None,
+                ..Usage::default()
             },
         }
     }

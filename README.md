@@ -114,7 +114,7 @@ A profile picks built-in modules, which plugins load, and defaults.
 | Profile | Tools |
 |---|---|
 | `minimal` | Read, Write, Edit, Bash: the Pi-sized core |
-| `standard` (default) | the core plus the `search`, `plan`, `background` and `agents` modules |
+| `standard` (default) | the core plus the `search`, `plan`, `background`, `agents` and `websearch` modules |
 | `full` | `standard` plus `web` and `sandbox` |
 
 | Module | Adds |
@@ -124,6 +124,7 @@ A profile picks built-in modules, which plugins load, and defaults.
 | `background` | `Bash` with `run_in_background`: output goes to a log the model reads, `TaskStop` ends it, and the model hears when it exits. Tasks end when axio exits |
 | `agents` | `Agent`: sub-agents, below |
 | `web` | `WebFetch`: an http(s) GET, with HTML reduced to text and links kept. With a `prompt`, the fast model answers it from the page and only the answer enters the conversation |
+| `websearch` | Web search, with a model on Anthropic's own API (`api.anthropic.com`): the model searches from inside a reply, up to five times a turn, and each search shows as a `WebSearch` call with the pages it found. Anthropic runs it, and bills a cent a search on top of the tokens the results are read as; both are in the session's cost. No tool of axio's runs, so nothing asks first: `"deny": ["WebSearch"]` turns it off |
 | `sandbox` | Bash may write only in the project and temporary folders, and has no network unless `"sandboxNetwork": true`; Write and Edit follow the same limits. Seatbelt on macOS, bubblewrap on Linux; not available on Windows. Hooks and MCP servers are not sandboxed |
 
 Choose one with `--profile`, `AXIO_PROFILE` or `"profile"` in settings;
@@ -183,6 +184,10 @@ that runs other commands (`bash -c`, `eval`, `xargs`, `find -exec`, `trap`).
 Deny rules cannot see what a script or another program runs, so treat them as
 a guard against mistakes, and use the `sandbox` module or a container for a
 hard boundary.
+Web search (the `websearch` module) is the one thing nothing asks about:
+Anthropic runs each search inside a reply, so there is no call for axio to
+hold, and hooks do not see it. The deny rule `WebSearch` turns it off, in
+every mode.
 Sub-agents follow the same mode and rules, and their questions come to your
 terminal. Without a terminal (`-p`), a call that would ask is refused with a
 note on how to allow it. PreToolUse hooks can still allow, deny or ask.
@@ -203,7 +208,7 @@ work unchanged. `axio agents` lists them. Four are built in:
 | Role | Tools | Model, effort | Sees | Sandbox |
 |---|---|---|---|---|
 | `explore` | Read, Grep, Glob | the main agent's | brief | read-only |
-| `research` | WebFetch, Read | the main agent's | brief | read-only |
+| `research` | WebSearch, WebFetch, Read | the main agent's | brief | read-only |
 | `review` | Read, Grep, Glob, Bash | the main agent's, high | rules | read-only |
 | `code` | Read, Write, Edit, Bash, Grep, Glob | the main agent's | rules | the main agent's |
 
@@ -445,7 +450,7 @@ Commands:
 - A dim status line under the prompt shows the model, how full the context
   is and what the session has cost so far: an estimate from each reply's
   token counts and the published prices of Claude models (fast mode, cache
-  reads and writes, side jobs and sub-agents included). On OpenRouter it
+  reads and writes, web searches, side jobs and sub-agents included). On OpenRouter it
   is what OpenRouter says each reply cost, whichever model answered. A
   ChatGPT sign-in shows "ChatGPT plan"; models without a known price show
   their tokens.
@@ -546,7 +551,8 @@ before, in a terminal, or when the client starts `axio acp --trust`;
 - **What leaves your machine**: your conversation, the files and command
   output tools read, and AGENTS.md go to the model provider you chose. MCP
   servers get the calls the model makes to them, and WebFetch fetches the
-  addresses the model asks for. axio sends no telemetry. `axio update` is the
+  addresses the model asks for. With web search on, what the model searches
+  for goes to Anthropic's search; the sandbox does not limit it. axio sends no telemetry. `axio update` is the
   only time it contacts GitHub.
 - **What stays on it**: keys in `~/.axio/agent/auth.json`, sessions, prompt
   history and command logs under `~/.axio/agent/`. On macOS and Linux these
