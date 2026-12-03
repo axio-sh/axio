@@ -11,10 +11,66 @@
 #
 # AXIO_VERSION=X.Y.Z picks a version (default: the latest release);
 # AXIO_INSTALL_DIR picks the folder (default: ~/.local/bin).
+#
+# To take axio out again, from the same folder:
+#   curl -fsSL https://axio.sh/install | sh -s -- --uninstall
 # This file is umbra-me/axio's scripts/get.sh; axio.sh serves a copy of it.
 set -eu
 repo=umbra-me/axio
-dir=${AXIO_INSTALL_DIR:-$HOME/.local/bin}
+# The folder is settled before anything is written or removed. An empty
+# HOME is no home: the default would be a folder at the root.
+if [ -n "${AXIO_INSTALL_DIR:-}" ]; then
+  dir=$AXIO_INSTALL_DIR
+elif [ -n "${HOME:-}" ]; then
+  dir=$HOME/.local/bin
+else
+  echo "axio: HOME is not set, so there is no default folder; set AXIO_INSTALL_DIR to the one to use" >&2
+  exit 1
+fi
+
+# Removes what this script puts in the install folder and nothing else:
+# axio, and the short names that are links to it. Keys, settings and
+# sessions are the person's; it says where they are.
+uninstall() {
+  found=
+  if [ -f "$dir/axio" ] || [ -L "$dir/axio" ]; then
+    rm -f "$dir/axio"
+    found=1
+  fi
+  for name in ax axio-full axio-min; do
+    if [ -L "$dir/$name" ] && [ "$(readlink "$dir/$name")" = axio ]; then
+      rm -f "$dir/$name"
+      found=1
+    fi
+  done
+  if [ -n "$found" ]; then
+    echo "removed axio from $dir (with ax, axio-full and axio-min)"
+  else
+    echo "no axio in $dir; nothing was removed"
+  fi
+  left=$(command -v axio 2>/dev/null || true)
+  if [ -n "$left" ]; then
+    echo "another axio is still on your PATH: $left"
+  fi
+  home=${AXIO_HOME:-${HOME:+$HOME/.axio/agent}}
+  if [ -n "$home" ] && [ -d "$home" ]; then
+    echo "your keys, settings and sessions are still in $home; remove that folder to erase them"
+  fi
+}
+
+# The whole line is read before anything is done: one unknown word and
+# nothing is removed.
+for arg in "$@"; do
+  if [ "$arg" != --uninstall ]; then
+    echo "axio: unknown option $arg (the only one is --uninstall)" >&2
+    exit 2
+  fi
+done
+if [ $# -gt 0 ]; then
+  uninstall
+  exit 0
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 

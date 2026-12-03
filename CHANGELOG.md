@@ -9,6 +9,12 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- Uninstalling. `curl -fsSL https://axio.sh/install | sh -s -- --uninstall`
+  removes axio and its short names from the install folder, and on Windows
+  `$env:AXIO_UNINSTALL = '1'` before the PowerShell line does the same. It
+  removes only what the installer put there, downloads nothing, names
+  another `axio` still on your `PATH`, and says where your keys, settings
+  and sessions stay (#147).
 - Web search, on by default. With a model on Anthropic's own API, the model
   can search the web from inside a reply, up to five times a turn. A search
   shows as a `WebSearch` call with the pages it found, and what an answer
@@ -20,6 +26,12 @@ requests in `umbra-me/axio`. Versions follow
   of axio's runs, so nothing asks before a search and hooks do not see it:
   `"deny": ["WebSearch"]` turns it off. A provider that refuses the tool is
   asked again without it (#146).
+
+### Fixed
+
+- `axio update` no longer replaces a copy that Homebrew keeps, or the one
+  inside the desktop app, where it would have broken the app's signature.
+  It says what to run instead, and `--check` still looks (#147).
 
 ## [0.11.0] - 2026-12-03
 

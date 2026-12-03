@@ -168,3 +168,55 @@ fn an_older_or_equal_release_changes_nothing() {
     assert!(text(&out).contains("up to date"), "{}", text(&out));
     assert_eq!(std::fs::read(&exe).unwrap(), before);
 }
+
+#[test]
+fn an_axio_kept_by_homebrew_or_an_app_is_told_how_and_left_alone() {
+    const NEW: &[u8] = b"the next axio";
+    let url = serve("v99.0.0", NEW, sha256_hex(NEW));
+    let root = scratch("kept");
+    let name = Path::new(env!("CARGO_BIN_EXE_axio")).file_name().unwrap();
+    // The folder axio is run from, and what it then says.
+    let mut kept: Vec<(PathBuf, &str)> = Vec::new();
+    if cfg!(unix) {
+        kept.push((root.join("Cellar/axio/1.0.0/bin"), "brew upgrade axio"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let inside = "Contents/Resources/bin";
+        kept.push((root.join("Sample.app").join(inside), "part of Sample.app"));
+        // macOS takes any case of the ending for an app.
+        kept.push((root.join("Loud.APP").join(inside), "part of Loud.APP"));
+        // An app reached through a link is the app all the same, whatever
+        // the folder it leads to is called.
+        let bundle = root.join("elsewhere/bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::os::unix::fs::symlink(&bundle, root.join("Linked.app")).unwrap();
+        kept.push((root.join("Linked.app").join(inside), "part of Linked.app"));
+    }
+    for (dir, says) in kept {
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        std::fs::copy(env!("CARGO_BIN_EXE_axio"), &exe).unwrap();
+        let before = std::fs::read(&exe).unwrap();
+        let out = update(&exe, &url, &[]);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("99.0.0 is available"), "{}", text(&out));
+        assert!(text(&out).contains(says), "{}", text(&out));
+        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        // Looking is still fine.
+        let out = update(&exe, &url, &["--check"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("99.0.0 is available"), "{}", text(&out));
+    }
+    // Only macOS has apps: elsewhere the name is a folder's, and axio in
+    // it is updated like any other.
+    if !cfg!(target_os = "macos") {
+        let dir = root.join("Plain.app/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        std::fs::copy(env!("CARGO_BIN_EXE_axio"), &exe).unwrap();
+        let out = update(&exe, &url, &[]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(std::fs::read(&exe).unwrap(), NEW);
+    }
+}
