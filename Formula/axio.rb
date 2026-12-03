@@ -2,28 +2,28 @@
 class Axio < Formula
   desc "Minimal, fast coding agent in one Rust binary"
   homepage "https://github.com/umbra-me/axio"
-  version "0.10.0"
+  version "0.11.0"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/umbra-me/axio/releases/download/v0.10.0/axio-aarch64-apple-darwin"
-      sha256 "bebbaf0d2d0c71dbcd130cc62a51f150bc4049c4dce1d649842fd2c4914654ca"
+      url "https://github.com/umbra-me/axio/releases/download/v0.11.0/axio-aarch64-apple-darwin"
+      sha256 "7e2282db6dea432e42b1bf7ed6c6040ebaca73b64bf7d43a597eea5f0d0e1243"
     end
     on_intel do
-      url "https://github.com/umbra-me/axio/releases/download/v0.10.0/axio-x86_64-apple-darwin"
-      sha256 "38f4517dc7233f4fbed65bd59175846b28652a9c652363bc93d61b365249f0f9"
+      url "https://github.com/umbra-me/axio/releases/download/v0.11.0/axio-x86_64-apple-darwin"
+      sha256 "d8efc86da683e435371c4a15c327fb0bb6e2b21f00d2162f68bd2378eb40e174"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/umbra-me/axio/releases/download/v0.10.0/axio-aarch64-unknown-linux-musl"
-      sha256 "041c701ba9c40d9cec5d8e87d9d402389f02ea0744ad62c81cdd420850985912"
+      url "https://github.com/umbra-me/axio/releases/download/v0.11.0/axio-aarch64-unknown-linux-musl"
+      sha256 "0bf7af58efef6a5d27528c063ac9f60c18dac80350763ae51aa32964196989dc"
     end
     on_intel do
-      url "https://github.com/umbra-me/axio/releases/download/v0.10.0/axio-x86_64-unknown-linux-musl"
-      sha256 "cac1d01123bdf967f054e1fe9f74e2bfad756f55a8074430c93d8e9048dfdd10"
+      url "https://github.com/umbra-me/axio/releases/download/v0.11.0/axio-x86_64-unknown-linux-musl"
+      sha256 "cc17fdac443f1ad14fb60015d69a1914ae0f585af47d28d17cf79db22920a2d9"
     end
   end
 
