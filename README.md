@@ -23,8 +23,7 @@ and `get.ps1` puts `axio.exe` in `%LOCALAPPDATA%\Programs\axio`
 (`AXIO_INSTALL_DIR` changes the folder, `AXIO_VERSION=X.Y.Z` picks a
 version). Neither changes your `PATH`: each says so when another `axio`
 comes first on it. Where no binary is published, `get.sh` builds from source
-with cargo. With Homebrew, upgrade with `brew upgrade axio` rather than
-`axio update`.
+with cargo.
 
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
@@ -45,7 +44,27 @@ Release binaries for macOS, Linux and Windows are on the
 [releases page](https://github.com/umbra-me/axio/releases), each listed in
 `SHA256SUMS`. `axio update` downloads the one for your platform, checks its
 SHA-256 against that file and replaces the running binary; it only reads
-from GitHub when you run it.
+from GitHub when you run it. A copy that something else keeps is left
+alone, and `axio update` says what to run instead: `brew upgrade axio` for
+Homebrew's, and the app's own update for the copy inside the desktop app.
+
+To uninstall, run the installer again with one word more. It removes what
+it installed from the same folder and nothing else:
+
+```sh
+# macOS and Linux
+curl -fsSL https://axio.sh/install | sh -s -- --uninstall
+# Windows, in PowerShell
+$env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_UNINSTALL = $null
+# Homebrew, or cargo
+brew uninstall axio
+cargo uninstall axio
+```
+
+Your keys, settings and sessions are not the installer's to remove: they
+stay in `~/.axio/agent` (or `AXIO_HOME`), and the uninstaller says so.
+Delete that folder to erase them. A project's own `.axio/` folder stays
+with the project.
 
 Runs on macOS, Linux and Windows 11. On Windows it needs
 [Git for Windows](https://gitforwindows.org) for `Bash` and hooks

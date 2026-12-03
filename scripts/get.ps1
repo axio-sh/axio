@@ -9,6 +9,9 @@
 #
 # $env:AXIO_VERSION = 'X.Y.Z' picks a version (default: the latest release);
 # $env:AXIO_INSTALL_DIR picks the folder (default: %LOCALAPPDATA%\Programs\axio).
+#
+# To take axio out again, from the same folder:
+#   $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_UNINSTALL = $null
 # This file is umbra-me/axio's scripts/get.ps1; axio.sh serves a copy of it.
 
 # A block of its own, so a failure ends the install and not the PowerShell
@@ -24,6 +27,32 @@
   if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
     throw 'axio: this installer is for Windows. Elsewhere: curl -fsSL https://axio.sh/install | sh'
   }
+  $dir = if ($env:AXIO_INSTALL_DIR) { $env:AXIO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\axio' }
+
+  # Removes what this script puts in the install folder and nothing else:
+  # axio, and the copy an update leaves beside it. Keys, settings and
+  # sessions are the person's; it says where they are.
+  if ($env:AXIO_UNINSTALL) {
+    $found = $false
+    foreach ($name in 'axio.exe', 'axio.old') {
+      $file = Join-Path $dir $name
+      if (Test-Path -LiteralPath $file -PathType Leaf) {
+        try { Remove-Item -LiteralPath $file -Force }
+        catch { throw "axio: could not remove $file; close any running axio and try again ($($_.Exception.Message))" }
+        $found = $true
+      }
+    }
+    if ($found) { Write-Output "removed axio from $dir" } else { Write-Output "no axio in $dir; nothing was removed" }
+    $left = Get-Command axio -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($left) { Write-Output "another axio is still on your PATH: $($left.Source)" }
+    $kept = if ($env:AXIO_HOME) { $env:AXIO_HOME } else {
+      Join-Path $(if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }) '.axio\agent'
+    }
+    if (Test-Path -LiteralPath $kept -PathType Container) {
+      Write-Output "your keys, settings and sessions are still in $kept; remove that folder to erase them"
+    }
+    return
+  }
   # The one Windows binary is x86_64; Windows on Arm runs it too.
   $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
   if ($arch -ne 'AMD64' -and $arch -ne 'ARM64') {
@@ -37,7 +66,6 @@
   } else {
     $base = "https://github.com/$repo/releases/latest/download"
   }
-  $dir = if ($env:AXIO_INSTALL_DIR) { $env:AXIO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\axio' }
 
   # Windows PowerShell 5.1 does not offer TLS 1.2 unless asked.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

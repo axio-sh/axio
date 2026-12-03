@@ -24,6 +24,12 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def run(dest, **more):
     env = dict(os.environ, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest, **more)
     return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)], env=env, capture_output=True, text=True)
+def uninstall(dest, *args, **more):
+    # A dead address: uninstalling downloads nothing.
+    env = dict(os.environ, AXIO_DOWNLOAD_URL='http://127.0.0.1:1', AXIO_INSTALL_DIR=dest, AXIO_HOME=os.path.join(HOME, 'kept'), **more)
+    how = list(args) if args else ([] if WIN else ['--uninstall'])
+    if WIN and not args: env['AXIO_UNINSTALL'] = '1'
+    return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)] + how, env=env, capture_output=True, text=True)
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + script + ' ' + name)
 def tool(folder, name, body):
     """An executable shell script, standing in for a program on PATH."""
@@ -53,6 +59,30 @@ else:
     tool(other, 'axio', 'echo axio 0.0.1\n')
 r = run(good, PATH=other + os.pathsep + good + os.pathsep + os.environ['PATH'])
 ok('names another axio that comes first', r.returncode == 0 and os.path.join(other, exe) in r.stdout and 'not this copy' in r.stdout)
+
+# Uninstalling removes what the installer put there, and nothing else.
+gone = os.path.join(HOME, 'gone')
+run(gone)
+there = lambda name: os.path.lexists(os.path.join(gone, name))
+open(os.path.join(gone, 'notes.txt'), 'w').write('mine')
+os.makedirs(os.path.join(HOME, 'kept'))
+if WIN:
+    open(os.path.join(gone, 'axio.old'), 'w').write('left by an update')
+else:
+    # Something of the person's own under a short name.
+    os.remove(os.path.join(gone, 'ax')); open(os.path.join(gone, 'ax'), 'w').write('mine')
+r = uninstall(gone)
+ok('uninstall removes axio', r.returncode == 0 and not there(exe))
+if WIN:
+    ok('uninstall removes what an update left', not there('axio.old'))
+else:
+    ok('uninstall removes its short names and no file of that name', not there('axio-full') and not there('axio-min') and open(os.path.join(gone, 'ax')).read() == 'mine')
+ok('uninstall leaves other files in the folder', there('notes.txt'))
+ok('uninstall says where keys and sessions stay', os.path.join(HOME, 'kept') in r.stdout)
+ok('uninstall with nothing installed says so', (lambda r: r.returncode == 0 and 'no axio' in r.stdout)(uninstall(gone)))
+if not WIN:
+    r = uninstall(gone, '--remove-everything')
+    ok('refuses an option it does not know', r.returncode != 0 and '--uninstall' in r.stderr and there('notes.txt'))
 
 if not WIN:
     # A platform with no release binary: built with cargo, into the same folder.

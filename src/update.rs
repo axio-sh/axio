@@ -106,6 +106,11 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         println!("axio {latest} is available (this is {current}); `axio update` installs it");
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(why) = kept_by(&exe) {
+        return Err(format!(
+            "axio {latest} is available (this is {current}), but {why}"
+        ));
+    }
     let name = asset().ok_or("no release binary is built for this platform")?;
     let url_of = |n: &str| -> Result<String, String> {
         let url = release["assets"]
@@ -137,6 +142,27 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
     replace(&exe, &binary)?;
     println!("updated axio {current} → {latest} ({})", exe.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Why this binary is not replaced where it is, when something else keeps
+/// it: a package manager would not know, and an app's seal would break.
+fn kept_by(exe: &Path) -> Option<String> {
+    let names: Vec<_> = exe
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    // Homebrew keeps each version in `<prefix>/Cellar/<formula>/<version>/`.
+    let cellar = names.iter().position(|n| n == "Cellar");
+    if cellar.is_some_and(|at| names.len() > at + 3) {
+        return Some("Homebrew keeps this copy: run `brew upgrade axio`".into());
+    }
+    // A macOS app is signed with everything in it.
+    let folders = &names[..names.len().saturating_sub(1)];
+    let app = folders.iter().rev().find(|n| n.ends_with(".app"))?;
+    Some(format!(
+        "this copy is part of {app} and is updated with it; \
+         for a terminal, install axio's own: curl -fsSL https://axio.sh/install | sh"
+    ))
 }
 
 fn old_path(exe: &Path) -> std::path::PathBuf {
@@ -191,6 +217,52 @@ mod tests {
         assert!(!newer("0.0.9", "0.1.0"));
         assert!(!newer("nonsense", "0.1.0"));
         assert!(!newer("1.2", "0.1.0"));
+    }
+
+    #[test]
+    fn an_axio_that_something_else_keeps_is_not_replaced_in_place() {
+        // `current_exe` is resolved first, so Homebrew's link in `bin`
+        // arrives here as the file in its Cellar.
+        for (path, says) in [
+            (
+                "/opt/homebrew/Cellar/axio/0.11.0/bin/axio",
+                "brew upgrade axio",
+            ),
+            (
+                "/usr/local/Cellar/axio/0.11.0/bin/axio",
+                "brew upgrade axio",
+            ),
+            (
+                "/home/linuxbrew/.linuxbrew/Cellar/axio/0.11.0/bin/axio",
+                "brew upgrade axio",
+            ),
+            (
+                "/Applications/Axio.app/Contents/Resources/bin/axio",
+                "part of Axio.app",
+            ),
+            (
+                "/Users/dev/Downloads/Axio 2.app/Contents/Resources/bin/axio",
+                "part of Axio 2.app",
+            ),
+        ] {
+            let why = kept_by(Path::new(path)).unwrap_or_else(|| panic!("{path} is kept"));
+            assert!(why.contains(says), "{path}: {why}");
+        }
+        // The app's axio is not the one for a terminal: say how to get that.
+        let app = kept_by(Path::new(
+            "/Applications/Axio.app/Contents/Resources/bin/axio",
+        ));
+        assert!(app.unwrap().contains("https://axio.sh/install"));
+        for path in [
+            "/Users/dev/.local/bin/axio",
+            "/Users/dev/.cargo/bin/axio",
+            "/usr/local/bin/axio",
+            "/Users/dev/apps/axio",
+            "/Users/dev/Cellar-notes/axio",
+            "/Users/dev/my.apps/axio",
+        ] {
+            assert_eq!(kept_by(Path::new(path)), None, "{path}");
+        }
     }
 
     #[test]

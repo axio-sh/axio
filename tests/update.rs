@@ -168,3 +168,30 @@ fn an_older_or_equal_release_changes_nothing() {
     assert!(text(&out).contains("up to date"), "{}", text(&out));
     assert_eq!(std::fs::read(&exe).unwrap(), before);
 }
+
+#[test]
+fn an_axio_kept_by_homebrew_or_an_app_is_told_how_and_left_alone() {
+    const NEW: &[u8] = b"the next axio";
+    let url = serve("v99.0.0", NEW, sha256_hex(NEW));
+    let root = scratch("kept");
+    let name = Path::new(env!("CARGO_BIN_EXE_axio")).file_name().unwrap();
+    for (folder, says) in [
+        ("Cellar/axio/1.0.0/bin", "brew upgrade axio"),
+        ("Sample.app/Contents/Resources/bin", "part of Sample.app"),
+    ] {
+        let dir = root.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        std::fs::copy(env!("CARGO_BIN_EXE_axio"), &exe).unwrap();
+        let before = std::fs::read(&exe).unwrap();
+        let out = update(&exe, &url, &[]);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("99.0.0 is available"), "{}", text(&out));
+        assert!(text(&out).contains(says), "{}", text(&out));
+        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        // Looking is still fine.
+        let out = update(&exe, &url, &["--check"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("99.0.0 is available"), "{}", text(&out));
+    }
+}
