@@ -150,31 +150,38 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
 /// Why this binary is not replaced where it is, when something else keeps
 /// it: a package manager would not know, and an app's seal would break.
 fn kept_by(exe: &Path) -> Option<String> {
+    kept_on(exe, cfg!(target_os = "macos"), cfg!(unix))
+}
+
+/// [`kept_by`] for a platform: `mac` where apps are, and where file names
+/// do not tell `.app` from `.APP`; `brew` where Homebrew is, which is macOS
+/// and Linux. Elsewhere those names are only folders.
+fn kept_on(exe: &Path, mac: bool, brew: bool) -> Option<String> {
     let names: Vec<_> = exe
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
-    // File names on macOS do not tell `.app` from `.APP`.
-    let mac = cfg!(target_os = "macos");
     let ends = |name: &str, end: &str| match name.len().checked_sub(end.len()) {
         Some(at) if mac => name.as_bytes()[at..].eq_ignore_ascii_case(end.as_bytes()),
         _ => name.ends_with(end),
     };
-    // Homebrew, on macOS and Linux, keeps each version in
-    // `<prefix>/Cellar/<formula>/<version>/`.
+    // Homebrew keeps each version in `<prefix>/Cellar/<formula>/<version>/`.
     let cellar = names
         .iter()
         .position(|n| n.len() == "Cellar".len() && ends(n, "Cellar"));
-    if cfg!(unix) && cellar.is_some_and(|at| names.len() > at + 3) {
+    if brew && cellar.is_some_and(|at| names.len() > at + 3) {
         return Some("Homebrew keeps this copy: run `brew upgrade axio`".into());
     }
-    // A macOS app is signed with everything in it. Elsewhere a folder of
-    // that name is only a folder.
+    // A macOS app is signed with everything in it.
     if !mac {
         return None;
     }
     let folders = &names[..names.len().saturating_sub(1)];
-    let app = folders.iter().rev().find(|n| ends(n, ".app"))?;
+    // A folder called just `.app` has no name, and is not one.
+    let app = folders
+        .iter()
+        .rev()
+        .find(|n| n.len() > ".app".len() && ends(n, ".app"))?;
     Some(format!(
         "this copy is part of {app} and is updated with it; \
          for a terminal, install axio's own: curl -fsSL https://axio.sh/install | sh"
@@ -237,21 +244,14 @@ mod tests {
 
     #[test]
     fn an_axio_that_something_else_keeps_is_not_replaced_in_place() {
-        // `current_exe` is resolved first, so Homebrew's link in `bin`
+        // `current_exe` is resolved as well, so Homebrew's link in `bin`
         // arrives here as the file in its Cellar.
-        for (path, says) in [
-            (
-                "/opt/homebrew/Cellar/axio/0.11.0/bin/axio",
-                "brew upgrade axio",
-            ),
-            (
-                "/usr/local/Cellar/axio/0.11.0/bin/axio",
-                "brew upgrade axio",
-            ),
-            (
-                "/home/linuxbrew/.linuxbrew/Cellar/axio/0.11.0/bin/axio",
-                "brew upgrade axio",
-            ),
+        let brewed = [
+            "/opt/homebrew/Cellar/axio/0.11.0/bin/axio",
+            "/usr/local/Cellar/axio/0.11.0/bin/axio",
+            "/home/linuxbrew/.linuxbrew/Cellar/axio/0.11.0/bin/axio",
+        ];
+        let apps = [
             (
                 "/Applications/Axio.app/Contents/Resources/bin/axio",
                 "part of Axio.app",
@@ -260,25 +260,63 @@ mod tests {
                 "/Users/dev/Downloads/Axio 2.app/Contents/Resources/bin/axio",
                 "part of Axio 2.app",
             ),
-        ] {
-            let why = kept_by(Path::new(path)).unwrap_or_else(|| panic!("{path} is kept"));
-            assert!(why.contains(says), "{path}: {why}");
-        }
-        // The app's axio is not the one for a terminal: say how to get that.
-        let app = kept_by(Path::new(
-            "/Applications/Axio.app/Contents/Resources/bin/axio",
-        ));
-        assert!(app.unwrap().contains("https://axio.sh/install"));
-        for path in [
+        ];
+        // Names that macOS reads as the same, and no other system does.
+        let loud = [
+            (
+                "/Applications/Axio.APP/Contents/Resources/bin/axio",
+                "part of Axio.APP",
+            ),
+            (
+                "/opt/homebrew/cellar/axio/0.11.0/bin/axio",
+                "brew upgrade axio",
+            ),
+        ];
+        let plain = [
             "/Users/dev/.local/bin/axio",
             "/Users/dev/.cargo/bin/axio",
             "/usr/local/bin/axio",
             "/Users/dev/apps/axio",
             "/Users/dev/Cellar-notes/axio",
             "/Users/dev/my.apps/axio",
-        ] {
-            assert_eq!(kept_by(Path::new(path)), None, "{path}");
+            "/Users/dev/.app/axio.app",
+        ];
+        let on = |path: &str, mac, brew| kept_on(Path::new(path), mac, brew);
+
+        // macOS: apps and Homebrew, in any case.
+        for path in brewed {
+            assert!(on(path, true, true).unwrap().contains("brew upgrade axio"));
         }
+        for (path, says) in apps.into_iter().chain(loud) {
+            let why = on(path, true, true).unwrap_or_else(|| panic!("{path} is kept"));
+            assert!(why.contains(says), "{path}: {why}");
+        }
+        // The app's axio is not the one for a terminal: say how to get that.
+        assert!(
+            on(apps[0].0, true, true)
+                .unwrap()
+                .contains("https://axio.sh/install")
+        );
+        // Linux: Homebrew by its exact name, and no apps.
+        for path in brewed {
+            assert!(on(path, false, true).is_some(), "{path}");
+        }
+        for (path, _) in apps.into_iter().chain(loud) {
+            assert_eq!(on(path, false, true), None, "{path}");
+        }
+        // Windows: neither.
+        for path in brewed.into_iter().chain(apps.map(|(path, _)| path)) {
+            assert_eq!(on(path, false, false), None, "{path}");
+        }
+        for path in plain {
+            assert_eq!(on(path, true, true), None, "{path}");
+            assert_eq!(on(path, false, true), None, "{path}");
+        }
+        // This build's own rule is one of those three.
+        assert_eq!(
+            kept_by(Path::new(brewed[0])),
+            on(brewed[0], cfg!(target_os = "macos"), cfg!(unix))
+        );
     }
 
     #[test]
