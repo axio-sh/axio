@@ -86,8 +86,9 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     let current = env!("CARGO_PKG_VERSION");
-    let exe = std::env::current_exe()
-        .and_then(|p| p.canonicalize())
+    let started = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
+    let exe = started
+        .canonicalize()
         .map_err(|e| format!("cannot find this binary: {e}"))?;
     // Left behind by the last update on Windows, where a running binary can
     // be renamed but not deleted.
@@ -106,7 +107,9 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         println!("axio {latest} is available (this is {current}); `axio update` installs it");
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(why) = kept_by(&exe) {
+    // An app, or Homebrew's folder, may be in the path axio was started by
+    // or in the one that leads to: a link on the way hides it from one.
+    if let Some(why) = kept_by(&started).or_else(|| kept_by(&exe)) {
         return Err(format!(
             "axio {latest} is available (this is {current}), but {why}"
         ));
@@ -151,14 +154,27 @@ fn kept_by(exe: &Path) -> Option<String> {
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
-    // Homebrew keeps each version in `<prefix>/Cellar/<formula>/<version>/`.
-    let cellar = names.iter().position(|n| n == "Cellar");
-    if cellar.is_some_and(|at| names.len() > at + 3) {
+    // File names on macOS do not tell `.app` from `.APP`.
+    let mac = cfg!(target_os = "macos");
+    let ends = |name: &str, end: &str| match name.len().checked_sub(end.len()) {
+        Some(at) if mac => name.as_bytes()[at..].eq_ignore_ascii_case(end.as_bytes()),
+        _ => name.ends_with(end),
+    };
+    // Homebrew, on macOS and Linux, keeps each version in
+    // `<prefix>/Cellar/<formula>/<version>/`.
+    let cellar = names
+        .iter()
+        .position(|n| n.len() == "Cellar".len() && ends(n, "Cellar"));
+    if cfg!(unix) && cellar.is_some_and(|at| names.len() > at + 3) {
         return Some("Homebrew keeps this copy: run `brew upgrade axio`".into());
     }
-    // A macOS app is signed with everything in it.
+    // A macOS app is signed with everything in it. Elsewhere a folder of
+    // that name is only a folder.
+    if !mac {
+        return None;
+    }
     let folders = &names[..names.len().saturating_sub(1)];
-    let app = folders.iter().rev().find(|n| n.ends_with(".app"))?;
+    let app = folders.iter().rev().find(|n| ends(n, ".app"))?;
     Some(format!(
         "this copy is part of {app} and is updated with it; \
          for a terminal, install axio's own: curl -fsSL https://axio.sh/install | sh"

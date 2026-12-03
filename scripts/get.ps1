@@ -27,12 +27,18 @@
   if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
     throw 'axio: this installer is for Windows. Elsewhere: curl -fsSL https://axio.sh/install | sh'
   }
-  $dir = if ($env:AXIO_INSTALL_DIR) { $env:AXIO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\axio' }
+  # The folder is settled before anything is written or removed.
+  $dir = if ($env:AXIO_INSTALL_DIR) { $env:AXIO_INSTALL_DIR }
+    elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\axio' }
+    else { throw 'axio: LOCALAPPDATA is not set, so there is no default folder; set $env:AXIO_INSTALL_DIR to the one to use' }
 
   # Removes what this script puts in the install folder and nothing else:
   # axio, and the copy an update leaves beside it. Keys, settings and
   # sessions are the person's; it says where they are.
   if ($env:AXIO_UNINSTALL) {
+    # Worked out first, so nothing can fail after a file is gone.
+    $user = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+    $kept = if ($env:AXIO_HOME) { $env:AXIO_HOME } elseif ($user) { Join-Path $user '.axio\agent' } else { $null }
     $found = $false
     foreach ($name in 'axio.exe', 'axio.old') {
       $file = Join-Path $dir $name
@@ -45,10 +51,7 @@
     if ($found) { Write-Output "removed axio from $dir" } else { Write-Output "no axio in $dir; nothing was removed" }
     $left = Get-Command axio -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($left) { Write-Output "another axio is still on your PATH: $($left.Source)" }
-    $kept = if ($env:AXIO_HOME) { $env:AXIO_HOME } else {
-      Join-Path $(if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }) '.axio\agent'
-    }
-    if (Test-Path -LiteralPath $kept -PathType Container) {
+    if ($kept -and (Test-Path -LiteralPath $kept -PathType Container)) {
       Write-Output "your keys, settings and sessions are still in $kept; remove that folder to erase them"
     }
     return

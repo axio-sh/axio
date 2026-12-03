@@ -24,9 +24,10 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def run(dest, **more):
     env = dict(os.environ, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest, **more)
     return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)], env=env, capture_output=True, text=True)
-def uninstall(dest, *args, **more):
+def uninstall(dest, *args, without=(), **more):
     # A dead address: uninstalling downloads nothing.
     env = dict(os.environ, AXIO_DOWNLOAD_URL='http://127.0.0.1:1', AXIO_INSTALL_DIR=dest, AXIO_HOME=os.path.join(HOME, 'kept'), **more)
+    for name in without: env.pop(name, None)
     how = list(args) if args else ([] if WIN else ['--uninstall'])
     if WIN and not args: env['AXIO_UNINSTALL'] = '1'
     return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)] + how, env=env, capture_output=True, text=True)
@@ -83,6 +84,21 @@ ok('uninstall with nothing installed says so', (lambda r: r.returncode == 0 and 
 if not WIN:
     r = uninstall(gone, '--remove-everything')
     ok('refuses an option it does not know', r.returncode != 0 and '--uninstall' in r.stderr and there('notes.txt'))
+    # The whole line is read before anything is removed.
+    run(gone)
+    r = uninstall(gone, '--uninstall', '--remove-everything')
+    ok('refuses an option it does not know after --uninstall, and removes nothing', r.returncode == 2 and there(exe))
+# With no home folder, the folder it was given is enough, and it does not stop half way.
+run(gone)
+homes = ('HOME', 'USERPROFILE', 'AXIO_HOME')
+r = uninstall(gone, without=homes)
+ok('uninstalls without a home folder', r.returncode == 0 and not there(exe) and 'removed axio' in r.stdout)
+# With no folder given either there is nowhere to look: it says so and does nothing.
+r = uninstall(gone, without=homes + ('AXIO_INSTALL_DIR', 'LOCALAPPDATA'))
+ok('without a folder or a home, says to name the folder', r.returncode != 0 and 'AXIO_INSTALL_DIR' in r.stderr)
+if not WIN:
+    r = uninstall(gone, without=('AXIO_INSTALL_DIR',), HOME='')
+    ok('an empty HOME is not the root folder', r.returncode != 0 and 'AXIO_INSTALL_DIR' in r.stderr)
 
 if not WIN:
     # A platform with no release binary: built with cargo, into the same folder.
