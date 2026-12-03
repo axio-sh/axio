@@ -727,7 +727,7 @@ fn options(a: &Agent, models: &[String]) -> Value {
         }
         out.push(ultra);
     }
-    out.push(select(
+    let mut mode = select(
         "mode",
         "Mode",
         "mode",
@@ -736,7 +736,17 @@ fn options(a: &Agent, models: &[String]) -> Value {
             .iter()
             .map(|(id, name, _)| (id.to_string(), name.to_string()))
             .collect(),
-    ));
+    );
+    // What each mode does, where a client draws the choice.
+    for (value, (_, _, about)) in mode["options"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .zip(MODES)
+    {
+        value["description"] = json!(about);
+    }
+    out.push(mode);
     json!(out)
 }
 
@@ -2060,6 +2070,14 @@ mod tests {
             .map(|o| o["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["model", "effort", "mode"]);
+        // A mode says what it does on the option a client draws, as it
+        // does in `modes`.
+        let modes = &r["result"]["configOptions"][2]["options"];
+        assert_eq!(
+            modes[0]["description"],
+            "Ask before changing files or running commands"
+        );
+        assert_eq!(modes[3]["description"], "Never ask");
         let set = |c: &mut Client, key: &str, value: &str| {
             c.call(
                 "session/set_config_option",
