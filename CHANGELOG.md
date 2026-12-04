@@ -9,6 +9,10 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- Each tool call's line starts with a mark of its kind in place of the
+  same dot for all: `$` for a command, `≡` a read, `+` a new file, `✎`
+  an edit, `⌕` a search, `↗` a fetch, `◆` a sub-agent, `☰` the plan and
+  `◇` an MCP tool (#150).
 - Shell mode. A line that starts with `!` runs the rest in your shell, in
   the session's folder, without the model: no turn, no permission
   question and no tokens. The output prints as it arrives, Esc stops the
