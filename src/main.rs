@@ -588,6 +588,7 @@ fn read_prompt(
             editor::Outcome::Submit(text) => {
                 // Leave the submitted text on screen, then start below it.
                 let mut done = editor::Editor::default();
+                done.echo = true;
                 done.handle(term::Key::Paste(text.clone()));
                 println!("{}", done.layout(width).redraw(previous));
                 let _ = io::stdout().flush();
@@ -852,6 +853,62 @@ impl Sources {
     }
 }
 
+/// The command after a leading `!`, which runs in the shell without the
+/// model.
+fn shell_command(input: &str) -> Option<&str> {
+    Some(input.strip_prefix('!')?.trim()).filter(|c| !c.is_empty())
+}
+
+/// What the model is told about a `!` command, with the next message.
+fn shell_note(command: &str, result: &Result<String, String>) -> String {
+    let output = match result {
+        Ok(t) | Err(t) if t.is_empty() => "(no output)",
+        Ok(t) | Err(t) => t,
+    };
+    format!(
+        "[axio] Before this message the user ran a command in the shell themselves:\n$ {command}\n{output}"
+    )
+}
+
+/// Runs a `!` command, printing its output line by line as it arrives.
+/// Esc or Ctrl-C stops it.
+fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Result<String, String> {
+    let mut pending = Vec::new();
+    let print = |bytes: &[u8]| {
+        let line = term::clean(&String::from_utf8_lossy(bytes));
+        println!("{}", line.trim_end_matches('\n'));
+    };
+    let keys = &mut term.keys;
+    let result = tools::shell(
+        command,
+        cwd,
+        &mut || keys.as_mut().is_some_and(|k| k.stop_requested()),
+        &mut |chunk| {
+            pending.extend_from_slice(chunk);
+            while let Some(i) = pending.iter().position(|b| *b == b'\n') {
+                print(&pending.drain(..=i).collect::<Vec<u8>>());
+            }
+        },
+    );
+    if !pending.is_empty() {
+        print(&pending);
+    }
+    match &result {
+        Ok(_) => {}
+        Err(e) if e.ends_with(tools::STOPPED) => eprintln!("{}", term.dim("stopped")),
+        Err(e) => {
+            let last = e.lines().last().unwrap_or_default();
+            let status = last.trim_start_matches('[').trim_end_matches(']');
+            eprintln!("{}", term.paint("\x1b[33m", status));
+        }
+    }
+    let text = match &result {
+        Ok(t) | Err(t) => t.clone(),
+    };
+    term.last_output = Some((format!("$ {command}"), text));
+    result
+}
+
 /// `/name args` for a command or invocable skill. `None` for ordinary text,
 /// including paths such as `/usr/bin/x`.
 fn command(lib: &skills::Library, input: &str) -> Option<Result<String, String>> {
@@ -1040,6 +1097,9 @@ fn help(lib: &skills::Library) -> String {
         "\n  / opens the command menu · Tab completes · Up/Down history · Ctrl-R searches it",
     );
     s.push_str("\n  Enter sends · Alt-Enter or a trailing \\ adds a line · Esc stops a turn");
+    s.push_str(
+        "\n  !command runs in your shell without the model; the output goes with your next message",
+    );
     s
 }
 
@@ -1718,6 +1778,8 @@ fn run() -> Result<ExitCode, String> {
             eprintln!("{}", term.dim(&line));
         }
     }
+    // `!` commands run since the last message, for the model with the next.
+    let mut shell_notes: Vec<String> = Vec::new();
     let mut editor = editor::Editor::default();
     editor.history = load_history();
     editor.cwd = Some(cwd.clone());
@@ -1763,6 +1825,13 @@ fn run() -> Result<ExitCode, String> {
         }
         let input = std::mem::take(&mut prompt);
         let input = input.trim();
+        if input.starts_with('!') {
+            if let Some(command) = shell_command(input) {
+                let result = run_shell(command, &agent.cwd, &mut term);
+                shell_notes.push(shell_note(command, &result));
+            }
+            continue;
+        }
         match input
             .split_once(' ')
             .map_or((input, ""), |(c, r)| (c, r.trim()))
@@ -1777,6 +1846,7 @@ fn run() -> Result<ExitCode, String> {
             ("/effort", "") => interactive::pick_effort(&mut agent, &mut term),
             ("/resume", _) => interactive::resume(&mut agent, &mut term, &sessions),
             ("/new" | "/clear", _) => {
+                shell_notes.clear();
                 agent.messages.clear();
                 agent.context = 0;
                 if agent.session.is_some() {
@@ -1936,7 +2006,10 @@ fn run() -> Result<ExitCode, String> {
                     None => input.to_string(),
                 };
                 term.begin_turn();
-                match agent.prompt(&text, &mut term) {
+                let notes = shell_notes
+                    .drain(..)
+                    .map(|text| message::Block::Text { text });
+                match agent.prompt_with(&text, notes.collect(), &mut term) {
                     Ok(()) => {}
                     Err(e) if e == agent::ABORTED => {
                         agent::Ui::notice(&mut term, "stopped");
@@ -2222,6 +2295,31 @@ mod tests {
                 .is_none()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_leading_bang_runs_the_rest_in_the_shell() {
+        assert_eq!(shell_command("!ls -la"), Some("ls -la"));
+        assert_eq!(shell_command("!  git status "), Some("git status"));
+        assert_eq!(shell_command("!"), None, "nothing to run");
+        assert_eq!(shell_command("!   "), None);
+        assert_eq!(shell_command("why does !x fail"), None);
+    }
+
+    #[test]
+    fn a_shell_command_reaches_the_model_with_the_next_message() {
+        assert_eq!(
+            shell_note("ls", &Ok("a\nb".into())),
+            "[axio] Before this message the user ran a command in the shell themselves:\n$ ls\na\nb"
+        );
+        assert_eq!(
+            shell_note("true", &Ok(String::new())),
+            "[axio] Before this message the user ran a command in the shell themselves:\n$ true\n(no output)"
+        );
+        assert!(
+            shell_note("false", &Err("\n[exit code 1]".into()))
+                .ends_with("$ false\n\n[exit code 1]")
+        );
     }
 
     #[test]

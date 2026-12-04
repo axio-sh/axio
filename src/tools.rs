@@ -392,7 +392,36 @@ fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<Str
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .min(MAX_TIMEOUT_MS),
     );
-    let mut cmd = crate::sandbox::bash(command);
+    run_command(
+        crate::sandbox::bash(command),
+        cwd,
+        timeout,
+        stop,
+        &mut |_| {},
+    )
+}
+
+/// A command the user typed after `!`: theirs, so outside the sandbox the
+/// model's commands run in. `output` gets each piece as it arrives.
+pub fn shell(
+    command: &str,
+    cwd: &Path,
+    stop: &mut dyn FnMut() -> bool,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<String, String> {
+    let mut cmd = std::process::Command::new(crate::sandbox::bash_program());
+    cmd.args(["-c", command]);
+    let timeout = Duration::from_millis(MAX_TIMEOUT_MS);
+    run_command(cmd, cwd, timeout, stop, output)
+}
+
+fn run_command(
+    mut cmd: std::process::Command,
+    cwd: &Path,
+    timeout: Duration,
+    stop: &mut dyn FnMut() -> bool,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<String, String> {
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -432,6 +461,7 @@ fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<Str
     let status = loop {
         let before = out.len();
         while let Ok(chunk) = rx.try_recv() {
+            output(&chunk);
             out.extend_from_slice(&chunk);
         }
         if out.len() != before {
@@ -451,6 +481,7 @@ fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<Str
     // Background jobs can hold the pipes open; stop waiting once the shell is gone.
     let deadline = Instant::now() + Duration::from_millis(200);
     while let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        output(&chunk);
         out.extend_from_slice(&chunk);
     }
 
@@ -670,6 +701,27 @@ mod tests {
         .unwrap();
         assert_eq!(seen, ["two", "three"]);
         assert_eq!(latest_output_line(), None, "cleared when the command ends");
+    }
+
+    #[test]
+    fn the_users_own_commands_stream_their_output() {
+        let dir = tmp();
+        let mut seen = Vec::new();
+        let err = shell(
+            "printf 'a\\n'; printf 'b\\n' >&2; exit 3",
+            &dir,
+            &mut || false,
+            &mut |chunk| seen.extend_from_slice(chunk),
+        )
+        .unwrap_err();
+        assert_eq!(err, "a\nb\n[exit code 3]");
+        assert_eq!(String::from_utf8(seen).unwrap(), "a\nb\n");
+        assert_eq!(
+            shell("pwd", &dir, &mut || false, &mut |_| {}).unwrap(),
+            dir.canonicalize().unwrap().display().to_string(),
+            "runs in the session's folder"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
