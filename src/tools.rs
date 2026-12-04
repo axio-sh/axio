@@ -708,7 +708,8 @@ mod tests {
         let dir = tmp();
         let mut seen = Vec::new();
         let err = shell(
-            "printf 'a\\n'; printf 'b\\n' >&2; exit 3",
+            // Two pipes, two readers: a pause keeps the order fixed.
+            "printf 'a\\n'; sleep 0.2; printf 'b\\n' >&2; exit 3",
             &dir,
             &mut || false,
             &mut |chunk| seen.extend_from_slice(chunk),
