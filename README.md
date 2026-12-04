@@ -431,6 +431,7 @@ the `mcp` section of `~/.axio/agent/auth.json`.
 | Ctrl-C twice, or Ctrl-D, on an empty line | exit |
 | Ctrl-A / Ctrl-E, Alt-B / Alt-F, Ctrl-W, Ctrl-U, Ctrl-K | usual line editing |
 | `/` | open the command menu: type to filter, Up/Down to move, Enter runs, Tab completes, Esc closes |
+| `!` at the start of a line | shell mode: Enter runs the rest in your shell without the model, Esc stops it (see the commands below) |
 | Tab | complete a `/command`, or a path after `@` |
 | Ctrl-R | search prompt history (Enter takes the match, Esc cancels) |
 
