@@ -5,6 +5,9 @@ use crate::term::Key;
 
 pub const PROMPT: &str = "› ";
 const CONTINUATION: &str = "  ";
+/// Under a line that starts with `!`, in place of the status line.
+pub const SHELL_HINT: &str =
+    "shell mode · runs without the model · the output goes with your next message";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -39,6 +42,8 @@ pub struct Editor {
     /// A dim status line under the input, hidden while the command menu
     /// is open.
     pub footer: String,
+    /// A sent line drawn once more: no menu, status line or hint under it.
+    pub echo: bool,
     /// When Esc was last pressed on an empty prompt: twice opens /rewind.
     last_esc: Option<std::time::Instant>,
 }
@@ -568,12 +573,16 @@ impl Editor {
             let rows = self.menu_rows(&menu, width);
             row += rows.len() - 1;
             out.push_str(&rows.join("\n"));
-        } else if !self.footer.is_empty() {
+        } else if !self.echo && (!self.footer.is_empty() || self.buf.first() == Some(&'!')) {
             if col < width {
                 out.push('\n');
                 row += 1;
             }
-            let line: String = self.footer.chars().take(width - 1).collect();
+            let footer = match self.buf.first() {
+                Some('!') => SHELL_HINT,
+                _ => &self.footer,
+            };
+            let line: String = footer.chars().take(width - 1).collect();
             out.push_str(&crate::ui::paint(self.color, crate::ui::DIM, &line));
         }
         Layout {
@@ -892,6 +901,28 @@ mod tests {
             39,
             "fits the width"
         );
+    }
+
+    #[test]
+    fn a_leading_bang_says_the_line_runs_in_the_shell() {
+        let mut e = with_commands();
+        e.footer = "opus · 4% context".into();
+        typed(&mut e, "!ls");
+        let text = e.layout(80).text;
+        assert!(text.ends_with(SHELL_HINT), "{text}");
+        assert!(
+            !text.contains("context"),
+            "the hint replaces the status line"
+        );
+        e.set("");
+        typed(&mut e, "hi !ls");
+        assert!(e.layout(80).text.ends_with("opus · 4% context"));
+        let mut sent = Editor {
+            echo: true,
+            ..Editor::default()
+        };
+        typed(&mut sent, "!ls");
+        assert_eq!(sent.layout(80).text, "› !ls", "a sent line keeps no hint");
     }
 
     #[test]

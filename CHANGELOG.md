@@ -9,6 +9,12 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Added
 
+- Shell mode. A line that starts with `!` runs the rest in your shell, in
+  the session's folder, without the model: no turn, no permission
+  question and no tokens. The output prints as it arrives, Esc stops the
+  command, and a failing one shows its exit code. The command and its
+  output go to the model with your next message, so it sees what you saw.
+  A hint under the input says when a line is in shell mode (#148).
 - Uninstalling. `curl -fsSL https://axio.sh/install | sh -s -- --uninstall`
   removes axio and its short names from the install folder, and on Windows
   `$env:AXIO_UNINSTALL = '1'` before the PowerShell line does the same. It

@@ -32,6 +32,7 @@ export AXIO_PERMISSION_MODE=bypassPermissions
   timeout 60 python3 "$D/compact.py" "$B" "$(h)"
   timeout 60 python3 "$D/pick.py" "$B" "$(h)"
   timeout 60 python3 "$D/output.py" "$B" "$(h)"
+  timeout 60 python3 "$D/shell.py" "$B" "$(h)"
   timeout 60 python3 "$D/steer.py" "$B" "$(h)"
   timeout 60 python3 "$D/steer_color.py" "$B" "$(h)"
   timeout 60 python3 "$D/fkey.py" "$B" "$(h)" | grep F5

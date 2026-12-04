@@ -493,6 +493,13 @@ Commands:
   AGENTS.md.
 - Long tool output is collapsed to its end; Ctrl-O on an empty prompt (or
   `/output`) shows the last result in full.
+- `!command` runs the rest of the line in your shell, in the session's
+  folder, without the model and without asking: the output prints as it
+  arrives, Esc stops it, and a failing command shows its exit code. It gets
+  no keyboard input, so a program that waits for typing gets none. The
+  command and its output go to the model with your next message, shortened
+  the way tool output is, so it sees what you saw. These are your commands,
+  so the `sandbox` module does not apply to them.
 - `/mcp` lists MCP servers with their state (tools and transport, signed in,
   needs sign-in, or why one is not connected); choosing one shows its tools,
   and HTTP servers can be signed in to or out of from there.
