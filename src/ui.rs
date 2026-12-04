@@ -119,7 +119,7 @@ impl Term {
         let (title, detail) = tool_title(name, input, &self.cwd);
         eprintln!(
             "{} {}{}",
-            self.paint(CYAN, "●"),
+            self.paint(CYAN, tool_mark(name)),
             self.paint(BOLD, &title),
             if detail.is_empty() {
                 String::new()
@@ -476,6 +476,24 @@ fn clip(s: &str, n: usize) -> String {
         format!("{}…", first.chars().take(n).collect::<String>())
     } else {
         first.to_string()
+    }
+}
+
+/// The mark before a tool call's header: what kind of work it is, in one
+/// column of a common terminal font.
+pub fn tool_mark(name: &str) -> &'static str {
+    match name {
+        "Bash" => "$",
+        "Read" => "≡",
+        "Write" => "+",
+        "Edit" => "✎",
+        "Grep" | "Glob" | "WebSearch" => "⌕",
+        "WebFetch" => "↗",
+        "Agent" => "◆",
+        "TodoWrite" => "☰",
+        "TaskStop" => "■",
+        _ if name.starts_with("mcp__") => "◇",
+        _ => "●",
     }
 }
 
@@ -1111,6 +1129,37 @@ impl Ui for Term {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_tool_call_is_marked_by_its_kind_in_one_column() {
+        let names = [
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "WebSearch",
+            "Agent",
+            "TodoWrite",
+            "TaskStop",
+            "mcp__docs__search",
+            "Other",
+        ];
+        let marks: Vec<&str> = names.iter().map(|n| tool_mark(n)).collect();
+        assert_eq!(
+            marks,
+            [
+                "$", "≡", "+", "✎", "⌕", "⌕", "↗", "⌕", "◆", "☰", "■", "◇", "●"
+            ]
+        );
+        for mark in marks {
+            let c = mark.chars().next().unwrap();
+            assert_eq!(mark.chars().count(), 1, "{mark}");
+            assert_eq!(term::char_width(c), 1, "{mark} takes one column");
+        }
+    }
 
     #[test]
     fn review_fixes_for_small_helpers() {
