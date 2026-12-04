@@ -716,9 +716,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "a\nb\n[exit code 3]");
         assert_eq!(String::from_utf8(seen).unwrap(), "a\nb\n");
+        std::fs::write(dir.join("here.txt"), "marker").unwrap();
         assert_eq!(
-            shell("pwd", &dir, &mut || false, &mut |_| {}).unwrap(),
-            dir.canonicalize().unwrap().display().to_string(),
+            shell("cat here.txt", &dir, &mut || false, &mut |_| {}).unwrap(),
+            "marker",
             "runs in the session's folder"
         );
         std::fs::remove_dir_all(dir).unwrap();
