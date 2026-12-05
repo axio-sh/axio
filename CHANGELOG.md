@@ -7,6 +7,8 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+## [0.12.0] - 2026-12-05
+
 ### Added
 
 - Each tool call's line starts with a mark of its kind in place of the
