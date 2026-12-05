@@ -36,9 +36,11 @@ fn stored() -> Value {
     Value::Object(crate::auth::path().map_or_else(Map::new, |p| crate::auth::section(p, PROVIDER)))
 }
 
-fn store(entry: Map<String, Value>) -> Result<(), String> {
+/// Changes the stored sign-in under the store's lock, from what it holds
+/// now, never from an earlier copy that may carry a spent refresh token.
+fn change<T>(f: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
     let path = crate::auth::path().ok_or("the credential store is not set up")?;
-    crate::auth::set_section(path, PROVIDER, entry)
+    crate::auth::update_section(path, PROVIDER, f)
 }
 
 pub fn signed_in() -> bool {
@@ -146,12 +148,9 @@ pub fn start() -> Result<Pending, String> {
     let nonce = base64url(&random(32)?);
     let device = device_id()?;
     // Kept from the first attempt on, so this installation keeps one id.
-    if let Value::Object(mut entry) = stored()
-        && !entry.contains_key("deviceId")
-    {
-        entry.insert("deviceId".into(), json!(device));
-        store(entry)?;
-    }
+    change(|entry| {
+        entry.entry("deviceId").or_insert_with(|| json!(device));
+    })?;
     let again = returning();
     let url = authorize_url(
         &state,
@@ -304,20 +303,19 @@ impl Pending {
                 ("resource", API),
             ],
         )?;
-        let Value::Object(mut entry) = stored() else {
-            unreachable!()
-        };
-        entry.extend(credential(&token, now())?);
-        entry.insert("clientId".into(), json!(client));
-        entry.insert("deviceId".into(), json!(self.device));
+        let fresh = credential(&token, now())?;
         let email = token["id_token"].as_str().and_then(email_in);
-        if let Some(t) = token["id_token"].as_str() {
-            entry.insert("idToken".into(), json!(t));
-        }
-        if let Some(e) = &email {
-            entry.insert("email".into(), json!(e));
-        }
-        store(entry)?;
+        change(|entry| {
+            entry.extend(fresh);
+            entry.insert("clientId".into(), json!(client));
+            entry.insert("deviceId".into(), json!(self.device));
+            if let Some(t) = token["id_token"].as_str() {
+                entry.insert("idToken".into(), json!(t));
+            }
+            if let Some(e) = &email {
+                entry.insert("email".into(), json!(e));
+            }
+        })?;
         Ok(email)
     }
 }
@@ -423,15 +421,13 @@ fn credential(token: &Value, at: u64) -> Result<Map<String, Value>, String> {
 /// Forgets the tokens but keeps the issued client, so signing in again
 /// does not add axio to the account a second time.
 pub fn sign_out() -> Result<bool, String> {
-    let Value::Object(mut entry) = stored() else {
-        unreachable!()
-    };
-    let had = entry.contains_key("refresh");
-    for k in ["access", "refresh", "expires"] {
-        entry.remove(k);
-    }
-    store(entry)?;
-    Ok(had)
+    change(|entry| {
+        let had = entry.contains_key("refresh");
+        for k in ["access", "refresh", "expires"] {
+            entry.remove(k);
+        }
+        had
+    })
 }
 
 /// A current access token, refreshed first when it is about to expire.
@@ -460,14 +456,7 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
     }
     // Each refresh replaces the refresh token, so two axio sessions must not
     // refresh at once: the second waits here, then finds the first one's token.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))
-        .map_err(|e| format!("could not lock the credential store: {e}"))?;
-    lock.lock()
-        .map_err(|e| format!("could not lock the credential store: {e}"))?;
+    let held = crate::auth::hold(path)?;
     let entry = read();
     if let Some(access) = usable(&entry) {
         return Ok(access);
@@ -490,13 +479,9 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
             "the ChatGPT sign-in has ended (signed out, disconnected in ChatGPT settings, or unused for 30 days); run /login chatgpt ({e})"
         )
     })?;
-    let Value::Object(mut saved) = entry else {
-        unreachable!()
-    };
     let fresh = credential(&token, now())?;
     let access = fresh["access"].as_str().unwrap_or("").to_string();
-    saved.extend(fresh);
-    crate::auth::set_section(path, PROVIDER, saved)?;
+    crate::auth::change_section(&held, path, PROVIDER, |saved| saved.extend(fresh))?;
     Ok(access)
 }
 
@@ -795,6 +780,46 @@ mod tests {
         let saved = crate::auth::section(&path, PROVIDER);
         assert_eq!(saved["refresh"], "r1", "the replaced refresh token is kept");
         assert_eq!(saved["email"], "me@example.com", "other fields survive");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn saving_another_section_never_puts_back_a_used_refresh_token() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (url, refreshes) = rotating_token_server();
+        let path = signed_in_home("other-section", 0);
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        // Another axio saving its MCP sign-ins over and over meanwhile.
+        let writer = {
+            let (path, done) = (path.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut n = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let Value::Object(mcp) = json!({"https://s/mcp": {"n": n}}) else {
+                        unreachable!()
+                    };
+                    crate::auth::set_section(&path, "mcp", mcp).unwrap();
+                    n += 1;
+                }
+            })
+        };
+        let mut access = bearer_at(&path, &url, None);
+        for _ in 0..4 {
+            let used = access.clone().unwrap();
+            access = bearer_at(&path, &url, Some(&used));
+        }
+        done.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        assert_eq!(
+            access.unwrap(),
+            "a5",
+            "every refresh found the token the last one saved"
+        );
+        assert_eq!(refreshes.load(Ordering::SeqCst), 5);
+        let saved = crate::auth::section(&path, PROVIDER);
+        assert_eq!(saved["refresh"], "r5");
+        assert_eq!(saved["email"], "me@example.com");
+        assert!(crate::auth::section(&path, "mcp").contains_key("https://s/mcp"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

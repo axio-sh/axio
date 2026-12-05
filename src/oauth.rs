@@ -36,10 +36,6 @@ fn load(path: &Path) -> Map<String, Value> {
     crate::auth::section(path, "mcp")
 }
 
-fn save(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
-    crate::auth::set_section(path, "mcp", all.clone())
-}
-
 fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -372,20 +368,15 @@ pub fn login(url: &str, open: &dyn Fn(&str)) -> Result<(), String> {
         pairs.push(("client_secret", secret));
     }
     let token = token_request(&server.token, &pairs)?;
-    let mut all = load(store);
-    all.insert(
-        url.to_string(),
-        credential(&token, &client, &server.token, url, None),
-    );
-    save(store, &all)
+    let cred = credential(&token, &client, &server.token, url, None);
+    crate::auth::update_section(store, "mcp", |all| {
+        all.insert(url.to_string(), cred);
+    })
 }
 
 pub fn logout(url: &str) -> Result<bool, String> {
     let store = store_path().ok_or("the token store is not set up")?;
-    let mut all = load(store);
-    let had = all.remove(url).is_some();
-    save(store, &all)?;
-    Ok(had)
+    crate::auth::update_section(store, "mcp", |all| all.remove(url).is_some())
 }
 
 pub fn signed_in(url: &str) -> bool {
@@ -393,18 +384,41 @@ pub fn signed_in(url: &str) -> bool {
 }
 
 /// The access token for `url`, refreshed first when it has expired or when
-/// `force` is set because the server just refused it.
-pub fn bearer(url: &str, force: bool) -> Option<String> {
-    let store = store_path()?;
-    let mut all = load(store);
-    let cred = all.get(url)?.clone();
-    let expired = cred["expires_at"].as_u64().is_some_and(|t| t <= now() + 30);
-    if !(expired || force) {
-        return cred["access_token"].as_str().map(String::from);
+/// `force` is set because the server just refused it. None when there is no
+/// sign-in or it could not be refreshed; an error when a refresh spent the
+/// old token but the new one could not be kept.
+pub fn bearer(url: &str, force: bool) -> Result<Option<String>, String> {
+    match store_path() {
+        Some(store) => bearer_in(store, url, force),
+        None => Ok(None),
     }
-    let refresh = cred["refresh_token"].as_str()?;
-    let endpoint = cred["token_endpoint"].as_str()?;
-    let client_id = cred["client_id"].as_str()?;
+}
+
+fn bearer_in(store: &Path, url: &str, force: bool) -> Result<Option<String>, String> {
+    let expired = |cred: &Value| cred["expires_at"].as_u64().is_some_and(|t| t <= now() + 30);
+    let Some(cred) = load(store).get(url).cloned() else {
+        return Ok(None);
+    };
+    if !(expired(&cred) || force) {
+        return Ok(cred["access_token"].as_str().map(String::from));
+    }
+    // As with ChatGPT: refresh under the store's lock, and take the token
+    // another session got meanwhile instead of spending its refresh token.
+    let held = crate::auth::hold(store)?;
+    let had = cred["access_token"].clone();
+    let Some(cred) = load(store).get(url).cloned() else {
+        return Ok(None);
+    };
+    if cred["access_token"] != had && !expired(&cred) {
+        return Ok(cred["access_token"].as_str().map(String::from));
+    }
+    let (Some(refresh), Some(endpoint), Some(client_id)) = (
+        cred["refresh_token"].as_str(),
+        cred["token_endpoint"].as_str(),
+        cred["client_id"].as_str(),
+    ) else {
+        return Ok(None);
+    };
     let mut pairs = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh),
@@ -414,13 +428,21 @@ pub fn bearer(url: &str, force: bool) -> Option<String> {
     if let Some(secret) = cred["client_secret"].as_str() {
         pairs.push(("client_secret", secret));
     }
-    let token = token_request(endpoint, &pairs).ok()?;
+    let Ok(token) = token_request(endpoint, &pairs) else {
+        return Ok(None);
+    };
     let client = json!({"client_id": cred["client_id"], "client_secret": cred["client_secret"]});
     let fresh = credential(&token, &client, endpoint, url, Some(refresh));
     let access = fresh["access_token"].as_str().map(String::from);
-    all.insert(url.to_string(), fresh);
-    let _ = save(store, &all);
-    access
+    // The server has spent the old refresh token: without the new one kept,
+    // the next refresh would end this sign-in, so say so now.
+    crate::auth::change_section(&held, store, "mcp", |all| {
+        all.insert(url.to_string(), fresh);
+    })
+    .map_err(|e| {
+        format!("{url} gave a new sign-in, but it could not be saved ({e}); sign in again with axio mcp login")
+    })?;
+    Ok(access)
 }
 
 /// Opens `url` in the user's browser and prints it in case that fails.
@@ -565,6 +587,33 @@ mod tests {
             }
         });
         base
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_whose_new_token_cannot_be_kept_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = server();
+        let url = format!("{base}/mcp");
+        let dir = std::env::temp_dir().join(format!("axio-oauth-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("auth.json");
+        crate::auth::update_section(&store, "mcp", |mcp| {
+            mcp.insert(
+                url.clone(),
+                json!({"access_token": "at1", "refresh_token": "rt1", "expires_at": 0,
+                "token_endpoint": format!("{base}/auth/token"), "client_id": "c1"}),
+            );
+        })
+        .unwrap();
+        // The folder turns read-only: the server takes rt1, but at2 cannot be written down.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let got = bearer_in(&store, &url, false);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err =
+            got.expect_err("a spent refresh token with nothing kept in its place is an error");
+        assert!(err.contains("could not be saved"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

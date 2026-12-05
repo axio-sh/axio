@@ -39,6 +39,15 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Fixed
 
+- The ChatGPT sign-in could end on its own when two axio sessions ran at
+  once, as the desktop app runs them: a session saving its MCP sign-ins,
+  or `/login`, could write back a refresh token another session had just
+  spent, or catch the file half-written and drop the ChatGPT sign-in
+  altogether; OpenAI then refuses the next refresh (`invalid_grant`).
+  Every change to `auth.json` is now made under the store's lock from
+  what the file holds at that moment, and written whole by renaming a
+  finished file into place. MCP sign-ins now refresh under the same lock
+  (#152).
 - A ChatGPT model's thinking summary comes in parts, each from its own
   heading, and they ran together as one line ("**Comparing****Deciding**"
   in the desktop app). Each part now starts on a line of its own (#151).
