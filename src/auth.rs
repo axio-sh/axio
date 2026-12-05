@@ -48,8 +48,7 @@ pub fn read(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// Writes the whole file with 0600 permissions, in a 0700 folder when new.
-pub fn write(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
+fn make_dir(path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent()
         && !dir.exists()
     {
@@ -60,22 +59,110 @@ pub fn write(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
+    Ok(())
+}
+
+/// The store's lock. Every axio process changes the file only while it
+/// holds it, on what the file holds then: refresh tokens are single-use,
+/// so a change written over another's can put back a spent one, and the
+/// provider then ends the sign-in.
+pub struct Held {
+    _lock: std::fs::File,
+}
+
+pub fn hold(path: &Path) -> Result<Held, String> {
+    make_dir(path)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(|e| format!("could not lock the credential store: {e}"))?;
+    lock.lock()
+        .map_err(|e| format!("could not lock the credential store: {e}"))?;
+    Ok(Held { _lock: lock })
+}
+
+/// Changes the file under its lock, starting from what it holds now.
+pub fn update<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Map<String, Value>) -> T,
+) -> Result<T, String> {
+    let held = hold(path)?;
+    change_held(&held, path, change)
+}
+
+/// [`update`] for one section, created empty when missing.
+pub fn update_section<T>(
+    path: &Path,
+    key: &str,
+    change: impl FnOnce(&mut Map<String, Value>) -> T,
+) -> Result<T, String> {
+    let held = hold(path)?;
+    change_section(&held, path, key, change)
+}
+
+/// [`update_section`] for a caller already holding the lock.
+pub fn change_section<T>(
+    held: &Held,
+    path: &Path,
+    key: &str,
+    change: impl FnOnce(&mut Map<String, Value>) -> T,
+) -> Result<T, String> {
+    change_held(held, path, |all| {
+        let section = all
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !section.is_object() {
+            *section = Value::Object(Map::new());
+        }
+        change(section.as_object_mut().expect("made an object above"))
+    })
+}
+
+fn change_held<T>(
+    _held: &Held,
+    path: &Path,
+    change: impl FnOnce(&mut Map<String, Value>) -> T,
+) -> Result<T, String> {
+    let mut all = read(path);
+    let out = change(&mut all);
+    write(path, &all)?;
+    Ok(out)
+}
+
+/// Writes the whole file with 0600 permissions, in a 0700 folder when new.
+/// It goes to a file beside it that then takes its name, so a reader sees
+/// the old file or the new one, never one half written. Callers hold the
+/// lock ([`update`]).
+pub fn write(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    make_dir(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("auth.json");
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    let written = (|| {
+        let mut f = options
+            .open(&temp)
+            .map_err(|e| format!("{}: {e}", temp.display()))?;
+        writeln!(f, "{:#}", Value::Object(all.clone())).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    writeln!(f, "{:#}", Value::Object(all.clone())).map_err(|e| e.to_string())
+    written
 }
 
 pub fn section(path: &Path, key: &str) -> Map<String, Value> {
@@ -86,10 +173,11 @@ pub fn section(path: &Path, key: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// Replaces one section whole, keeping the others as the file holds them.
 pub fn set_section(path: &Path, key: &str, value: Map<String, Value>) -> Result<(), String> {
-    let mut all = read(path);
-    all.insert(key.to_string(), Value::Object(value));
-    write(path, &all)
+    update(path, |all| {
+        all.insert(key.to_string(), Value::Object(value));
+    })
 }
 
 /// The environment variable if set, else `provider.field` from the file.
@@ -112,22 +200,14 @@ fn get_from(path: Option<&Path>, env: &str, provider: &str, field: &str) -> Opti
 
 /// Saves `provider.field`, keeping the provider's other fields.
 pub fn save(path: &Path, provider: &str, field: &str, value: &str) -> Result<(), String> {
-    let mut all = read(path);
-    let entry = all
-        .entry(provider.to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    entry[field] = Value::String(value.to_string());
-    write(path, &all)
+    update_section(path, provider, |entry| {
+        entry.insert(field.to_string(), Value::String(value.to_string()));
+    })
 }
 
 /// Removes a provider's saved entry; `false` when there was none.
 pub fn forget(path: &Path, provider: &str) -> Result<bool, String> {
-    let mut all = read(path);
-    if all.remove(provider).is_none() {
-        return Ok(false);
-    }
-    write(path, &all)?;
-    Ok(true)
+    update(path, |all| all.remove(provider).is_some())
 }
 
 /// Providers with something saved, leaving out MCP sign-ins.
@@ -269,6 +349,41 @@ fn read_secret(prompt: &str, hidden: bool) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processes_saving_at_once_keep_each_others_sections() {
+        let dir = std::env::temp_dir().join(format!("axio-auth-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        let writers: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|key| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for n in 0..200 {
+                        let Value::Object(v) = serde_json::json!({"n": n}) else {
+                            unreachable!()
+                        };
+                        set_section(&path, key, v).unwrap();
+                        // A reader never sees a half-written file.
+                        assert!(
+                            read(&path).contains_key(key),
+                            "{key} lost after its own save"
+                        );
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let all = read(&path);
+        for key in ["a", "b", "c"] {
+            assert_eq!(all[key]["n"], 199, "{key} kept its last save");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn save_forget_and_list_providers() {

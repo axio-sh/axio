@@ -36,10 +36,6 @@ fn load(path: &Path) -> Map<String, Value> {
     crate::auth::section(path, "mcp")
 }
 
-fn save(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
-    crate::auth::set_section(path, "mcp", all.clone())
-}
-
 fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -372,20 +368,15 @@ pub fn login(url: &str, open: &dyn Fn(&str)) -> Result<(), String> {
         pairs.push(("client_secret", secret));
     }
     let token = token_request(&server.token, &pairs)?;
-    let mut all = load(store);
-    all.insert(
-        url.to_string(),
-        credential(&token, &client, &server.token, url, None),
-    );
-    save(store, &all)
+    let cred = credential(&token, &client, &server.token, url, None);
+    crate::auth::update_section(store, "mcp", |all| {
+        all.insert(url.to_string(), cred);
+    })
 }
 
 pub fn logout(url: &str) -> Result<bool, String> {
     let store = store_path().ok_or("the token store is not set up")?;
-    let mut all = load(store);
-    let had = all.remove(url).is_some();
-    save(store, &all)?;
-    Ok(had)
+    crate::auth::update_section(store, "mcp", |all| all.remove(url).is_some())
 }
 
 pub fn signed_in(url: &str) -> bool {
@@ -396,10 +387,17 @@ pub fn signed_in(url: &str) -> bool {
 /// `force` is set because the server just refused it.
 pub fn bearer(url: &str, force: bool) -> Option<String> {
     let store = store_path()?;
-    let mut all = load(store);
-    let cred = all.get(url)?.clone();
-    let expired = cred["expires_at"].as_u64().is_some_and(|t| t <= now() + 30);
-    if !(expired || force) {
+    let expired = |cred: &Value| cred["expires_at"].as_u64().is_some_and(|t| t <= now() + 30);
+    let cred = load(store).get(url)?.clone();
+    if !(expired(&cred) || force) {
+        return cred["access_token"].as_str().map(String::from);
+    }
+    // As with ChatGPT: refresh under the store's lock, and take the token
+    // another session got meanwhile instead of spending its refresh token.
+    let held = crate::auth::hold(store).ok()?;
+    let had = cred["access_token"].clone();
+    let cred = load(store).get(url)?.clone();
+    if cred["access_token"] != had && !expired(&cred) {
         return cred["access_token"].as_str().map(String::from);
     }
     let refresh = cred["refresh_token"].as_str()?;
@@ -418,8 +416,9 @@ pub fn bearer(url: &str, force: bool) -> Option<String> {
     let client = json!({"client_id": cred["client_id"], "client_secret": cred["client_secret"]});
     let fresh = credential(&token, &client, endpoint, url, Some(refresh));
     let access = fresh["access_token"].as_str().map(String::from);
-    all.insert(url.to_string(), fresh);
-    let _ = save(store, &all);
+    let _ = crate::auth::change_section(&held, store, "mcp", |all| {
+        all.insert(url.to_string(), fresh);
+    });
     access
 }
 
