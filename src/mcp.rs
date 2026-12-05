@@ -325,12 +325,12 @@ fn http_post(
     let token = if own {
         None
     } else {
-        crate::oauth::bearer(token_url, false)
+        crate::oauth::bearer(token_url, false)?
     };
     let mut resp = send(token.as_deref())?;
     if resp.status().as_u16() == 401
         && token.is_some()
-        && let Some(fresh) = crate::oauth::bearer(token_url, true)
+        && let Some(fresh) = crate::oauth::bearer(token_url, true)?
     {
         resp = send(Some(&fresh))?;
     }
@@ -491,12 +491,12 @@ impl SseConn {
         let token = if own {
             None
         } else {
-            crate::oauth::bearer(url, false)
+            crate::oauth::bearer(url, false)?
         };
         let mut resp = get(token.as_deref())?;
         if resp.status().as_u16() == 401
             && token.is_some()
-            && let Some(fresh) = crate::oauth::bearer(url, true)
+            && let Some(fresh) = crate::oauth::bearer(url, true)?
         {
             resp = get(Some(&fresh))?;
         }

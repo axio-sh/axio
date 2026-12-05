@@ -27,11 +27,14 @@ fn migrate(home: &Path) {
     if let Ok(text) = std::fs::read_to_string(&old)
         && let Ok(Value::Object(tokens)) = serde_json::from_str(&text)
     {
-        let mut mcp = section(&path, "mcp");
-        for (k, v) in tokens {
-            mcp.entry(k).or_insert(v);
-        }
-        if set_section(&path, "mcp", mcp).is_ok() {
+        // Under the lock, onto what the file holds then: a copy read before
+        // could put back a refresh token another session has since spent.
+        let folded = update_section(&path, "mcp", |mcp| {
+            for (k, v) in tokens {
+                mcp.entry(k).or_insert(v);
+            }
+        });
+        if folded.is_ok() {
             let _ = std::fs::remove_file(&old);
         }
     }
@@ -39,6 +42,24 @@ fn migrate(home: &Path) {
 
 pub fn path() -> Option<&'static PathBuf> {
     PATH.get()
+}
+
+/// The file as a change starts from it: missing is empty, but a file that
+/// cannot be read or parsed is an error, since writing over it would lose
+/// every key it holds.
+fn read_whole(path: &Path) -> Result<Map<String, Value>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    match serde_json::from_str(&text) {
+        Ok(Value::Object(all)) => Ok(all),
+        _ => Err(format!(
+            "{} is not a JSON object; repair or remove it, then try again",
+            path.display()
+        )),
+    }
 }
 
 pub fn read(path: &Path) -> Map<String, Value> {
@@ -125,7 +146,7 @@ fn change_held<T>(
     path: &Path,
     change: impl FnOnce(&mut Map<String, Value>) -> T,
 ) -> Result<T, String> {
-    let mut all = read(path);
+    let mut all = read_whole(path)?;
     let out = change(&mut all);
     write(path, &all)?;
     Ok(out)
@@ -174,6 +195,9 @@ pub fn section(path: &Path, key: &str) -> Map<String, Value> {
 }
 
 /// Replaces one section whole, keeping the others as the file holds them.
+/// The code changes sections through [`update_section`]; tests use this to
+/// stand for another session saving one.
+#[cfg(test)]
 pub fn set_section(path: &Path, key: &str, value: Map<String, Value>) -> Result<(), String> {
     update(path, |all| {
         all.insert(key.to_string(), Value::Object(value));
@@ -382,6 +406,66 @@ mod tests {
         for key in ["a", "b", "c"] {
             assert_eq!(all[key]["n"], 199, "{key} kept its last save");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folding_in_the_old_file_never_puts_back_an_older_token() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let home = std::env::temp_dir().join(format!("axio-auth-fold-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let path = home.join("auth.json");
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        // Another session refreshing its MCP sign-in meanwhile.
+        let refresher = {
+            let (path, done) = (path.clone(), done.clone());
+            std::thread::spawn(move || {
+                let (mut n, mut put_back) = (0, 0);
+                while !done.load(Ordering::SeqCst) {
+                    n += 1;
+                    update_section(&path, "mcp", |mcp| {
+                        // Only this thread saves this sign-in: finding anything
+                        // but its own last save means an older one was put back.
+                        let found = mcp.get("https://s/mcp").map(|v| v["n"].clone());
+                        if n > 1 && found != Some(serde_json::json!(n - 1)) {
+                            put_back += 1;
+                        }
+                        mcp.insert("https://s/mcp".into(), serde_json::json!({"n": n}));
+                    })
+                    .unwrap();
+                }
+                put_back
+            })
+        };
+        for _ in 0..300 {
+            std::fs::write(home.join("mcp-auth.json"), r#"{"https://t/mcp": {"n": 0}}"#).unwrap();
+            migrate(&home);
+        }
+        done.store(true, Ordering::SeqCst);
+        assert_eq!(refresher.join().unwrap(), 0, "no older token was put back");
+        assert_eq!(
+            read(&path)["mcp"]["https://t/mcp"]["n"],
+            0,
+            "the old file was folded in"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_damaged_store_is_left_as_it_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("axio-auth-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        std::fs::write(&path, "{\"anthropic\": {\"apiKey\": \"k\"").unwrap();
+        let err = save(&path, "openai", "apiKey", "o").unwrap_err();
+        assert!(err.contains("auth.json"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"anthropic\": {\"apiKey\": \"k\"",
+            "the other keys are still there to repair"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
