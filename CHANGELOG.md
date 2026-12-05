@@ -47,7 +47,7 @@ requests in `umbra-me/axio`. Versions follow
   Every change to `auth.json` is now made under the store's lock from
   what the file holds at that moment, and written whole by renaming a
   finished file into place. MCP sign-ins now refresh under the same lock
-  (#151).
+  (#152).
 - `axio update` no longer replaces a copy that Homebrew keeps, or the one
   inside the desktop app, where it would have broken the app's signature.
   It says what to run instead, and `--check` still looks (#147).
