@@ -109,6 +109,9 @@ fn parse_stream<R: BufRead>(
     let mut content = Vec::new();
     let mut stop = None;
     let mut usage = Usage::default();
+    // A summary comes in parts, each from its own heading; without a break
+    // between them they read as one run-on line.
+    let mut thought = false;
     sse::read(reader, |data| {
         req.check()?;
         let ev: Value =
@@ -116,8 +119,11 @@ fn parse_stream<R: BufRead>(
         let item = &ev["item"];
         match ev["type"].as_str().unwrap_or("") {
             "response.output_text.delta" => on(Delta::Text(ev["delta"].as_str().unwrap_or(""))),
+            "response.reasoning_summary_part.added" if thought => on(Delta::ThinkingText("\n\n")),
             "response.reasoning_summary_text.delta" => {
-                on(Delta::ThinkingText(ev["delta"].as_str().unwrap_or("")))
+                let text = ev["delta"].as_str().unwrap_or("");
+                thought |= !text.is_empty();
+                on(Delta::ThinkingText(text))
             }
             "response.function_call_arguments.delta" => {
                 on(Delta::ToolInput(ev["delta"].as_str().unwrap_or("")))
@@ -253,6 +259,41 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":100,"inpu
                 input: json!({"path": "a"})
             }
         );
+    }
+
+    #[test]
+    fn summary_parts_of_the_thinking_start_on_lines_of_their_own() {
+        let stream = r#"data: {"type":"response.output_item.added","item":{"type":"reasoning"}}
+
+data: {"type":"response.reasoning_summary_part.added","summary_index":0}
+
+data: {"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"**Comparing**"}
+
+data: {"type":"response.reasoning_summary_part.added","summary_index":1}
+
+data: {"type":"response.reasoning_summary_text.delta","summary_index":1,"delta":"**Determining**"}
+
+data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"}}
+
+data: {"type":"response.output_item.added","item":{"type":"reasoning"}}
+
+data: {"type":"response.reasoning_summary_part.added","summary_index":0}
+
+data: {"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"**Later**"}
+
+data: {"type":"response.completed","response":{"usage":{}}}
+
+"#;
+        let mut thinking = String::new();
+        super::super::with_request(false, |r| {
+            parse_stream(stream.as_bytes(), r, &mut |d| {
+                if let Delta::ThinkingText(t) = d {
+                    thinking.push_str(t);
+                }
+            })
+        })
+        .unwrap();
+        assert_eq!(thinking, "**Comparing**\n\n**Determining**\n\n**Later**");
     }
 
     #[test]

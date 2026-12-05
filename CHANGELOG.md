@@ -39,6 +39,9 @@ requests in `umbra-me/axio`. Versions follow
 
 ### Fixed
 
+- A ChatGPT model's thinking summary comes in parts, each from its own
+  heading, and they ran together as one line ("**Comparing****Deciding**"
+  in the desktop app). Each part now starts on a line of its own (#152).
 - `axio update` no longer replaces a copy that Homebrew keeps, or the one
   inside the desktop app, where it would have broken the app's signature.
   It says what to run instead, and `--check` still looks (#147).
