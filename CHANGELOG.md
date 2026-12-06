@@ -302,7 +302,7 @@ The first public beta. Everything below was built before the first release.
   effort slider (#49); browsing models by provider in `/model` (#50). Enter in
   a picker sets the default; Ctrl-S applies to this session only.
 
-**Sub-agents** (`plans/subagents.md`)
+**Sub-agents** ([original plan](https://github.com/umbra-me/axio/blob/v0.12.0/plans/subagents.md))
 - `axio agent`: a sub-agent's own process, with a JSON task spec in and JSON
   lines out (#53).
 - The `Agent` tool and role files in Claude Code's agent format, with four
