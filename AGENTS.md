@@ -65,3 +65,16 @@ disposable container. See `e2e/README.md`.
 - `src/session.rs`: append-only JSONL transcripts
 - `src/export.rs`: `axio export`, a saved session as Markdown
 - `src/context.rs`: system prompt and AGENTS.md discovery
+
+## Docs
+
+This repository's notes are in the Umbral vault (`~/umbral/vault`), not in
+this repository. Start at its component note, then the brand's home note:
+
+1. `~/umbral/vault/axio/components/axio-core/Axio harness.md`: what this
+   repository is, where it runs and how it's released.
+2. `~/umbral/vault/axio/Axio.md`: the brand and its other components.
+
+Without the vault on this machine, the same paths are in
+[axio-sh/docs](https://github.com/axio-sh/docs). Find any note with
+`python3 ~/umbral/vault/handbook/tools/find-note.py <component-id or name>`.
