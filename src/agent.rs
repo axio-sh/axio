@@ -1257,7 +1257,14 @@ impl Agent {
                     text: TURN_LIMIT_NOTE.into(),
                 });
             }
-            for text in ui.steered() {
+            // Only a turn that goes on takes them; one that is stopping
+            // leaves them for whoever sent them.
+            let steered = if !stopped && hook_stop.is_none() {
+                ui.steered()
+            } else {
+                Vec::new()
+            };
+            for text in steered {
                 results.push(Block::Text {
                     text: format!("[The user wrote this while you were working:]\n{text}"),
                 });
@@ -2052,6 +2059,36 @@ mod tests {
             Block::Text {
                 text: "[The user wrote this while you were working:]\nuse printf instead".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_message_sent_mid_turn_is_not_taken_by_a_turn_that_is_stopping() {
+        // Stopped while its tool runs, with a message waiting.
+        struct Stopping(Vec<String>, bool);
+        impl Ui for Stopping {
+            fn tool_start(&mut self, _: &str, _: &Value) {
+                self.1 = true;
+            }
+            fn delta(&mut self, _: Delta) {}
+            fn tool_end(&mut self, _: &Result<String, String>) {}
+            fn stopped(&mut self, _: &Stop) {}
+            fn usage(&mut self, _: Usage) {}
+            fn interrupted(&mut self) -> bool {
+                self.1
+            }
+            fn steered(&mut self) -> Vec<String> {
+                std::mem::take(&mut self.0)
+            }
+        }
+        let mut a = bash_then_echo("sleep 1");
+        let mut ui = Stopping(vec!["use printf instead".into()], false);
+        assert!(a.prompt("go", &mut ui).is_err());
+        assert!(ui.1, "its tool started");
+        assert_eq!(
+            ui.0,
+            ["use printf instead"],
+            "left for the client to send again"
         );
     }
 
