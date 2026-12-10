@@ -43,9 +43,16 @@ pub struct Peer {
     running: Mutex<Option<String>>,
     cancel: AtomicBool,
     closed: AtomicBool,
-    /// Messages the client sent into the running prompt (`_axio/steer`),
-    /// for the model at its next step.
-    steered: Mutex<Vec<String>>,
+    /// The prompt that takes messages (`_axio/steer`), and those waiting
+    /// for the model's next step, by the client's id. One lock, so a turn
+    /// opens, takes and closes at once with respect to a steer.
+    steer: Mutex<Steer>,
+}
+
+#[derive(Default)]
+struct Steer {
+    session: Option<String>,
+    waiting: Vec<(String, String)>,
 }
 
 impl Peer {
@@ -58,7 +65,7 @@ impl Peer {
             running: Mutex::new(None),
             cancel: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            steered: Mutex::new(Vec::new()),
+            steer: Mutex::new(Steer::default()),
         })
     }
 
@@ -124,24 +131,27 @@ impl Peer {
         }
         // Taken at once, like a cancel: the prompt it is for is running.
         if msg["method"] == "_axio/steer" {
-            let running = self.running.lock().ok().and_then(|r| r.clone());
-            let text = msg["params"]["text"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let answer = if !running.is_some_and(|r| msg["params"]["sessionId"] == r.as_str()) {
-                Err((
+            let params = &msg["params"];
+            let text = params["text"].as_str().unwrap_or("").trim().to_string();
+            let id = params["id"].as_str().unwrap_or("").to_string();
+            let answer = match self.steer.lock() {
+                _ if text.is_empty() || id.is_empty() || id.len() > 64 => Err((
+                    INVALID_PARAMS,
+                    "a message needs its text and an id".to_string(),
+                )),
+                Ok(mut steer)
+                    if steer
+                        .session
+                        .as_deref()
+                        .is_some_and(|s| params["sessionId"] == s) =>
+                {
+                    steer.waiting.push((id, text));
+                    Ok(json!({"queued": true}))
+                }
+                _ => Err((
                     INVALID_PARAMS,
                     "no prompt is running in that session".to_string(),
-                ))
-            } else if text.is_empty() {
-                Err((INVALID_PARAMS, "nothing to send".to_string()))
-            } else {
-                if let Ok(mut s) = self.steered.lock() {
-                    s.push(text);
-                }
-                Ok(json!({"queued": true}))
+                )),
             };
             self.reply(&msg["id"], answer);
             return None;
@@ -461,8 +471,11 @@ impl Server {
             *r = Some(sid.clone());
         }
         peer.cancel.store(false, Ordering::Relaxed);
-        if let Ok(mut s) = peer.steered.lock() {
-            s.clear();
+        if let Ok(mut steer) = peer.steer.lock() {
+            *steer = Steer {
+                session: Some(sid.clone()),
+                waiting: Vec::new(),
+            };
         }
         let mut turn = Turn {
             peer: &peer,
@@ -521,12 +534,16 @@ impl Server {
         if let Ok(mut r) = peer.running.lock() {
             *r = None;
         }
-        // Sent too late for a next step: the client sends them on itself.
-        let unsteered = peer
-            .steered
+        // Closed, and what came too late for a next step said by id: the
+        // client keeps the text and sends it on itself.
+        let unsteered: Vec<String> = peer
+            .steer
             .lock()
-            .map(|mut s| std::mem::take(&mut *s))
-            .unwrap_or_default();
+            .map(|mut steer| std::mem::take(&mut *steer).waiting)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         let cancelled = peer.cancel.swap(false, Ordering::Relaxed);
         let now = s.agent.permissions().mode;
         if now != mode {
@@ -1071,10 +1088,13 @@ impl Turn<'_> {
 impl Ui for Turn<'_> {
     fn steered(&mut self) -> Vec<String> {
         self.peer
-            .steered
+            .steer
             .lock()
-            .map(|mut s| std::mem::take(&mut *s))
+            .map(|mut steer| std::mem::take(&mut steer.waiting))
             .unwrap_or_default()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
     }
 
     fn delta(&mut self, d: Delta) {
@@ -1774,29 +1794,32 @@ mod tests {
             true
         );
         let sid = c.new_session(&dir);
+        let steer = |c: &mut Client, session: &str, text: &str, id: Option<&str>| {
+            let mut params = json!({"sessionId": session, "text": text});
+            if let Some(id) = id {
+                params["id"] = json!(id);
+            }
+            c.call("_axio/steer", params)
+        };
         // Nothing runs yet: there is nothing to steer.
-        assert!(
-            c.call("_axio/steer", json!({"sessionId": sid, "text": "early"}))["error"].is_object()
-        );
+        assert!(steer(&mut c, &sid, "early", Some("s0"))["error"].is_object());
 
         c.send(
             json!({"jsonrpc": "2.0", "id": 500, "method": "session/prompt",
                       "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}}),
         );
         std::thread::sleep(Duration::from_millis(100));
-        let steer = c.call(
-            "_axio/steer",
-            json!({"sessionId": sid, "text": "use the other file"}),
-        );
-        assert_eq!(steer["result"]["queued"], true, "{steer}");
+        // An id is needed, to say which were not taken.
+        assert!(steer(&mut c, &sid, "no id", None)["error"].is_object());
+        let queued = steer(&mut c, &sid, "use the other file", Some("s1"));
+        assert_eq!(queued["result"]["queued"], true, "{queued}");
         let done = c.wait("the prompt", |v| {
             v["id"] == 500 && v.get("method").is_none()
         });
         assert_eq!(done["result"]["stopReason"], "end_turn");
-        assert!(
-            done["result"]["_meta"]["axio"]["unsteered"]
-                .as_array()
-                .is_none_or(Vec::is_empty),
+        assert_eq!(
+            done["result"]["_meta"]["axio"]["unsteered"],
+            json!([]),
             "{done}"
         );
         let said = c.updates("agent_message_chunk");
@@ -1822,24 +1845,28 @@ mod tests {
                       "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}}),
         );
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            c.call(
-                "_axio/steer",
-                json!({"sessionId": sid, "text": "and then this"})
-            )["result"]["queued"],
-            true
+        let left = c.call(
+            "_axio/steer",
+            json!({"sessionId": sid, "text": "and then this", "id": "s2"}),
         );
+        assert_eq!(left["result"]["queued"], true);
         // Another session's turn is not this one.
-        assert!(
-            c.call("_axio/steer", json!({"sessionId": "other", "text": "x"}))["error"].is_object()
+        let other = c.call(
+            "_axio/steer",
+            json!({"sessionId": "other", "text": "x", "id": "s3"}),
         );
+        assert!(other["error"].is_object());
         let done = c.wait("the prompt", |v| {
             v["id"] == 600 && v.get("method").is_none()
         });
-        assert_eq!(
-            done["result"]["_meta"]["axio"]["unsteered"],
-            json!(["and then this"])
+        // Only the ids come back: the client keeps what it sent.
+        assert_eq!(done["result"]["_meta"]["axio"]["unsteered"], json!(["s2"]));
+        // Once the turn is over, it takes none.
+        let late = c.call(
+            "_axio/steer",
+            json!({"sessionId": sid, "text": "late", "id": "s4"}),
         );
+        assert!(late["error"].is_object());
     }
 
     #[test]
