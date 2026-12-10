@@ -50,11 +50,11 @@ cargo build --release --locked && sh e2e/all.sh target/release/axio
   `tests/print_json.rs` does. A live run spends someone's money.
 - **Never edit history in place.** Anthropic binds thinking blocks to the
   exact prefix: append, or compact between prompts.
-- **Add a line to `CHANGELOG.md`** under `## Unreleased` for anything a
-  user would notice, with the pull request's number.
 - **Title the pull request as a Conventional Commit**, such as
   `fix(mcp): restart a server that exited`. The type decides the next
-  version: see [`docs/releasing.md`](docs/releasing.md).
+  version, and the title becomes the pull request's line in
+  `CHANGELOG.md`, written at release: see
+  [`docs/releasing.md`](docs/releasing.md).
 
 [`AGENTS.md`](AGENTS.md) maps the source files, and is also what a coding
 agent reads when it works here.

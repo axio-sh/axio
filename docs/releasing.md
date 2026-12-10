@@ -7,17 +7,33 @@ the interface is still settling:
 
 - a `fix:` change raises the patch number (0.1.0 → 0.1.1);
 - a `feat:` change, or a breaking one, raises the minor number (0.1.1 →
-  0.2.0); breaking changes are listed under **Breaking** in the changelog;
+  0.2.0); a breaking change is marked `!` (`feat!:`) and listed under
+  **Changed**, starting **Breaking:**;
 - a version with a suffix (`0.2.0-beta.1`) is a prerelease: GitHub marks it
   so, and `axio update` skips it.
 
-`CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Every pull request adds its line under `## Unreleased`.
+`CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and is generated, not written by hand: at release,
+[git-cliff](https://git-cliff.org) turns the titles of the pull requests
+merged since the last tag into the release's section, one line each with its
+number (`cliff.toml` says how). `feat` is Added; `refactor`, `perf` and
+anything breaking is Changed; `fix` is Fixed; a title that mentions security
+is Security; one that removes or drops something is Removed. `chore`, `docs`,
+`test`, `ci`, `build` and `style` are left out unless breaking.
 
 ## Cutting a release
 
-1. Move the `## Unreleased` entries under a new `## [X.Y.Z] - YYYY-MM-DD`
-   heading and leave an empty `## Unreleased` above it.
+1. Write the release's section from the pull requests:
+
+   ```sh
+   git cliff --unreleased --tag vX.Y.Z --strip all
+   ```
+
+   Put what it prints under `## Unreleased`, leaving that heading empty
+   above it, and set the date to the release's. Then edit it: reword a line
+   that reads badly, drop one a user would not notice, sort or drop any
+   under "Untitled pull requests", and fold in anything still listed by hand
+   under Unreleased. Add nothing the pull requests do not say.
 2. Set `version = "X.Y.Z"` in `Cargo.toml` and run `cargo build --offline`
    so `Cargo.lock` follows (`--locked` refuses to write the new version).
 3. Check that the notes come out: `sh scripts/release-notes.sh X.Y.Z`.
