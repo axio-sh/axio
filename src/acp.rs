@@ -134,26 +134,32 @@ impl Peer {
             let params = &msg["params"];
             let text = params["text"].as_str().unwrap_or("").trim().to_string();
             let id = params["id"].as_str().unwrap_or("").to_string();
-            let answer = match self.steer.lock() {
-                _ if text.is_empty() || id.is_empty() || id.len() > 64 => Err((
+            // Answered while the turn's state is held, so the answer is
+            // written before the turn can close and write its result: a
+            // client never hears of a message after the turn it went to.
+            let Ok(mut steer) = self.steer.lock() else {
+                return None;
+            };
+            let answer = if text.is_empty() || id.is_empty() || id.len() > 64 {
+                Err((
                     INVALID_PARAMS,
                     "a message needs its text and an id".to_string(),
-                )),
-                Ok(mut steer)
-                    if steer
-                        .session
-                        .as_deref()
-                        .is_some_and(|s| params["sessionId"] == s) =>
-                {
-                    steer.waiting.push((id, text));
-                    Ok(json!({"queued": true}))
-                }
-                _ => Err((
+                ))
+            } else if steer
+                .session
+                .as_deref()
+                .is_some_and(|s| params["sessionId"] == s)
+            {
+                steer.waiting.push((id, text));
+                Ok(json!({"queued": true}))
+            } else {
+                Err((
                     INVALID_PARAMS,
                     "no prompt is running in that session".to_string(),
-                )),
+                ))
             };
             self.reply(&msg["id"], answer);
+            drop(steer);
             return None;
         }
         if msg["method"] == "session/cancel" {
