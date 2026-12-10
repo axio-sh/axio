@@ -1259,8 +1259,12 @@ impl Agent {
             }
             // Only a turn that goes on takes them; one that is stopping
             // leaves them for whoever sent them.
-            let goes_on = !stopped && hook_stop.is_none();
-            for text in goes_on.then(|| ui.steered()).unwrap_or_default() {
+            let steered = if !stopped && hook_stop.is_none() {
+                ui.steered()
+            } else {
+                Vec::new()
+            };
+            for text in steered {
                 results.push(Block::Text {
                     text: format!("[The user wrote this while you were working:]\n{text}"),
                 });
