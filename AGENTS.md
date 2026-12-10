@@ -17,8 +17,8 @@ Its desktop app is `axio-sh/desktop`; see "With the desktop" below.
 - Every behaviour change starts with a failing test. Provider streams are
   tested from recorded SSE text, never from live calls.
 - Live provider runs spend the owner's money: ask first.
-- Each user-facing change adds a line under Unreleased in CHANGELOG.md, with
-  its pull request number.
+- Pull request titles are Conventional Commits. CHANGELOG.md is generated
+  from them at release with git-cliff, then edited (`docs/releasing.md`).
 
 ## With the desktop
 

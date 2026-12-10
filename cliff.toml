@@ -1,0 +1,52 @@
+# git-cliff (https://git-cliff.org) writes a release's CHANGELOG.md section
+# from the pull requests merged since the last tag:
+#   git cliff --unreleased --tag vX.Y.Z --strip all
+# Each pull request is one line, from its title, which is a Conventional
+# Commit. A person then edits the text; nothing is added that the titles
+# do not say.
+
+[changelog]
+body = """
+{%- if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else -%}
+## Unreleased
+{%- endif %}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | split(pat="\n") | first | trim | upper_first }}
+{%- endfor %}
+{% endfor %}
+"""
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+# A merged pull request's commit says "Merge pull request #N from
+# owner/branch", then its title. Make that "<title> (#N)", and keep the
+# branch name when the merge carries no title, for a person to sort.
+commit_preprocessors = [
+  { pattern = '\AMerge pull request #(\d+) from [^\n]*\n\s*\n([^\n]+)[\s\S]*\z', replace = '$2 (#$1)' },
+  { pattern = '\AMerge pull request #(\d+) from [^/\s]+/(\S+)\s*\z', replace = 'untitled: $2 (#$1)' },
+]
+# The first match wins. Only pull requests count: a title that ends in
+# "(#N)", from a merge or a squash. Branch commits and other commits are left
+# out, as are chore, docs, test, ci, build and style unless marked breaking.
+commit_parsers = [
+  { message = '(?mi)\A(feat|fix|refactor|perf|[a-z]+(\([^)\n]*\))?!)[^\n]*security[^\n]*\(#\d+\)$', group = "<!-- 3 -->Security" },
+  { message = '(?m)\A(feat|fix|refactor|perf)(\([^)\n]*\))?!?: (remove|drop) [^\n]*\(#\d+\)$', group = "<!-- 4 -->Removed" },
+  { message = '(?m)\A[a-z]+(\([^)\n]*\))?!: (remove|drop) [^\n]*\(#\d+\)$', group = "<!-- 4 -->Removed" },
+  { message = '(?m)\A[a-z]+(\([^)\n]*\))?!:[^\n]*\(#\d+\)$', group = "<!-- 1 -->Changed" },
+  { message = '(?m)\Afeat(\([^)\n]*\))?:[^\n]*\(#\d+\)$', group = "<!-- 0 -->Added" },
+  { message = '(?m)\A(refactor|perf)(\([^)\n]*\))?:[^\n]*\(#\d+\)$', group = "<!-- 1 -->Changed" },
+  { message = '(?m)\Afix(\([^)\n]*\))?:[^\n]*\(#\d+\)$', group = "<!-- 2 -->Fixed" },
+  { message = '(?m)\Auntitled:[^\n]*\(#\d+\)$', group = "<!-- 5 -->Untitled pull requests: sort or remove" },
+  { message = '.*', skip = true },
+]
+protect_breaking_commits = false
+filter_commits = true
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+"
+sort_commits = "newest"
