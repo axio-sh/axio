@@ -7,6 +7,12 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+### Added
+
+- `axio acp` takes messages into a running turn: `_axio/steer` gives
+  the model the text at its next step, and text it never got comes back
+  with the turn (#PR).
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

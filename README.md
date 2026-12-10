@@ -566,6 +566,13 @@ before, in a terminal, or when the client starts `axio acp --trust`;
   back to before the last that many of your messages, as `/rewind` does, and
   answers with the `prompts` kept. Files stay as they are: a client that
   keeps its own checkpoints puts those back.
+- `_axio/steer` (advertised as `agentCapabilities._meta.axio.steer`) with a
+  `sessionId` and `text`, sent while that session's `session/prompt` runs,
+  gives the model your message at its next step, with the results of the
+  tools it ran, as typing during a turn does in the terminal. It answers
+  `{"queued": true}` at once, or an error when no prompt is running. Text
+  the model never got, because the turn ended first, comes back in the
+  prompt's result as `_meta.axio.unsteered`, for the client to send next.
 - When the client offers file access, Read, Write and Edit go through it: they
   see unsaved buffers, and the editor applies the changes. Commands still run
   in axio, under its sandbox and permission rules, not in the editor's
