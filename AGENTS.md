@@ -2,8 +2,7 @@
 
 Axio is a minimal coding agent harness: one Rust binary, four tools (read,
 write, edit, bash), streaming providers, JSONL sessions and AGENTS.md context.
-The desktop super app that used to live here is now Axio Atrium
-(`umbra-me/axio-atrium`).
+Its desktop app is `axio-sh/desktop`; see "With the desktop" below.
 
 ## Rules
 
@@ -20,6 +19,22 @@ The desktop super app that used to live here is now Axio Atrium
 - Live provider runs spend the owner's money: ask first.
 - Each user-facing change adds a line under Unreleased in CHANGELOG.md, with
   its pull request number.
+
+## With the desktop
+
+`axio` and the Axio desktop app (`axio-sh/desktop`) are made together.
+Each works alone, and together they share `~/.axio`.
+- **Shared state:** sessions, sign-ins, settings, plugins and MCP servers.
+- **Sessions both ways:** the desktop resumes terminal sessions over ACP
+  (`session/list`, `session/load`), and `/resume` continues desktop
+  threads. Keep both working.
+- **Features:** a desktop feature that makes sense here comes here too,
+  in the same slice or a named follow-up, within the rule above to keep
+  `axio` small (a command or a skill rather than a screen).
+- **Releases:** a desktop release pins a matching `axio` release, tagged
+  first.
+
+The rule and its backlog are in the [desktop roadmap](https://github.com/axio-sh/docs/blob/main/plans/axio-desktop-roadmap.md).
 
 ## Checks
 
