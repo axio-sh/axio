@@ -28,7 +28,7 @@ pub const ABORTED: &str = "aborted";
 pub enum Api {
     Anthropic,
     OpenAi,
-    /// The Responses API, for a ChatGPT sign-in.
+    /// The Responses API, for ChatGPT sign-ins and custom endpoints.
     Responses,
 }
 
@@ -53,7 +53,7 @@ impl Model {
         };
         let api = match provider.as_str() {
             "anthropic" => Api::Anthropic,
-            crate::chatgpt::PROVIDER => Api::Responses,
+            crate::chatgpt::PROVIDER | responses::PROVIDER => Api::Responses,
             _ => Api::OpenAi,
         };
         Model { provider, id, api }
@@ -269,20 +269,25 @@ fn complete_on_api(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, St
     }
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    http(None)
-}
-
 /// An HTTP client that never follows redirects: a redirect would carry
 /// headers such as `x-api-key` to whatever server it names. A 3xx comes
 /// back as an error status instead.
 pub(crate) fn http(timeout: Option<Duration>) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    http_for(timeout, ErrorDetails::Provider)
+}
+
+fn http_for(timeout: Option<Duration>, errors: ErrorDetails) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_global(timeout)
-        .build()
-        .into()
+        .timeout_global(timeout);
+    // An HTTP proxy could receive the custom endpoint's bearer key in cleartext.
+    let config = if matches!(errors, ErrorDetails::Responses) {
+        config.proxy(None)
+    } else {
+        config
+    };
+    config.build().into()
 }
 
 /// A set environment variable, with empty values treated as unset.
@@ -294,10 +299,18 @@ pub fn env(name: &str) -> Option<String> {
 pub(crate) enum ErrorDetails {
     Provider,
     ChatGpt,
+    Responses,
 }
 
 impl ErrorDetails {
     pub(crate) fn body(self, status: u16, text: &str) -> String {
+        if matches!(self, Self::Responses) {
+            match status {
+                401 | 403 => return responses::KEY_HINT.into(),
+                300..=399 | 404 | 405 => return responses::BASE_HINT.into(),
+                _ => {}
+            }
+        }
         if !matches!(self, Self::ChatGpt) || status != 401 {
             return error_body(text);
         }
@@ -327,7 +340,7 @@ pub(crate) fn post_stream(
     body: &serde_json::Value,
     errors: ErrorDetails,
 ) -> Result<BufReader<impl Read + use<>>, String> {
-    let mut req = agent().post(url);
+    let mut req = http_for(None, errors).post(url);
     for (k, v) in headers {
         req = req.header(*k, v);
     }
@@ -372,7 +385,7 @@ pub(crate) fn get_json_within(
     errors: ErrorDetails,
     wait: Duration,
 ) -> Result<serde_json::Value, String> {
-    let mut req = http(Some(wait)).get(url);
+    let mut req = http_for(Some(wait), errors).get(url);
     for (k, v) in headers {
         req = req.header(*k, v);
     }
@@ -429,11 +442,12 @@ pub fn info(model: &str) -> Option<Info> {
     all.iter().find(|(m, _)| m == model).map(|(_, i)| i.clone())
 }
 
-/// Providers with a built-in endpoint.
-pub const KNOWN: [&str; 6] = [
+/// Named provider rows, including the configurable Responses endpoint.
+pub const KNOWN: [&str; 7] = [
     "anthropic",
     "chatgpt",
     "openai",
+    responses::PROVIDER,
     "openrouter",
     OLLAMA_CLOUD,
     opencode::PROVIDER,
@@ -444,12 +458,18 @@ pub const KNOWN: [&str; 6] = [
 pub fn signed_in() -> Vec<String> {
     let mut out: Vec<String> = KNOWN
         .iter()
-        .filter(|p| !crate::auth::missing_key(p))
+        .filter(|p| {
+            if **p == responses::PROVIDER {
+                responses::connection().is_ok()
+            } else {
+                !crate::auth::missing_key(p)
+            }
+        })
         .map(|p| p.to_string())
         .collect();
     if let Some(path) = crate::auth::path() {
         for (name, entry) in crate::auth::read(path) {
-            if !matches!(name.as_str(), "mcp" | "chatgpt")
+            if !matches!(name.as_str(), "mcp" | "chatgpt" | responses::PROVIDER)
                 && !out.contains(&name)
                 && entry["baseUrl"].is_string()
             {
@@ -465,6 +485,7 @@ pub fn models(provider: &str) -> Result<Vec<String>, String> {
     let ids = match provider {
         "anthropic" => anthropic::models()?,
         crate::chatgpt::PROVIDER => crate::chatgpt::models()?,
+        responses::PROVIDER => responses::models()?,
         opencode::PROVIDER => opencode::models()?,
         p => openai::models(p)?,
     };

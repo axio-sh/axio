@@ -16,6 +16,7 @@ fn display_name(provider: &str) -> String {
     match provider {
         "anthropic" => "Anthropic".into(),
         "openai" => "OpenAI".into(),
+        provider::responses::PROVIDER => "OpenAI Responses endpoint".into(),
         "chatgpt" => "ChatGPT subscription".into(),
         "openrouter" => "OpenRouter".into(),
         "ollama-cloud" => "Ollama Cloud".into(),
@@ -328,8 +329,7 @@ fn keys_in_environment(provider: &str) -> Vec<String> {
         .collect()
 }
 
-/// Asks for what `provider` needs and saves it; `other` also asks for a name
-/// and a base URL. Returns the provider's name once saved.
+/// Asks for what `provider` needs and returns the provider's name once saved.
 fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
     if provider == crate::chatgpt::PROVIDER {
         return chatgpt_sign_in(term).then(|| provider.to_string());
@@ -344,6 +344,11 @@ fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
             note(term, &format!("{name:?} cannot be used as a provider name"));
             return None;
         }
+        name
+    } else {
+        provider.to_string()
+    };
+    let url = if matches!(provider, "other" | provider::responses::PROVIDER) {
         let keys = term.keys.as_mut().expect("keys");
         let Some(url) = menu::ask(
             keys,
@@ -353,13 +358,9 @@ fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
             note(term, "nothing saved");
             return None;
         };
-        if let Err(e) = auth::save(&path, &name, "baseUrl", &url) {
-            note(term, &format!("axio: {e}"));
-            return None;
-        }
-        name
+        Some(url)
     } else {
-        provider.to_string()
+        None
     };
     let optional = provider == "other";
     let question = format!(
@@ -368,18 +369,21 @@ fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
         if optional { " (Enter for none)" } else { "" }
     );
     let keys = term.keys.as_mut().expect("keys");
-    match menu::ask(keys, &question, true) {
-        Some(key) => {
-            if let Err(e) = auth::save(&path, &name, "apiKey", &key) {
-                note(term, &format!("axio: {e}"));
-                return None;
-            }
+    let key = menu::ask(keys, &question, true);
+    if key.is_none() && !optional {
+        note(term, "nothing saved");
+        return None;
+    }
+    if let Err(e) = auth::update_section(&path, &name, |entry| {
+        if let Some(url) = url {
+            entry.insert("baseUrl".into(), url.into());
         }
-        None if optional => {}
-        None => {
-            note(term, "nothing saved");
-            return None;
+        if let Some(key) = key {
+            entry.insert("apiKey".into(), key.into());
         }
+    }) {
+        note(term, &format!("axio: {e}"));
+        return None;
     }
     note(term, &format!("saved {name} to {}", path.display()));
     Some(name)
@@ -1229,6 +1233,7 @@ mod tests {
                 ("anthropic", "Anthropic · signed in · in use"),
                 ("chatgpt", "ChatGPT subscription · not set up"),
                 ("openai", "OpenAI · not set up"),
+                ("responses", "OpenAI Responses endpoint · not set up"),
                 ("openrouter", "OpenRouter · not set up"),
                 ("ollama-cloud", "Ollama Cloud · not set up"),
                 ("opencode-go", "OpenCode Go · not set up",),

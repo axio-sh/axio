@@ -287,8 +287,8 @@ pub fn saved(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether `provider` lacks the key it needs. Providers axio has no
-/// built-in endpoint for treat their key as optional.
+/// Whether `provider` lacks the key it needs. Other chat completions
+/// endpoints treat their key as optional.
 pub fn missing_key(provider: &str) -> bool {
     match provider {
         "anthropic" => {
@@ -299,6 +299,7 @@ pub fn missing_key(provider: &str) -> bool {
         "openai"
         | "openrouter"
         | crate::provider::OLLAMA_CLOUD
+        | crate::provider::responses::PROVIDER
         | crate::provider::opencode::PROVIDER => api_key(provider).is_none(),
         _ => false,
     }

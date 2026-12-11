@@ -1,15 +1,80 @@
-//! OpenAI's Responses API, used for ChatGPT sign-ins, which chat completions
-//! refuses. Reasoning comes back encrypted and is sent back unchanged, so a
+//! OpenAI's Responses API for ChatGPT sign-ins and configurable endpoints.
+//! Reasoning comes back encrypted and is sent back unchanged, so a
 //! model keeps its reasoning across tool calls without OpenAI storing it.
 
 use super::anthropic::parse_input;
-use super::{Delta, ErrorDetails, Reply, Request, Stop, Usage, post_stream};
+use super::{Connection, Delta, ErrorDetails, Reply, Request, Stop, Usage, post_stream};
 use crate::message::{Block, Message};
 use crate::sse;
 use serde_json::{Value, json};
 use std::io::BufRead;
 
+pub const PROVIDER: &str = "responses";
+
+pub(super) const BASE_HINT: &str = "set RESPONSES_BASE_URL or responses.baseUrl in auth.json to the Responses API base (without /responses)";
+pub(super) const KEY_HINT: &str =
+    "set RESPONSES_API_KEY or responses.apiKey in auth.json to a valid key for this endpoint";
+
+fn base(base: String) -> Result<String, String> {
+    let uri: ureq::http::Uri = base.parse().map_err(|_| BASE_HINT)?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.host().is_none_or(str::is_empty)
+        || uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        || base.contains(['?', '#'])
+    {
+        return Err(BASE_HINT.into());
+    }
+    Ok(base.trim_end_matches('/').to_string())
+}
+
+pub(super) fn connection() -> Result<Connection, String> {
+    // Read the saved URL and key together so a concurrent sign-in cannot mix them.
+    let saved = crate::auth::path()
+        .and_then(|path| crate::auth::read(path).remove(PROVIDER))
+        .unwrap_or_default();
+    let setting = |env, field: &str| {
+        super::env(env).or_else(|| {
+            saved[field]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+        })
+    };
+    let base = base(setting("RESPONSES_BASE_URL", "baseUrl").ok_or(BASE_HINT)?)?;
+    let key = setting("RESPONSES_API_KEY", "apiKey").ok_or(KEY_HINT)?;
+    Ok((base, vec![("authorization", format!("Bearer {key}"))]))
+}
+
+pub(super) fn models() -> Result<Vec<String>, String> {
+    let (base, headers) = connection()?;
+    let list = super::get_json(&format!("{base}/models"), &headers, ErrorDetails::Responses)
+        .map_err(explain_connection)?;
+    super::model_ids(&list)
+}
+
+fn explain_connection(mut error: String) -> String {
+    if error.starts_with("request to ")
+        || error.starts_with("could not reach ")
+        || error.ends_with("did not return JSON")
+    {
+        error.push_str("; ");
+        error.push_str(BASE_HINT);
+    }
+    error
+}
+
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
+    if req.model.provider == PROVIDER {
+        let (base, headers) = connection()?;
+        let reader = post_stream(
+            &format!("{base}/responses"),
+            &headers,
+            &body(req),
+            ErrorDetails::Responses,
+        )
+        .map_err(explain_connection)?;
+        return parse_stream(reader, req, on);
+    }
     let explained = |e: String| crate::chatgpt::explain(&e).unwrap_or(e);
     let url = format!("{}/responses", crate::chatgpt::API);
     let body = body(req);
