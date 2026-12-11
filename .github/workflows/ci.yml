@@ -1,26 +1,11 @@
 name: ci
 
-# Docs- and config-only changes skip CI: nothing here builds from them.
+# Every PR runs this workflow, so `gate` can be a required check. Docs- and
+# config-only changes skip the build jobs: nothing here builds from them.
 on:
   pull_request:
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
-      - "cliff.toml"
-      - "LICENSE*"
-      - "NOTICE*"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
   push:
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
-      - "cliff.toml"
-      - "LICENSE*"
-      - "NOTICE*"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
 
 permissions:
   contents: read
@@ -30,7 +15,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          code=true
+          if [ -n "$BASE" ] && [ "${BASE//0/}" != "" ] && files=$(git diff --name-only "$BASE...$HEAD"); then
+            code=false
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case $f in
+                docs/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md) ;;
+                */*) code=true; break ;;
+                *.md|cliff.toml|LICENSE*|NOTICE*) ;;
+                *) code=true; break ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +71,8 @@ jobs:
           ! grep -q FAIL "$RUNNER_TEMP/get.txt"
 
   terminal:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +90,8 @@ jobs:
       - run: cargo test --locked -p axio-core --lib -- --ignored allowed_lines_never_run_a_denied_program
 
   supply-chain:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # What the dependency tree may contain: advisories, bans, licences and
     # sources. deny.toml says which; cargo deny says whether the tree keeps
     # to it.
@@ -88,3 +109,25 @@ jobs:
       # rust-toolchain.toml pins the compiler; rustup installs it here.
       - run: rustup toolchain install
       - run: cargo deny --locked check
+
+  # The one required check. It passes when every build job passed, or when
+  # `changes` found a docs-only change and they were skipped.
+  gate:
+    if: always()
+    needs: [changes, check, terminal, supply-chain]
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.terminal.result }} ${{ needs.supply-chain.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE jobs: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          for r in $RESULTS; do
+            case $CODE/$r in
+              */success|false/skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
