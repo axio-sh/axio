@@ -476,10 +476,11 @@ impl Drop for TestDir {
 fn byte_and_file_caps_keep_only_complete_lines() {
     let dir = TestDir::new();
     let lines = include_str!("fixtures/axio-usage.jsonl");
+    // Windows checkouts may turn the fixture's LF into CRLF; count real bytes.
     let first_usage_end = lines
-        .lines()
+        .split_inclusive('\n')
         .take(2)
-        .map(|line| line.len() + 1)
+        .map(str::len)
         .sum::<usize>();
     let path = dir.write("capped.jsonl", lines);
     let now = ts("2026-11-02T00:00:00Z");
