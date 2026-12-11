@@ -5,7 +5,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(feature = "memory")]
 mod store_dir;
+#[cfg(feature = "memory")]
 pub(crate) use store_dir::StoreDir;
 
 #[cfg(unix)]

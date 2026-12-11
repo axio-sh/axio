@@ -22,8 +22,6 @@ const COMMANDS: &[&[&str]] = &[
     &["export"],
     &["export", "-s", "x"],
     &["export", "-o", "out.md"],
-    &["memory"],
-    &["memory", "delete-all", "--yes"],
     &["profile"],
     &["profile", "full"],
     &["auth"],
