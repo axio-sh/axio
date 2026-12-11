@@ -10,6 +10,7 @@ use crate::{
 use axio_core::front_end::{Event, FrontEnd};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
+use term::ProgramStatus;
 
 /// The interactive header's name. A dev build adds a short `dev` tag.
 fn program_title(dev: Option<&str>) -> &'static str {
@@ -628,6 +629,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         cwd,
         mut prompt,
         prepared,
+        resume_token,
     } = launch;
     let workspace::Prepared {
         mut agent,
@@ -645,7 +647,14 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd);
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
+    let raw = term::RawMode::enter(resume_token).ok_or("could not configure the terminal")?;
+    term.reports = raw.reports;
+    term.report(ProgramStatus::Idle);
+    raw.resume(
+        agent.session.as_ref().map(|s| s.path.as_path()),
+        &cwd,
+        &profile.name,
+    );
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
@@ -742,13 +751,25 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ("/login", p) => interactive::login(&mut agent, &mut term, &mut models, p),
             ("/logout", p) => interactive::logout(&mut term, &mut models, p),
             ("/effort", "") => interactive::pick_effort(&mut agent, &mut term),
-            ("/resume", _) => interactive::resume(&mut agent, &mut term, &sessions),
+            ("/resume", _) => {
+                interactive::resume(&mut agent, &mut term, &sessions);
+                raw.resume(
+                    agent.session.as_ref().map(|s| s.path.as_path()),
+                    &cwd,
+                    &profile.name,
+                );
+            }
             ("/new" | "/clear", _) => {
                 shell_notes.clear();
                 agent.messages.clear();
                 agent.context = 0;
                 if agent.session.is_some() {
                     agent.session = Some(session::Session::create(&sessions, &cwd)?);
+                    raw.resume(
+                        agent.session.as_ref().map(|s| s.path.as_path()),
+                        &cwd,
+                        &profile.name,
+                    );
                 }
                 eprintln!("{}", term.dim("new session"));
             }
@@ -911,20 +932,24 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     None => input.to_string(),
                 };
                 term.begin_turn();
+                term.report(ProgramStatus::Working);
                 let notes = shell_notes
                     .drain(..)
                     .map(|text| message::Block::Text { text });
-                match agent.prompt_with(&text, notes.collect(), &mut term) {
-                    Ok(()) => {}
+                let status = match agent.prompt_with(&text, notes.collect(), &mut term) {
+                    Ok(()) => ProgramStatus::Done,
                     Err(e) if e == agent::ABORTED => {
                         term.event(Event::Notice("stopped"));
+                        ProgramStatus::Stopped
                     }
                     Err(e) => {
                         term.event(Event::Notice(""));
                         let e = term::clean(&e);
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
+                        ProgramStatus::Error
                     }
-                }
+                };
+                term.report(status);
                 let line = turn_line(
                     &term,
                     &agent,

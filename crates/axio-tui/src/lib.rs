@@ -35,6 +35,7 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub prompt: String,
     pub prepared: Prepared,
+    pub resume_token: Option<String>,
 }
 
 /// A session at the terminal until the user leaves it. The terminal is in

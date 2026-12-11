@@ -29,6 +29,7 @@ pub struct Term {
     /// Colour and spinner on stderr.
     pub color: bool,
     pub keys: Option<term::Keys>,
+    pub reports: bool,
     pub turn: Usage,
     pub turn_started: Instant,
     /// Totals for the whole session, for the summary on exit.
@@ -64,6 +65,7 @@ impl Term {
         Term {
             color: color_err,
             keys: None,
+            reports: false,
             turn: Usage::default(),
             turn_started: Instant::now(),
             turns: 0,
@@ -98,6 +100,10 @@ impl Term {
     /// the next prompt.
     pub fn take_queued(&mut self) -> Vec<String> {
         std::mem::take(&mut self.queued)
+    }
+
+    pub fn report(&self, status: term::ProgramStatus) {
+        term::report_status(self.reports, status);
     }
 
     pub fn begin_turn(&mut self) {
@@ -666,6 +672,7 @@ impl FrontEnd for Term {
         self.settle();
         let color = self.color;
         let title = format!("{} {question}", self.paint(YELLOW, "?"));
+        self.report(term::ProgramStatus::Permission);
         let keys = self.keys.as_mut()?;
         let choices = options
             .iter()
@@ -674,6 +681,7 @@ impl FrontEnd for Term {
         let picker = crate::menu::Picker::new(&title, choices, None)
             .with_hint("↑↓ move · Enter choose · Esc means no");
         let picked = crate::menu::pick(keys, picker, color);
+        self.report(term::ProgramStatus::Running);
         let answer = picked.map_or("No".to_string(), |i| options[i].clone());
         if !answer.starts_with("Yes") {
             self.previewed = None;
@@ -690,12 +698,14 @@ impl FrontEnd for Term {
         let question = term::clean(question);
         self.settle();
         let mark = self.paint(YELLOW, "?");
+        self.report(term::ProgramStatus::Question);
         let Some(keys) = &mut self.keys else {
             return false;
         };
         eprint!("{mark} {question} [y/N] ");
         let _ = io::stderr().flush();
         let yes = matches!(keys.next(), Some(term::Key::Char('y' | 'Y')));
+        self.report(term::ProgramStatus::Running);
         eprintln!("{}", if yes { "yes" } else { "no" });
         yes
     }
