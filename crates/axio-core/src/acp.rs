@@ -10,7 +10,8 @@ use crate::front_end::{Event, FrontEnd, Permission, ToolReply};
 use crate::message::{Block, Message};
 use crate::provider::{Model, Stop, Usage};
 use crate::skills::Library;
-use crate::tool_types::{Answer, DECLINED, Question};
+use crate::tool_status::ASK_USER_DECLINED;
+use crate::tool_types::{Answer, Question};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -1323,7 +1324,7 @@ impl FrontEnd for Turn<'_> {
     }
 
     fn answer_question(&mut self, q: Question<'_>) -> Result<Answer, &'static str> {
-        let (id, _) = self.current.as_ref().ok_or(DECLINED)?;
+        let (id, _) = self.current.as_ref().ok_or(ASK_USER_DECLINED)?;
         let opts = q
             .options
             .iter()
@@ -1343,13 +1344,15 @@ impl FrontEnd for Turn<'_> {
                 option
             })
             .collect();
-        let outcome = self.request_options(id, q.prompt, opts).ok_or(DECLINED)?;
+        let outcome = self
+            .request_options(id, q.prompt, opts)
+            .ok_or(ASK_USER_DECLINED)?;
         let i: usize = outcome["optionId"]
             .as_str()
             .filter(|id| id.len() == 1)
             .and_then(|id| id.parse().ok())
             .filter(|&i| i < q.options.len())
-            .ok_or(DECLINED)?;
+            .ok_or(ASK_USER_DECLINED)?;
         if i == q.other {
             // ACP permission replies carry the option ID; the client's text is an extension.
             let text = outcome["_meta"]["axio"]["answer"]

@@ -27,8 +27,6 @@ pub struct Modules {
 }
 
 pub const ASK_USER: &str = "AskUser";
-pub const NO_USER: &str = "AskUser: no user available";
-pub const DECLINED: &str = "user declined";
 
 pub struct Question<'a> {
     pub prompt: &'a str,

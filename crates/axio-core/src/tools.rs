@@ -4,8 +4,8 @@ use crate::output::{MAX_BYTES, MAX_LINES};
 pub use crate::path::resolve;
 pub use crate::process::kill;
 pub use crate::text::strip_ansi;
-use crate::tool_status::tool_status_text;
-use crate::tool_types::{ASK_USER, Answer, DECLINED, Question};
+use crate::tool_status::{ASK_USER_DECLINED, tool_status_text};
+use crate::tool_types::{ASK_USER, Answer, Question};
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
 use std::io::Read;
@@ -118,7 +118,7 @@ pub(crate) fn ask_user(input: &Value, ui: &mut dyn FrontEnd) -> Result<String, S
             }
             Answer::Choice(i) if i == other + 1 && selected != 0 => break,
             Answer::Text(text) if !text.trim().is_empty() => return Ok(text),
-            _ => return Err(DECLINED.into()),
+            _ => return Err(ASK_USER_DECLINED.into()),
         }
     }
     labels.retain(|_| {

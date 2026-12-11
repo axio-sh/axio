@@ -6,9 +6,10 @@ use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tool_status::{
-    SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED, tool_status_text,
+    ASK_USER_UNAVAILABLE, SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED,
+    tool_status_text,
 };
-use crate::tool_types::{ASK_USER, NO_USER};
+use crate::tool_types::ASK_USER;
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -1291,7 +1292,7 @@ impl Agent {
                     && !self.held.iter().any(|t| t.name == name)
                 {
                     if name == ASK_USER {
-                        Err(NO_USER.into())
+                        Err(ASK_USER_UNAVAILABLE.into())
                     } else {
                         Err(format!("no tool named {name} here"))
                     }

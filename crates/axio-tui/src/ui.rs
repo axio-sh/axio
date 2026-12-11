@@ -691,14 +691,15 @@ impl FrontEnd for Term {
         question: axio_core::tool_types::Question<'_>,
     ) -> Result<axio_core::tool_types::Answer, &'static str> {
         use crate::menu::{Choice, Picker, ask, pick};
-        use axio_core::tool_types::{Answer, DECLINED, NO_USER};
+        use axio_core::tool_status::{ASK_USER_DECLINED, ASK_USER_UNAVAILABLE};
+        use axio_core::tool_types::Answer;
         self.settle();
         let title = format!(
             "{} {}",
             self.paint(YELLOW, "?"),
             term::clean(&question.prompt.replace(['\n', '\t'], " "))
         );
-        let keys = self.keys.as_mut().ok_or(NO_USER)?;
+        let keys = self.keys.as_mut().ok_or(ASK_USER_UNAVAILABLE)?;
         let choices = question
             .options
             .iter()
@@ -710,11 +711,11 @@ impl FrontEnd for Term {
             })
             .collect();
         let picker = Picker::new(&title, choices, question.current);
-        let choice = pick(keys, picker, self.color).ok_or(DECLINED)?;
+        let choice = pick(keys, picker, self.color).ok_or(ASK_USER_DECLINED)?;
         if choice == question.other {
             ask(keys, "Your answer: ", false)
                 .map(Answer::Text)
-                .ok_or(DECLINED)
+                .ok_or(ASK_USER_DECLINED)
         } else {
             Ok(Answer::Choice(choice))
         }
