@@ -157,23 +157,12 @@ struct Tm {
     zone: *const std::ffi::c_char,
 }
 
-#[cfg(all(unix, any(target_pointer_width = "64", target_env = "musl")))]
-type TimeT = i64;
-#[cfg(all(unix, target_pointer_width = "32", not(target_env = "musl")))]
-type TimeT = std::ffi::c_long;
-
 #[cfg(unix)]
 fn host_local(utc_ms: i64) -> io::Result<Civil> {
     unsafe extern "C" {
-        #[cfg_attr(
-            all(target_env = "musl", target_pointer_width = "32"),
-            link_name = "__localtime64_r"
-        )]
-        fn localtime_r(time: *const TimeT, result: *mut Tm) -> *mut Tm;
+        fn localtime_r(time: *const i64, result: *mut Tm) -> *mut Tm;
     }
-    #[allow(clippy::useless_conversion)] // A 32-bit glibc time_t is narrower than i64.
-    let secs = TimeT::try_from(utc_ms.div_euclid(1000))
-        .map_err(|_| bad_time("time outside host calendar"))?;
+    let secs = utc_ms.div_euclid(1000);
     let mut local = std::mem::MaybeUninit::<Tm>::uninit();
     // macOS, glibc and musl fill a caller-owned struct tm on success.
     if unsafe { localtime_r(&secs, local.as_mut_ptr()) }.is_null() {
@@ -193,7 +182,6 @@ fn host_local(utc_ms: i64) -> io::Result<Civil> {
 #[test]
 fn unix_tm_matches_platform_layout() {
     use std::mem::{align_of, offset_of, size_of};
-    #[cfg(target_pointer_width = "64")]
     assert_eq!(
         (
             size_of::<Tm>(),
@@ -202,16 +190,6 @@ fn unix_tm_matches_platform_layout() {
             offset_of!(Tm, zone)
         ),
         (56, 8, 40, 48)
-    );
-    #[cfg(target_pointer_width = "32")]
-    assert_eq!(
-        (
-            size_of::<Tm>(),
-            align_of::<Tm>(),
-            offset_of!(Tm, gmtoff),
-            offset_of!(Tm, zone)
-        ),
-        (44, 4, 36, 40)
     );
     assert_eq!(offset_of!(Tm, sec), 0);
     assert_eq!(offset_of!(Tm, hour), 8);

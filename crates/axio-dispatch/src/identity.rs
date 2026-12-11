@@ -93,17 +93,18 @@ fn matches_type(meta: &fs::Metadata, directory: bool) -> bool {
 }
 
 pub(crate) fn nonfollowing(options: &mut OpenOptions) {
-    #[cfg(unix)]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_pointer_width = "64",
+    ))]
     {
         use std::os::unix::fs::OpenOptionsExt;
         #[cfg(target_os = "macos")]
         const FLAGS: i32 = 0x100 | 0x4;
-        #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         const FLAGS: i32 = 0x8000 | 0x800;
-        #[cfg(all(
-            target_os = "linux",
-            not(any(target_arch = "arm", target_arch = "aarch64"))
-        ))]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         const FLAGS: i32 = 0x20000 | 0x800;
         options.custom_flags(FLAGS);
     }

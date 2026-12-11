@@ -906,6 +906,65 @@ mod tests {
         store.lock(0).unwrap().unwrap().runs().unwrap()
     }
 
+    fn terminal_run_fixture(lock: &Locked<'_>, mut run: Run) {
+        lock.append(&run).unwrap();
+        run.transition(State::Running, run.at_ms, None);
+        lock.append(&run).unwrap();
+        run.pid = Some(42);
+        lock.append(&run).unwrap();
+        run.transition(State::Done, run.at_ms, None);
+        lock.append(&run).unwrap();
+    }
+
+    #[test]
+    fn journal_quarantines_terminal_history_with_unrecognized_approval() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let job = put(&store, Schedule::Once { at_ms: 1 }, true);
+        let lock = store.lock(1).unwrap().unwrap();
+        let mut row = scheduled_fixture(&job, 1);
+        row.job_hash = "unrecognized fixture approval".into();
+        terminal_run_fixture(&lock, row);
+        assert!(Journal::read_at(&lock, &clock(1)).is_err());
+        assert!(store.root.join("quarantine/runs.jsonl/original").is_file());
+    }
+
+    #[test]
+    fn journal_recomputes_a_civil_due_in_a_terminal_history() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let job = put(&store, Schedule::Daily { minute: 60 }, true);
+        let lock = store.lock(1).unwrap().unwrap();
+        let mut row = scheduled_fixture(&job, 1);
+        let early = crate::time::Slot {
+            due_ms: 1,
+            date: job.slot().date,
+        };
+        row.admit_scheduled(early);
+        terminal_run_fixture(&lock, row);
+        assert!(Journal::read_at(&lock, &clock(1)).is_err());
+        assert!(store.root.join("quarantine/runs.jsonl/original").is_file());
+    }
+
+    #[test]
+    fn journal_keeps_valid_completed_runs_when_their_job_changes_or_is_removed() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let mut job = put(&store, Schedule::Once { at_ms: 1 }, true);
+        let lock = store.lock(1).unwrap().unwrap();
+        terminal_run_fixture(&lock, scheduled_fixture(&job, 1));
+        drop(lock);
+
+        job.definition.prompt = Some("new approved fixture".into());
+        approve_fixture(&store, &mut job);
+        let lock = store.lock(2).unwrap().unwrap();
+        let latest = Journal::read_at(&lock, &clock(2)).unwrap();
+        assert_eq!(latest.get(&job.key()).unwrap().state, State::Done);
+        lock.write_jobs(&[]).unwrap();
+        let latest = Journal::read_at(&lock, &clock(2)).unwrap();
+        assert_eq!(latest.get(&job.key()).unwrap().state, State::Done);
+    }
+
     #[test]
     fn interval_slot_is_not_admissible_before_its_scheduled_time() {
         let home = Home::new();
@@ -1338,17 +1397,19 @@ mod tests {
         let home = Home::new();
         let store = Store::new(&home.0);
         let job = put(&store, Schedule::Every { minutes: 15 }, true);
+        let clock = Advancing(Cell::new(job.next_due_ms));
         let other = Fake::new();
         let fake = Fake::new();
         *fake.on_poll.borrow_mut() = Some(Box::new(|| {
             let active = runs(&store).last().unwrap().run_id.clone();
             let next = job.next_due_ms + 15 * MINUTE_MS;
-            cancel(&store, &clock(next), &active).unwrap();
-            tick(&store, &clock(next), &other).unwrap();
+            clock.0.set(next);
+            cancel(&store, &clock, &active).unwrap();
+            tick(&store, &clock, &other).unwrap();
             assert_eq!(other.starts.get(), 0);
             Event::Running
         }));
-        tick(&store, &clock(job.next_due_ms), &fake).unwrap();
+        tick(&store, &clock, &fake).unwrap();
         assert_eq!(fake.stops.get(), 1);
         let history = runs(&store);
         assert!(history.iter().any(|row| row.state == State::Missed));

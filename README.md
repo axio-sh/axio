@@ -351,13 +351,14 @@ note on how to allow it. PreToolUse hooks can still allow, deny or ask.
 
 The optional dispatch piece treats Axio's agent tools as the adversary.
 Arbitrary code running as the same user is out of scope. The protected
-dispatch path blocks Write and Edit. Bash deny rules are best effort
-against programs such as `python -c` and `cp`, and shell syntax such as
-here-documents. The full profile's OS sandbox provides the Bash boundary
-where available. Dispatch binds approvals to a CLI generation and the
-jobs file's identity and modification time. A detected rewrite pauses
-jobs before they can fire. Real unattended firing stays gated off until
-the owner approves it. See the [dispatch crate](crates/axio-dispatch/README.md).
+dispatch path blocks Write and Edit. The Bash check covers recognized
+literal words and redirect operands, including supported home prefixes.
+Variables other than HOME, command substitutions, globs, relative paths
+after changing into the dispatch directory, and other computed paths
+need the full profile's OS sandbox. Dispatch binds approvals to a CLI
+generation and the jobs file's identity and modification time. A detected
+rewrite pauses jobs before they can fire. Real unattended firing stays
+gated off until the owner approves it. See the [dispatch crate](crates/axio-dispatch/README.md).
 
 ## Sub-agents
 

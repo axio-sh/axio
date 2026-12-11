@@ -1,6 +1,6 @@
 use crate::identity::Stamp;
 use crate::job::Job;
-use crate::run::{Run, State};
+use crate::run::{ApprovalHistory, Run, State};
 use axio_core::private;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Seek, Write};
@@ -91,6 +91,41 @@ struct JobSnapshot {
 struct JobSeal {
     snapshot: JobSnapshot,
     approvals: BTreeMap<String, JobApproval>,
+    #[serde(default)]
+    history: ApprovalHistory,
+}
+
+impl JobSeal {
+    fn into_bindings(self) -> JobBindings {
+        JobBindings {
+            approvals: self.approvals,
+            history: self.history,
+        }
+    }
+}
+
+#[derive(Default)]
+struct JobBindings {
+    approvals: BTreeMap<String, JobApproval>,
+    history: ApprovalHistory,
+}
+
+impl JobBindings {
+    fn remember(&mut self, jobs: &[Job], generation: u64) {
+        for job in jobs {
+            if let Some(approval) = self
+                .approvals
+                .get(&job.id)
+                .filter(|approval| approval.matches(job, generation))
+            {
+                self.history
+                    .entry(job.id.clone())
+                    .or_default()
+                    .entry(approval.manifest_digest.clone())
+                    .or_insert_with(|| job.into());
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -380,7 +415,10 @@ impl Locked<'_> {
         let (mut doc, actual) = self.checked("jobs.json", self.store.job_document())?;
         let Some(actual) = actual else {
             if let Some(expected) = self.job_seal()? {
-                self.write_generation(&[], expected.snapshot.generation, BTreeMap::new(), None)?;
+                let generation = expected.snapshot.generation;
+                let mut bindings = expected.into_bindings();
+                bindings.approvals.clear();
+                self.write_generation(&[], generation, bindings, None)?;
             }
             return Ok(doc.jobs);
         };
@@ -415,10 +453,16 @@ impl Locked<'_> {
             // path can establish their first trusted generation.
             self.write_jobs_document(&doc.jobs, 0)?;
         } else if changed {
-            let approvals = expected
-                .filter(|seal| seal.snapshot == actual)
-                .map_or_else(BTreeMap::new, |seal| seal.approvals);
-            self.write_generation(&doc.jobs, generation, approvals, None)?;
+            let mut bindings = expected.map_or_else(JobBindings::default, |seal| {
+                let matches = seal.snapshot == actual;
+                let mut bindings = seal.into_bindings();
+                if !matches {
+                    bindings.approvals.clear();
+                }
+                bindings
+            });
+            bindings.remember(&doc.jobs, generation);
+            self.write_generation(&doc.jobs, generation, bindings, None)?;
         }
         Ok(doc.jobs)
     }
@@ -430,10 +474,17 @@ impl Locked<'_> {
         )
     }
 
-    fn verified_generation(
-        &self,
-        approving: bool,
-    ) -> io::Result<(u64, BTreeMap<String, JobApproval>)> {
+    pub(crate) fn journal_approvals(&self, jobs: &[Job]) -> io::Result<ApprovalHistory> {
+        let Some(seal) = self.job_seal()? else {
+            return Ok(ApprovalHistory::new());
+        };
+        let generation = seal.snapshot.generation;
+        let mut bindings = seal.into_bindings();
+        bindings.remember(jobs, generation);
+        Ok(bindings.history)
+    }
+
+    fn verified_generation(&self, approving: bool) -> io::Result<(u64, JobBindings)> {
         let (document, actual) = self.checked("jobs.json", self.store.job_document())?;
         let expected = self.job_seal()?;
         if actual.as_ref() != expected.as_ref().map(|seal| &seal.snapshot) {
@@ -450,15 +501,14 @@ impl Locked<'_> {
                 return Err(invalid("dispatch jobs changed after validation"));
             }
         }
-        Ok((
-            document.generation,
-            expected.map_or_else(BTreeMap::new, |seal| seal.approvals),
-        ))
+        let mut bindings = expected.map_or_else(JobBindings::default, JobSeal::into_bindings);
+        bindings.remember(&document.jobs, document.generation);
+        Ok((document.generation, bindings))
     }
 
     pub(crate) fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
-        let (generation, approvals) = self.verified_generation(false)?;
-        self.write_generation(jobs, generation, approvals, None)
+        let (generation, bindings) = self.verified_generation(false)?;
+        self.write_generation(jobs, generation, bindings, None)
     }
 
     pub(crate) fn write_approval(
@@ -467,28 +517,28 @@ impl Locked<'_> {
         index: usize,
         hash: String,
     ) -> io::Result<()> {
-        let (generation, approvals) = self.verified_generation(true)?;
+        let (generation, bindings) = self.verified_generation(true)?;
         let generation = generation
             .checked_add(1)
             .ok_or_else(|| invalid("approval generation overflow"))?;
         jobs[index].approve(hash, generation);
-        self.write_generation(jobs, generation, approvals, Some(index))
+        self.write_generation(jobs, generation, bindings, Some(index))
     }
 
     fn write_generation(
         &self,
         jobs: &[Job],
         generation: u64,
-        mut approvals: BTreeMap<String, JobApproval>,
+        mut bindings: JobBindings,
         approved: Option<usize>,
     ) -> io::Result<()> {
-        approvals.retain(|id, binding| {
+        bindings.approvals.retain(|id, binding| {
             jobs.iter()
                 .any(|job| &job.id == id && binding.matches(job, generation))
         });
         let snapshot = self.write_jobs_document(jobs, generation)?;
         if let Some(job) = approved.map(|i| &jobs[i]) {
-            approvals.insert(
+            bindings.approvals.insert(
                 job.id.clone(),
                 JobApproval {
                     generation,
@@ -497,9 +547,11 @@ impl Locked<'_> {
                 },
             );
         }
+        bindings.remember(jobs, generation);
         let seal = JobSeal {
             snapshot,
-            approvals,
+            approvals: bindings.approvals,
+            history: bindings.history,
         };
         // Losing power between these replacements invalidates the bindings.
         // The next owner interaction may explicitly approve them again.

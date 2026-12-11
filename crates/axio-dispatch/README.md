@@ -48,9 +48,10 @@ removes matching artifacts. Both commands preserve jobs and history.
 
 The adversary is Axio's own agent tools. Arbitrary code running as the same
 user is out of scope. Core protects the dispatch directory from Write and
-Edit. Its Bash deny rules are best effort when interpreting commands such as
-`python -c`, `cp`, and here-documents. The full profile's OS sandbox is the
-Bash boundary on platforms where it is available.
+Edit. The Bash check covers recognized literal words and redirect operands,
+including supported home prefixes. Variables other than HOME, command
+substitutions, globs, relative paths after changing into the dispatch
+directory, and other computed paths need the full profile's OS sandbox.
 
 `resume` requires an interactive terminal and prints the canonical launch
 manifest before asking the owner to type `approve`. The manifest covers
@@ -66,8 +67,10 @@ checks whether it can fire clears the affected approvals and pauses the
 jobs. A crash between replacing the jobs file and committing its seal also
 requires fresh approval. A store with definitions and no CLI seal keeps every
 job paused until the owner explicitly approves it. The journal independently
-rejects invalid state transitions and checks due-slot evidence before
-recovering a claim.
+checks every occurrence against an approved schedule and rejects invalid
+state transitions. The seal retains historical schedule approvals so completed
+runs remain verifiable after a job is removed or approved again. Civil times
+are recomputed in the host's current time zone.
 
 The project and resumed session are pinned by identity and checked again
 before starting a child. A job's timeout defaults to 30 minutes and can be
@@ -76,6 +79,7 @@ set to 1–120 minutes when adding the job. Timer invocations have an additional
 at the first deadline and records `timed_out`.
 
 Host time and file identity use the standard platform interfaces on Unix
-and kernel32 on Windows, with checked layouts and without a direct
-`libc` dependency. Real unattended model firing stays gated off pending
-owner approval.
+and kernel32 on Windows. Dispatch supports x86-64 and Arm64 on Linux and
+macOS, and x86, x86-64 and Arm64 on Windows. The platform layouts are checked
+without a direct `libc` dependency. Real unattended model firing stays gated
+off pending owner approval.

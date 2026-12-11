@@ -7,6 +7,21 @@
 //! modification time cause rewritten jobs to pause. Real unattended
 //! firing stays gated off pending owner approval.
 
+#[cfg(not(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_pointer_width = "64"
+    ),
+    all(
+        target_os = "windows",
+        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+compile_error!(
+    "axio-dispatch supports 64-bit x86 and Arm on Linux and macOS, and x86, x86-64 and Arm64 on Windows"
+);
+
 mod identity;
 pub mod store;
 

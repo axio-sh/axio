@@ -96,6 +96,28 @@ pub struct Run {
     pub stopping: bool,
 }
 
+pub(crate) type ApprovalHistory = BTreeMap<String, BTreeMap<String, ApprovedSchedule>>;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApprovedSchedule {
+    schedule: Schedule,
+    first_slot: Option<Slot>,
+    grace_ms: i64,
+    expires_ms: Option<i64>,
+}
+
+impl From<&Job> for ApprovedSchedule {
+    fn from(job: &Job) -> Self {
+        Self {
+            schedule: job.definition.schedule.clone(),
+            first_slot: job.first_slot,
+            grace_ms: job.grace_ms,
+            expires_ms: job.expires_ms,
+        }
+    }
+}
+
 impl Run {
     pub fn new(job_id: &str, key: &str, hash: &str, now: i64, late: bool) -> io::Result<Self> {
         Ok(Self {
@@ -132,18 +154,27 @@ impl Run {
         matches!(self.admission, Some(Admission::Manual { .. }))
     }
 
-    fn valid_admission(&self, job: &Job, clock: &dyn Clock, can_resume: bool) -> bool {
+    fn valid_admission(
+        &self,
+        approved: &ApprovedSchedule,
+        clock: &dyn Clock,
+        job_active: bool,
+    ) -> bool {
+        if self.at_ms > clock.now() {
+            return false;
+        }
         match self.admission {
             Some(Admission::Manual { claimed_at_ms }) => {
-                let key = if matches!(job.definition.schedule, Schedule::Once { .. }) {
-                    job.key()
+                let key = if matches!(approved.schedule, Schedule::Once { .. }) {
+                    Occurrence::once(&self.job_id)
                 } else {
-                    Occurrence::manual(&job.id, claimed_at_ms)
+                    Occurrence::manual(&self.job_id, claimed_at_ms)
                 };
-                self.occurrence == key
+                self.at_ms == claimed_at_ms
+                    && self.occurrence == key
                     && !self.late
-                    && (!can_resume || claimed_at_ms <= clock.now())
-                    && job
+                    && (self.state == State::Claimed || (self.state == State::Missed && job_active))
+                    && approved
                         .expires_ms
                         .is_none_or(|expires| claimed_at_ms <= expires)
             }
@@ -151,29 +182,49 @@ impl Run {
                 claimed_at_ms,
                 slot,
             }) => {
-                let Some(first) = job.first_slot else {
+                let Some(first) = approved.first_slot else {
                     return false;
                 };
-                let schedule = &job.definition.schedule;
-                let valid_slot = match schedule {
-                    Schedule::Once { at_ms } => slot == Slot::instant(*at_ms),
+                if self.at_ms != claimed_at_ms {
+                    return false;
+                }
+                let schedule = &approved.schedule;
+                let key = match schedule {
+                    Schedule::Once { at_ms } if slot == Slot::instant(*at_ms) => {
+                        Occurrence::once(&self.job_id)
+                    }
                     Schedule::Every { minutes } => {
                         let span = i128::from(slot.due_ms) - i128::from(first.due_ms);
-                        slot.date.is_none() && span >= 0
-                            && span % (i128::from(*minutes) * i128::from(MINUTE_MS)) == 0
+                        if *minutes < 15
+                            || slot.date.is_some()
+                            || span < 0
+                            || span % (i128::from(*minutes) * i128::from(MINUTE_MS)) != 0
+                        {
+                            return false;
+                        }
+                        slot.occurrence(&self.job_id)
                     }
                     Schedule::Daily { .. } | Schedule::Weekdays { .. } => {
-                        slot.date.is_some_and(|date| {
+                        if !slot.date.is_some_and(|date| {
                             first.date.is_some_and(|first| date >= first)
                                 && !matches!(schedule, Schedule::Weekdays { days, .. } if !days.contains(&date.weekday()))
-                        }) && (!can_resume || schedule.refresh(clock, slot).is_ok_and(|due| due == slot))
+                        }) || !schedule.refresh(clock, slot).is_ok_and(|due| due == slot) {
+                            return false;
+                        }
+                        slot.occurrence(&self.job_id)
                     }
+                    _ => return false,
                 };
-                valid_slot
-                    && self.occurrence == job.key_for(slot)
-                    && disposition(claimed_at_ms, slot, job.grace_ms, job.expires_ms)
-                        == (Due::Fire { late: self.late })
-                    && (!can_resume || claimed_at_ms <= clock.now())
+                self.occurrence == key
+                    && match (
+                        self.state,
+                        disposition(claimed_at_ms, slot, approved.grace_ms, approved.expires_ms),
+                    ) {
+                        (State::Claimed, Due::Fire { late }) => self.late == late,
+                        (State::Missed, Due::Fire { late }) => job_active && self.late == late,
+                        (State::Missed, Due::Missed) | (State::Expired, Due::Expired) => !self.late,
+                        _ => false,
+                    }
             }
             None => false,
         }
@@ -198,6 +249,12 @@ pub struct Journal {
     active_jobs: BTreeSet<String>,
 }
 
+struct AdmissionContext<'a> {
+    jobs: &'a [Job],
+    history: &'a ApprovalHistory,
+    clock: &'a dyn Clock,
+}
+
 impl Journal {
     #[cfg(test)]
     fn read(lock: &Locked<'_>) -> io::Result<Self> {
@@ -206,20 +263,23 @@ impl Journal {
 
     pub fn read_at(lock: &Locked<'_>, clock: &dyn Clock) -> io::Result<Self> {
         let jobs = lock.checked_jobs()?;
-        Self::read_history(lock, Some((&jobs, clock)))
+        let history = lock.journal_approvals(&jobs)?;
+        Self::read_history(
+            lock,
+            Some(AdmissionContext {
+                jobs: &jobs,
+                history: &history,
+                clock,
+            }),
+        )
     }
 
-    fn read_history(lock: &Locked<'_>, context: Option<(&[Job], &dyn Clock)>) -> io::Result<Self> {
+    fn read_history(lock: &Locked<'_>, context: Option<AdmissionContext<'_>>) -> io::Result<Self> {
         let mut journal = Self {
             latest: BTreeMap::new(),
             run_ids: BTreeSet::new(),
             active_jobs: BTreeSet::new(),
         };
-        let jobs = context.map(|(jobs, _)| {
-            jobs.iter()
-                .map(|job| (job.id.as_str(), job))
-                .collect::<BTreeMap<_, _>>()
-        });
         for row in lock.runs()? {
             if row.state == State::LockRecovered
                 && row.job_id.is_empty()
@@ -227,31 +287,38 @@ impl Journal {
             {
                 continue;
             }
-            let first_claim = row.state == State::Claimed && journal.get(&row.occurrence).is_none();
-            if first_claim
-                && let Some((_, clock)) = context
-                && let Some(job) = jobs.as_ref().and_then(|jobs| jobs.get(row.job_id.as_str()))
-                && job.approved_hash.as_deref() == Some(&row.job_hash)
-                && !row.valid_admission(job, clock, false)
+            if journal.get(&row.occurrence).is_none()
+                && let Some(context) = &context
             {
-                return lock.reject_journal("invalid dispatch claim");
+                let approved = context
+                    .history
+                    .get(&row.job_id)
+                    .and_then(|history| history.get(&row.job_hash))
+                    .is_some_and(|approved| {
+                        row.valid_admission(
+                            approved,
+                            context.clock,
+                            journal.active_jobs.contains(&row.job_id),
+                        )
+                    });
+                if !approved {
+                    return lock.reject_journal("dispatch occurrence is not an approved slot");
+                }
             }
             if !journal.accepts(&row) {
                 return lock.reject_journal("invalid dispatch run transition");
             }
             journal.observe(row);
         }
-        if let Some((_, clock)) = context {
+        if let Some(context) = context {
+            let current: BTreeMap<_, _> = context
+                .jobs
+                .iter()
+                .map(|job| (job.id.as_str(), job.approved_hash.as_deref()))
+                .collect();
             for row in journal.entries().filter(|row| row.state == State::Claimed) {
-                let approved = jobs
-                    .as_ref()
-                    .and_then(|jobs| jobs.get(row.job_id.as_str()))
-                    .is_some_and(|job| {
-                        job.approved_hash.as_deref() == Some(&row.job_hash)
-                            && row.valid_admission(job, clock, true)
-                    });
-                if !approved {
-                    return lock.reject_journal("dispatch claim is not an approved due slot");
+                if current.get(row.job_id.as_str()) != Some(&Some(row.job_hash.as_str())) {
+                    return lock.reject_journal("dispatch claim lacks a current approval");
                 }
             }
         }
