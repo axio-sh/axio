@@ -107,12 +107,17 @@ impl Fixture {
         fs::write(dir.join("pieces.json"), body).unwrap();
     }
 
-    fn run(&self, args: &[&str], path: &Path, extra: &[(&str, &str)]) -> Output {
+    fn run(
+        &self,
+        args: &[&str],
+        path: impl AsRef<std::ffi::OsStr>,
+        extra: &[(&str, &str)],
+    ) -> Output {
         let mut cmd = Command::new(self.exe());
         cmd.args(args)
             .current_dir(self.root.join("work"))
             .env_clear()
-            .env("PATH", path)
+            .env("PATH", path.as_ref())
             .env("HOME", self.root.join("home"))
             .env("USERPROFILE", self.root.join("home"))
             .env("TMPDIR", self.root.join("tmp"))
@@ -146,6 +151,41 @@ fn text(bytes: &[u8]) -> String {
 
 /// `current_exe` keeps a symlink (`/var` on macOS); `canonicalize` does not.
 /// Either spelling is the same file.
+/// `:` on Unix, `;` on Windows.
+fn join_path(parts: &[&str]) -> String {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    parts.join(sep)
+}
+
+/// The design note's manifest: command objects, and an absolute `path` when
+/// the installer recorded one.
+fn design_manifest(name: &str, path: Option<&Path>, command: &str, summary: &str) -> String {
+    let path = match path {
+        Some(path) => format!(",\"path\":{}", json_string(&path.display().to_string())),
+        None => String::new(),
+    };
+    format!(
+        r#"{{"pieces":[{{"name":{},"commands":[{{"name":{},"summary":{}}}]{}}}]}}"#,
+        json_string(name),
+        json_string(command),
+        json_string(summary),
+        path,
+    )
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn mentions(stdout: &str, path: &Path) -> bool {
     if stdout.contains(&path.display().to_string()) {
         return true;
@@ -222,16 +262,209 @@ fn the_exit_code_passes_through() {
 }
 
 #[test]
-fn a_pieces_json_command_hands_off() {
+fn a_manifest_command_is_an_object() {
     let fx = Fixture::new("pieces");
-    fx.pieces(r#"{"pieces":[{"name":"dictation","commands":["dictate"]}]}"#);
     let piece = fx.place(&fx.root.join("path"), "axio-dictation");
+    fx.pieces(&design_manifest(
+        "dictation",
+        None,
+        "dictate",
+        "push-to-talk, on this computer",
+    ));
     let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{}\n{stdout}", text(&out.stderr));
     assert!(stdout.contains("stub-ran"), "{stdout}");
     assert!(stdout.contains("arg:--ping"), "{stdout}");
     assert!(mentions(&stdout, &piece), "{stdout}");
+}
+
+#[test]
+fn a_recorded_absolute_path_is_the_program() {
+    let fx = Fixture::new("recorded");
+    fs::create_dir_all(fx.root.join("recorded")).unwrap();
+    let recorded = fx.place(&fx.root.join("recorded"), "axio-dictation");
+    let on_path = fx.place(&fx.root.join("path"), "axio-dictation");
+    fx.pieces(&design_manifest(
+        "dictation",
+        Some(&recorded),
+        "dictate",
+        "push-to-talk, on this computer",
+    ));
+    let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}\n{stdout}", text(&out.stderr));
+    assert!(mentions(&stdout, &recorded), "{stdout}");
+    assert!(!mentions(&stdout, &on_path), "used the PATH copy\n{stdout}");
+}
+
+#[test]
+fn a_relative_manifest_path_is_not_a_program() {
+    let fx = Fixture::new("rel-manifest");
+    fs::create_dir_all(fx.root.join("work/rel")).unwrap();
+    fx.place(&fx.root.join("work/rel"), "axio-dictation");
+    fx.pieces(
+        r#"{"pieces":[{"name":"dictation","path":"rel/axio-dictation","commands":[{"name":"dictate","summary":"speak"}]}]}"#,
+    );
+    let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
+    let stdout = text(&out.stdout);
+    assert!(
+        !stdout.contains("stub-ran"),
+        "a relative manifest path was executed\n{stdout}\n{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn dot_empty_and_relative_path_entries_are_skipped() {
+    // The stub sits where a relative or empty PATH entry would find it.
+    // An absolute entry later in PATH is the only one that may run.
+    let fx = Fixture::new("path-skip");
+    fx.place(&fx.root.join("work"), "axio-gui");
+    fs::create_dir_all(fx.root.join("work/rel")).unwrap();
+    fx.place(&fx.root.join("work/rel"), "axio-gui");
+    let absolute = fx.root.join("path");
+    let kept = fx.place(&absolute, "axio-gui");
+
+    let dot = fx.run(&["gui", "--version"], ".", &[]);
+    assert!(
+        !text(&dot.stdout).contains("stub-ran"),
+        "PATH=. ran the copy in the working directory\n{}",
+        text(&dot.stdout)
+    );
+
+    let empty = fx.run(&["gui", "--version"], join_path(&["", ""]), &[]);
+    assert!(
+        !text(&empty.stdout).contains("stub-ran"),
+        "an empty PATH entry ran the copy in the working directory\n{}",
+        text(&empty.stdout)
+    );
+
+    let relative = fx.run(&["gui", "--version"], "rel", &[]);
+    assert!(
+        !text(&relative.stdout).contains("stub-ran"),
+        "a relative PATH entry ran\n{}",
+        text(&relative.stdout)
+    );
+
+    // `.` is skipped; the absolute directory is not.
+    let mixed = join_path(&[".", &absolute.display().to_string()]);
+    let out = fx.run(&["gui", "--version"], &mixed, &[]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}\n{stdout}", text(&out.stderr));
+    assert!(mentions(&stdout, &kept), "{stdout}");
+}
+
+#[test]
+fn an_oversized_manifest_is_ignored() {
+    let fx = Fixture::new("huge");
+    fx.place(&fx.root.join("path"), "axio-dictation");
+    let summary = "s".repeat(70_000);
+    fx.pieces(&design_manifest("dictation", None, "dictate", &summary));
+    let file = fx.root.join("home/.axio/pieces.json");
+    assert!(file.metadata().unwrap().len() > 64 * 1024);
+    let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
+    assert!(
+        !text(&out.stdout).contains("stub-ran"),
+        "a manifest over 64 KiB was executed\n{}",
+        text(&out.stdout)
+    );
+    assert!(
+        text(&out.stderr).contains("unknown option --ping"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// `pieces.json` is opened on the unknown-command path. A fifo must not
+/// block that open, and a symlink must not be followed.
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_symlink_manifest_is_not_read() {
+    let fifo = Fixture::new("fifo-manifest");
+    fifo.place(&fifo.root.join("path"), "axio-dictation");
+    let dir = fifo.root.join("home/.axio");
+    fs::create_dir_all(&dir).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(dir.join("pieces.json"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo");
+    let out = output_within(&fifo, &["dictate", "--ping"], &fifo.root.join("path"), 15);
+    let stdout = text(&out.stdout);
+    assert!(
+        !stdout.contains("stub-ran"),
+        "the fifo was read as a manifest\n{stdout}"
+    );
+    assert!(
+        text(&out.stderr).contains("unknown option --ping"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let link = Fixture::new("symlink-manifest");
+    let piece = link.place(&link.root.join("path"), "axio-dictation");
+    let real = link.root.join("home/real.json");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(
+        &real,
+        design_manifest("dictation", Some(&piece), "dictate", "speak"),
+    )
+    .unwrap();
+    let manifest = link.root.join("home/.axio");
+    fs::create_dir_all(&manifest).unwrap();
+    std::os::unix::fs::symlink(&real, manifest.join("pieces.json")).unwrap();
+    let out = link.run(&["dictate", "--ping"], &link.root.join("path"), &[]);
+    assert!(
+        !text(&out.stdout).contains("stub-ran"),
+        "a symlinked manifest was followed\n{}",
+        text(&out.stdout)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_passes_an_exit_code_above_255() {
+    let fx = Fixture::new("exit-3010");
+    fx.place(&fx.root.join("bin"), "axio-gui");
+    let out = fx.run(
+        &["gui", "--version"],
+        &fx.root.join("path"),
+        &[("AXIO_STUB_EXIT", "3010")],
+    );
+    assert_eq!(out.status.code(), Some(3010), "{}", text(&out.stderr));
+}
+
+/// Runs axio and fails the test if it is still going after `secs`. A fifo
+/// open would otherwise wait forever.
+#[cfg(unix)]
+fn output_within(fx: &Fixture, args: &[&str], path: &Path, secs: u64) -> Output {
+    let mut child = Command::new(fx.exe());
+    child
+        .args(args)
+        .current_dir(fx.root.join("work"))
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", fx.root.join("home"))
+        .env("USERPROFILE", fx.root.join("home"))
+        .env("TMPDIR", fx.root.join("tmp"))
+        .env("AXIO_HOME", fx.root.join("agent-home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = child.spawn().unwrap();
+    let id = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok(Ok(out)) => out,
+        other => {
+            let _ = Command::new("kill").args(["-9", &id.to_string()]).status();
+            panic!("axio did not finish in {secs}s (pieces.json must not block): {other:?}");
+        }
+    }
 }
 
 #[test]
