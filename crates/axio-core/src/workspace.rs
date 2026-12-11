@@ -73,6 +73,8 @@ pub enum Notice<'a> {
     SkippedMcp(&'a str),
     /// An MCP server that did not start, as the server said it.
     McpFailed(&'a str),
+    /// A line about servers that are still connecting.
+    McpPending(&'a str),
     SkippedRole(&'a str),
     /// Imports were neither accepted nor declined.
     ImportLater,
@@ -527,13 +529,31 @@ pub fn prepare(
     for skipped in &servers.skipped {
         host.notice(Notice::SkippedMcp(skipped));
     }
-    let started = if options.preview {
-        mcp::Mcp::default()
+    // Interactive startup does not wait: the prompt is drawn while servers
+    // connect, and the first request joins them. Anything else joins now,
+    // up to the cap, so a server that never answers cannot hold the run.
+    let (started, connecting) = if options.preview || servers.servers.is_empty() {
+        (mcp::Mcp::rooted(cwd), None)
     } else {
-        mcp::Mcp::start(&servers, cwd)
+        let mut connecting = mcp::Connecting::spawn(&servers.servers, cwd);
+        if options.interactive {
+            (mcp::Mcp::rooted(cwd), Some(connecting))
+        } else {
+            let mut mcp = mcp::Mcp::rooted(cwd);
+            let waiting = connecting.take(&mut mcp, Some(mcp::join_cap()), &mut || {});
+            for line in &waiting {
+                host.notice(Notice::McpPending(line));
+            }
+            let keep = if connecting.pending() {
+                Some(connecting)
+            } else {
+                None
+            };
+            (mcp, keep)
+        }
     };
     let mcp_failed = started.failed.clone();
-    for failed in &started.failed {
+    for failed in &mcp_failed {
         host.notice(Notice::McpFailed(failed));
     }
     if profile.modules.sandbox && !options.preview {
@@ -544,6 +564,13 @@ pub fn prepare(
         ))?;
     }
     agent.set_tools(profile.modules, started);
+    if !options.interactive {
+        // The join above already spent the cap.
+        agent.note_mcp_waited();
+    }
+    if let Some(connecting) = connecting {
+        agent.defer_mcp(connecting);
+    }
     let (roles, role_errors) = sources.roles();
     for e in &role_errors {
         host.notice(Notice::SkippedRole(e));

@@ -495,6 +495,41 @@ fn first_request_overhead(profile: &str) -> u64 {
 /// Runs axio with `args` against a stand-in that answers "ok" once, and
 /// returns the first request's fixed overhead in tokens and axio's stdout.
 fn first_request(args: &[&str]) -> (u64, String) {
+    let reply = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let run = run_axio(args, &[reply.to_owned()], |_| {});
+    assert!(run.status.success(), "axio {}\n{}", run.status, run.stderr);
+    let body = run
+        .requests
+        .strip_prefix("=== request 1 ===\n")
+        .expect("one model request");
+    let request: Value = serde_json::from_str(body.trim_end()).unwrap();
+    let system: usize = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "system")
+        .map(|m| m["content"].as_str().unwrap().len())
+        .sum();
+    let tools = request.get("tools").map_or(0, |t| t.to_string().len());
+    (((system + tools) / 4) as u64, run.stdout)
+}
+
+struct Run {
+    status: std::process::ExitStatus,
+    requests: String,
+    stdout: String,
+    stderr: String,
+    /// The working directory's files after the run, by path.
+    files: std::collections::BTreeMap<String, String>,
+}
+
+/// Runs axio with `args` in an empty project that `prepare` fills, against
+/// a stand-in that sends `replies` in turn.
+fn run_axio(args: &[&str], replies: &[String], prepare: impl FnOnce(&Path)) -> Run {
     let temp = Temp::new();
     let root = &temp.0;
     let home = root.join("axio-home");
@@ -511,16 +546,13 @@ fn first_request(args: &[&str]) -> (u64, String) {
     ] {
         fs::create_dir_all(root.join(path)).unwrap();
     }
+    prepare(&work);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let reply = concat!(
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
-        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
-        "data: [DONE]\n\n"
-    );
+    let replies = replies.to_vec();
     let (running, exited) = mpsc::channel();
-    let server = std::thread::spawn(move || serve(listener, &[reply.to_owned()], exited));
+    let server = std::thread::spawn(move || serve(listener, &replies, exited));
     let mut axio = fixture_command(root, &home, &work, port);
     axio.args(args)
         .stdin(Stdio::null())
@@ -531,27 +563,185 @@ fn first_request(args: &[&str]) -> (u64, String) {
     let status = wait_for_exit(&mut child, root, deadline);
     drop(running);
     let requests = normalize_json(&server.join().expect("model server"), &home, &work);
-    assert!(
-        status.success(),
-        "axio {status}\n{}",
-        fs::read_to_string(root.join("stderr")).unwrap()
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![work.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let name = path.strip_prefix(&work).unwrap().display().to_string();
+                files.insert(
+                    name.replace('\\', "/"),
+                    fs::read_to_string(&path).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    Run {
+        status,
+        requests,
+        stdout: fs::read_to_string(root.join("stdout")).unwrap(),
+        stderr: fs::read_to_string(root.join("stderr")).unwrap(),
+        files,
+    }
+}
+
+/// One stand-in reply that calls `tool` with `input`.
+fn tool_call(n: usize, tool: &str, input: Value) -> String {
+    let event = json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0,
+        "id": format!("call-{n}"), "function": {"name": tool, "arguments": input.to_string()}}]},
+        "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
+    format!("data: {event}\n\ndata: [DONE]\n\n")
+}
+
+fn answer(text: &str) -> String {
+    let event = json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
+    format!("data: {event}\n\ndata: [DONE]\n\n")
+}
+
+/// `axio work --read/--write`: the brief carries the scope and the lines
+/// asked for; the file tools are refused paths outside it, and the result
+/// lists the refusals, reads past the inlined lines, and the diff.
+#[test]
+fn work_keeps_the_file_tools_to_the_scope() {
+    let run = run_axio(
+        &[
+            "work",
+            "-m",
+            "golden/fixture",
+            "--read",
+            "src/a.rs:1-2",
+            "--write",
+            "src/b.rs",
+            "--json",
+            "copy it",
+        ],
+        &[
+            tool_call(1, "Read", json!({"file_path": "other/secret.txt"})),
+            tool_call(
+                2,
+                "Write",
+                json!({"file_path": "other/secret.txt", "content": "x"}),
+            ),
+            tool_call(3, "Read", json!({"file_path": "src/a.rs"})),
+            tool_call(
+                4,
+                "Write",
+                json!({"file_path": "src/b.rs", "content": "b\n"}),
+            ),
+            answer("copied"),
+        ],
+        |work| {
+            fs::create_dir_all(work.join("src")).unwrap();
+            fs::create_dir_all(work.join("other")).unwrap();
+            fs::write(work.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+            fs::write(work.join("other/secret.txt"), "secret\n").unwrap();
+        },
     );
-    let body = requests
-        .strip_prefix("=== request 1 ===\n")
-        .expect("one model request");
-    let request: Value = serde_json::from_str(body.trim_end()).unwrap();
-    let system: usize = request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["role"] == "system")
-        .map(|m| m["content"].as_str().unwrap().len())
-        .sum();
-    let tools = request.get("tools").map_or(0, |t| t.to_string().len());
-    (
-        ((system + tools) / 4) as u64,
-        fs::read_to_string(root.join("stdout")).unwrap(),
-    )
+    assert!(run.status.success(), "axio {}\n{}", run.status, run.stderr);
+    let result: Value = serde_json::from_str(run.stdout.trim())
+        .unwrap_or_else(|e| panic!("one JSON object on stdout ({e}): {}", run.stdout));
+    assert_eq!(result["answer"], "copied");
+    assert_eq!(result["tools"], json!(["Read", "Write", "Edit"]));
+    assert_eq!(
+        result["scope"],
+        json!({"read": ["src/a.rs:1-2"], "write": ["src/b.rs"]})
+    );
+    let refused = result["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 2, "{result}");
+    assert_eq!(refused[0]["tool"], "Read");
+    assert_eq!(refused[1]["tool"], "Write");
+    assert_eq!(refused[1]["path"], "other/secret.txt");
+    assert_eq!(
+        result["read_outside_sections"],
+        json!([{"path": "src/a.rs", "offset": 1, "limit": null, "sections": ["1-2"]}])
+    );
+    assert_eq!(
+        result["diff"],
+        "--- /dev/null\n+++ b/src/b.rs\n@@ -0,0 +1,1 @@\n+b\n"
+    );
+    assert_eq!(run.files["other/secret.txt"], "secret\n");
+    assert_eq!(run.files["src/b.rs"], "b\n");
+    assert!(
+        run.requests
+            .contains(r#"<file path=\"src/a.rs\" lines=\"1-2\">\none\ntwo\n</file>"#),
+        "{}",
+        run.requests
+    );
+    assert!(
+        !run.requests.contains("secret\\n"),
+        "the secret reached the model:\n{}",
+        run.requests
+    );
+    assert!(
+        run.requests
+            .contains("Refused by axio work's scope: other/secret.txt")
+    );
+}
+
+/// Lines put in the brief are data: an `@path` in them attaches nothing,
+/// and neither does one in the task, since it would skip the scope.
+#[test]
+fn work_does_not_attach_mentions_with_a_scope() {
+    let run = run_axio(
+        &[
+            "work",
+            "-m",
+            "golden/fixture",
+            "--read",
+            "src/a.rs:1-1",
+            "--json",
+            "see @other/key.txt",
+        ],
+        &[answer("ok")],
+        |work| {
+            fs::create_dir_all(work.join("src")).unwrap();
+            fs::create_dir_all(work.join("other")).unwrap();
+            fs::write(work.join("src/a.rs"), "@other/secret.txt\n").unwrap();
+            fs::write(work.join("other/secret.txt"), "hidden-one\n").unwrap();
+            fs::write(work.join("other/key.txt"), "hidden-two\n").unwrap();
+        },
+    );
+    assert!(run.status.success(), "axio {}\n{}", run.status, run.stderr);
+    assert!(
+        !run.requests.contains("hidden-"),
+        "an out-of-scope file reached the model:\n{}",
+        run.requests
+    );
+}
+
+/// A tool that the scope cannot judge is refused before any model call.
+#[test]
+fn work_refuses_bash_with_a_scope() {
+    let run = run_axio(
+        &[
+            "work",
+            "-m",
+            "golden/fixture",
+            "--write",
+            "src",
+            "--tools",
+            "Read,Bash",
+            "--json",
+            "t",
+        ],
+        &[],
+        |work| fs::create_dir_all(work.join("src")).unwrap(),
+    );
+    assert_eq!(run.status.code(), Some(4), "{}", run.stderr);
+    let result: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(result["stopped"], "refused");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bash cannot be kept"),
+        "{result}"
+    );
+    assert!(run.requests.is_empty());
 }
 
 /// `axio work --json`: one JSON object with the answer, how the run ended,

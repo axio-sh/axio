@@ -440,6 +440,8 @@ fn command_help(command: &str) -> Option<&'static str> {
         }
         "update" => update::USAGE,
         "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
+        #[cfg(feature = "gui")]
+        "gui" => axio_gui::USAGE,
         "export" => export::USAGE,
         "profile" => {
             "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
@@ -516,6 +518,13 @@ fn run() -> Result<ExitCode, String> {
                 .status()
                 .is_ok_and(|s| s.success())
         })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The GPUI app, in a build with the `gui` feature.
+    #[cfg(feature = "gui")]
+    if all.first().is_some_and(|a| a == "gui") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        axio_gui::main(&all[1..], &context::home(), &cwd)?;
         return Ok(ExitCode::SUCCESS);
     }
     if all.first().is_some_and(|a| a == "export") {
