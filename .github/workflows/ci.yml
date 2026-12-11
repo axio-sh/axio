@@ -59,6 +59,11 @@ jobs:
           persist-credentials: false
       # rust-toolchain.toml pins the compiler; rustup installs it here.
       - run: rustup toolchain install
+      # Restores the cache main saved; only main saves, so a pull request
+      # cannot change what later runs restore.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -102,6 +107,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      # Restores the cache main saved; only main saves, so a pull request
+      # cannot change what later runs restore.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: python3 e2e/golden_tui.py
       - run: sh e2e/all.sh target/release/axio

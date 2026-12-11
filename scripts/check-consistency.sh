@@ -51,7 +51,7 @@ echo "consistency: $formula is $formula_version and points at axio-sh/axio"
 #    requests) make them, `axio update` downloads them, the installers and
 #    the formula point at them.
 builds=.github/workflows/build-binaries.yml
-targets=$(sed -n 's/.*target: \([A-Za-z0-9_.-]*\).*/\1/p' "$builds" | sort -u)
+targets=$(sed -n 's/.*"target": "\([A-Za-z0-9_.-]*\)".*/\1/p' "$builds" | sort -u)
 [ -n "$targets" ] || fail "$builds has no build targets"
 # The naming rule the builds follow: axio-<target>, .exe on
 # Windows.
