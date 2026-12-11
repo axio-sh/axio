@@ -666,6 +666,19 @@ mod tests {
     }
 
     #[test]
+    fn files_and_stopped_are_on_the_default_line_only() {
+        let names = shown(&None, &AFTER_TURN);
+        assert!(names.contains(&"files"), "{names:?}");
+        assert!(names.contains(&"stopped"), "{names:?}");
+        let custom = Some(vec!["context".into(), "output".into(), "time".into()]);
+        assert_eq!(
+            shown(&custom, &AFTER_TURN),
+            ["context", "output", "time"],
+            "a set statusLine is not given files or stopped"
+        );
+    }
+
+    #[test]
     fn status_items_default_to_all_and_keep_their_order() {
         assert_eq!(shown(&None, &UNDER_PROMPT), ["model", "context", "cost"]);
         let chosen = Some(vec![
