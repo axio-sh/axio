@@ -15,6 +15,12 @@
 //! and the parent and child always speak the same version of the child
 //! protocol. A `--features gui` build run as `axio gui` is its own helper.
 
+// Window routing will consume these models.
+#[allow(dead_code)]
+mod layout;
+#[allow(dead_code)]
+mod links;
+
 pub mod bench;
 pub mod components;
 pub mod theme;
