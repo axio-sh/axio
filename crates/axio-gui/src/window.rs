@@ -651,6 +651,7 @@ impl SessionView {
                                     }),
                                 )
                                 .track_focus(&dialog.choices[0])
+                                .aria_label("Close permission dialog")
                                 .aria_keyshortcuts("Escape"),
                             ),
                     )
@@ -922,10 +923,15 @@ mod tests {
                 "close" => {
                     cx.simulate_close();
                 }
-                key => cx.simulate_keystrokes(key),
+                key => {
+                    cx.simulate_keystrokes(key);
+                    cx.simulate_event(gpui::KeyUpEvent {
+                        keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    });
+                }
             }
             let expected = if action == "enter" { Some(1) } else { None };
-            assert_eq!(received.try_recv().unwrap(), expected, "{action}");
+            assert_eq!(received.try_recv(), Ok(expected), "{action}");
         }
     }
 

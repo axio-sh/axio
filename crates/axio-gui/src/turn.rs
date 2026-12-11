@@ -90,18 +90,16 @@ impl Worker {
                         focus_epoch: &focus_epoch,
                         cwd: &cwd,
                     };
-                    if session.is_none() {
+                    if session.is_none() && !ui.interrupted() {
                         match Session::resume(&home, &path, &mut ui) {
                             Ok(ready) => session = Some(ready),
                             Err(error) => ui.event(Event::TurnError(&error)),
                         }
                     }
-                    if let Some(session) = &mut session {
-                        if ui.interrupted() {
-                            ui.event(Event::TurnError(axio_core::front_end::ABORTED));
-                        } else {
-                            session.prompt(&request.prompt, &mut ui);
-                        }
+                    if ui.interrupted() {
+                        ui.event(Event::TurnError(axio_core::front_end::ABORTED));
+                    } else if let Some(session) = &mut session {
+                        session.prompt(&request.prompt, &mut ui);
                     }
                     let _ = request.updates.send(Update::Done);
                 }
@@ -168,11 +166,18 @@ impl FrontEnd for Adapter<'_> {
         let request = PermissionRequest {
             prompt: text::clean(question.prompt),
             detail: question.tool.map(|(name, input)| {
-                format!(
-                    "{}\n{}",
-                    text::clean(name),
-                    serde_json::to_string_pretty(input).unwrap_or_default()
-                )
+                let mut preview = format!("{}\n", text::clean(name));
+                let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                for ch in json.chars() {
+                    // Show directional controls as escapes so a command
+                    // cannot rearrange the text in its own permission prompt.
+                    if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                        preview.extend(ch.escape_unicode());
+                    } else {
+                        preview.push(ch);
+                    }
+                }
+                preview
             }),
             options: question
                 .options

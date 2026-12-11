@@ -349,6 +349,7 @@ def main():
     same = a.base is None
     cases = a.cases.split(",")
     folder = Path(tempfile.mkdtemp(prefix="axio-gui-bench-"))
+    capture_error = None
     try:
         files = write_inputs(folder)
         (folder / "home").mkdir()
@@ -369,7 +370,10 @@ def main():
         if a.capture_turn:
             demo = folder / "permission-demo.jsonl"
             bench.write_session(demo, folder, 2)
-            capture_turn(a.head, demo, folder, a.screenshots)
+            try:
+                capture_turn(a.head, demo, folder, a.screenshots)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                capture_error = error
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     rows = compare.compare(budgets["compare"]["measures"], base, head)
@@ -392,6 +396,8 @@ def main():
         a.out.write_text(json.dumps({"base": base, "head": head, "same_binary": same,
                                      "compare": rows, "absolute": checks, "binary_bytes": sizes}, indent=1))
     failed = [r for r in rows if r["status"] == "fail"] + [r for r in checks if r["status"] == "fail"]
+    if capture_error:
+        sys.exit(str(capture_error))
     sys.exit(1 if failed else 0)
 
 

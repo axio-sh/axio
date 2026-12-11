@@ -145,6 +145,7 @@ jobs:
           xvfb-run -a -s "-screen 0 960x720x24" python3 bench/gui.py --head "$RUNNER_TEMP/bin/head" "${base[@]}" \
             --rounds "$ROUNDS" --out "$RUNNER_TEMP/gui/report.json" --screenshots "$RUNNER_TEMP/gui" --capture-turn
       - name: Compare the default release with main
+        if: ${{ !cancelled() }}
         env:
           RUSTUP_TOOLCHAIN: "1.98.1"
           CARGO_PROFILE_RELEASE_LTO: "true"
@@ -152,10 +153,12 @@ jobs:
         run: |
           set -eu
           rustup toolchain install 1.98.1 --profile minimal
-          target="$RUNNER_TEMP/default-target"
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/gui"
           main="$(git merge-base HEAD origin/main)"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then main="$(git rev-parse HEAD~1)"; fi
           git worktree add --detach "$RUNNER_TEMP/default-base" "$main"
           build_default() {
+            target="$RUNNER_TEMP/$(basename "$2")-target"
             (cd "$1" && cargo tree -p axio -e normal --locked > "$2.tree" &&
               cargo build -p axio --release --locked --target-dir "$target")
             if grep -E '(^|[[:space:]])gpui[^[:space:]]* v' "$2.tree"; then
