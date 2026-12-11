@@ -28,8 +28,11 @@ impl Default for DiffOptions {
     }
 }
 
-/// Stable id of one hunk. The same before/after text and context yield the
-/// same id; a different change does not.
+/// Stable id of one hunk inside a single [`FileDiff`].
+///
+/// Ids are not comparable across files, across a different context length,
+/// or across two diffs of the same path built separately. The hash includes
+/// the path and the context so those stay out of band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HunkId(pub u64);
 
@@ -42,11 +45,14 @@ impl std::fmt::Display for HunkId {
 /// Why [`apply`] refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApplyError {
-    /// `current` is not the proposed text this decision was computed from.
-    /// The file moved since the edit; applying would drop that newer text.
+    /// The bytes passed to [`apply`] are not the bytes this diff was built
+    /// from. The file moved since the edit; applying would drop that text.
     FileChanged,
     /// `keep` names a hunk this diff does not have.
     UnknownHunk(HunkId),
+    /// The diff and the bytes do not describe the same edit. This is a bug
+    /// in the caller or in the diff, not a file that changed underfoot.
+    Internal,
 }
 
 impl std::fmt::Display for ApplyError {
@@ -54,6 +60,7 @@ impl std::fmt::Display for ApplyError {
         match self {
             ApplyError::FileChanged => write!(f, "the file changed since this diff"),
             ApplyError::UnknownHunk(id) => write!(f, "unknown hunk {id}"),
+            ApplyError::Internal => write!(f, "the diff does not match these bytes"),
         }
     }
 }
@@ -67,18 +74,51 @@ pub enum LineKind {
     Removed,
 }
 
-/// One display line. `highlight` is byte ranges that differ from the paired
-/// line; a pure insert or delete has none.
+/// How a line ended in the file it was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+    None,
+}
+
+/// Whether the path was added, removed, or edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Created,
+    Deleted,
+    Modified,
+}
+
+/// One display line. `highlight` is byte ranges in `text` after tab expansion
+/// and clipping. A pure insert or delete has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: LineKind,
     /// 1-based, when this line exists on that side.
     pub old_no: Option<usize>,
     pub new_no: Option<usize>,
+    /// Display text: tabs expanded, clipped to [`DISPLAY_CHARS`] with an ellipsis.
     pub text: String,
     pub highlight: Vec<Range<usize>>,
     /// The line had no `\n` after it. Only the last line of a file can.
     pub no_newline: bool,
+    pub ending: LineEnding,
+    /// Set when the paired line has the same characters and a different ending.
+    /// The value is the ending on the new side.
+    pub ending_change: Option<LineEnding>,
+}
+
+impl DiffLine {
+    /// Screen-reader phrase when the only change is the line ending.
+    pub fn ending_announcement(&self) -> Option<&'static str> {
+        match self.ending_change {
+            Some(LineEnding::Crlf) => Some("line ending changed to CRLF"),
+            Some(LineEnding::Lf) => Some("line ending changed to LF"),
+            Some(LineEnding::None) => Some("line ending changed, no trailing newline"),
+            None => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,22 +132,40 @@ pub struct Hunk {
     pub lines: Vec<DiffLine>,
 }
 
-/// Unchanged lines omitted between hunks. `gaps.len() == hunks.len() + 1`
-/// when the file is text: before the first hunk, between hunks, and after
-/// the last.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Unchanged lines omitted between hunks, as a range into [`FileDiff::lines`].
+/// `gaps.len() == hunks.len() + 1` when the file is text: before the first
+/// hunk, between hunks, and after the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap {
-    pub lines: Vec<DiffLine>,
+    pub start: usize,
+    pub len: usize,
 }
+
+/// A file past this size, or with more lines than [`LARGE_LINES`], is one
+/// keep-or-discard decision. The UI must not line-diff it.
+pub const LARGE_BYTES: usize = 1024 * 1024;
+/// Line bound paired with [`LARGE_BYTES`].
+pub const LARGE_LINES: usize = 100_000;
+/// Display lines are clipped here, then an ellipsis.
+pub const DISPLAY_CHARS: usize = 4_000;
+/// Columns between tab stops when a line is painted.
+pub const TAB_WIDTH: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {
     pub path: String,
+    pub status: FileStatus,
     pub binary: bool,
+    /// The file is over [`LARGE_BYTES`] or [`LARGE_LINES`]. One whole-file decision.
+    pub too_large: bool,
     pub added: usize,
     pub removed: usize,
     pub hunks: Vec<Hunk>,
     pub gaps: Vec<Gap>,
+    /// Unchanged lines shared by every gap. A gap is a range into this table.
+    pub lines: Vec<DiffLine>,
+    before_hash: u64,
+    after_hash: u64,
 }
 
 impl FileDiff {
@@ -129,13 +187,29 @@ impl FileDiff {
                 see(line.new_no);
             }
         }
-        for gap in &self.gaps {
-            for line in &gap.lines {
-                see(line.old_no);
-                see(line.new_no);
-            }
+        for line in &self.lines {
+            see(line.old_no);
+            see(line.new_no);
         }
         digits(max_no)
+    }
+
+    pub fn gap_line(&self, gap: usize, index: usize) -> Option<&DiffLine> {
+        let gap = self.gaps.get(gap)?;
+        self.lines.get(gap.start + index)
+    }
+
+    /// What the row says when the file is not a line diff.
+    pub fn whole_label(&self) -> &'static str {
+        if self.too_large {
+            "Too large to show — keep or discard the whole file"
+        } else if self.binary && self.hunks.is_empty() {
+            "Binary file, unchanged"
+        } else if self.binary {
+            "Binary file"
+        } else {
+            "Unchanged"
+        }
     }
 }
 
@@ -162,16 +236,64 @@ pub enum DiffRow {
         lines: usize,
     },
     Binary,
+    /// Whole-file decision: too big to spell out line by line.
+    TooLarge,
     Unchanged,
 }
 
-/// Diff `before` against `after` for `path`.
+/// Diff two Unicode strings. For a file the core will write, use
+/// [`compute_bytes`]: this path has already decoded, so it must not feed
+/// `put_file`.
+///
+/// Run it on `cx.background_spawn`. A file under the size bound is still a
+/// synchronous diff and must not run on the UI thread.
 pub fn compute(path: &str, before: &str, after: &str, options: DiffOptions) -> FileDiff {
-    if is_binary(before) || is_binary(after) {
-        return binary_diff(path, before, after);
+    compute_bytes(
+        path,
+        Some(before.as_bytes()),
+        Some(after.as_bytes()),
+        options,
+    )
+}
+
+/// Diff the bytes core stored. A side that is `None` is a file that does not
+/// exist. Bytes that are not UTF-8, or that contain a NUL, are `binary` for
+/// the whole file and are never decoded. Only this function's result may
+/// feed `put_file`, via [`apply`].
+///
+/// Run it on `cx.background_spawn`, same as [`compute`].
+pub fn compute_bytes(
+    path: &str,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+    options: DiffOptions,
+) -> FileDiff {
+    let status = status_of(before, after);
+    let before_hash = fingerprint(before);
+    let after_hash = fingerprint(after);
+    let before_b = before.unwrap_or(b"");
+    let after_b = after.unwrap_or(b"");
+    if before_b.len() > LARGE_BYTES
+        || after_b.len() > LARGE_BYTES
+        || newline_count(before_b) > LARGE_LINES
+        || newline_count(after_b) > LARGE_LINES
+    {
+        return whole_file(path, status, before, after, false, true);
     }
-    let old = split_lines(before);
-    let new = split_lines(after);
+    if !is_utf8(before_b) || !is_utf8(after_b) || has_nul(before_b) || has_nul(after_b) {
+        return whole_file(path, status, before, after, true, false);
+    }
+    // Presence of an empty file is still a decision even though there are no lines.
+    if before.is_none() || after.is_none() {
+        let empty_side = before.unwrap_or(b"").is_empty() && after.unwrap_or(b"").is_empty();
+        if empty_side {
+            return whole_file(path, status, before, after, false, false);
+        }
+    }
+    let before_s = std::str::from_utf8(before_b).unwrap_or("");
+    let after_s = std::str::from_utf8(after_b).unwrap_or("");
+    let old = split_lines(before_s);
+    let new = split_lines(after_s);
     let old_hash: Vec<u64> = old
         .iter()
         .map(|line| hash_line(&line.text, line.ending))
@@ -198,49 +320,63 @@ pub fn compute(path: &str, before: &str, after: &str, options: DiffOptions) -> F
             });
         }
     }
-    build_hunks(path, &old, &new, &edits, options.context)
+    let mut file = build_hunks(path, &old, &new, &edits, options.context);
+    file.status = status;
+    file.before_hash = before_hash;
+    file.after_hash = after_hash;
+    if matches!(status, FileStatus::Created | FileStatus::Deleted) && file.hunks.is_empty() {
+        file.hunks.push(decision_hunk(path, before_b, after_b));
+    }
+    file
 }
 
-/// `keep` is the hunks that stay as in `after`. Any other hunk is replaced
-/// by the old lines. `current` must still be `after`; if the file moved,
-/// this refuses rather than overwrite it.
+/// Apply `keep` to an existing diff. Does not diff again.
+///
+/// `before` and `after` must be the same bytes [`compute_bytes`] saw. If
+/// they are not, the file moved: [`ApplyError::FileChanged`]. A diff that
+/// cannot be applied to those bytes is [`ApplyError::Internal`].
+///
+/// `Ok(None)` means the path should be deleted: a created file was discarded,
+/// or a deletion was kept. Only this function may feed `put_file`.
 pub fn apply(
-    before: &str,
-    after: &str,
-    current: &str,
+    diff: &FileDiff,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
     keep: &[HunkId],
-    options: DiffOptions,
-) -> Result<String, ApplyError> {
-    if current != after {
+) -> Result<Option<Vec<u8>>, ApplyError> {
+    if fingerprint(before) != diff.before_hash || fingerprint(after) != diff.after_hash {
         return Err(ApplyError::FileChanged);
     }
-    let file = compute("", before, after, options);
-    let known: HashSet<HunkId> = file.hunks.iter().map(|hunk| hunk.id).collect();
+    let known: HashSet<HunkId> = diff.hunks.iter().map(|hunk| hunk.id).collect();
     let keep: HashSet<HunkId> = keep.iter().copied().collect();
     for id in &keep {
         if !known.contains(id) {
             return Err(ApplyError::UnknownHunk(*id));
         }
     }
-    if file.binary {
-        return if keep.len() == file.hunks.len() {
-            Ok(after.to_string())
-        } else {
-            Ok(before.to_string())
-        };
+    if diff.status == FileStatus::Created && keep.is_empty() {
+        return Ok(None);
     }
-    if keep.len() == file.hunks.len() {
-        return Ok(after.to_string());
+    if diff.status == FileStatus::Deleted && keep.len() == diff.hunks.len() {
+        return Ok(None);
     }
-    if keep.is_empty() {
-        return Ok(before.to_string());
+    if keep.len() == diff.hunks.len() {
+        return Ok(Some(after.unwrap_or(b"").to_vec()));
     }
-    reconstruct(before, after, &file, &keep).ok_or(ApplyError::FileChanged)
+    if keep.is_empty() || diff.binary || diff.too_large {
+        return Ok(Some(before.unwrap_or(b"").to_vec()));
+    }
+    let before_s = std::str::from_utf8(before.unwrap_or(b"")).map_err(|_| ApplyError::Internal)?;
+    let after_s = std::str::from_utf8(after.unwrap_or(b"")).map_err(|_| ApplyError::Internal)?;
+    reconstruct(before_s, after_s, diff, &keep).map(Some)
 }
 
 /// Rows for one file. `expanded[gap]` shows that gap's lines instead of
 /// "Show N unchanged lines". Past `max_lines` file lines, one [`DiffRow::More`].
 pub fn layout(diff: &FileDiff, expanded: &[bool], max_lines: usize) -> Vec<DiffRow> {
+    if diff.too_large {
+        return vec![DiffRow::TooLarge];
+    }
     if diff.binary {
         return vec![DiffRow::Binary];
     }
@@ -254,10 +390,10 @@ pub fn layout(diff: &FileDiff, expanded: &[bool], max_lines: usize) -> Vec<DiffR
     for gi in 0..gaps.max(diff.hunks.len()) {
         if gi < diff.gaps.len() {
             let gap = &diff.gaps[gi];
-            if !gap.lines.is_empty() {
+            if gap.len > 0 {
                 let open = expanded.get(gi).copied().unwrap_or(false);
                 if open {
-                    for li in 0..gap.lines.len() {
+                    for li in 0..gap.len {
                         if shown < max_lines {
                             rows.push(DiffRow::GapLine { gap: gi, line: li });
                             shown += 1;
@@ -268,10 +404,10 @@ pub fn layout(diff: &FileDiff, expanded: &[bool], max_lines: usize) -> Vec<DiffR
                 } else if shown < max_lines && extra == 0 {
                     rows.push(DiffRow::Collapse {
                         gap: gi,
-                        lines: gap.lines.len(),
+                        lines: gap.len,
                     });
                 } else {
-                    extra += gap.lines.len();
+                    extra += gap.len;
                 }
             }
         }
@@ -305,41 +441,102 @@ struct RawLine {
     ending: Ending,
 }
 
-fn is_binary(text: &str) -> bool {
-    text.as_bytes().contains(&0)
+fn is_utf8(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok()
 }
 
-fn binary_diff(path: &str, before: &str, after: &str) -> FileDiff {
+fn has_nul(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+}
+
+fn newline_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|byte| **byte == b'\n').count()
+}
+
+fn status_of(before: Option<&[u8]>, after: Option<&[u8]>) -> FileStatus {
+    match (before, after) {
+        (None, Some(_)) => FileStatus::Created,
+        (Some(_), None) => FileStatus::Deleted,
+        _ => FileStatus::Modified,
+    }
+}
+
+fn fingerprint(bytes: Option<&[u8]>) -> u64 {
+    let mut hash = Fnv::new();
+    match bytes {
+        None => hash.bytes(b"absent"),
+        Some(bytes) => {
+            hash.bytes(b"present");
+            hash.bytes(bytes);
+        }
+    }
+    hash.finish()
+}
+
+fn whole_file(
+    path: &str,
+    status: FileStatus,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+    binary: bool,
+    too_large: bool,
+) -> FileDiff {
     let changed = before != after;
     FileDiff {
         path: path.to_string(),
-        binary: true,
+        status,
+        binary,
+        too_large,
         added: 0,
         removed: 0,
         hunks: if changed {
-            vec![Hunk {
-                id: binary_id(before, after),
-                old_start: 0,
-                old_count: 0,
-                new_start: 0,
-                new_count: 0,
-                lines: Vec::new(),
-            }]
+            vec![decision_hunk(
+                path,
+                before.unwrap_or(b""),
+                after.unwrap_or(b""),
+            )]
         } else {
             Vec::new()
         },
         gaps: Vec::new(),
+        lines: Vec::new(),
+        before_hash: fingerprint(before),
+        after_hash: fingerprint(after),
     }
 }
 
-fn binary_id(before: &str, after: &str) -> HunkId {
+fn decision_hunk(path: &str, before: &[u8], after: &[u8]) -> Hunk {
     let mut hash = Fnv::new();
-    hash.bytes(b"binary");
+    hash.bytes(path.as_bytes());
+    hash.bytes(b"whole");
     hash.u64(before.len() as u64);
     hash.u64(after.len() as u64);
-    hash.bytes(&before.as_bytes()[..before.len().min(64)]);
-    hash.bytes(&after.as_bytes()[..after.len().min(64)]);
-    HunkId(hash.finish())
+    hash.bytes(&before[..before.len().min(64)]);
+    hash.bytes(&after[..after.len().min(64)]);
+    Hunk {
+        id: HunkId(hash.finish()),
+        old_start: 0,
+        old_count: 0,
+        new_start: 0,
+        new_count: 0,
+        lines: Vec::new(),
+    }
+}
+
+/// The hunk a gap sits in front of. Gap `i` selects hunk `i` when that hunk exists.
+pub fn hunk_index_for_gap(gap: usize, hunks: usize) -> Option<usize> {
+    if hunks == 0 {
+        None
+    } else if gap < hunks {
+        Some(gap)
+    } else {
+        Some(hunks - 1)
+    }
+}
+
+/// Index of the first stop whose row is at or after `more_row` (the row "Show more" occupied).
+pub fn first_stop_on_row(stop_rows: &[usize], more_row: usize) -> Option<usize> {
+    stop_rows.iter().position(|row| *row >= more_row)
 }
 
 fn split_lines(text: &str) -> Vec<RawLine> {
@@ -389,7 +586,7 @@ fn reconstruct(
     after: &str,
     file: &FileDiff,
     keep: &HashSet<HunkId>,
-) -> Option<String> {
+) -> Result<Vec<u8>, ApplyError> {
     let old = split_lines(before);
     let new = split_lines(after);
     let mut out = Vec::new();
@@ -397,15 +594,15 @@ fn reconstruct(
     let mut n = 0usize;
     for hunk in &file.hunks {
         if hunk.old_start < o || hunk.new_start < n {
-            return None;
+            return Err(ApplyError::Internal);
         }
         if hunk.old_start - o != hunk.new_start - n {
-            return None;
+            return Err(ApplyError::Internal);
         }
         if hunk.old_start + hunk.old_count > old.len()
             || hunk.new_start + hunk.new_count > new.len()
         {
-            return None;
+            return Err(ApplyError::Internal);
         }
         while o < hunk.old_start {
             out.push(new[n].clone());
@@ -421,10 +618,10 @@ fn reconstruct(
         n += hunk.new_count;
     }
     if o > old.len() || n > new.len() {
-        return None;
+        return Err(ApplyError::Internal);
     }
     out.extend_from_slice(&new[n..]);
-    Some(join_lines(&out))
+    Ok(join_lines(&out).into_bytes())
 }
 
 struct Fnv(u64);
@@ -928,24 +1125,45 @@ fn build_hunks(
 ) -> FileDiff {
     let ops = expand_edits(edits);
     let interesting = interesting_ops(&ops, context);
-    let mut gaps = vec![Gap { lines: Vec::new() }];
+    let mut lines = Vec::new();
+    let mut gaps = Vec::new();
+    let mut gap_start = 0usize;
+    let mut in_gap = true;
     let mut hunks = Vec::new();
     let mut index = 0;
     while index < ops.len() {
         if !interesting[index] {
-            gaps.last_mut()
-                .expect("a gap is open")
-                .lines
-                .push(line_from_op(&ops[index], old, new));
+            if !in_gap {
+                gap_start = lines.len();
+                in_gap = true;
+            }
+            lines.push(finish_display(line_from_op(&ops[index], old, new)));
             index += 1;
             continue;
+        }
+        if in_gap {
+            gaps.push(Gap {
+                start: gap_start,
+                len: lines.len() - gap_start,
+            });
+            in_gap = false;
         }
         let start = index;
         while index < ops.len() && interesting[index] {
             index += 1;
         }
-        hunks.push(hunk_from_ops(&ops[start..index], old, new));
-        gaps.push(Gap { lines: Vec::new() });
+        hunks.push(hunk_from_ops(path, context, &ops[start..index], old, new));
+    }
+    if in_gap {
+        gaps.push(Gap {
+            start: gap_start,
+            len: lines.len() - gap_start,
+        });
+    } else {
+        gaps.push(Gap {
+            start: lines.len(),
+            len: 0,
+        });
     }
     let added = hunks
         .iter()
@@ -959,11 +1177,16 @@ fn build_hunks(
         .count();
     FileDiff {
         path: path.to_string(),
+        status: FileStatus::Modified,
         binary: false,
+        too_large: false,
         added,
         removed,
         hunks,
         gaps,
+        lines,
+        before_hash: 0,
+        after_hash: 0,
     }
 }
 
@@ -987,45 +1210,46 @@ fn interesting_ops(ops: &[Op], context: usize) -> Vec<bool> {
     out
 }
 
-fn line_from_op(op: &Op, old: &[RawLine], new: &[RawLine]) -> DiffLine {
-    match op.kind {
-        Kind::Equal => {
-            let raw = &new[op.new];
-            DiffLine {
-                kind: LineKind::Context,
-                old_no: Some(op.old + 1),
-                new_no: Some(op.new + 1),
-                text: raw.text.clone(),
-                highlight: Vec::new(),
-                no_newline: raw.ending == Ending::None,
-            }
-        }
-        Kind::Delete => {
-            let raw = &old[op.old];
-            DiffLine {
-                kind: LineKind::Removed,
-                old_no: Some(op.old + 1),
-                new_no: None,
-                text: raw.text.clone(),
-                highlight: Vec::new(),
-                no_newline: raw.ending == Ending::None,
-            }
-        }
-        Kind::Insert => {
-            let raw = &new[op.new];
-            DiffLine {
-                kind: LineKind::Added,
-                old_no: None,
-                new_no: Some(op.new + 1),
-                text: raw.text.clone(),
-                highlight: Vec::new(),
-                no_newline: raw.ending == Ending::None,
-            }
-        }
+fn ending_of(ending: Ending) -> LineEnding {
+    match ending {
+        Ending::Lf => LineEnding::Lf,
+        Ending::Crlf => LineEnding::Crlf,
+        Ending::None => LineEnding::None,
     }
 }
 
-fn hunk_from_ops(ops: &[Op], old: &[RawLine], new: &[RawLine]) -> Hunk {
+fn line_from_op(op: &Op, old: &[RawLine], new: &[RawLine]) -> DiffLine {
+    let (kind, raw, old_no, new_no) = match op.kind {
+        Kind::Equal => (
+            LineKind::Context,
+            &new[op.new],
+            Some(op.old + 1),
+            Some(op.new + 1),
+        ),
+        Kind::Delete => (LineKind::Removed, &old[op.old], Some(op.old + 1), None),
+        Kind::Insert => (LineKind::Added, &new[op.new], None, Some(op.new + 1)),
+    };
+    let ending = ending_of(raw.ending);
+    DiffLine {
+        kind,
+        old_no,
+        new_no,
+        text: raw.text.clone(),
+        highlight: Vec::new(),
+        no_newline: ending == LineEnding::None,
+        ending,
+        ending_change: None,
+    }
+}
+
+fn finish_display(mut line: DiffLine) -> DiffLine {
+    let (text, highlight) = display_line(&line.text, &line.highlight);
+    line.text = text;
+    line.highlight = highlight;
+    line
+}
+
+fn hunk_from_ops(path: &str, context: usize, ops: &[Op], old: &[RawLine], new: &[RawLine]) -> Hunk {
     let old_start = ops[0].old;
     let new_start = ops[0].new;
     let old_count = ops
@@ -1038,7 +1262,12 @@ fn hunk_from_ops(ops: &[Op], old: &[RawLine], new: &[RawLine]) -> Hunk {
         .count();
     let mut lines: Vec<DiffLine> = ops.iter().map(|op| line_from_op(op, old, new)).collect();
     highlight_pairs(&mut lines);
-    let id = hunk_id(old_start, new_start, &lines);
+    for line in &mut lines {
+        let (text, highlight) = display_line(&line.text, &line.highlight);
+        line.text = text;
+        line.highlight = highlight;
+    }
+    let id = hunk_id(path, context, old_start, new_start, &lines);
     Hunk {
         id,
         old_start,
@@ -1049,8 +1278,16 @@ fn hunk_from_ops(ops: &[Op], old: &[RawLine], new: &[RawLine]) -> Hunk {
     }
 }
 
-fn hunk_id(old_start: usize, new_start: usize, lines: &[DiffLine]) -> HunkId {
+fn hunk_id(
+    path: &str,
+    context: usize,
+    old_start: usize,
+    new_start: usize,
+    lines: &[DiffLine],
+) -> HunkId {
     let mut hash = Fnv::new();
+    hash.bytes(path.as_bytes());
+    hash.u64(context as u64);
     hash.u64(old_start as u64);
     hash.u64(new_start as u64);
     for line in lines {
@@ -1104,10 +1341,77 @@ fn paint_block(block: &mut [DiffLine]) {
         return;
     }
     for (ri, ai) in removed.iter().zip(&added) {
+        if block[*ri].text == block[*ai].text {
+            let new_ending = block[*ai].ending;
+            block[*ri].ending_change = Some(new_ending);
+            block[*ai].ending_change = Some(new_ending);
+            continue;
+        }
         let (left, right) = word_diff(&block[*ri].text, &block[*ai].text);
         block[*ri].highlight = left;
         block[*ai].highlight = right;
     }
+}
+
+/// Expand tabs and clip to [`DISPLAY_CHARS`]. Highlight ranges are remapped
+/// into the clipped display and dropped when they start past the clip.
+pub fn display_line(text: &str, highlights: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+    let mut out = String::new();
+    // Original byte index at the start of each consumed unit, and the display
+    // byte index there. A final entry marks the end of what was consumed.
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    let mut column = 0usize;
+    let mut index = 0usize;
+    let bytes = text.as_bytes();
+    let mut chars = 0usize;
+    while index < bytes.len() && chars < DISPLAY_CHARS {
+        marks.push((index, out.len()));
+        if bytes[index] == b'\t' {
+            let width = TAB_WIDTH - (column % TAB_WIDTH);
+            let room = DISPLAY_CHARS - chars;
+            let take = width.min(room);
+            for _ in 0..take {
+                out.push(' ');
+            }
+            chars += take;
+            column += take;
+            index += 1;
+        } else {
+            let ch = text[index..].chars().next().expect("index is on a char");
+            out.push(ch);
+            chars += 1;
+            column += 1;
+            index += ch.len_utf8();
+        }
+    }
+    marks.push((index, out.len()));
+    let truncated = index < bytes.len();
+    let mut mapped = Vec::new();
+    for range in highlights {
+        if range.start >= index {
+            continue;
+        }
+        let start = display_at(&marks, range.start);
+        let end = display_at(&marks, range.end.min(index));
+        if end > start {
+            mapped.push(start..end);
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    (out, merge_ranges(mapped))
+}
+
+fn display_at(marks: &[(usize, usize)], byte: usize) -> usize {
+    let mut at = 0usize;
+    for (origin, display) in marks {
+        if *origin > byte {
+            break;
+        }
+        at = *display;
+    }
+    at
 }
 
 fn word_diff(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
@@ -1212,12 +1516,23 @@ mod tests {
         file.hunks.iter().map(|hunk| hunk.id).collect()
     }
 
+    fn decide(
+        file: &FileDiff,
+        before: &str,
+        after: &str,
+        keep: &[HunkId],
+    ) -> Result<String, ApplyError> {
+        let bytes = apply(file, Some(before.as_bytes()), Some(after.as_bytes()), keep)?
+            .ok_or(ApplyError::Internal)?;
+        String::from_utf8(bytes).map_err(|_| ApplyError::Internal)
+    }
+
     #[test]
     fn empty_files_have_no_hunks() {
         let file = compute("a.txt", "", "", opts(3));
         assert!(file.hunks.is_empty());
         assert!(!file.binary);
-        assert_eq!(apply("", "", "", &[], opts(3)).unwrap(), "");
+        assert_eq!(decide(&file, "", "", &[]).unwrap(), "");
         assert_eq!(layout(&file, &[], 10), vec![DiffRow::Unchanged]);
     }
 
@@ -1242,8 +1557,8 @@ mod tests {
             ]
         );
         let keep = ids(&file);
-        assert_eq!(apply(before, after, after, &keep, opts(3)).unwrap(), after);
-        assert_eq!(apply(before, after, after, &[], opts(3)).unwrap(), before);
+        assert_eq!(decide(&file, before, after, &keep).unwrap(), after);
+        assert_eq!(decide(&file, before, after, &[]).unwrap(), before);
         assert_eq!(
             compute("a.txt", before, after, opts(3)).hunks[0].id,
             keep[0]
@@ -1259,15 +1574,20 @@ mod tests {
         assert_eq!(file.hunks.len(), 2, "{file:?}");
         let keep = [file.hunks[0].id];
         assert_eq!(
-            apply(before, after, after, &keep, options).unwrap(),
+            decide(&file, before, after, &keep).unwrap(),
             "a\r\nB\r\nc\r\nd\r\ne\r\n"
         );
         assert!(matches!(
-            apply(before, after, "tampered", &keep, options),
+            apply(&file, Some(before.as_bytes()), Some(b"tampered"), &keep),
             Err(ApplyError::FileChanged)
         ));
         assert!(matches!(
-            apply(before, after, after, &[HunkId(0)], options),
+            apply(
+                &file,
+                Some(before.as_bytes()),
+                Some(after.as_bytes()),
+                &[HunkId(0)]
+            ),
             Err(ApplyError::UnknownHunk(_))
         ));
     }
@@ -1281,24 +1601,43 @@ mod tests {
         assert_eq!(file.added, 1);
         assert!(file.hunks[0].lines.iter().any(|line| line.no_newline));
         let keep = ids(&file);
-        assert_eq!(apply(before, after, after, &keep, opts(3)).unwrap(), after);
-        assert_eq!(apply(before, after, after, &[], opts(3)).unwrap(), before);
+        assert_eq!(decide(&file, before, after, &keep).unwrap(), after);
+        assert_eq!(decide(&file, before, after, &[]).unwrap(), before);
     }
 
     #[test]
     fn creating_and_deleting_a_file() {
         let options = opts(3);
-        let created = compute("a.txt", "", "hi\n", options);
-        assert_eq!(created.added, 1);
+        let created = compute_bytes("a.txt", None, Some(b"hi\n"), options);
+        assert_eq!(created.status, FileStatus::Created);
         assert_eq!(
-            apply("", "hi\n", "hi\n", &ids(&created), options).unwrap(),
-            "hi\n"
+            apply(&created, None, Some(b"hi\n"), &ids(&created))
+                .unwrap()
+                .as_deref(),
+            Some(&b"hi\n"[..])
         );
-        assert_eq!(apply("", "hi\n", "hi\n", &[], options).unwrap(), "");
-        let removed = compute("a.txt", "hi\n", "", options);
-        assert_eq!(removed.removed, 1);
-        assert_eq!(apply("hi\n", "", "", &[], options).unwrap(), "hi\n");
-        assert_eq!(apply("hi\n", "", "", &ids(&removed), options).unwrap(), "");
+        assert_eq!(apply(&created, None, Some(b"hi\n"), &[]).unwrap(), None);
+        let empty = compute_bytes("a.txt", None, Some(b""), options);
+        assert_eq!(empty.status, FileStatus::Created);
+        assert_eq!(apply(&empty, None, Some(b""), &[]).unwrap(), None);
+        assert_eq!(
+            apply(&empty, None, Some(b""), &ids(&empty))
+                .unwrap()
+                .as_deref(),
+            Some(&b""[..])
+        );
+        let removed = compute_bytes("a.txt", Some(b"hi\n"), None, options);
+        assert_eq!(removed.status, FileStatus::Deleted);
+        assert_eq!(
+            apply(&removed, Some(b"hi\n"), None, &[])
+                .unwrap()
+                .as_deref(),
+            Some(&b"hi\n"[..])
+        );
+        assert_eq!(
+            apply(&removed, Some(b"hi\n"), None, &ids(&removed)).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1353,12 +1692,19 @@ mod tests {
         assert_eq!(layout(&file, &[], 10), vec![DiffRow::Binary]);
         let id = file.hunks[0].id;
         assert_eq!(
-            apply("a\0b", "a\0c", "a\0c", &[id], options).unwrap(),
-            "a\0c"
+            apply(&file, Some(b"a\0b"), Some(b"a\0c"), &[id])
+                .unwrap()
+                .as_deref(),
+            Some(&b"a\0c"[..])
         );
-        assert_eq!(apply("a\0b", "a\0c", "a\0c", &[], options).unwrap(), "a\0b");
+        assert_eq!(
+            apply(&file, Some(b"a\0b"), Some(b"a\0c"), &[])
+                .unwrap()
+                .as_deref(),
+            Some(&b"a\0b"[..])
+        );
         assert!(matches!(
-            apply("a\0b", "a\0c", "a\0cX", &[id], options),
+            apply(&file, Some(b"a\0b"), Some(b"a\0cX"), &[id]),
             Err(ApplyError::FileChanged)
         ));
         let same = compute("a.bin", "a\0b", "a\0b", options);
@@ -1373,11 +1719,8 @@ mod tests {
         let options = opts(2);
         let file = compute("a.txt", before, after, options);
         assert_eq!((file.added, file.removed), (1, 1));
-        assert_eq!(
-            apply(before, after, after, &ids(&file), options).unwrap(),
-            after
-        );
-        assert_eq!(apply(before, after, after, &[], options).unwrap(), before);
+        assert_eq!(decide(&file, before, after, &ids(&file)).unwrap(), after);
+        assert_eq!(decide(&file, before, after, &[]).unwrap(), before);
     }
 
     #[test]
@@ -1403,15 +1746,180 @@ mod tests {
         );
         assert!(identical.hunks.is_empty());
         assert_eq!((changed.added, changed.removed), (2, 2));
-        let options = DiffOptions::default();
         assert_eq!(
-            apply(&before, &after, &after, &ids(&changed), options).unwrap(),
+            decide(&changed, &before, &after, &ids(&changed)).unwrap(),
             after
         );
-        assert_eq!(
-            apply(&before, &after, &after, &[], options).unwrap(),
-            before
-        );
+        assert_eq!(decide(&changed, &before, &after, &[]).unwrap(), before);
         let _ = layout(&changed, &[], 50);
+    }
+
+    #[test]
+    fn latin1_bytes_round_trip_without_being_decoded() {
+        let after = b"caf\xe9";
+        let file = compute_bytes("a.txt", Some(b"cafe"), Some(after), opts(3));
+        assert!(file.binary);
+        assert_eq!(
+            apply(&file, Some(b"cafe"), Some(after), &ids(&file))
+                .unwrap()
+                .as_deref(),
+            Some(after.as_slice())
+        );
+        assert_eq!(
+            apply(&file, Some(b"cafe"), Some(after), &[])
+                .unwrap()
+                .as_deref(),
+            Some(&b"cafe"[..])
+        );
+    }
+
+    #[test]
+    fn a_five_megabyte_line_is_clipped_and_a_huge_file_is_one_decision() {
+        let huge = "a".repeat(5 * 1024 * 1024);
+        let (shown, highlights) = display_line(&huge, &[0..huge.len()]);
+        assert!(shown.ends_with('…'));
+        assert!(shown.chars().count() <= DISPLAY_CHARS + 1);
+        assert!(highlights.iter().all(|range| range.end <= shown.len()));
+        let started = std::time::Instant::now();
+        let file = compute_bytes(
+            "a.txt",
+            Some(huge.as_bytes()),
+            Some(huge.as_bytes()),
+            opts(3),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(file.too_large);
+        assert!(file.hunks.is_empty());
+        let mut changed = huge.into_bytes();
+        changed[0] = b'b';
+        let after = huge_rest(&changed);
+        let file = compute_bytes("a.txt", Some(&changed), Some(&after), opts(3));
+        assert!(file.too_large);
+        assert_eq!(file.hunks.len(), 1);
+        assert_eq!(
+            file.whole_label(),
+            "Too large to show — keep or discard the whole file"
+        );
+    }
+
+    fn huge_rest(changed: &[u8]) -> Vec<u8> {
+        let mut after = changed.to_vec();
+        after[0] = b'a';
+        after
+    }
+
+    #[test]
+    fn line_ending_only_changes_are_announced() {
+        let file = compute("a.txt", "a\nb\n", "a\r\nb\r\n", opts(3));
+        let added = file.hunks[0]
+            .lines
+            .iter()
+            .find(|line| line.kind == LineKind::Added)
+            .unwrap();
+        assert_eq!(added.ending_change, Some(LineEnding::Crlf));
+        assert_eq!(
+            added.ending_announcement(),
+            Some("line ending changed to CRLF")
+        );
+        let lf = compute("a.txt", "a\r\n", "a\n", opts(3));
+        let added = lf.hunks[0]
+            .lines
+            .iter()
+            .find(|line| line.kind == LineKind::Added)
+            .unwrap();
+        assert_eq!(
+            added.ending_announcement(),
+            Some("line ending changed to LF")
+        );
+    }
+
+    #[test]
+    fn tabs_move_highlights_and_long_lines_clip() {
+        let (text, highlights) = display_line("a\tb", &[2..3]);
+        assert_eq!(text, "a       b");
+        assert_eq!(highlights, vec![8..9]);
+        let long = format!("x{}", "y".repeat(5_000));
+        let file = compute("a.txt", "x\n", &format!("{long}\n"), opts(0));
+        let added = file.hunks[0]
+            .lines
+            .iter()
+            .find(|line| line.kind == LineKind::Added)
+            .unwrap();
+        assert!(added.text.ends_with('…'));
+        assert!(added.text.chars().count() <= DISPLAY_CHARS + 1);
+        assert!(
+            added
+                .highlight
+                .iter()
+                .all(|range| range.end <= added.text.len())
+        );
+    }
+
+    #[test]
+    fn opening_gap_nine_selects_hunk_nine() {
+        assert_eq!(hunk_index_for_gap(9, 10), Some(9));
+        let mut before = String::new();
+        let mut after = String::new();
+        for i in 0..10 {
+            before.push_str(&format!("k{i}\no{i}\n"));
+            after.push_str(&format!("k{i}\nn{i}\n"));
+        }
+        let file = compute("a.txt", &before, &after, opts(0));
+        assert_eq!(file.hunks.len(), 10);
+        assert!(file.gaps.get(9).is_some_and(|gap| gap.len > 0));
+        assert_eq!(hunk_index_for_gap(9, file.hunks.len()), Some(9));
+        assert_eq!(first_stop_on_row(&[0, 4, 9], 5), Some(2));
+    }
+
+    #[test]
+    fn shared_hunk_fixtures_match_apply() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../axio-core/tests/fixtures/hunks");
+        let mut cases = 0usize;
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let entry = entry.unwrap();
+            if !entry.path().is_dir() {
+                continue;
+            }
+            cases += 1;
+            let dir = entry.path();
+            let binary = dir.join("before.bin").exists();
+            let (before, after, expected) = if binary {
+                (
+                    std::fs::read(dir.join("before.bin")).unwrap(),
+                    std::fs::read(dir.join("after.bin")).unwrap(),
+                    std::fs::read(dir.join("expected.bin")).unwrap(),
+                )
+            } else {
+                (
+                    std::fs::read(dir.join("before.txt")).unwrap(),
+                    std::fs::read(dir.join("after.txt")).unwrap(),
+                    std::fs::read(dir.join("expected.txt")).unwrap(),
+                )
+            };
+            let keep_mask = std::fs::read_to_string(dir.join("keep.txt")).unwrap();
+            let file = compute_bytes("fixture", Some(&before), Some(&after), opts(3));
+            let keep = mask_ids(&file, keep_mask.trim());
+            let got = apply(&file, Some(&before), Some(&after), &keep).unwrap();
+            assert_eq!(
+                got.as_deref(),
+                Some(expected.as_slice()),
+                "{}",
+                dir.display()
+            );
+        }
+        assert!(cases >= 5, "expected the shared fixture set");
+    }
+
+    fn mask_ids(file: &FileDiff, mask: &str) -> Vec<HunkId> {
+        match mask {
+            "all" => ids(file),
+            "none" => Vec::new(),
+            other => other
+                .split(',')
+                .filter(|part| !part.is_empty())
+                .map(|part| file.hunks[part.parse::<usize>().unwrap()].id)
+                .collect(),
+        }
     }
 }

@@ -7,18 +7,39 @@
 mod model;
 
 pub use model::{
-    ApplyError, DiffLine, DiffOptions, DiffRow, FileDiff, Gap, Hunk, HunkId, LineKind, apply,
-    compute, layout,
+    ApplyError, DiffLine, DiffOptions, DiffRow, FileDiff, FileStatus, Gap, Hunk, HunkId,
+    LineEnding, LineKind, apply, compute, compute_bytes, layout,
 };
 
 use crate::theme::Theme;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, FontFeatures, HighlightStyle,
-    Hsla, IntoElement, KeyDownEvent, ListSizingBehavior, Render, ScrollStrategy, SharedString,
-    StyledText, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Hsla, IntoElement, KeyBinding, ListSizingBehavior, Render, ScrollStrategy, SharedString,
+    StyledText, UnderlineStyle, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    uniform_list,
 };
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
+
+actions!(diff, [DiffMoveUp, DiffMoveDown, DiffOpen]);
+
+struct DiffKeysSet;
+impl gpui::Global for DiffKeysSet {}
+
+/// Bind plain up, down and enter in the `Diff` key context. Shift and ctrl
+/// are not bound, so they do not move the selection. A second call on the
+/// same app does nothing.
+pub fn bind_keys(cx: &mut App) {
+    if cx.has_global::<DiffKeysSet>() {
+        return;
+    }
+    cx.set_global(DiffKeysSet);
+    cx.bind_keys([
+        KeyBinding::new("up", DiffMoveUp, Some("Diff")),
+        KeyBinding::new("down", DiffMoveDown, Some("Diff")),
+        KeyBinding::new("enter", DiffOpen, Some("Diff")),
+    ]);
+}
 
 /// Added and removed lines want their own washes. Until `theme.rs` has
 /// them, added uses a light `accent` and removed a light `error`.
@@ -79,7 +100,7 @@ fn stops_in(rows: &[DiffRow]) -> Vec<Stop> {
                 row,
                 kind: StopKind::More,
             }),
-            DiffRow::Binary => stops.push(Stop {
+            DiffRow::Binary | DiffRow::TooLarge => stops.push(Stop {
                 row,
                 kind: StopKind::Binary,
             }),
@@ -106,6 +127,8 @@ pub struct DiffView {
     stops: Vec<Stop>,
     active: usize,
     list_id: SharedString,
+    /// Digits for both gutters, computed once when the diff is opened.
+    number_width: usize,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
@@ -119,6 +142,8 @@ impl DiffView {
     ) -> Self {
         let list_id = SharedString::from(format!("diff-lines-{:?}", cx.entity_id()));
         let focus = cx.focus_handle();
+        bind_keys(cx);
+        let number_width = diff.line_number_width();
         let mut view = Self {
             expanded: vec![false; diff.gaps.len()],
             max_lines,
@@ -126,6 +151,7 @@ impl DiffView {
             stops: Vec::new(),
             active: 0,
             list_id,
+            number_width,
             focus: focus.clone(),
             scroll: UniformListScrollHandle::new(),
             diff,
@@ -145,6 +171,11 @@ impl DiffView {
 
     pub fn rows(&self) -> &[DiffRow] {
         &self.rows
+    }
+
+    /// Gutter width chosen when the view was built. Not recomputed per row.
+    pub fn number_width(&self) -> usize {
+        self.number_width
     }
 
     /// The hunk up/down has landed on, if the selection is a hunk.
@@ -200,12 +231,7 @@ impl DiffView {
         };
         match kind {
             StopKind::Collapse(gap) => self.open_gap(gap, cx),
-            StopKind::More => {
-                self.max_lines = usize::MAX;
-                self.rebuild(true);
-                self.scroll_active();
-                cx.notify();
-            }
+            StopKind::More => self.show_more(cx),
             StopKind::Hunk(_) | StopKind::Binary => {}
         }
     }
@@ -213,15 +239,44 @@ impl DiffView {
     fn open_gap(&mut self, gap: usize, cx: &mut Context<Self>) {
         if let Some(flag) = self.expanded.get_mut(gap) {
             *flag = true;
-            self.rebuild(true);
+            let hunks = self.diff.hunks.len();
+            self.rebuild(false);
+            if let Some(hunk) = model::hunk_index_for_gap(gap, hunks)
+                && let Some(index) = self
+                    .stops
+                    .iter()
+                    .position(|stop| stop.kind == StopKind::Hunk(hunk))
+            {
+                self.active = index;
+            }
             self.scroll_active();
             cx.notify();
         }
     }
 
+    fn show_more(&mut self, cx: &mut Context<Self>) {
+        let more_row = self
+            .stops
+            .iter()
+            .find(|stop| stop.kind == StopKind::More)
+            .map(|stop| stop.row);
+        self.max_lines = usize::MAX;
+        self.rebuild(false);
+        if let Some(row) = more_row {
+            let rows: Vec<usize> = self.stops.iter().map(|stop| stop.row).collect();
+            if let Some(index) = model::first_stop_on_row(&rows, row) {
+                self.active = index;
+            }
+        }
+        self.scroll_active();
+        cx.notify();
+    }
+
     fn summary(&self) -> String {
         let path = &self.diff.path;
-        if self.diff.binary {
+        if self.diff.too_large {
+            format!("{path}, too large to show, keep or discard the whole file")
+        } else if self.diff.binary {
             if self.diff.hunks.is_empty() {
                 format!("{path}, binary file, unchanged")
             } else {
@@ -271,19 +326,17 @@ impl Render for DiffView {
         div()
             .id(root_id)
             .track_focus(&self.focus)
+            .tab_stop(true)
             .key_context("Diff")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "up" => this.nudge(-1, cx),
-                    "down" => this.nudge(1, cx),
-                    "enter" => this.activate(cx),
-                    _ => {}
-                }
-            }))
-            .role(gpui::Role::List)
+            .on_action(cx.listener(|this, _: &DiffMoveUp, _, cx| this.nudge(-1, cx)))
+            .on_action(cx.listener(|this, _: &DiffMoveDown, _, cx| this.nudge(1, cx)))
+            .on_action(cx.listener(|this, _: &DiffOpen, _, cx| this.activate(cx)))
+            .role(gpui::Role::Group)
             .aria_label(summary)
             .aria_description("Up and down move between changes. Enter shows hidden lines.")
-            .focus_visible(move |style| style.border_2().border_color(accent))
+            .border_2()
+            .border_color(accent.opacity(0.))
+            .focus_visible(move |style| style.border_color(accent))
             .size_full()
             .min_h(px(0.))
             .flex()
@@ -362,7 +415,14 @@ impl DiffView {
         match item {
             DiffRow::Collapse { gap, lines } => self.collapse_row(gap, lines, cx),
             DiffRow::More { lines } => self.more_row(lines, cx),
-            DiffRow::Binary => self.note_row("binary", "Binary file", cx),
+            DiffRow::Binary => {
+                let label = self.diff.whole_label();
+                self.note_row("binary", label, cx)
+            }
+            DiffRow::TooLarge => {
+                let label = self.diff.whole_label();
+                self.note_row("large", label, cx)
+            }
             DiffRow::Unchanged => self.note_row("unchanged", "Unchanged", cx),
             DiffRow::GapLine { gap, line } => self.gap_line(gap, line, cx),
             DiffRow::Line { hunk, line } => self.hunk_line(hunk, line, window, cx),
@@ -388,7 +448,9 @@ impl DiffView {
             .stops
             .get(self.active)
             .is_some_and(|stop| stop.kind == StopKind::Collapse(gap));
-        let click = cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let focus = self.focus.clone();
+        let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            focus.focus(window, cx);
             this.open_gap(gap, cx);
         });
         let theme = Theme::get(cx);
@@ -415,11 +477,10 @@ impl DiffView {
             .stops
             .get(self.active)
             .is_some_and(|stop| stop.kind == StopKind::More);
-        let click = cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.max_lines = usize::MAX;
-            this.rebuild(true);
-            this.scroll_active();
-            cx.notify();
+        let focus = self.focus.clone();
+        let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            focus.focus(window, cx);
+            this.show_more(cx);
         });
         let theme = Theme::get(cx);
         let hover = theme.colors.hover;
@@ -460,7 +521,11 @@ impl DiffView {
             .is_some_and(|stop| stop.kind == StopKind::Hunk(hunk));
         let hunks = self.diff.hunks.len();
         let first = line == 0;
-        let click = cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row_hunk(hunk, cx));
+        let focus = self.focus.clone();
+        let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            focus.focus(window, cx);
+            this.select_row_hunk(hunk, cx);
+        });
         self.paint_line(
             &text,
             selected && self.focus.is_focused(window),
@@ -483,16 +548,19 @@ impl DiffView {
     }
 
     fn gap_line(&self, gap: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(text) = self
-            .diff
-            .gaps
-            .get(gap)
-            .and_then(|gap| gap.lines.get(line))
-            .cloned()
-        else {
+        let Some(text) = self.diff.gap_line(gap, line).cloned() else {
             return div().into_any_element();
         };
-        self.paint_line(&text, false, None, |_, _, _| {}, cx)
+        let focus = self.focus.clone();
+        self.paint_line(
+            &text,
+            false,
+            None,
+            move |_, window, cx| {
+                focus.focus(window, cx);
+            },
+            cx,
+        )
     }
 
     fn paint_line(
@@ -515,7 +583,7 @@ impl DiffView {
             LineKind::Removed => "−",
             LineKind::Context => " ",
         };
-        let width = self.diff.line_number_width();
+        let width = self.number_width;
         let old_no = pad_no(line.old_no, width);
         let new_no = pad_no(line.new_no, width);
         let label = SharedString::from(line_label(line));
@@ -537,16 +605,19 @@ impl DiffView {
         };
         let highlights = line.highlight.clone();
         let text = line.text.clone();
+        let group = place.is_some();
         self.row_shell(theme, wash, marked)
             .id(id)
-            .role(gpui::Role::ListItem)
+            .role(if group {
+                gpui::Role::Group
+            } else {
+                gpui::Role::ListItem
+            })
             .aria_label(label)
             .cursor_pointer()
             .on_click(on_click)
             .when(marked, |row| row.aria_selected(true))
-            .when(marked && place.is_some(), |row| {
-                row.aria_active_descendant()
-            })
+            .when(marked && group, |row| row.aria_active_descendant())
             .when_some(place, |row, (position, size)| {
                 row.aria_position_in_set(position).aria_size_of_set(size)
             })
@@ -586,7 +657,7 @@ fn gutter_mark(theme: &Theme, mark: &'static str) -> gpui::Div {
         .flex_shrink_0()
         .font_family(theme.font.mono.clone())
         .text_size(theme.font.small)
-        .text_color(theme.colors.muted)
+        .text_color(theme.colors.text)
         .child(mark)
 }
 
@@ -598,7 +669,7 @@ fn gutter_no(theme: &Theme, text: String) -> gpui::Div {
         .whitespace_nowrap()
         .font_family(theme.font.mono.clone())
         .text_size(theme.font.small)
-        .text_color(theme.colors.muted)
+        .text_color(theme.colors.text)
         .font_features(tabular())
         .child(text)
 }
@@ -609,6 +680,11 @@ fn line_text(theme: &Theme, text: String, highlights: Vec<Range<usize>>, word: H
     } else {
         let style = HighlightStyle {
             background_color: Some(word),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(word),
+                wavy: false,
+            }),
             ..Default::default()
         };
         StyledText::new(text)
@@ -669,6 +745,9 @@ fn line_label(line: &DiffLine) -> String {
         (None, Some(new)) => format!("line {new}"),
         (None, None) => "line".to_string(),
     };
+    if let Some(note) = line.ending_announcement() {
+        return format!("{kind}, {place}, {note}");
+    }
     let text = clip(&line.text, 200);
     let mut label = format!("{kind}, {place}, {text}");
     if line.no_newline && line.kind != LineKind::Context {
@@ -743,6 +822,10 @@ mod tests {
         assert_eq!(collapses, vec![1, 2]);
         assert!(rows.iter().any(|row| matches!(row, DiffRow::Line { .. })));
         assert_eq!(active, Some(diff_hunk(&view, &cx, 0)));
+        let (stored, fresh) = view.read_with(&cx, |view, _| {
+            (view.number_width(), view.diff.line_number_width())
+        });
+        assert_eq!(stored, fresh);
 
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -790,6 +873,10 @@ mod tests {
         cx.update(|window, app| window.focus(&handle, app));
         cx.run_until_parked();
         draw(&mut cx);
+        let before_move = view.read_with(&cx, |view, _| view.active);
+        cx.simulate_keystrokes("shift-down");
+        cx.simulate_keystrokes("ctrl-down");
+        assert_eq!(view.read_with(&cx, |view, _| view.active), before_move);
         cx.simulate_keystrokes("down");
         let kind = view.read_with(&cx, |view, _| view.stops[view.active].kind);
         assert_eq!(kind, StopKind::Collapse(1));
@@ -832,5 +919,62 @@ mod tests {
             tree.contains("Binary file") || tree.contains("binary file"),
             "{tree}"
         );
+    }
+
+    struct TabHost {
+        before: FocusHandle,
+        diff: gpui::Entity<DiffView>,
+    }
+
+    impl Render for TabHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("before-diff")
+                        .track_focus(&self.before)
+                        .tab_stop(true)
+                        .child("Before"),
+                )
+                .child(self.diff.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn tab_from_another_control_focuses_the_diff(cx: &mut TestAppContext) {
+        let diff = fixture();
+        let window = cx
+            .update(|cx| {
+                cx.set_global(Theme::new(Mode::Light));
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let diff = cx.new(|cx| DiffView::new(diff, 4_000, window, cx));
+                        TabHost {
+                            before: cx.focus_handle(),
+                            diff,
+                        }
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let host = window.root(&mut cx).unwrap();
+        cx.run_until_parked();
+        let (before, diff_focus) = host.read_with(&cx, |host, app| {
+            (
+                host.before.clone(),
+                host.diff.read(app, |view, _| view.focus.clone()),
+            )
+        });
+        cx.update(|window, app| before.focus(window, app));
+        draw(&mut cx);
+        cx.simulate_keystrokes("tab");
+        draw(&mut cx);
+        let focused = cx.update(|window, _| diff_focus.is_focused(window));
+        assert!(focused);
     }
 }
