@@ -661,7 +661,8 @@ turn, once the running turn ends (a line sent with Enter instead joins the
 running turn at its next step). Esc stops only the running turn: the queue
 stays, listed under the prompt with its count and the first line of each,
 and nothing in it starts until you press Enter, on an empty prompt to run
-it as it is or after a prompt of your own, which runs first. A turn that
+it as it is or after a prompt of your own, which runs first (a `/` or `!`
+command leaves it waiting). A turn that
 fails holds the queue the same way. While the queue is shown, Up on an
 empty prompt takes the last follow-up back to edit, Esc twice clears it
 (`/rewind` still goes back), `/queue` lists it and `/queue clear` empties
