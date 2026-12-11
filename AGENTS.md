@@ -78,6 +78,10 @@ checks (no model is called): `cargo build --release --locked && sh e2e/all.sh
 target/release/axio`. `sh e2e/linux.sh` repeats everything on Linux in a
 disposable container. See `e2e/README.md`.
 
+The `bench` workflow fails a pull request that makes axio bigger, slower to
+start or respond, or heavier in memory than `main` past `bench/budgets.json`;
+`python3 bench/compare.py` runs it locally (`bench/README.md`).
+
 ## Layout
 
 - `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, the built-in modules, the providers, the credential store, MCP, and the roles and skills
