@@ -619,7 +619,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd);
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
