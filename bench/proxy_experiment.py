@@ -511,9 +511,21 @@ def measure_frame(exe, root, runs):
     }
 
 
+def _read_some(stream, box):
+    try:
+        box["b"] = stream.read(1)
+    except Exception as exc:
+        box["e"] = exc
+
+
 def measure_first_byte(exe, root, runs):
-    """Windows has no Python pty. Time process start to the first stdout byte."""
+    """Windows has no Python pty. Time process start to the first stdout byte.
+
+    The TUI may never write when stdout is a pipe (it waits on a console).
+    One probe decides that. A hang here used to consume the whole job.
+    """
     walls, peaks, proxy_peaks = [], [], []
+    note = "no pty: first stdout byte only; the prompt and keys were not measured"
     for i in range(runs + WARMUP):
         home = fresh_home(root)
         env = base_env(home, 9)
@@ -523,11 +535,30 @@ def measure_first_byte(exe, root, runs):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         watch = Watch(proc.pid) if os.name == "nt" else None
-        try:
-            chunk = proc.stdout.read(1)
-        except Exception:
+        box = {}
+        reader = threading.Thread(target=_read_some, args=(proc.stdout, box), daemon=True)
+        reader.start()
+        reader.join(3)
+        chunk = box.get("b")
+        if reader.is_alive() or not chunk:
             proc.kill()
-            raise
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            if watch:
+                watch.close()
+            shutil.rmtree(home, ignore_errors=True)
+            note = ("no pty, and the TUI wrote no stdout byte within 3s "
+                    "(a pipe is not a console). First frame, prompt and keys were not measured.")
+            return {
+                "first_output_ms": spread([]),
+                "prompt_ready_ms": spread([]),
+                "key_accepted_ms": spread([]),
+                "peak_rss_bytes": spread([]),
+                "proxy_rss_bytes": spread([]),
+                "windows_note": note,
+            }
         first = (time.perf_counter() - t0) * 1000
         proc.kill()
         try:
@@ -535,8 +566,6 @@ def measure_first_byte(exe, root, runs):
         except subprocess.TimeoutExpired:
             pass
         mem = watch.close() if watch else {"peak_rss_bytes": None, "proxy_rss_bytes": None}
-        if not chunk:
-            raise RuntimeError("bare axio wrote nothing before exit")
         if i >= WARMUP:
             walls.append(first)
             peaks.append(mem["peak_rss_bytes"])
@@ -548,7 +577,7 @@ def measure_first_byte(exe, root, runs):
         "key_accepted_ms": spread([]),
         "peak_rss_bytes": spread(peaks),
         "proxy_rss_bytes": spread(proxy_peaks),
-        "windows_note": "no pty: first stdout byte only; the prompt and keys were not measured",
+        "windows_note": note,
     }
 
 
@@ -673,8 +702,6 @@ def main():
         if not path.is_file():
             ap.error(f"missing {path}")
     notes = []
-    if not bench.HAS_PTY:
-        notes.append("Windows has no Python pty. Bare axio is timed to the first stdout byte, not to a prompt that takes keys.")
     notes.append("On Unix the proxy execs the piece, so the proxy has no resident size of its own after the hand-off. On Windows it stays alive and proxy_rss_bytes is its sampled working set.")
     with tempfile.TemporaryDirectory(prefix="axio-proxy-exp-") as raw:
         root = Path(raw).resolve()
@@ -685,6 +712,10 @@ def main():
         one_b = measure_side(one, root, "one")
         log("proxy")
         proxy = measure_side(prox, root, "proxy")
+        for side in (one_a, one_b, proxy):
+            note = (side.get("frame") or {}).get("windows_note")
+            if note and note not in notes:
+                notes.append(note)
     rows = []
     for case in ("version", "frame", "print", "work"):
         rows.extend(metric_rows(case, one_a[case], one_b[case], proxy[case]))
