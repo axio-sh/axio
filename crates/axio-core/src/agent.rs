@@ -5,6 +5,11 @@ use crate::mcp::Mcp;
 use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
+use crate::tool_status::{
+    HOOK_BLOCKED, HOOK_ENDED_TURN_PREFIX, NOT_FINISHED_PREFIX, NOT_RUN_PREFIX,
+    PERMISSION_WITHOUT_PROMPT, POST_TOOL_USE_MARKER, SKIPPED_AFTER_STOP, STOPPED,
+    TURN_LIMIT_REACHED, USER_DECLINED,
+};
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -530,7 +535,7 @@ impl Agent {
                 format!("--permission-mode bypassPermissions, or {rule}")
             };
             return Some(format!(
-                "not run: {name} needs permission and there is no one to ask; the user can allow it with {how}"
+                "{NOT_RUN_PREFIX} {name}{PERMISSION_WITHOUT_PROMPT}{how}"
             ));
         }
         #[derive(Clone)]
@@ -589,7 +594,7 @@ impl Agent {
                 add(r);
                 None
             }
-            Some(Act::No) | None => Some("the user declined this call".into()),
+            Some(Act::No) | None => Some(USER_DECLINED.into()),
         }
     }
 
@@ -1133,9 +1138,7 @@ impl Agent {
     ) -> Result<(), String> {
         let submit = self.hook(Hook::UserPromptSubmit, None, json!({"prompt": text}), ui);
         if let Some(reason) = submit.block.or(submit.stop) {
-            ui.event(Event::Notice(&format!(
-                "prompt blocked by a hook: {reason}"
-            )));
+            ui.event(Event::Notice(&format!("prompt {HOOK_BLOCKED}: {reason}")));
             return Ok(());
         }
         if self.context >= self.compact_at() {
@@ -1222,7 +1225,7 @@ impl Agent {
                     .into_iter()
                     .map(|(id, _, _)| Block::ToolResult {
                         id,
-                        output: "not run: the turn limit was reached".into(),
+                        output: TURN_LIMIT_REACHED.into(),
                         is_error: true,
                     })
                     .collect();
@@ -1270,9 +1273,9 @@ impl Agent {
                 let mut input_path = None;
                 // A reply cut off at max_tokens can end inside a tool call.
                 let result = if stopped {
-                    Err("not run: the user stopped the turn".into())
+                    Err(SKIPPED_AFTER_STOP.into())
                 } else if let Some(reason) = &hook_stop {
-                    Err(format!("not run: a hook ended the turn ({reason})"))
+                    Err(format!("{HOOK_ENDED_TURN_PREFIX}{reason})"))
                 } else if !self.tools.iter().any(|t| t.name == name)
                     && !self.held.iter().any(|t| t.name == name)
                 {
@@ -1298,7 +1301,7 @@ impl Agent {
                     // The path as run, after any hook rewrote the input.
                     let (r, end, ran) = self.run_tool(&id, &name, input, ui);
                     input_path = ran["file_path"].as_str().map(String::from);
-                    stopped = matches!(&r, Err(e) if e.ends_with(tools::STOPPED));
+                    stopped = matches!(&r, Err(e) if e.ends_with(STOPPED));
                     hook_stop = end;
                     r
                 };
@@ -1350,13 +1353,13 @@ impl Agent {
                         .collect()
                 };
                 let outs = match (&hook_stop, stopped) {
-                    (Some(reason), _) => skip(format!("not run: a hook ended the turn ({reason})")),
-                    (None, true) => skip(format!("not run: {}", tools::STOPPED)),
+                    (Some(reason), _) => skip(format!("{HOOK_ENDED_TURN_PREFIX}{reason})")),
+                    (None, true) => skip(format!("{NOT_RUN_PREFIX} {STOPPED}")),
                     (None, false) => host.run_all(&plans, self.mcp.clone(), ui),
                 };
                 for ((slot, id, input, context, plan), done) in pending.into_iter().zip(outs) {
                     let out = self.subagent_stop(&host, &id, &plan, done, ui);
-                    stopped = stopped || matches!(&out, Err(e) if e.ends_with(tools::STOPPED));
+                    stopped = stopped || matches!(&out, Err(e) if e.ends_with(STOPPED));
                     let (out, end) = self.post_tool(&id, "Agent", &input, out, context, ui);
                     hook_stop = hook_stop.or(end);
                     let (output, is_error) = match out {
@@ -1610,7 +1613,7 @@ impl Agent {
             let Some(session) = done.session.clone() else {
                 return done.result;
             };
-            if matches!(&done.result, Err(e) if e.ends_with(tools::STOPPED)) {
+            if matches!(&done.result, Err(e) if e.ends_with(STOPPED)) {
                 return done.result;
             }
             let o = self.hook(
@@ -1659,7 +1662,7 @@ impl Agent {
         let pre = self.hook(Hook::PreToolUse, Some(name), fields, ui);
         if let Some(reason) = pre.stop {
             return Err((
-                Err(format!("not run: a hook ended the turn ({reason})")),
+                Err(format!("{HOOK_ENDED_TURN_PREFIX}{reason})")),
                 Some(reason),
                 input,
             ));
@@ -1669,7 +1672,7 @@ impl Agent {
         }
         let refusal = match (pre.block, pre.permission) {
             (Some(reason), _) | (_, Some(Permission::Deny(reason))) => {
-                Some(format!("blocked by a hook: {reason}"))
+                Some(format!("{HOOK_BLOCKED}: {reason}"))
             }
             (None, Some(Permission::Allow)) => None,
             (None, None) => self.check_permission(name, &input, ui),
@@ -1685,7 +1688,7 @@ impl Agent {
                     .or(input["description"].as_str())
                     .unwrap_or("");
                 (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
-                    .then(|| format!("the user declined this call{why}"))
+                    .then(|| format!("{USER_DECLINED}{why}"))
             }
         };
         Ok((input, refusal, pre.context))
@@ -1714,7 +1717,7 @@ impl Agent {
             ui,
         );
         if let Some(reason) = post.block {
-            extra.push(format!("[PostToolUse hook] {reason}"));
+            extra.push(format!("{POST_TOOL_USE_MARKER} {reason}"));
         }
         extra.extend(post.context);
         if !extra.is_empty() {
@@ -1794,7 +1797,7 @@ impl Agent {
                 let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
                 let r = match (name, r, prompt) {
                     ("WebFetch", Ok(page), Some(prompt)) => match self.digest(&page, prompt, ui) {
-                        Err(e) if e == ABORTED => Err(format!("not finished: {}", tools::STOPPED)),
+                        Err(e) if e == ABORTED => Err(format!("{NOT_FINISHED_PREFIX} {STOPPED}")),
                         Err(e) => Ok(format!(
                             "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
                         )),

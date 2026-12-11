@@ -6,6 +6,7 @@ use crate::child::{Sees, Spec};
 use crate::front_end::{Event, FrontEnd, Permission};
 use crate::roles::{Call, Parent, Role};
 use crate::settings::Subagents;
+use crate::tool_status::{NOT_FINISHED_PREFIX, NOT_RUN_PREFIX, STOPPED};
 use crate::tools::ToolSpec;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -345,7 +346,7 @@ impl Host {
             if ui.interrupted() {
                 stop(&mut running);
                 for r in running.drain(..) {
-                    let e = format!("not finished: {}", crate::tools::STOPPED);
+                    let e = format!("{NOT_FINISHED_PREFIX} {STOPPED}");
                     ui.event(Event::SubagentDone {
                         call: &plans[r.index].call,
                         label: &r.label,
@@ -355,7 +356,7 @@ impl Host {
                     results[r.index] = failed(e);
                 }
                 for i in queue.drain(..) {
-                    results[i] = failed(format!("not run: {}", crate::tools::STOPPED));
+                    results[i] = failed(format!("{NOT_RUN_PREFIX} {STOPPED}"));
                 }
                 break;
             }

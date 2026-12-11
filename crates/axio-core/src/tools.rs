@@ -3,6 +3,7 @@ use crate::output::{MAX_BYTES, MAX_LINES};
 pub use crate::path::resolve;
 pub use crate::process::kill;
 pub use crate::text::strip_ansi;
+use crate::tool_status::BASH_EXIT_CODE_PREFIX;
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
 use std::io::Read;
@@ -440,7 +441,7 @@ fn run_command(
     }
     match status.and_then(|s| s.code()) {
         Some(0) => Ok(text),
-        Some(code) => Err(format!("{text}\n[exit code {code}]")),
+        Some(code) => Err(format!("{text}\n{BASH_EXIT_CODE_PREFIX}{code}]")),
         None => Err(format!("{text}\n[terminated by signal]")),
     }
 }
