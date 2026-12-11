@@ -12,6 +12,10 @@ license = "Apache-2.0"
 repository = "https://github.com/axio-sh/axio"
 
 [profile.release]
+# Smaller code than the default opt-level 3. Same behaviour; keep it only
+# while the bench compare shows no slower start-up or latency and no
+# higher memory.
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
