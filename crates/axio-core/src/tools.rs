@@ -5,13 +5,14 @@ pub use crate::process::kill;
 pub use crate::text::strip_ansi;
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
+const MAX_EDITS: usize = 100;
 
 /// The core tools plus the modules' tools.
 pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
@@ -19,10 +20,11 @@ pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
     if m.multi_edit
         && let Some(edit) = v.iter_mut().find(|t| t.name == "Edit")
     {
-        edit.description.push_str(" Use edits instead of the top-level replacement fields to apply several replacements in order. A batch writes only if all edits match.");
+        edit.description = "Replace exact text using old_string and new_string or an ordered edits batch. Each old_string must match once, whitespace included. Set replace_all for every match. An empty top-level old_string creates a file. A batch writes only if every edit matches.".into();
         edit.schema["properties"]["edits"] = json!({
             "type": "array",
             "minItems": 1,
+            "maxItems": MAX_EDITS,
             "items": {
                 "type": "object",
                 "properties": {
@@ -35,6 +37,10 @@ pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
             }
         });
         edit.schema["required"] = json!(["file_path"]);
+        edit.schema["oneOf"] = json!([
+            {"required": ["edits"], "properties": {"old_string": false, "new_string": false, "replace_all": false}},
+            {"required": ["old_string", "new_string"], "properties": {"edits": false}}
+        ]);
     }
     if m.search {
         v.extend(crate::search::specs());
@@ -284,17 +290,19 @@ fn write(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, Str
 }
 
 fn edit(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, String> {
-    let path = resolve(cwd, str_arg(input, "file_path")?);
     if input.get("edits").is_some() {
-        let target = edit_batch_path(cwd, input)?;
-        let text = read_edit_file(&target, files)?;
+        let path = edit_batch_path(cwd, input)?;
+        let text = read_edit_file(&path, files)?;
         let (after, count) = apply_edit_batch(text, input, &path)?;
-        files.write(&target, &after)?;
+        files.write(&path, &after)?;
         return Ok(format!("edited {} ({count} replacements)", path.display()));
     }
+    let path = resolve(cwd, str_arg(input, "file_path")?);
     crate::sandbox::check_write(&path)?;
-    let old = str_arg(input, "old_string")?;
-    let new = str_arg(input, "new_string")?;
+    let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str())
+    else {
+        return Err("Edit requires edits or both old_string and new_string".into());
+    };
     if old.is_empty() {
         if files.exists(&path) {
             return Err(format!(
@@ -317,12 +325,43 @@ fn edit(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, Stri
     Ok(format!("edited {}{times}", path.display()))
 }
 
-/// Resolve an existing batch target before reading or writing it.
+/// Check where the batch target leads, then return the path the editor knows.
 pub fn edit_batch_path(cwd: &Path, input: &Value) -> Result<PathBuf, String> {
     let path = resolve(cwd, str_arg(input, "file_path")?);
-    let target = path
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut ancestor = path.as_path();
+    let mut target = loop {
+        match ancestor.canonicalize() {
+            Ok(real) => break real,
+            // A buffer may live only in the editor. A dangling symlink still
+            // has metadata, so it cannot be treated as a missing name.
+            Err(e)
+                if e.kind() == ErrorKind::NotFound
+                    && std::fs::symlink_metadata(ancestor)
+                        .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+            {
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| format!("{}: {e}", path.display()))?;
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    };
+    for part in path
+        .strip_prefix(ancestor)
+        .expect("ancestor is a path prefix")
+        .components()
+    {
+        match part {
+            Component::Normal(name) => target.push(name),
+            Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "{}: cannot tell where this path leads",
+                    path.display()
+                ));
+            }
+        }
+    }
     let root = crate::settings::project_root(cwd);
     let root = root
         .canonicalize()
@@ -331,7 +370,7 @@ pub fn edit_batch_path(cwd: &Path, input: &Value) -> Result<PathBuf, String> {
         return Err(format!("{} is outside the project", path.display()));
     }
     crate::sandbox::check_write(&target)?;
-    Ok(target)
+    Ok(path)
 }
 
 fn read_edit_file(path: &Path, files: &mut dyn Files) -> Result<String, String> {
@@ -345,16 +384,7 @@ pub fn apply_edit_batch(
     input: &Value,
     path: &Path,
 ) -> Result<(String, usize), String> {
-    if ["old_string", "new_string", "replace_all"]
-        .iter()
-        .any(|key| input.get(key).is_some())
-    {
-        return Err("give edits or the top-level replacement fields, not both".into());
-    }
-    let edits = input["edits"]
-        .as_array()
-        .filter(|edits| !edits.is_empty())
-        .ok_or("edits must be a non-empty array")?;
+    let edits = edit_batch_items(input)?;
     let mut count = 0;
     for (i, edit) in edits.iter().enumerate() {
         let replaced = || {
@@ -375,6 +405,23 @@ pub fn apply_edit_batch(
         count += n;
     }
     Ok((text, count))
+}
+
+pub(crate) fn edit_batch_items(input: &Value) -> Result<&[Value], String> {
+    let edits = input["edits"]
+        .as_array()
+        .filter(|edits| !edits.is_empty())
+        .ok_or("edits must be a non-empty array")?;
+    if edits.len() > MAX_EDITS {
+        return Err(format!("edits accepts at most {MAX_EDITS} replacements"));
+    }
+    if ["old_string", "new_string", "replace_all"]
+        .iter()
+        .any(|key| input.get(key).is_some())
+    {
+        return Err("choose either edits or the top-level replacement fields".into());
+    }
+    Ok(edits)
 }
 
 fn replace(
@@ -605,6 +652,18 @@ mod tests {
 
     #[test]
     fn multi_edit_applies_in_order_and_can_be_rewound() {
+        check_multi_edit_rewind("one\ntwo\ntwo\n", "first\nsecond\nsecond\n");
+    }
+
+    #[test]
+    fn multi_edit_preserves_crlf_and_bom_through_rewind() {
+        check_multi_edit_rewind(
+            "\u{feff}one\r\ntwo\r\ntwo\r\n",
+            "\u{feff}first\r\nsecond\r\nsecond\r\n",
+        );
+    }
+
+    fn check_multi_edit_rewind(original: &str, expected: &str) {
         use crate::agent::Agent;
         use crate::front_end::{Event, FrontEnd, Permission};
         use crate::message::Block;
@@ -645,7 +704,6 @@ mod tests {
 
         let dir = tmp();
         let path = dir.join("batch.txt");
-        let original = "one\ntwo\ntwo\n";
         std::fs::write(&path, original).unwrap();
         let mut agent = Agent::new(Model::parse("claude-test"), dir.clone(), String::new());
         agent.set_permissions(crate::permissions::Permissions::default());
@@ -691,9 +749,116 @@ mod tests {
         let rewound = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(ui.0, ["previewed", "asked", "started", "ended"]);
-        assert_eq!(after, "first\nsecond\nsecond\n");
+        assert_eq!(after, expected);
         assert_eq!(rewound, original);
         assert_eq!(restored, [(path, true)]);
+    }
+
+    #[test]
+    fn multi_edit_uses_an_unsaved_buffer_at_the_requested_path() {
+        struct Buffer {
+            path: PathBuf,
+            text: String,
+        }
+
+        impl Files for Buffer {
+            fn read(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+                assert_eq!(path, self.path);
+                Ok(self.text.as_bytes().to_vec())
+            }
+
+            fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
+                assert_eq!(path, self.path);
+                self.text = text.into();
+                Ok(())
+            }
+        }
+
+        let dir = tmp();
+        let path = dir.join("unsaved/notes.txt");
+        let input = json!({"file_path": "unsaved/notes.txt", "edits": [
+            {"old_string": "before", "new_string": "after"},
+        ]});
+        let verdict = crate::permissions::Permissions::default().decide("Edit", &input, &dir);
+        let mut buffer = Buffer {
+            path: path.clone(),
+            text: "before".into(),
+        };
+        let result = run_files("Edit", &input, &dir, &mut buffer);
+        let on_disk = path.exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            matches!(verdict, crate::permissions::Verdict::Ask { .. }),
+            "{verdict:?}"
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(buffer.text, "after");
+        assert!(!on_disk);
+    }
+
+    #[test]
+    fn multi_edit_rejects_more_than_one_hundred_edits() {
+        let edits = vec![json!({"old_string": "a", "new_string": "a"}); 101];
+        let error =
+            apply_edit_batch("a".into(), &json!({"edits": edits}), Path::new("x")).unwrap_err();
+        assert!(error.contains("100"), "{error}");
+    }
+
+    #[test]
+    fn multi_edit_rejects_an_empty_old_string() {
+        let input = json!({"edits": [{"old_string": "", "new_string": "text"}]});
+        let error = apply_edit_batch("before".into(), &input, Path::new("x")).unwrap_err();
+        assert!(
+            error.contains("edit 1: old_string must not be empty"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn multi_edit_rejects_an_empty_batch() {
+        let error =
+            apply_edit_batch("before".into(), &json!({"edits": []}), Path::new("x")).unwrap_err();
+        assert!(error.contains("edits must be a non-empty array"), "{error}");
+    }
+
+    #[test]
+    fn multi_edit_schema_requires_one_replacement_shape() {
+        let full = crate::profile::load(Path::new("/nonexistent"), "full").unwrap();
+        let schema = specs_for(full.modules)
+            .into_iter()
+            .find(|t| t.name == "Edit")
+            .unwrap()
+            .schema;
+        assert_eq!(schema["oneOf"][0]["required"], json!(["edits"]));
+        assert_eq!(
+            schema["oneOf"][1]["required"],
+            json!(["old_string", "new_string"])
+        );
+        assert_eq!(schema["properties"]["edits"]["maxItems"], 100);
+        let error = run(
+            "Edit",
+            &json!({"file_path": "x"}),
+            Path::new("."),
+            &mut || false,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("edits") && error.contains("old_string") && error.contains("new_string"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multi_edit_refuses_a_dangling_symlink_ancestor() {
+        let dir = tmp();
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling")).unwrap();
+        let input = json!({"file_path": "dangling/notes.txt", "edits": [
+            {"old_string": "a", "new_string": "b"},
+        ]});
+        let result = edit_batch_path(&dir, &input);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[cfg(unix)]

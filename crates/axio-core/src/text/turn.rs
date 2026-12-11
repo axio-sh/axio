@@ -90,7 +90,7 @@ impl ToolCall {
             if let Some((path, before)) = &self.edit_before
                 && let Ok(after) = std::fs::read_to_string(path)
             {
-                let diff = combined_edit_diff(before, &after, &paint);
+                let diff = combined_edit_diff(before, &after, Some(MAX_DIFF_LINES), &paint);
                 if !diff.is_empty() {
                     return diff;
                 }
@@ -217,13 +217,14 @@ fn edit_diff(
     if let Some(l) = all.get(next - 1) {
         rows.push((' ', next, l));
     }
-    Some(diff_lines(&rows, paint))
+    Some(diff_lines(&rows, Some(MAX_DIFF_LINES), paint))
 }
 
 /// One numbered diff from the original file to the end of the batch.
 pub fn combined_edit_diff(
     before: &str,
     after: &str,
+    limit: Option<usize>,
     paint: &impl Fn(Style, &str) -> String,
 ) -> Vec<String> {
     let old: Vec<&str> = before.split_inclusive('\n').collect();
@@ -236,12 +237,16 @@ pub fn combined_edit_diff(
             Op::Add(n) => ('+', n + 1, new[n]),
         })
         .collect();
-    diff_lines(&rows, &|style, row| {
+    diff_lines(&rows, limit, &|style, row| {
         paint(style, &clean(row.trim_end_matches('\n')))
     })
 }
 
-fn diff_lines(rows: &[(char, usize, &str)], paint: &impl Fn(Style, &str) -> String) -> Vec<String> {
+fn diff_lines(
+    rows: &[(char, usize, &str)],
+    limit: Option<usize>,
+    paint: &impl Fn(Style, &str) -> String,
+) -> Vec<String> {
     let changed = |k: usize| rows.get(k).is_some_and(|r| r.0 != ' ');
     let width = rows
         .iter()
@@ -258,7 +263,7 @@ fn diff_lines(rows: &[(char, usize, &str)], paint: &impl Fn(Style, &str) -> Stri
             gap = true;
             continue;
         }
-        if shown >= MAX_DIFF_LINES {
+        if limit.is_some_and(|limit| shown >= limit) {
             out.push(paint(
                 Style::Dim,
                 &format!("{:>width$}   … {} more changed lines", "", total - shown),

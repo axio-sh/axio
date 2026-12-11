@@ -442,6 +442,7 @@ fn preview(name: &str, input: &Value, cwd: &Path, color: bool) -> Option<Vec<Str
             Some(turn::combined_edit_diff(
                 &before,
                 &after,
+                None,
                 &turn_paint(color),
             ))
         }
@@ -1105,6 +1106,40 @@ mod tests {
             ]
         );
         assert_eq!(rendered, previewed);
+    }
+
+    #[test]
+    fn multi_edit_permission_preview_shows_every_changed_line() {
+        let dir = std::env::temp_dir().join(format!("axio-long-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original: String = (1..=20).map(|n| format!("old {n:02}\n")).collect();
+        std::fs::write(dir.join("batch.txt"), original).unwrap();
+        let edits: Vec<_> = (1..=20)
+            .map(|n| {
+                json!({
+                    "old_string": format!("old {n:02}"), "new_string": format!("new {n:02}"),
+                })
+            })
+            .collect();
+        let edit = json!({"file_path": "batch.txt", "edits": edits});
+        let previewed = preview("Edit", &edit, &dir, false).unwrap();
+        let call = ToolCall::new("Edit", &edit, &dir);
+        let result = axio_core::tools::run("Edit", &edit, &dir, &mut || false);
+        let rendered = call.result_lines(&result, &dir, turn_paint(false));
+        std::fs::remove_dir_all(dir).unwrap();
+        for n in 1..=20 {
+            assert!(
+                previewed.contains(&format!("{n:>2} - old {n:02}")),
+                "missing removal for edit {n}"
+            );
+            assert!(
+                previewed.contains(&format!("{n:>2} + new {n:02}")),
+                "missing addition for edit {n}"
+            );
+        }
+        assert_eq!(previewed.len(), 40);
+        assert_eq!(rendered.len(), 17);
+        assert!(rendered[16].contains("24 more changed lines"));
     }
 
     #[test]
