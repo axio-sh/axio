@@ -19,6 +19,29 @@ use std::time::{Duration, Instant};
 
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the first model request waits for servers that are still
+/// connecting, in total. A test may shorten it; there is no user setting.
+const JOIN_CAP: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static JOIN_CAP_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// The cap on the join before a model request. Tests set a shorter one.
+pub(crate) fn join_cap() -> Duration {
+    #[cfg(test)]
+    if let Some(cap) = JOIN_CAP_TEST.with(|c| c.get()) {
+        return cap;
+    }
+    JOIN_CAP
+}
+
+/// Shortens [`join_cap`] for one test. `None` restores the 30s cap.
+#[cfg(test)]
+pub(crate) fn set_join_cap_for_test(cap: Option<Duration>) {
+    JOIN_CAP_TEST.with(|c| c.set(cap));
+}
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Anthropic and OpenAI both cap tool names at 64 characters.
 const NAME_LIMIT: usize = 64;
@@ -849,7 +872,33 @@ impl Mcp {
         }
         mcp
     }
+}
 
+/// Servers started in the background. `wait` blocks until every one has
+/// finished, which a silent server stretches to `START_TIMEOUT`.
+pub(crate) struct Connecting {
+    servers: Vec<ServerConfig>,
+    cwd: PathBuf,
+}
+
+impl Connecting {
+    pub(crate) fn spawn(servers: &[ServerConfig], cwd: &Path) -> Connecting {
+        Connecting {
+            servers: servers.to_vec(),
+            cwd: cwd.to_path_buf(),
+        }
+    }
+
+    /// Blocks until every server has finished. The front end is unused until
+    /// the join is bounded.
+    pub(crate) fn wait(self, _ui: &mut dyn crate::front_end::FrontEnd) -> Mcp {
+        let mut config = Config::default();
+        config.servers = self.servers;
+        Mcp::start(&config, &self.cwd)
+    }
+}
+
+impl Mcp {
     /// Servers' own instructions for the system prompt, as Claude Code
     /// passes them; with `only`, just the servers owning one of those tools.
     pub fn prompt_section(&self, only: Option<&[String]>) -> Option<String> {

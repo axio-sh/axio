@@ -178,6 +178,8 @@ pub struct Agent {
     /// Images MCP tools returned in this round, sent after the results.
     tool_images: std::sync::Mutex<Vec<Block>>,
     mcp: Arc<Mcp>,
+    /// Servers still starting. Empty once they have all reported.
+    connecting: Option<crate::mcp::Connecting>,
     subagents: Option<Arc<crate::subagent::Host>>,
     tools: Vec<ToolSpec>,
     /// MCP tools held back until the model loads them (see `set_tools`).
@@ -223,6 +225,7 @@ impl Agent {
             modules: Modules::default(),
             compact_ratio: 0.85,
             mcp: Arc::default(),
+            connecting: None,
             subagents: None,
             tools: tools::specs(),
             held: Vec::new(),
@@ -263,6 +266,42 @@ impl Agent {
             self.tools.push(load_tools_spec());
             self.system.push_str("\n\n");
             self.system.push_str(&held_section(&self.held));
+        }
+        self.mcp = Arc::new(mcp);
+    }
+
+    /// Holds servers that are still starting. The first request joins them.
+    pub(crate) fn defer_mcp(&mut self, connecting: crate::mcp::Connecting) {
+        self.connecting = Some(connecting);
+    }
+
+    /// Joins MCP servers before a model request. The cap is read and, until
+    /// the bounded join lands, not applied: a silent server holds this call.
+    fn settle_mcp(&mut self, ui: &mut dyn FrontEnd) {
+        let Some(connecting) = self.connecting.take() else {
+            return;
+        };
+        let _cap = crate::mcp::join_cap();
+        let mcp = connecting.wait(ui);
+        self.install_mcp(mcp);
+    }
+
+    /// Folds a finished MCP client into the tool list, as `set_tools` does
+    /// when the servers have already started.
+    fn install_mcp(&mut self, mcp: Mcp) {
+        self.held = mcp.specs.clone();
+        if !self.held.is_empty() {
+            if !self.tools.iter().any(|t| t.name == LOAD_TOOLS) {
+                let spec = load_tools_spec();
+                match self.tools.iter().position(|t| t.name == "Agent") {
+                    Some(i) => self.tools.insert(i, spec),
+                    None => self.tools.push(spec),
+                }
+            }
+            if !self.system.contains("These MCP tools are not loaded yet.") {
+                self.system.push_str("\n\n");
+                self.system.push_str(&held_section(&self.held));
+            }
         }
         self.mcp = Arc::new(mcp);
     }
@@ -1045,6 +1084,7 @@ impl Agent {
     }
 
     fn run_turn(&mut self, ui: &mut dyn FrontEnd) -> Result<(), String> {
+        self.settle_mcp(ui);
         let mut continuations = 0;
         let mut rounds = 0;
         let mut pauses = 0;
@@ -3620,6 +3660,71 @@ mod tests {
             matches!((at("tool WebSearch"), at("ok false")), (Some(a), Some(b)) if a < b),
             "{:?}",
             ui.events
+        );
+    }
+
+    /// A server that accepts the connection and never replies. The first
+    /// request has to leave within the test cap, without that server's tools,
+    /// and the user sees that it is still connecting.
+    #[test]
+    fn a_silent_mcp_server_does_not_hold_the_first_request() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::mcp::set_join_cap_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        crate::mcp::set_join_cap_for_test(Some(Duration::from_millis(200)));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for incoming in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match std::io::Read::read(&mut &incoming, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"silent": {"type": "http", "url": url}}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let connecting = crate::mcp::Connecting::spawn(&config.servers, std::path::Path::new("."));
+        let seen = Arc::new(Mutex::new(String::new()));
+        let record = seen.clone();
+        let mut agent = agent(move |req, _| {
+            *record.lock().unwrap() = req.system.to_string();
+            reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+        });
+        agent.set_tools(Modules::default(), crate::mcp::Mcp::default());
+        agent.defer_mcp(connecting);
+        let mut ui = Log::default();
+        let started = std::time::Instant::now();
+        agent.prompt("go", &mut ui).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the first request took {elapsed:?}; a silent server must not hold it past the join cap"
+        );
+        assert!(
+            ui.events
+                .iter()
+                .any(|e| e.contains("silent is still connecting")),
+            "missing the still-connecting line: {:?}",
+            ui.events
+        );
+        let system = seen.lock().unwrap().clone();
+        assert!(
+            !system.contains("mcp__silent"),
+            "the silent server's tools were offered: {system}"
         );
     }
 }

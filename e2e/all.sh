@@ -104,6 +104,7 @@ awk '{ print NR, $0 }' > "$T/list" <<'LIST'
 90 permissions
 60 acp
 60 get
+90 mcp_prompt
 LIST
 cases=$(wc -l < "$T/list" | tr -d ' ')
 xargs -L 1 -P "$jobs" sh "$D/all.sh" --one < "$T/list"
