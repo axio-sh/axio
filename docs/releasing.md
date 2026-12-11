@@ -34,7 +34,8 @@ is Security; one that removes or drops something is Removed. `chore`, `docs`,
    that reads badly, drop one a user would not notice, sort or drop any
    under "Untitled pull requests", and fold in anything still listed by hand
    under Unreleased. Add nothing the pull requests do not say.
-2. Set `version = "X.Y.Z"` in `Cargo.toml` and run `cargo build --offline`
+2. Set `version = "X.Y.Z"` in the workspace `Cargo.toml`, under
+   `[workspace.package]`, and run `cargo build --offline`
    so `Cargo.lock` follows (`--locked` refuses to write the new version).
 3. Check that the notes come out: `sh scripts/release-notes.sh X.Y.Z`.
 4. Merge that as `chore(release): X.Y.Z`, then tag the merge commit and push

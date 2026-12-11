@@ -80,35 +80,35 @@ disposable container. See `e2e/README.md`.
 
 ## Layout
 
-- `src/main.rs`: arguments, terminal output, interactive loop
-- `src/term.rs`, `src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
-- `src/ui.rs`, `src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
-- `src/menu.rs`: pickers, the model browser (providers and their models) and the effort slider
-- `src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
-- `src/import.rs`, `src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
-- `src/plugin_cli.rs`: `axio plugin install | list | update | remove`
-- `src/profile.rs`, `src/plugins.rs`: profiles and plugin folders
-- `src/search.rs`, `src/plan.rs`, `src/background.rs`, `src/web.rs`, `src/sandbox.rs`: the built-in modules
-- `src/skills.rs`: skills, slash commands and the small frontmatter reader
-- `src/auth.rs`: `auth.json` keys and tokens, `axio auth`
-- `src/oauth.rs`, `src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs
-- `src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
-- `src/mcp.rs`: MCP stdio client (tests run the test binary as a stub server)
-- `src/hooks.rs`: hook loading, matching, running and merging replies
-- `src/settings.rs`: settings files and project trust
-- `src/compact.rs`: compaction to recent user requests plus a summary
-- `src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
-- `src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
-- `src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
-- `src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout)
-- `src/subagent.rs`, `src/roles.rs`, `agents/`: the Agent tool, role files and the four built-in roles
-- `src/provider.rs`: model names, what model lists report (context, effort levels), retries
-- `src/provider/`: Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins
-- `src/message.rs`, `src/sse.rs`: message and block types; the server-sent events reader
-- `src/tools.rs`: read, write, edit, bash
-- `src/session.rs`: append-only JSONL transcripts
-- `src/export.rs`: `axio export`, a saved session as Markdown
-- `src/context.rs`: system prompt and AGENTS.md discovery
+- `crates/axio/src/main.rs`: arguments, terminal output, interactive loop
+- `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
+- `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
+- `crates/axio/src/menu.rs`: pickers, the model browser (providers and their models) and the effort slider
+- `crates/axio/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
+- `crates/axio/src/import.rs`, `crates/axio/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
+- `crates/axio/src/plugin_cli.rs`: `axio plugin install | list | update | remove`
+- `crates/axio/src/profile.rs`, `crates/axio/src/plugins.rs`: profiles and plugin folders
+- `crates/axio/src/search.rs`, `crates/axio/src/plan.rs`, `crates/axio/src/background.rs`, `crates/axio/src/web.rs`, `crates/axio/src/sandbox.rs`: the built-in modules
+- `crates/axio/src/skills.rs`: skills, slash commands and the small frontmatter reader
+- `crates/axio/src/auth.rs`: `auth.json` keys and tokens, `axio auth`
+- `crates/axio/src/oauth.rs`, `crates/axio/src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs
+- `crates/axio/src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
+- `crates/axio/src/mcp.rs`: MCP stdio client (tests run the test binary as a stub server)
+- `crates/axio/src/hooks.rs`: hook loading, matching, running and merging replies
+- `crates/axio/src/settings.rs`: settings files and project trust
+- `crates/axio/src/compact.rs`: compaction to recent user requests plus a summary
+- `crates/axio/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
+- `crates/axio/src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
+- `crates/axio/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
+- `crates/axio/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout)
+- `crates/axio/src/subagent.rs`, `crates/axio/src/roles.rs`, `crates/axio/agents/`: the Agent tool, role files and the four built-in roles
+- `crates/axio/src/provider.rs`: model names, what model lists report (context, effort levels), retries
+- `crates/axio/src/provider/`: Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins
+- `crates/axio/src/message.rs`, `crates/axio/src/sse.rs`: message and block types; the server-sent events reader
+- `crates/axio/src/tools.rs`: read, write, edit, bash
+- `crates/axio/src/session.rs`: append-only JSONL transcripts
+- `crates/axio/src/export.rs`: `axio export`, a saved session as Markdown
+- `crates/axio/src/context.rs`: system prompt and AGENTS.md discovery
 
 ## Docs
 

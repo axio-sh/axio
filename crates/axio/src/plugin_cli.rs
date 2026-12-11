@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn installs_lists_updates_and_removes_a_local_plugin() {
         let work = tmp("local");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/guard");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/guard");
         let copy = work.join("guard-src");
         copy_dir(&source, &copy).unwrap();
         let dir = work.join("plugins");
@@ -576,7 +576,7 @@ mod tests {
         let work = tmp("git");
         let repo = work.join("repo");
         copy_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/guard"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/guard"),
             &repo,
         )
         .unwrap();

@@ -6,7 +6,7 @@
 # They are links to one binary, which reads the name it was started under.
 set -eu
 cd "$(dirname "$0")"
-cargo install --path . --locked
+cargo install --path crates/axio --locked
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"
 for name in ax axio-full axio-min; do
   ln -sf axio "$bin/$name"

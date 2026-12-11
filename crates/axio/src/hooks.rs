@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn the_example_guard_plugin_decides() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins");
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
         let mut h = Hooks::new(std::env::temp_dir());
         for p in crate::plugins::list(&plugins, None) {
             h.add_file(&p.root.join("hooks/hooks.json"), Some(&p.root))
