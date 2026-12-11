@@ -10,11 +10,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its old run. On main every merge
-# runs to the end: it is the only run that tests that commit, and the only
-# one that saves the cache.
+# A new push to a pull request replaces its old run. On main each commit
+# gets its own group, so every merge runs to the end: it is the only run
+# that tests that commit, and the only one that saves the cache.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
