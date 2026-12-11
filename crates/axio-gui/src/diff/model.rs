@@ -1512,6 +1512,12 @@ mod tests {
         }
     }
 
+    fn lone(range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        let mut spans = Vec::new();
+        spans.push(range);
+        spans
+    }
+
     fn ids(file: &FileDiff) -> Vec<HunkId> {
         file.hunks.iter().map(|hunk| hunk.id).collect()
     }
@@ -1653,8 +1659,13 @@ mod tests {
             .iter()
             .find(|line| line.kind == LineKind::Added)
             .unwrap();
-        assert_eq!(removed.highlight, vec![6..10]);
-        assert_eq!(added.highlight, vec![6..10]);
+        assert_eq!(removed.highlight.len(), 1);
+        assert_eq!(added.highlight.len(), 1);
+        assert_eq!(
+            (removed.highlight[0].start, removed.highlight[0].end),
+            (6, 10)
+        );
+        assert_eq!((added.highlight[0].start, added.highlight[0].end), (6, 10));
         assert_eq!(&removed.text[6..10], "beta");
         assert_eq!(&added.text[6..10], "BETA");
     }
@@ -1776,7 +1787,7 @@ mod tests {
     #[test]
     fn a_five_megabyte_line_is_clipped_and_a_huge_file_is_one_decision() {
         let huge = "a".repeat(5 * 1024 * 1024);
-        let (shown, highlights) = display_line(&huge, std::slice::from_ref(&(0..huge.len())));
+        let (shown, highlights) = display_line(&huge, &lone(0..huge.len()));
         assert!(shown.ends_with('…'));
         assert!(shown.chars().count() <= DISPLAY_CHARS + 1);
         assert!(highlights.iter().all(|range| range.end <= shown.len()));
@@ -1835,9 +1846,10 @@ mod tests {
 
     #[test]
     fn tabs_move_highlights_and_long_lines_clip() {
-        let (text, highlights) = display_line("a\tb", std::slice::from_ref(&(2..3)));
+        let (text, highlights) = display_line("a\tb", &lone(2..3));
         assert_eq!(text, "a       b");
-        assert_eq!(highlights, vec![8..9]);
+        assert_eq!(highlights.len(), 1);
+        assert_eq!((highlights[0].start, highlights[0].end), (8, 9));
         let long = format!("x{}", "y".repeat(5_000));
         let file = compute("a.txt", "x\n", &format!("{long}\n"), opts(0));
         let added = file.hunks[0]
