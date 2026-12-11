@@ -46,8 +46,6 @@ def run_case(binary, root, env, case):
         lines = [line for line in lines if 'fast toggled' not in line and '/model shows both' not in line]
     if name == 'fkey':
         lines = [line for line in lines if 'F5' in line]
-    if name == 'modules_check' and "minimal tools: ['Read', 'Write', 'Edit', 'Bash']" in output:
-        lines = ['PASS minimal module profile']
     passed = not result.returncode and any(line.startswith('PASS ') for line in lines)
     passed = passed and not any(line.startswith('FAIL ') for line in lines)
     elapsed = time.monotonic() - started

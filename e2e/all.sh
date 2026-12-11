@@ -34,18 +34,10 @@ check() {
       progress) sed -i.bak '/fast toggled/d; /\/model shows both/d' "$CASE" ;;
       fkey) sed -i.bak '/F5/!d' "$CASE" ;;
     esac
-    if [ "$name" = modules_check ]; then
-      if grep -Fq "minimal tools: ['Read', 'Write', 'Edit', 'Bash']" "$CASE"; then
-        echo "PASS modules"
-      else
-        echo "FAIL modules"
-      fi
-    else
-      grep -E '^(PASS|FAIL)' "$CASE"
-      if ! grep -q '^PASS' "$CASE"; then
-        echo "FAIL $name reported no passing checks"
-        cat "$CASE" >&2
-      fi
+    grep -E '^(PASS|FAIL)' "$CASE"
+    if ! grep -q '^PASS' "$CASE"; then
+      echo "FAIL $name reported no passing checks"
+      cat "$CASE" >&2
     fi
   else
     echo "FAIL $name exited with status $?"
