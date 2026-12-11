@@ -8,8 +8,8 @@ use std::time::Duration;
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 
-pub fn spec() -> crate::tools::ToolSpec {
-    crate::tools::ToolSpec {
+pub fn spec() -> crate::tool_types::ToolSpec {
+    crate::tool_types::ToolSpec {
         name: "WebFetch".into(),
         description: "Fetch a web page or text file over http(s). HTML is reduced to readable text with links kept. With a prompt, a small model answers it from the page and only the answer comes back, which keeps long pages out of the conversation; without one you get the whole text.".into(),
         schema: json!({
@@ -92,7 +92,7 @@ pub fn fetch(input: &Value) -> Result<String, String> {
         let start: String = text.chars().take(500).collect();
         return Err(format!("{url} returned {status}: {start}"));
     }
-    Ok(crate::tools::shorten(&format!(
+    Ok(crate::output::shorten(&format!(
         "URL: {url}\n\n{}",
         text.trim()
     )))

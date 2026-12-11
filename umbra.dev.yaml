@@ -7,8 +7,8 @@ actions:
   prepare: [{executable: cargo, arguments: [fetch, --locked], cwd: .}]
   check:
     - {executable: cargo, arguments: [fmt, --all, --, --check], cwd: .}
-    - {executable: cargo, arguments: [clippy, --all-targets, --locked, --, -D, warnings], cwd: .}
-    - {executable: cargo, arguments: [test, --locked], cwd: .}
+    - {executable: cargo, arguments: [clippy, --workspace, --all-targets, --locked, --, -D, warnings], cwd: .}
+    - {executable: cargo, arguments: [test, --workspace, --locked], cwd: .}
   build: [{executable: cargo, arguments: [build, --release, --locked], cwd: .}]
 fixtures: {kind: synthetic, services: []}
 previews: []

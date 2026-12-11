@@ -3,7 +3,7 @@
 //! `mcp__<server>__<tool>`.
 
 use crate::message::Block;
-use crate::tools::ToolSpec;
+use crate::tool_types::ToolSpec;
 
 /// The largest image passed to the model (base64 makes it a third larger,
 /// and providers take up to 5 MB).
@@ -897,7 +897,7 @@ impl Mcp {
     }
 
     /// A server that never started, for tests of what the model sees.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fake_server(&mut self, name: &str, tools: &[&str], instructions: Option<&str>) {
         let config = ServerConfig {
             name: name.into(),
@@ -1011,7 +1011,7 @@ impl Mcp {
                 Err(RecvTimeoutError::Disconnected) => return Err("the server exited".into()),
                 Err(RecvTimeoutError::Timeout) => {
                     let reason = if stop() {
-                        crate::tools::STOPPED.to_string()
+                        crate::tool_types::STOPPED.to_string()
                     } else if started.elapsed() >= timeout {
                         format!("[timed out after {}s]", timeout.as_secs())
                     } else {
@@ -1443,7 +1443,7 @@ mod tests {
             polls += 1;
             polls > 5
         });
-        assert_eq!(stopped, Err(crate::tools::STOPPED.into()));
+        assert_eq!(stopped, Err(crate::tool_types::STOPPED.into()));
         assert!(started.elapsed() < Duration::from_secs(1));
         let timed_out = mcp.call_text("mcp__stub_server__sleep", &json!({}), &mut || false);
         assert_eq!(timed_out, Err("[timed out after 2s]".into()));
