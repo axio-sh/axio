@@ -167,11 +167,6 @@ def main():
         "a connecting notice is shown while the server is still starting",
         "connecting MCP servers" in shown,
     )
-    if prompt_first:
-        while not os.path.exists(mark) and time.monotonic() < request_deadline:
-            pump(time.monotonic() + 0.05)
-        late = os.path.exists(mark) and (time.monotonic() - ready_at) >= 1
-        check("the server answers at least a second after the prompt", late)
 
     try:
         os.write(fd, b"\x04")

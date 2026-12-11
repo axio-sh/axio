@@ -180,6 +180,8 @@ pub struct Agent {
     mcp: Arc<Mcp>,
     /// Servers still starting. Empty once they have all reported.
     connecting: Option<crate::mcp::Connecting>,
+    /// The first join before a model request has already waited out its cap.
+    mcp_waited: bool,
     subagents: Option<Arc<crate::subagent::Host>>,
     tools: Vec<ToolSpec>,
     /// MCP tools held back until the model loads them (see `set_tools`).
@@ -226,6 +228,7 @@ impl Agent {
             compact_ratio: 0.85,
             mcp: Arc::default(),
             connecting: None,
+            mcp_waited: false,
             subagents: None,
             tools: tools::specs(),
             held: Vec::new(),
@@ -275,35 +278,108 @@ impl Agent {
         self.connecting = Some(connecting);
     }
 
-    /// Joins MCP servers before a model request. The cap is read and, until
-    /// the bounded join lands, not applied: a silent server holds this call.
-    fn settle_mcp(&mut self, ui: &mut dyn FrontEnd) {
-        let Some(connecting) = self.connecting.take() else {
-            return;
-        };
-        let _cap = crate::mcp::join_cap();
-        let mcp = connecting.wait(ui);
-        self.install_mcp(mcp);
+    /// The non-interactive open already waited out the join cap.
+    pub(crate) fn note_mcp_waited(&mut self) {
+        self.mcp_waited = true;
     }
 
-    /// Folds a finished MCP client into the tool list, as `set_tools` does
-    /// when the servers have already started.
-    fn install_mcp(&mut self, mcp: Mcp) {
-        self.held = mcp.specs.clone();
-        if !self.held.is_empty() {
-            if !self.tools.iter().any(|t| t.name == LOAD_TOOLS) {
-                let spec = load_tools_spec();
-                match self.tools.iter().position(|t| t.name == "Agent") {
-                    Some(i) => self.tools.insert(i, spec),
-                    None => self.tools.push(spec),
-                }
-            }
-            if !self.system.contains("These MCP tools are not loaded yet.") {
-                self.system.push_str("\n\n");
-                self.system.push_str(&held_section(&self.held));
-            }
+    /// Joins MCP servers before something that needs their tools. The first
+    /// blocking join waits at most [`crate::mcp::join_cap`]; later calls only
+    /// take servers that have finished since.
+    pub fn join_mcp(&mut self, ui: &mut dyn FrontEnd) {
+        self.settle_mcp(ui, true);
+    }
+
+    /// Servers that finished in the background, without waiting. `true` while
+    /// any are still connecting.
+    pub fn poll_mcp(&mut self) -> (Vec<String>, bool) {
+        let mut lines = Vec::new();
+        self.collect_mcp(None, &mut || {}, &mut lines);
+        let pending = self.connecting.as_ref().is_some_and(|c| c.pending());
+        if !pending {
+            self.connecting = None;
         }
-        self.mcp = Arc::new(mcp);
+        (lines, pending)
+    }
+
+    fn settle_mcp(&mut self, ui: &mut dyn FrontEnd, block: bool) {
+        let cap = if block && !self.mcp_waited {
+            self.mcp_waited = true;
+            Some(crate::mcp::join_cap())
+        } else {
+            None
+        };
+        let mut lines = Vec::new();
+        self.collect_mcp(
+            cap,
+            &mut || ui.event(Event::Notice("connecting MCP servers…")),
+            &mut lines,
+        );
+        for line in &lines {
+            ui.event(Event::Notice(line));
+        }
+        if self.connecting.as_ref().is_some_and(|c| !c.pending()) {
+            self.connecting = None;
+        }
+    }
+
+    fn collect_mcp(
+        &mut self,
+        cap: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+        lines: &mut Vec<String>,
+    ) {
+        let Some(mut connecting) = self.connecting.take() else {
+            return;
+        };
+        let before = self.mcp.failed.len();
+        let waiting = match Arc::get_mut(&mut self.mcp) {
+            Some(mcp) => connecting.take(mcp, cap, on_wait),
+            None => {
+                self.connecting = Some(connecting);
+                return;
+            }
+        };
+        self.connecting = Some(connecting);
+        let failed: Vec<String> = self.mcp.failed[before..].to_vec();
+        for why in failed {
+            lines.push(format!(
+                "MCP server failed to start: {}",
+                crate::text::clean(&why)
+            ));
+        }
+        lines.extend(waiting);
+        self.sync_held();
+    }
+
+    /// Rebuilds the held-tool list and its system-prompt section from the
+    /// servers that have connected so far.
+    fn sync_held(&mut self) {
+        let specs = self.mcp.specs.clone();
+        if self.held.len() == specs.len()
+            && self
+                .held
+                .iter()
+                .zip(&specs)
+                .all(|(a, b)| a.name == b.name && a.description == b.description)
+        {
+            return;
+        }
+        const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
+        if let Some(i) = self.system.find(MARK) {
+            self.system.truncate(i);
+        }
+        self.tools.retain(|t| t.name != LOAD_TOOLS);
+        self.held = specs;
+        if !self.held.is_empty() {
+            let spec = load_tools_spec();
+            match self.tools.iter().position(|t| t.name == "Agent") {
+                Some(i) => self.tools.insert(i, spec),
+                None => self.tools.push(spec),
+            }
+            self.system.push_str("\n\n");
+            self.system.push_str(&held_section(&self.held));
+        }
     }
 
     /// The held-back MCP tools the conversation has loaded or called,
@@ -1084,12 +1160,14 @@ impl Agent {
     }
 
     fn run_turn(&mut self, ui: &mut dyn FrontEnd) -> Result<(), String> {
-        self.settle_mcp(ui);
         let mut continuations = 0;
         let mut rounds = 0;
         let mut pauses = 0;
         let mut resuming = false;
         loop {
+            // Servers that are still connecting are joined here, once, up to
+            // the cap. Later rounds only take what has finished since.
+            self.settle_mcp(ui, true);
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
