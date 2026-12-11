@@ -16,7 +16,7 @@ pub const REPO: &str = "axio-sh/axio";
 /// Whether a pull request with this head repository is a fork. A missing
 /// head repository, as GitHub gives for a deleted fork, is one too.
 pub fn is_fork(head_repo: Option<&str>) -> bool {
-    head_repo != Some(REPO)
+    !head_repo.is_some_and(|repo| repo.eq_ignore_ascii_case(REPO))
 }
 
 /// `head.repo.full_name` of a pull request; `None` when `head.repo` is null.
@@ -358,6 +358,17 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn repository_names_match_without_regard_to_case() {
+        // GitHub repository paths are case-insensitive, so a recased name is
+        // the same repository, not a fork.
+        assert!(!is_fork(Some("axio-sh/Axio")));
+        assert!(!is_fork(Some("AXIO-SH/AXIO")));
+        assert!(is_fork(Some("axio-sh/axio-fork")));
+        assert!(is_fork(Some("someone/axio")));
+        assert!(is_fork(None));
+    }
     use super::*;
 
     /// Prints `api_base()` when run as the child of the test below.

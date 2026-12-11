@@ -324,14 +324,26 @@ pub fn place_binary(bytes: &[u8], dest: &Path) -> Result<(), String> {
     refuse_if_quarantined(quarantine_present(dest), dest)
 }
 
+/// `gh`, pinned to github.com. GH_HOST, GH_REPO or an enterprise token in
+/// the caller's environment would otherwise send the artifact checks and the
+/// download to another GitHub server.
+fn gh() -> Command {
+    let mut cmd = Command::new("gh");
+    cmd.env("GH_HOST", "github.com")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env_remove("GH_REPO")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    cmd
+}
+
 pub fn gh_auth() -> Gh {
-    let version = Command::new("gh").arg("--version").output();
+    let version = gh().arg("--version").output();
     if !version.is_ok_and(|out| out.status.success()) {
         return Gh::Absent;
     }
-    let status = Command::new("gh")
-        .args(["auth", "status"])
-        .env("GH_PROMPT_DISABLED", "1")
+    let status = gh()
+        .args(["auth", "status", "--hostname", "github.com"])
         .output();
     if status.is_ok_and(|out| out.status.success()) {
         Gh::SignedIn
@@ -584,9 +596,8 @@ pub fn download_pr_artifact(
     )
     .map_err(missing)?;
     check_pull(&now, commit)?;
-    let out = Command::new("gh")
+    let out = gh()
         .args(run_list_args(commit))
-        .env("GH_PROMPT_DISABLED", "1")
         .output()
         .map_err(|e| missing(format!("gh: {e}")))?;
     if !out.status.success() {
@@ -600,7 +611,7 @@ pub fn download_pr_artifact(
     let run_id = select_run(&runs, commit)?;
     let dir = prepare_download_dir(parent).map_err(missing)?;
     let id = run_id.to_string();
-    let downloaded = Command::new("gh")
+    let downloaded = gh()
         .args([
             "run",
             "download",
@@ -612,7 +623,6 @@ pub fn download_pr_artifact(
             "-D",
         ])
         .arg(&dir)
-        .env("GH_PROMPT_DISABLED", "1")
         .output()
         .map_err(|e| missing(format!("gh: {e}")))?;
     if !downloaded.status.success() {
@@ -722,6 +732,34 @@ pub fn install_release(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_gh_call_is_pinned_to_github_com() {
+        // GH_HOST in the caller's environment must not move the artifact
+        // checks or the download to another GitHub server.
+        let cmd = gh();
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(
+                std::ffi::OsStr::new("GH_HOST"),
+                Some(std::ffi::OsStr::new("github.com"))
+            )),
+            "{envs:?}"
+        );
+        assert!(
+            envs.contains(&(
+                std::ffi::OsStr::new("GH_PROMPT_DISABLED"),
+                Some(std::ffi::OsStr::new("1"))
+            )),
+            "{envs:?}"
+        );
+        for removed in ["GH_REPO", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
+            assert!(
+                envs.contains(&(std::ffi::OsStr::new(removed), None)),
+                "{removed} is not cleared: {envs:?}"
+            );
+        }
+    }
     use super::*;
     use serde_json::json;
 
