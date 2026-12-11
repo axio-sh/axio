@@ -5,6 +5,11 @@
 use axio_core::update::{Outcome, update};
 use std::process::ExitCode;
 
+pub const USAGE: &str = "Usage: axio update [--check]
+
+Installs the latest release over this binary; --check only says whether one
+is out.";
+
 pub fn main(args: &[String]) -> Result<ExitCode, String> {
     let mut check = false;
     for a in args {
