@@ -214,7 +214,6 @@ fn plain_answer_matches_the_redirected_default_output() {
 }
 
 #[test]
-#[cfg(not(feature = "tui"))]
 fn piped_text_keeps_markdown_on_stdout_and_reports_refusals_on_stderr() {
     let answer = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"**bold\"}}]}\n\n",
@@ -231,11 +230,69 @@ fn piped_text_keeps_markdown_on_stdout_and_reports_refusals_on_stderr() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"**bold** red\n");
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        stderr.starts_with("axio: Bash\naxio: not run: Bash needs permission"),
-        "{stderr:?}"
+    assert_eq!(
+        stderr,
+        concat!(
+            "$ Bash echo out\n",
+            "  not run: Bash needs permission and there is no one to ask; the user can allow it with ",
+            "--permission-mode bypassPermissions, or an allow rule such as \"Bash(echo o…\n",
+            "  ✗ failed\n\n",
+        ),
     );
-    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+}
+
+#[test]
+fn text_turn_keeps_the_tail_of_failed_bash_and_reports_the_reply_limit() {
+    let failed_bash = concat!(
+        r#"data: {"choices":[{"delta":{"content":"Before the tool."}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Bash","arguments":"{\"command\":\"echo one; echo two; echo three; echo four; echo five; exit 7\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "\n\n",
+        "data: [DONE]\n\n"
+    );
+    let limited_answer = concat!(
+        r#"data: {"choices":[{"delta":{"content":"After the tool."},"finish_reason":"length"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("text-bash-failure", listener.local_addr().unwrap().port());
+    serve(listener, vec![(200, failed_bash), (200, limited_answer)]);
+    let out = axio(&home, &["--permission-mode", "bypassPermissions", "run it"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"Before the tool.\nAfter the tool.\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        concat!(
+            "\n$ Bash echo one; echo two; echo three; echo four; echo five; exit 7\n",
+            "  … 1 lines above · Ctrl-O shows all\n",
+            "  two\n  three\n  four\n  five\n  ✗ exit code 7\n",
+            "\nstopped: the reply hit the output limit\n",
+        )
+    );
+}
+
+#[test]
+fn text_edit_shows_the_numbered_change_and_context() {
+    let edit = concat!(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Edit","arguments":"{\"file_path\":\"note.txt\",\"old_string\":\"old\",\"new_string\":\"new\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("text-edit", listener.local_addr().unwrap().port());
+    let note = home.join("work/note.txt");
+    std::fs::write(&note, "first\nold\nlast\n").unwrap();
+    serve(listener, vec![(200, edit), (200, SAYS_HI)]);
+    let out = axio(&home, &["--permission-mode", "acceptEdits", "edit it"]);
+    let edited = std::fs::read_to_string(note).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"hi\n");
+    assert_eq!(edited, "first\nnew\nlast\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "✎ Edit note.txt\n  1   first\n  2 - old\n  2 + new\n  3   last\n\n"
+    );
 }
 
 #[test]

@@ -2,13 +2,17 @@
 
 use axio_core::agent::Agent;
 use axio_core::front_end::{Event, FrontEnd};
-use axio_core::provider::Stop;
+use axio_core::text::turn::{self, Shown, Style, ToolCall};
 use axio_core::{background, text};
+use serde_json::Value;
 use std::io::{self, StdoutLock, Write};
+use std::path::Path;
 
 struct Plain<'a> {
     out: StdoutLock<'a>,
-    shown_text: bool,
+    cwd: &'a Path,
+    last: Shown,
+    tool: Option<ToolCall>,
     mid_line: bool,
     error: Option<io::Error>,
 }
@@ -32,8 +36,8 @@ impl Plain<'_> {
         }
         // The redirected TUI skips blank deltas until the first visible text.
         self.mid_line = !part.ends_with('\n');
-        self.shown_text |= !part.trim().is_empty();
-        if self.shown_text {
+        if !part.trim().is_empty() || self.last == Shown::Text {
+            self.shown(Shown::Text);
             self.write(&part);
         }
     }
@@ -44,48 +48,61 @@ impl Plain<'_> {
         }
     }
 
-    fn notice(&mut self, message: &str) {
+    fn shown(&mut self, next: Shown) {
+        if self.last.change(next) {
+            eprintln!();
+        }
+    }
+
+    fn tool_start(&mut self, name: &str, input: &Value) {
         self.finish_line();
-        diagnostic(message);
+        self.shown(Shown::Tool);
+        let (name, input) = (text::clean(name), text::clean_value(input));
+        let (title, detail) = text::tool_title(&name, &input, self.cwd);
+        eprintln!("{}", turn::tool_header(&name, &title, &detail, plain));
+        self.tool = Some(ToolCall::new(name, input, self.cwd));
+    }
+
+    fn tool_end(&mut self, result: &Result<String, String>) {
+        let tool = self.tool.take().unwrap_or_default();
+        for line in tool.result_lines(&turn::clean_result(result), self.cwd, plain) {
+            eprintln!("  {line}");
+        }
     }
 }
 
-fn diagnostic(message: &str) {
-    eprintln!("axio: {}", text::clean(message));
+fn plain(_: Style, line: &str) -> String {
+    line.to_owned()
 }
 
 impl FrontEnd for Plain<'_> {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Text(part) => self.text(part),
-            Event::ToolCallDelta(_) | Event::Stopped(Stop::EndTurn | Stop::ToolUse) => {
+            Event::ToolCallDelta(_) => self.finish_line(),
+            Event::ToolStart { name, input } => self.tool_start(name, input),
+            Event::ToolEnd(result) => self.tool_end(result),
+            Event::Notice(message) => {
                 self.finish_line();
+                eprintln!("{}", text::clean(message));
             }
-            Event::ToolStart { name, .. } => {
-                self.shown_text = false;
-                self.notice(name);
+            Event::Stopped(stop) => {
+                self.finish_line();
+                if let Some(note) = turn::stop_line(stop) {
+                    eprintln!("{note}");
+                }
             }
-            Event::Notice(message) => self.notice(message),
-            Event::ToolEnd(Err(message)) => diagnostic(message),
-            Event::Stopped(Stop::MaxTokens) => {
-                self.notice("stopped: the reply hit the output limit")
-            }
-            Event::Stopped(Stop::Refusal) => self.notice("stopped: the model declined"),
-            Event::Stopped(Stop::Pause) => {
-                self.notice("stopped: the search was paused too many times")
-            }
-            Event::Stopped(Stop::Other(reason)) => self.notice(&format!("stopped: {reason}")),
             Event::SubagentDone {
                 label,
                 result,
                 summary,
                 ..
             } => {
-                let detail = match result {
-                    Ok(_) => summary,
-                    Err(error) => error,
-                };
-                diagnostic(&format!("{label}: {detail}"));
+                self.tool = None;
+                let error = result.as_ref().err().map(|error| text::clean(error));
+                let line =
+                    turn::subagent_line(&text::clean(label), error.as_deref(), summary, plain);
+                eprintln!("  {line}");
             }
             _ => {}
         }
@@ -99,11 +116,14 @@ impl FrontEnd for Plain<'_> {
 pub fn run(
     agent: &mut Agent,
     source: &str,
+    cwd: &Path,
     prompt: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
     let mut front = Plain {
         out: io::stdout().lock(),
-        shown_text: false,
+        cwd,
+        last: Shown::Nothing,
+        tool: None,
         mid_line: false,
         error: None,
     };

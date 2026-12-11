@@ -1,3 +1,0 @@
-text (exit 0):
-stdout "**Done.**\nA \"quoted\" λ.\n"
-stderr "axio: attached note.txt · 1 line\naxio: Read\naxio: Bash\naxio: not run: Bash needs permission and there is no one to ask; the user can allow it with --permission-mode bypassPermissions, or an allow rule such as \"Bash(echo refused:*)\" in settings\n"

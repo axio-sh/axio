@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 // The pure text helpers live in the core; the binary keeps their old paths.
 use axio_core::text::clip;
+use axio_core::text::turn::{self, Shown, Style, ToolCall};
 pub use axio_core::text::{short_path, tokens, tool_title};
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -40,9 +41,7 @@ pub struct Term {
     drawn: bool,
     last_frame: Instant,
     frame: usize,
-    tool: Option<(String, Value)>,
-    /// Where an Edit's old text began, read before it ran.
-    edit_at: Option<usize>,
+    tool: Option<ToolCall>,
     /// The call shown above its permission question, header and change
     /// already printed, so that running it does not print them again.
     previewed: Option<Value>,
@@ -58,13 +57,6 @@ pub struct Term {
     writing: Option<Writing>,
     /// What the turn printed last, to put a blank line between text and tools.
     last: Shown,
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Shown {
-    Nothing,
-    Text,
-    Tool,
 }
 
 impl Term {
@@ -84,7 +76,6 @@ impl Term {
             last_frame: Instant::now(),
             frame: 0,
             tool: None,
-            edit_at: None,
             previewed: None,
             last_output: None,
             queued: Vec::new(),
@@ -117,19 +108,12 @@ impl Term {
         self.last = Shown::Nothing;
     }
 
-    /// Changes the label without restarting the clock.
     /// A tool call's header line: its name and what it works on.
     fn header(&self, name: &str, input: &Value) {
         let (title, detail) = tool_title(name, input, &self.cwd);
         eprintln!(
-            "{} {}{}",
-            self.paint(CYAN, tool_mark(name)),
-            self.paint(BOLD, &title),
-            if detail.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", self.dim(&detail))
-            }
+            "{}",
+            turn::tool_header(name, &title, &detail, turn_paint(self.color))
         );
     }
 
@@ -203,12 +187,10 @@ impl Term {
         }
     }
 
-    /// Finishes any half-written line of model text.
     fn shown(&mut self, now: Shown) {
-        if self.last != Shown::Nothing && self.last != now {
+        if self.last.change(now) {
             eprintln!();
         }
-        self.last = now;
     }
 
     fn settle(&mut self) {
@@ -422,155 +404,6 @@ fn term_width() -> usize {
     term::width()
 }
 
-/// The mark before a tool call's header: what kind of work it is, in one
-/// column of a common terminal font.
-pub fn tool_mark(name: &str) -> &'static str {
-    match name {
-        "Bash" => "$",
-        "Read" => "≡",
-        "Write" => "+",
-        "Edit" => "✎",
-        "Grep" | "Glob" | "WebSearch" => "⌕",
-        "WebFetch" => "↗",
-        "Agent" => "◆",
-        "TodoWrite" => "☰",
-        "TaskStop" => "■",
-        _ if name.starts_with("mcp__") => "◇",
-        _ => "●",
-    }
-}
-
-/// Whole changed lines with their numbers and one line of context, found
-/// by locating `new_string` in the edited file.
-/// `at` is where `old_string` began before the edit, when known; the new
-/// text starts there afterwards.
-fn edit_diff(input: &Value, after: &str, at: Option<usize>, color: bool) -> Option<Vec<String>> {
-    let paint = |code: &str, s: &str| paint(color, code, s);
-    let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
-    if new.is_empty() {
-        return None;
-    }
-    let start = at
-        .filter(|&i| after.get(i..).is_some_and(|rest| rest.starts_with(new)))
-        .or_else(|| after.find(new))?;
-    let end = start + new.len();
-    let line_start = after[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = after[end..].find('\n').map_or(after.len(), |i| end + i);
-    let (prefix, suffix) = (&after[line_start..start], &after[end..line_end]);
-    let first = after[..line_start].matches('\n').count() + 1;
-    let old_full = format!("{prefix}{old}{suffix}");
-    let new_full = &after[line_start..line_end];
-    let old_lines: Vec<&str> = old_full.lines().collect();
-    let new_lines: Vec<&str> = new_full.lines().collect();
-    let all: Vec<&str> = after.lines().collect();
-    // (sign, line number, text): the line before, the diff, the line after.
-    let mut rows: Vec<(char, usize, &str)> = Vec::new();
-    if first > 1 {
-        rows.push((' ', first - 1, all[first - 2]));
-    }
-    for op in line_diff(&old_lines, &new_lines) {
-        rows.push(match op {
-            Op::Same(n) => (' ', first + n, new_lines[n]),
-            Op::Del(o) => ('-', first + o, old_lines[o]),
-            Op::Add(n) => ('+', first + n, new_lines[n]),
-        });
-    }
-    let next = first + new_lines.len();
-    if let Some(l) = all.get(next - 1) {
-        rows.push((' ', next, l));
-    }
-    let changed = |k: usize| rows.get(k).is_some_and(|r| r.0 != ' ');
-    let width = rows
-        .iter()
-        .map(|r| r.1)
-        .max()
-        .unwrap_or(1)
-        .to_string()
-        .len();
-    let (mut out, mut shown, mut gap) = (Vec::new(), 0, false);
-    let total = rows.iter().filter(|r| r.0 != ' ').count();
-    for (k, (sign, n, text)) in rows.iter().enumerate() {
-        let near = changed(k) || (k > 0 && changed(k - 1)) || changed(k + 1);
-        if !near {
-            gap = true;
-            continue;
-        }
-        if shown >= MAX_DIFF_LINES {
-            out.push(paint(
-                DIM,
-                &format!("{:>width$}   … {} more changed lines", "", total - shown),
-            ));
-            break;
-        }
-        // A gap marker only between shown lines, never above the first.
-        if std::mem::take(&mut gap) && !out.is_empty() {
-            out.push(paint(DIM, &format!("{:>width$}   ⋮", "")));
-        }
-        let code = match sign {
-            '-' => RED,
-            '+' => GREEN,
-            _ => DIM,
-        };
-        out.push(paint(code, &format!("{n:>width$} {sign} {text}")));
-        shown += usize::from(*sign != ' ');
-    }
-    Some(out)
-}
-
-const MAX_DIFF_LINES: usize = 16;
-
-#[derive(Debug, PartialEq)]
-enum Op {
-    Same(usize),
-    Del(usize),
-    Add(usize),
-}
-
-/// A line diff: the longest common subsequence for blocks of a few hundred
-/// lines, else common ends and a plain replacement in between.
-fn line_diff(a: &[&str], b: &[&str]) -> Vec<Op> {
-    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let tail = a[head..]
-        .iter()
-        .rev()
-        .zip(b[head..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    let mut ops: Vec<Op> = (0..head).map(Op::Same).collect();
-    if am.len() * bm.len() <= 250_000 {
-        // lcs[i][j]: common subsequence length of am[i..] and bm[j..].
-        let mut lcs = vec![vec![0u32; bm.len() + 1]; am.len() + 1];
-        for i in (0..am.len()).rev() {
-            for j in (0..bm.len()).rev() {
-                lcs[i][j] = if am[i] == bm[j] {
-                    lcs[i + 1][j + 1] + 1
-                } else {
-                    lcs[i + 1][j].max(lcs[i][j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < am.len() || j < bm.len() {
-            if i < am.len() && j < bm.len() && am[i] == bm[j] {
-                ops.push(Op::Same(head + j));
-                (i, j) = (i + 1, j + 1);
-            } else if j == bm.len() || (i < am.len() && lcs[i + 1][j] >= lcs[i][j + 1]) {
-                ops.push(Op::Del(head + i));
-                i += 1;
-            } else {
-                ops.push(Op::Add(head + j));
-                j += 1;
-            }
-        }
-    } else {
-        ops.extend((0..am.len()).map(|i| Op::Del(head + i)));
-        ops.extend((0..bm.len()).map(|j| Op::Add(head + j)));
-    }
-    ops.extend((b.len() - tail..b.len()).map(Op::Same));
-    ops
-}
-
 /// `s` in colour `code`, or plain when colour is off.
 pub fn paint(color: bool, code: &str, s: &str) -> String {
     if color {
@@ -580,11 +413,25 @@ pub fn paint(color: bool, code: &str, s: &str) -> String {
     }
 }
 
+fn turn_paint(color: bool) -> impl Fn(Style, &str) -> String {
+    move |style, s| {
+        let code = match style {
+            Style::Mark => CYAN,
+            Style::Title => BOLD,
+            Style::Dim => DIM,
+            Style::Error => RED,
+            Style::Success => GREEN,
+            Style::Active => "\x1b[1m\x1b[33m",
+        };
+        paint(color, code, s)
+    }
+}
+
 /// What a yes to this call would do, to show above the question: an edit
 /// as the change it would make, a write by its size. It reads the file and
 /// changes nothing.
-fn preview(name: &str, input: &Value, color: bool) -> Option<Vec<String>> {
-    let now = std::fs::read_to_string(input["file_path"].as_str()?).ok();
+fn preview(name: &str, input: &Value, cwd: &Path, color: bool) -> Option<Vec<String>> {
+    let now = std::fs::read_to_string(cwd.join(input["file_path"].as_str()?)).ok();
     let lines = |s: &str| s.lines().count();
     match name {
         "Edit" => {
@@ -593,12 +440,13 @@ fn preview(name: &str, input: &Value, color: bool) -> Option<Vec<String>> {
             let at = now.find(old)?;
             let after = format!("{}{new}{}", &now[..at], &now[at + old.len()..]);
             let places = Ok(format!("in {} places", now.matches(old).count()));
-            Some(tool_lines(
+            Some(turn::tool_lines(
                 name,
                 input,
                 &places,
                 Some((&after, Some(at))),
-                color,
+                cwd,
+                turn_paint(color),
             ))
         }
         "Write" => {
@@ -617,157 +465,10 @@ fn preview(name: &str, input: &Value, color: bool) -> Option<Vec<String>> {
     }
 }
 
-/// Result lines under a tool header, already coloured when `color` is set.
-pub fn tool_lines(
-    name: &str,
-    input: &Value,
-    result: &Result<String, String>,
-    // For Edit: the file after the change, to number the lines, and where
-    // the old text began.
-    after: Option<(&str, Option<usize>)>,
-    color: bool,
-) -> Vec<String> {
-    let paint = |code: &str, s: &str| paint(color, code, s);
-    let text = match result {
-        // A command's output is still output; only its status is the failure.
-        Err(e) if name == "Bash" => {
-            let lines: Vec<&str> = e.lines().filter(|l| !l.trim().is_empty()).collect();
-            let status = lines
-                .last()
-                .filter(|l| l.starts_with('[') && l.ends_with(']'))
-                .map(|l| l.trim_matches(['[', ']']));
-            let output = &lines[..lines.len() - usize::from(status.is_some())];
-            let start = output.len().saturating_sub(4);
-            let mut out = Vec::new();
-            if start > 0 {
-                out.push(paint(
-                    DIM,
-                    &format!("… {start} lines above · Ctrl-O shows all"),
-                ));
-            }
-            out.extend(output[start..].iter().map(|l| paint(DIM, &clip(l, 160))));
-            out.push(paint(RED, &format!("✗ {}", status.unwrap_or("failed"))));
-            return out;
-        }
-        Err(e) => {
-            let lines: Vec<&str> = e.lines().filter(|l| !l.trim().is_empty()).collect();
-            let shown = lines.len().saturating_sub(4);
-            return lines[shown..]
-                .iter()
-                .map(|l| paint(RED, &format!("✗ {l}")))
-                .collect();
-        }
-        Ok(t) => t,
-    };
-    let count = |s: &str| s.lines().count();
-    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
-    match name {
-        "Read" if text.starts_with("[image") => vec![paint(DIM, "looked at the image")],
-        "Read" => vec![paint(DIM, &format!("read {}", plural(count(text), "line")))],
-        "Write" => vec![paint(
-            DIM,
-            &format!(
-                "wrote {}",
-                plural(count(input["content"].as_str().unwrap_or("")), "line")
-            ),
-        )],
-        "Edit" => {
-            let numbered = after
-                .filter(|_| input["replace_all"] != true)
-                .and_then(|(a, at)| edit_diff(input, a, at, color));
-            if let Some(mut lines) = numbered {
-                // A long edit shows its start; the file holds the rest.
-                const SHOWN: usize = 16;
-                if lines.len() > SHOWN + 2 {
-                    let more = lines.len() - SHOWN;
-                    lines.truncate(SHOWN);
-                    lines.push(paint(DIM, &format!("  … {more} more lines changed")));
-                }
-                return lines;
-            }
-            let mut out = Vec::new();
-            for (sign, code, key) in [("-", RED, "old_string"), ("+", GREEN, "new_string")] {
-                let lines: Vec<&str> = input[key].as_str().unwrap_or("").lines().collect();
-                for l in lines.iter().take(6) {
-                    out.push(paint(code, &format!("{sign} {l}")));
-                }
-                if lines.len() > 6 {
-                    out.push(paint(DIM, &format!("  … {} more", lines.len() - 6)));
-                }
-            }
-            if input["replace_all"] == true {
-                out.push(paint(DIM, text));
-            }
-            out
-        }
-        "TodoWrite" => text
-            .lines()
-            .map(|l| {
-                let item = |mark: &str| {
-                    l.strip_prefix(mark)
-                        .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
-                };
-                if let Some(rest) = item("[x]") {
-                    paint(GREEN, &format!("✓ {rest}"))
-                } else if let Some(rest) = item("[>]") {
-                    paint(&format!("{BOLD}{YELLOW}"), &format!("▸ {rest}"))
-                } else if let Some(rest) = item("[ ]") {
-                    paint(DIM, &format!("○ {rest}"))
-                } else {
-                    paint(DIM, l)
-                }
-            })
-            .collect(),
-        "Grep" | "Glob" => {
-            let n = count(text);
-            let prefix = std::env::current_dir()
-                .map(|d| format!("{}/", d.display()))
-                .unwrap_or_default();
-            let mut out: Vec<String> = text
-                .lines()
-                .take(3)
-                .map(|l| paint(DIM, l.strip_prefix(prefix.as_str()).unwrap_or(l)))
-                .collect();
-            if n > 3 {
-                out.push(paint(DIM, &format!("… {} in all", plural(n, "result"))));
-            }
-            out
-        }
-        // The count, then the first pages found.
-        "WebSearch" => {
-            let mut out: Vec<String> = text
-                .lines()
-                .take(4)
-                .map(|l| paint(DIM, &clip(l, 160)))
-                .collect();
-            if count(text) > 4 {
-                out.push(paint(DIM, "… Ctrl-O shows all"));
-            }
-            out
-        }
-        _ => {
-            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            if lines.is_empty() {
-                return vec![paint(DIM, "(no output)")];
-            }
-            let start = lines.len().saturating_sub(4);
-            let mut out = Vec::new();
-            if start > 0 {
-                out.push(paint(
-                    DIM,
-                    &format!("… {} above · Ctrl-O shows all", plural(start, "line")),
-                ));
-            }
-            out.extend(lines[start..].iter().map(|l| paint(DIM, &clip(l, 160))));
-            out
-        }
-    }
-}
-
 impl Term {
     fn asking(&mut self, name: &str, input: &Value) {
         let (name, input) = (&term::clean(name), &term::clean_value(input));
-        let Some(lines) = preview(name, input, self.color) else {
+        let Some(lines) = preview(name, input, &self.cwd, self.color) else {
             return;
         };
         self.writing = None;
@@ -781,23 +482,20 @@ impl Term {
     }
 
     fn tool_start(&mut self, name: &str, input: &Value) {
-        let (name, input) = (&term::clean(name), &term::clean_value(input));
+        let (name, input) = (term::clean(name), term::clean_value(input));
         self.writing = None;
         self.settle();
         self.shown(Shown::Tool);
-        let (title, detail) = tool_title(name, input, &self.cwd);
+        let (title, detail) = tool_title(&name, &input, &self.cwd);
         // Asked about and shown already: its header is above the question.
-        if self.previewed.as_ref() != Some(input) {
+        if self.previewed.as_ref() != Some(&input) {
             self.previewed = None;
-            self.header(name, input);
+            eprintln!(
+                "{}",
+                turn::tool_header(&name, &title, &detail, turn_paint(self.color))
+            );
         }
-        self.edit_at = (name == "Edit")
-            .then(|| {
-                let file = std::fs::read_to_string(input["file_path"].as_str()?).ok()?;
-                file.find(input["old_string"].as_str()?)
-            })
-            .flatten();
-        self.tool = Some((name.to_string(), input.clone()));
+        self.tool = Some(ToolCall::new(name, input, &self.cwd));
         let label = if detail.is_empty() {
             title
         } else {
@@ -807,33 +505,20 @@ impl Term {
     }
 
     fn tool_end(&mut self, result: &Result<String, String>) {
-        let result = &match result {
-            Ok(t) => Ok(term::clean(t)),
-            Err(t) => Err(term::clean(t)),
-        };
+        let result = turn::clean_result(result);
         self.unspin();
-        let (name, input) = self.tool.take().unwrap_or_default();
-        let after = (name == "Edit" && result.is_ok())
-            .then(|| {
-                input["file_path"]
-                    .as_str()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-            })
-            .flatten();
-        let (title, detail) = tool_title(&name, &input, &self.cwd);
-        let text = match result {
-            Ok(t) | Err(t) => t.clone(),
-        };
-        self.last_output = Some((format!("{title} {detail}").trim_end().to_string(), text));
-        let at = self.edit_at.take();
-        let view = after.as_deref().map(|a| (a, at));
+        let call = self.tool.take().unwrap_or_default();
+        let (name, input) = call.parts();
+        let (title, detail) = tool_title(name, input, &self.cwd);
         // An edit shown above its question is not printed a second time.
         let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
-        for line in tool_lines(&name, &input, result, view, self.color) {
-            if !shown {
+        if !shown {
+            for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
                 eprintln!("  {line}");
             }
         }
+        let (Ok(text) | Err(text)) = result;
+        self.last_output = Some((format!("{title} {detail}").trim_end().to_string(), text));
         // Lines queued while the tool ran, shown after its output.
         for line in std::mem::take(&mut self.held_notes) {
             eprintln!("{}", self.dim(&line));
@@ -842,14 +527,9 @@ impl Term {
 
     fn stopped(&mut self, stop: &Stop) {
         self.settle();
-        let note = match stop {
-            Stop::EndTurn | Stop::ToolUse => return,
-            Stop::MaxTokens => "stopped: the reply hit the output limit".to_string(),
-            Stop::Refusal => "stopped: the model declined".to_string(),
-            Stop::Pause => "stopped: the search was paused too many times".to_string(),
-            Stop::Other(r) => format!("stopped: {}", term::clean(r)),
-        };
-        eprintln!("{}", self.paint(YELLOW, &note));
+        if let Some(note) = turn::stop_line(stop) {
+            eprintln!("{}", self.paint(YELLOW, &note));
+        }
     }
 
     fn usage(&mut self, u: Usage) {
@@ -870,29 +550,14 @@ impl Term {
     }
 
     fn agent_done(&mut self, label: &str, result: &Result<String, String>, summary: &str) {
-        let (label, summary) = (&term::clean(label), &term::clean(summary));
-        let result = &match result {
-            Ok(t) => Ok(term::clean(t)),
-            Err(t) => Err(term::clean(t)),
-        };
+        let label = term::clean(label);
+        let result = turn::clean_result(result);
         self.unspin();
         self.tool = None;
-        let line = match result {
-            Ok(_) => format!(
-                "{} {label} {}",
-                self.paint(GREEN, "✓"),
-                self.dim(&format!("· {summary}"))
-            ),
-            Err(e) => format!(
-                "{} {label} {}",
-                self.paint(RED, "✗"),
-                self.dim(&clip(e.lines().next().unwrap_or(""), 100))
-            ),
-        };
+        let error = result.as_ref().err().map(String::as_str);
+        let line = turn::subagent_line(&label, error, summary, turn_paint(self.color));
         eprintln!("  {line}");
-        let text = match result {
-            Ok(t) | Err(t) => t.clone(),
-        };
+        let (Ok(text) | Err(text)) = result;
         self.last_output = Some((format!("Agent {label}"), text));
     }
 }
@@ -1041,35 +706,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_tool_call_is_marked_by_its_kind_in_one_column() {
-        let names = [
-            "Bash",
-            "Read",
-            "Write",
-            "Edit",
-            "Grep",
-            "Glob",
-            "WebFetch",
-            "WebSearch",
-            "Agent",
-            "TodoWrite",
-            "TaskStop",
-            "mcp__docs__search",
-            "Other",
-        ];
-        let marks: Vec<&str> = names.iter().map(|n| tool_mark(n)).collect();
-        assert_eq!(
-            marks,
-            [
-                "$", "≡", "+", "✎", "⌕", "⌕", "↗", "⌕", "◆", "☰", "■", "◇", "●"
-            ]
-        );
-        for mark in marks {
-            let c = mark.chars().next().unwrap();
-            assert_eq!(mark.chars().count(), 1, "{mark}");
-            assert_eq!(term::char_width(c), 1, "{mark} takes one column");
-        }
+    fn tool_lines(
+        name: &str,
+        input: &Value,
+        result: &Result<String, String>,
+        after: Option<(&str, Option<usize>)>,
+        color: bool,
+    ) -> Vec<String> {
+        turn::tool_lines(
+            name,
+            input,
+            result,
+            after,
+            &std::env::current_dir().unwrap(),
+            turn_paint(color),
+        )
     }
 
     #[test]
@@ -1320,12 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn line_diff_keeps_unchanged_lines_out_of_the_change() {
-        use Op::*;
-        assert_eq!(
-            line_diff(&["a", "b", "c"], &["a", "B", "c", "d"]),
-            [Same(0), Del(1), Add(1), Same(2), Add(3)]
-        );
+    fn numbered_edits_omit_nonadjacent_unchanged_lines() {
         let after = "x\ndef f(n=1):\n    \"\"\"Doc.\n\n    More.\n    \"\"\"\n    return n\n";
         let input = json!({
             "old_string": "def f():\n    \"\"\"Doc.\n\n    More.\n    \"\"\"\n    return 1",
@@ -1378,7 +1024,7 @@ mod tests {
         let path = file.display().to_string();
         let edit = json!({"file_path": path, "old_string": "1", "new_string": "2"});
         assert_eq!(
-            preview("Edit", &edit, false).unwrap(),
+            preview("Edit", &edit, &dir, false).unwrap(),
             [
                 "1   fn main() {",
                 "2 -     let x = 1;",
@@ -1390,20 +1036,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         // An edit that cannot apply has nothing to show; the tool says why.
         let missing = json!({"file_path": path, "old_string": "nowhere", "new_string": "x"});
-        assert_eq!(preview("Edit", &missing, false), None);
+        assert_eq!(preview("Edit", &missing, &dir, false), None);
 
         let over = json!({"file_path": path, "content": "one\ntwo\n"});
         assert_eq!(
-            preview("Write", &over, false).unwrap(),
+            preview("Write", &over, &dir, false).unwrap(),
             ["2 lines, replacing 4"]
         );
         let fresh =
             json!({"file_path": dir.join("new.rs").display().to_string(), "content": "one\n"});
         assert_eq!(
-            preview("Write", &fresh, false).unwrap(),
+            preview("Write", &fresh, &dir, false).unwrap(),
             ["1 line, a new file"]
         );
-        assert_eq!(preview("Bash", &json!({"command": "ls"}), false), None);
+        assert_eq!(
+            preview("Bash", &json!({"command": "ls"}), &dir, false),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
