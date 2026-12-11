@@ -17,7 +17,7 @@ const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const CLIENT: &str = "dynamic_agent_client";
 const PORT: u16 = 1455;
 const CALLBACK: &str = "/auth/callback";
-const DIRECT: &str = "chatgpt.tokens.use.direct";
+pub(crate) const DIRECT: &str = "chatgpt.tokens.use.direct";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 /// Refresh this long before the token expires.
 const MARGIN: u64 = 180;
@@ -178,10 +178,12 @@ fn returned(
 ) -> Result<(String, String), String> {
     let query = &Value::Object(query.clone());
     if let Some(e) = query["error"].as_str() {
-        let why = query["error_description"].as_str().unwrap_or(e);
         return Err(match e {
             "access_denied" => "axio was not allowed to use ChatGPT".to_string(),
-            _ => format!("ChatGPT sign-in was not completed: {why}"),
+            _ => {
+                let code = crate::oauth::known_error_code(e).unwrap_or("other");
+                format!("ChatGPT sign-in was not completed: {code}")
+            }
         });
     }
     if query["state"].as_str() != Some(state) {
@@ -303,7 +305,7 @@ impl Pending {
                 ("resource", API),
             ],
         )?;
-        let fresh = credential(&token, now())?;
+        let fresh = credential(&token, now(), false)?;
         let email = token["id_token"].as_str().and_then(email_in);
         change(|entry| {
             entry.extend(fresh);
@@ -399,10 +401,16 @@ code{{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--lin
 }
 
 /// What is saved from a token reply. The grant must allow direct use; a
-/// refresh may leave the refresh token out, which keeps the old one.
-fn credential(token: &Value, at: u64) -> Result<Map<String, Value>, String> {
-    let scopes = token["scope"].as_str().unwrap_or("");
-    if !scopes.split_whitespace().any(|s| s == DIRECT) {
+/// refresh may leave the refresh token out, which keeps the old one. A
+/// refresh may also leave `scope` out when it is unchanged (RFC 6749 5.1),
+/// so only a sign-in must show it.
+fn credential(token: &Value, at: u64, refresh: bool) -> Result<Map<String, Value>, String> {
+    let scopes = token["scope"].as_str();
+    let granted = match scopes {
+        Some(scopes) => scopes.split_whitespace().any(|s| s == DIRECT),
+        None => refresh,
+    };
+    if !granted {
         return Err(format!(
             "this ChatGPT account did not allow axio to use its plan ({DIRECT} was not granted)"
         ));
@@ -465,7 +473,7 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
     else {
         return Err("not signed in to ChatGPT; run /login chatgpt".into());
     };
-    let token = crate::oauth::token_request(
+    let token = match crate::oauth::token_request_full(
         token_url,
         &[
             ("grant_type", "refresh_token"),
@@ -473,13 +481,29 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
             ("refresh_token", refresh),
             ("resource", API),
         ],
-    )
-    .map_err(|e| {
-        format!(
-            "the ChatGPT sign-in has ended (signed out, disconnected in ChatGPT settings, or unused for 30 days); run /login chatgpt ({e})"
-        )
-    })?;
-    let fresh = credential(&token, now())?;
+    ) {
+        Ok(token) => token,
+        Err(r) => {
+            crate::authlog::refresh(r.status, r.body.as_ref());
+            return Err(format!(
+                "ChatGPT token refresh failed: {}; run /login chatgpt to sign in again",
+                r.message
+            ));
+        }
+    };
+    let fresh = match credential(&token, now(), true) {
+        Ok(fresh) => fresh,
+        // The refresh token is spent, so this sign-in cannot be used again.
+        Err(e) => {
+            crate::authlog::refresh(None, Some(&token));
+            crate::auth::change_section(&held, path, PROVIDER, |saved| {
+                for k in ["access", "refresh", "expires"] {
+                    saved.remove(k);
+                }
+            })?;
+            return Err(format!("{e}; run /login chatgpt to sign in again"));
+        }
+    };
     let access = fresh["access"].as_str().unwrap_or("").to_string();
     crate::auth::change_section(&held, path, PROVIDER, |saved| saved.extend(fresh))?;
     Ok(access)
@@ -498,11 +522,53 @@ pub fn explain(err: &str) -> Option<String> {
 
 /// The models the account can use, from its model list.
 pub fn models() -> Result<Vec<String>, String> {
-    let list = crate::provider::get_json(
-        &format!("{API}/models"),
-        &[("authorization", format!("Bearer {}", bearer()?))],
-    )?;
-    model_slugs(&list)
+    let url = format!("{API}/models");
+    let get = |token: &str| {
+        crate::provider::get_json(
+            &url,
+            &[("authorization", format!("Bearer {token}"))],
+            crate::provider::ErrorDetails::ChatGpt,
+        )
+    };
+    model_slugs(&with_retry(
+        "models-401",
+        bearer()?,
+        &get,
+        bearer_after_rejection,
+    )?)
+}
+
+/// Sends with `token`; when the API refuses it before its expiry time (a
+/// clock change, or a sign-in revoked and redone), sends once more with
+/// the token `again` gives.
+pub(crate) fn with_retry<T>(
+    kind: &'static str,
+    token: String,
+    send: &dyn Fn(&str) -> Result<T, String>,
+    again: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<T, String> {
+    match send(&token) {
+        Err(e) if e.starts_with("401 ") => {
+            let token = again(&token)?;
+            match send(&token) {
+                // Still refused with a fresh token: a sign-in problem.
+                Err(retried) if retried.starts_with("401 ") => {
+                    let code = retried
+                        .split_once(": ")
+                        .map(|(_, code)| code)
+                        .filter(|code| !code.is_empty())
+                        .map(|code| crate::oauth::known_error_code(code).unwrap_or("other"));
+                    crate::authlog::refused(kind, code);
+                    let detail = code.map(|code| format!(": {code}")).unwrap_or_default();
+                    Err(format!(
+                        "401 from ChatGPT{detail}; run /login chatgpt to sign in again"
+                    ))
+                }
+                other => other,
+            }
+        }
+        other => other,
+    }
 }
 
 fn model_slugs(list: &Value) -> Result<Vec<String>, String> {
@@ -631,10 +697,10 @@ mod tests {
     fn a_grant_without_direct_use_is_refused() {
         let token = json!({"access_token": "a", "refresh_token": "r", "expires_in": 3600,
                            "scope": "openid profile"});
-        assert!(credential(&token, 100).unwrap_err().contains(DIRECT));
+        assert!(credential(&token, 100, false).unwrap_err().contains(DIRECT));
         let token = json!({"access_token": "a", "expires_in": 3600,
                            "scope": format!("openid {DIRECT}")});
-        let c = credential(&token, 100).unwrap();
+        let c = credential(&token, 100, false).unwrap();
         assert_eq!(c["expires"], 100 + 3600 - MARGIN);
         assert!(
             c.get("refresh").is_none(),
@@ -696,6 +762,21 @@ mod tests {
     /// A token endpoint that, like OpenAI's, replaces the refresh token on
     /// every use and refuses one that was already used.
     fn rotating_token_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        rotating_token_server_granting(Some(DIRECT))
+    }
+
+    /// [`rotating_token_server`] whose replies carry `scope`, or leave it
+    /// out as RFC 6749 allows when it is the scope already granted.
+    fn rotating_token_server_granting(
+        scope: Option<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        rotating_token_server_reply(scope, json!({"error": "invalid_grant"}))
+    }
+
+    fn rotating_token_server_reply(
+        scope: Option<&'static str>,
+        refusal: Value,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::Read;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -725,17 +806,14 @@ mod tests {
                     current = format!("r{n}");
                     // Slow enough for a second caller to arrive meanwhile.
                     std::thread::sleep(std::time::Duration::from_millis(300));
-                    (
-                        "200 OK",
-                        json!({"access_token": format!("a{n}"), "refresh_token": current,
-                                      "expires_in": 3600, "scope": DIRECT})
-                        .to_string(),
-                    )
+                    let mut reply = json!({"access_token": format!("a{n}"),
+                                           "refresh_token": current, "expires_in": 3600});
+                    if let Some(scope) = scope {
+                        reply["scope"] = json!(scope);
+                    }
+                    ("200 OK", reply.to_string())
                 } else {
-                    (
-                        "400 Bad Request",
-                        json!({"error": "invalid_grant"}).to_string(),
-                    )
+                    ("400 Bad Request", refusal.to_string())
                 };
                 let _ = write!(
                     &stream,
@@ -748,17 +826,104 @@ mod tests {
     }
 
     fn signed_in_home(name: &str, expires: u64) -> std::path::PathBuf {
+        signed_in_home_as(name, "r0", expires)
+    }
+
+    /// The store of an installation signed in to ChatGPT, with the refresh
+    /// token `refresh` and its access token expiring at `expires`.
+    fn signed_in_home_as(name: &str, refresh: &str, expires: u64) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("axio-chatgpt-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("auth.json");
-        let Value::Object(entry) = json!({"access": "a0", "refresh": "r0", "expires": expires,
+        let Value::Object(entry) = json!({"access": "a0", "refresh": refresh, "expires": expires,
                                          "clientId": "cl", "email": "me@example.com"})
         else {
             unreachable!()
         };
         crate::auth::set_section(&path, PROVIDER, entry).unwrap();
         path
+    }
+
+    #[test]
+    fn a_refresh_reply_without_a_scope_keeps_the_sign_in() {
+        let (url, refreshes) = rotating_token_server_granting(None);
+        let path = signed_in_home("no-scope", 0);
+        assert_eq!(bearer_at(&path, &url, None).unwrap(), "a1");
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved = crate::auth::section(&path, PROVIDER);
+        assert_eq!(saved["refresh"], "r1", "the replaced refresh token is kept");
+        assert_eq!(saved["access"], "a1");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        // A sign-in must show the grant, and a refresh that narrows it is refused.
+        let bare = json!({"access_token": "a", "refresh_token": "r", "expires_in": 3600});
+        assert!(credential(&bare, 100, false).unwrap_err().contains(DIRECT));
+        let narrowed = json!({"access_token": "a", "expires_in": 3600, "scope": "openid"});
+        assert!(
+            credential(&narrowed, 100, true)
+                .unwrap_err()
+                .contains(DIRECT)
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_drops_direct_use_ends_the_sign_in_and_says_so() {
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server_granting(Some("openid"));
+        let path = signed_in_home("narrowed", 0);
+        let err = bearer_at(&path, &url, None).unwrap_err();
+        assert!(err.contains("/login chatgpt"), "{err}");
+        let saved = crate::auth::section(&path, PROVIDER);
+        assert!(
+            saved.get("refresh").is_none(),
+            "the spent sign-in is forgotten"
+        );
+        assert_eq!(saved["clientId"], "cl", "the issued client is kept");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
+    }
+
+    #[test]
+    fn a_rejected_token_is_replaced_once() {
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let sent = std::cell::RefCell::new(Vec::new());
+        let send = |t: &str| {
+            sent.borrow_mut().push(t.to_string());
+            if t == "old" {
+                Err("401 from api: expired".to_string())
+            } else {
+                Ok(t.len())
+            }
+        };
+        assert_eq!(
+            with_retry("models-401", "old".into(), &send, |_| Ok("new".into())),
+            Ok(3)
+        );
+        assert_eq!(*sent.borrow(), ["old", "new"]);
+        let refused =
+            |_: &str| -> Result<usize, String> { Err("401 from api: invalid_token".into()) };
+        assert!(
+            with_retry("models-401", "a".into(), &refused, |_| Ok("b".into())).is_err(),
+            "only once"
+        );
+        // A 401 that survives the retry is a sign-in problem worth a line.
+        let text = log_text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let v: Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(v["what"], "models-401");
+        assert_eq!(v["status"], 401);
+        assert_eq!(v["error"], "invalid_token");
+        let other = |_: &str| -> Result<usize, String> { Err("500 from api".into()) };
+        assert_eq!(
+            with_retry("models-401", "a".into(), &other, |_| panic!(
+                "not on other errors"
+            )),
+            Err("500 from api".into())
+        );
+        assert_eq!(log_text().lines().count(), 1, "other errors are not signed");
+        clean_log();
     }
 
     #[test]
@@ -833,5 +998,169 @@ mod tests {
         assert_eq!(bearer_at(&path, &url, Some("a0")).unwrap(), "a1");
         assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The sign-in diagnostic log: one file shared by every test that can
+    /// write it, so they serialize on `LOG` and each starts from empty.
+    static LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn log_dir() -> std::path::PathBuf {
+        crate::private::logs().unwrap()
+    }
+
+    fn clean_log() {
+        for f in ["auth.log", "auth.log.1"] {
+            let _ = std::fs::remove_file(log_dir().join(f));
+        }
+    }
+
+    fn log_text() -> String {
+        std::fs::read_to_string(log_dir().join("auth.log")).unwrap_or_default()
+    }
+
+    fn log_entry() -> Value {
+        serde_json::from_str(log_text().trim_end()).unwrap()
+    }
+
+    #[test]
+    fn diagnostics_browser_callback_shows_only_a_known_error_code() {
+        let reply = crate::oauth::query(
+            "error=fixture-access&error_description=fixture-refresh+fixture-id+Authorization%3A+Bearer+fixture-bearer",
+        );
+        let error = returned(&reply, "s", None).unwrap_err();
+        let html = page(&Err(error));
+        assert!(!html.contains("fixture-"));
+        assert!(!html.contains("Authorization: Bearer"));
+        assert!(html.contains("ChatGPT sign-in was not completed: other"));
+    }
+
+    #[test]
+    fn diagnostics_a_second_401_hides_the_body_in_the_log_and_returned_error() {
+        let _guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        clean_log();
+        let raw = json!({"error": {
+            "code": "fixture-access", "type": "fixture-refresh",
+            "message": "fixture-id Authorization: Bearer fixture-bearer"
+        }});
+        let body = crate::provider::ErrorDetails::ChatGpt.body(401, &raw.to_string());
+        let rejected = |_: &str| -> Result<(), String> { Err(format!("401 from api: {body}")) };
+        let error =
+            with_retry("api-401", "old".into(), &rejected, |_| Ok("new".into())).unwrap_err();
+        let log = log_text();
+        clean_log();
+        assert!(!log.contains("fixture-"));
+        assert!(!log.contains("Authorization: Bearer"));
+        assert!(!error.contains("fixture-"));
+        assert!(!error.contains("Authorization: Bearer"));
+        assert_eq!(
+            error,
+            "401 from ChatGPT: other; run /login chatgpt to sign in again"
+        );
+        let record: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(record["status"], 401);
+        assert_eq!(record["error"], "other");
+        let known_type = r#"{"error":{"code":"fixture-access","type":"invalid_request_error"}}"#;
+        let details = crate::provider::ErrorDetails::ChatGpt;
+        assert_eq!(details.body(401, known_type), "invalid_request_error");
+        assert_eq!(
+            details.body(401, r#"{"error":{"message":"invalid_token"}}"#),
+            ""
+        );
+        assert_eq!(
+            details.body(401, "Authorization: Bearer fixture-bearer"),
+            ""
+        );
+    }
+
+    #[test]
+    fn diagnostics_refresh_error_and_log_keep_only_safe_metadata() {
+        const TOKENS: &str =
+            "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer";
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server_reply(
+            Some(DIRECT),
+            json!({"error": TOKENS, "error_description": TOKENS, (TOKENS): "hidden"}),
+        );
+        let path = signed_in_home_as("filtered-refresh", "spent", 0);
+        let error = bearer_at(&path, &url, None).unwrap_err();
+        let log = log_text();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
+        for text in [&error, &log] {
+            assert!(!text.contains("fixture-"));
+            assert!(!text.contains("Authorization: Bearer"));
+        }
+        assert!(error.contains("other"));
+        assert!(error.contains("run /login chatgpt to sign in again"));
+        let entry: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(entry["error"], "other");
+        assert_eq!(entry["other_fields"], 1);
+    }
+
+    #[test]
+    fn a_refused_refresh_writes_one_diagnostic_line() {
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server();
+        // A refresh token the server has already replaced: invalid_grant.
+        let path = signed_in_home_as("refused", "spent", 0);
+        let err = bearer_at(&path, &url, None).unwrap_err();
+        assert!(err.contains("/login chatgpt"), "{err}");
+        let text = log_text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let v = log_entry();
+        assert_eq!(v["what"], "refresh");
+        assert_eq!(v["status"], 400);
+        assert_eq!(v["error"], "invalid_grant");
+        assert_eq!(v["fields"], json!(["error"]));
+        assert_eq!(v["launch"], "unknown", "tests never name one");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        let time = v["time"].as_str().unwrap();
+        assert_eq!(time.len(), 20, "{text}");
+        assert!(time.ends_with('Z'));
+        for secret in ["a0", "spent", "cl"] {
+            assert!(!text.contains(secret), "the log held {secret}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
+    }
+
+    #[test]
+    fn a_successful_refresh_writes_nothing() {
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server();
+        let path = signed_in_home("quiet", 0);
+        assert_eq!(bearer_at(&path, &url, None).unwrap(), "a1");
+        assert_eq!(log_text(), "", "a working sign-in is not a problem");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
+    }
+
+    #[test]
+    fn a_narrowed_refresh_logs_field_names_and_the_scope_only() {
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server_granting(Some("openid"));
+        let path = signed_in_home("narrowed-log", 0);
+        let err = bearer_at(&path, &url, None).unwrap_err();
+        assert!(err.contains("/login chatgpt"), "{err}");
+        let text = log_text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let v = log_entry();
+        assert_eq!(v["what"], "refresh");
+        assert_eq!(v["direct"], false);
+        // The names the reply had, never their values.
+        assert_eq!(
+            v["fields"],
+            json!(["access_token", "expires_in", "refresh_token", "scope"])
+        );
+        for secret in ["a1", "r1"] {
+            assert!(!text.contains(secret), "the log held {secret}");
+        }
+        assert!(v.get("error").is_none(), "OpenAI sent no error strings");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
     }
 }

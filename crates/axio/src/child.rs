@@ -34,6 +34,7 @@ pub fn main(args: &[String]) -> Result<bool, String> {
     // Keys and base URLs saved with `axio auth` or /login.
     crate::auth::set_home(&home);
     crate::private::set_logs(home.join("logs"));
+    crate::authlog::set_launch("subagent");
     if let Some(c) = spec.sandbox.filter(|_| !crate::sandbox::available()) {
         let p = spec.permissions.as_ref().map(permissions_of).unwrap_or(
             crate::permissions::Permissions {
