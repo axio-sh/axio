@@ -46,8 +46,7 @@ pub enum Answer {
 /// by.
 pub const WEB_SEARCH: &str = "WebSearch";
 
-/// Ends the output of a command the user stopped.
-pub const STOPPED: &str = "[stopped by the user]";
+pub use crate::tool_status::STOPPED;
 
 impl Modules {
     /// The modules named in a profile or on the command line.

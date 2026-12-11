@@ -4,6 +4,7 @@ use crate::output::{MAX_BYTES, MAX_LINES};
 pub use crate::path::resolve;
 pub use crate::process::kill;
 pub use crate::text::strip_ansi;
+use crate::tool_status::tool_status_text;
 use crate::tool_types::{ASK_USER, Answer, DECLINED, Question};
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
@@ -534,7 +535,10 @@ fn run_command(
     }
     match status.and_then(|s| s.code()) {
         Some(0) => Ok(text),
-        Some(code) => Err(format!("{text}\n[exit code {code}]")),
+        Some(code) => Err(format!(
+            concat!("{}\n", tool_status_text!(BASH_EXIT_CODE_PREFIX), "{}]"),
+            text, code
+        )),
         None => Err(format!("{text}\n[terminated by signal]")),
     }
 }
