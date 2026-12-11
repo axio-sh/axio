@@ -1,0 +1,142 @@
+name: gui
+
+# The GPUI app (crates/axio-gui, the `gui` feature): built, linted and tested
+# on Linux, macOS and Windows, and measured by its speed kit on Linux. It
+# runs only when the app or the core interface it reads changes, so ci.yml's
+# required checks never build GPUI and never wait for it. It is not part of
+# `gate`.
+on:
+  pull_request:
+    paths: &gui-paths
+      - "crates/axio-gui/**"
+      - "crates/axio-core/src/front_end.rs"
+      - "crates/axio-core/src/session.rs"
+      - "crates/axio-core/src/message.rs"
+      - "crates/axio-core/src/text.rs"
+      - ".github/workflows/gui.yml"
+      - "bench/gui.py"
+      - "bench/gui-budgets.json"
+  push:
+    branches: [main]
+    paths: *gui-paths
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Speed kit rounds (base and head alternate)
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # GPUI tracks the latest stable Rust: 0.3.0 needs 1.100 (str::trim_prefix),
+  # past the 1.98.1 that rust-toolchain.toml pins for every other build. This
+  # overrides that pin for this workflow only, at Zed's own pin, so the
+  # default, CLI-only and `axio work` builds keep their compiler.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  # What GPUI needs to build on Linux: keyboard maps, fonts, Wayland and X11.
+  LINUX_BUILD: libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+
+jobs:
+  check-linux:
+    name: gui check (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps: &check-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $LINUX_BUILD
+      # Restores what main saved; only main saves.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # --no-deps: 1.100's clippy has lints 1.98.1's lacks, and axio-core is
+      # linted on the pinned compiler by ci.yml; here only the app's own code.
+      - run: cargo clippy -p axio-gui --all-targets --locked --no-deps -- -D warnings
+      - run: cargo clippy -p axio --features gui --locked --no-deps -- -D warnings
+      - run: cargo test -p axio-gui --locked
+      # The app as people run it: `axio gui`, linked on this system.
+      - run: cargo build -p axio --features gui --locked
+
+  # macOS waits for Linux, as in ci.yml: a run that fails on Linux or is
+  # replaced never takes one of the few macOS runners.
+  check-macos:
+    name: gui check (macos-latest)
+    needs: check-linux
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps: *check-steps
+
+  check-windows:
+    name: gui check (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps: *check-steps
+
+  # The speed kit (bench/gui.py): the app on recorded sessions under Xvfb,
+  # with Mesa's software renderer. Base and head alternate on this one
+  # runner; when the base has no app yet, head is compared with itself.
+  speed:
+    name: gui speed kit (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      # Thin rather than fat LTO, so two trees build in the time limit. Both
+      # sides build the same way, and only their difference is judged.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $LINUX_BUILD xvfb xauth mesa-vulkan-drivers libegl1 libgl1-mesa-dri imagemagick
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gui-speed
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: python3 -m unittest discover -s bench -p 'test_gui.py'
+      - name: Build head, and base when it has the app
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD~1' }}
+        run: |
+          set -eu
+          target="$PWD/target"
+          build() {
+            # Both trees share one target folder; cargo judges workspace
+            # crates by file times, so touch the roots before each build.
+            find "$1/crates" -path '*/src/lib.rs' -o -path '*/src/main.rs' | xargs touch
+            (cd "$1" && cargo build --release -p axio --features gui --locked --target-dir "$target")
+            cp "$target/release/axio" "$2"
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          build . "$RUNNER_TEMP/bin/head"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          if [ -d "$RUNNER_TEMP/base/crates/axio-gui" ]; then
+            build "$RUNNER_TEMP/base" "$RUNNER_TEMP/bin/base"
+          else
+            echo "the base has no crates/axio-gui; head is compared with itself"
+          fi
+      - name: Measure
+        env:
+          ROUNDS: ${{ inputs.rounds || '3' }}
+        run: |
+          base=()
+          [ -x "$RUNNER_TEMP/bin/base" ] && base=(--base "$RUNNER_TEMP/bin/base")
+          xvfb-run -a -s "-screen 0 960x720x24" python3 bench/gui.py --head "$RUNNER_TEMP/bin/head" "${base[@]}" \
+            --rounds "$ROUNDS" --out "$RUNNER_TEMP/gui/report.json" --screenshots "$RUNNER_TEMP/gui"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-speed-kit
+          path: ${{ runner.temp }}/gui
+          if-no-files-found: warn
