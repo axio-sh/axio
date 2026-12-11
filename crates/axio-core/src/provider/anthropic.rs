@@ -566,6 +566,26 @@ data: {"type":"message_stop"}
     }
 
     #[test]
+    fn a_content_block_that_is_not_an_object_does_not_abort_the_stream() {
+        // A block that is a string used to abort in serde_json while a
+        // thinking delta was appended: `cannot access key "thinking" in
+        // JSON string`. The rest of the reply is still the model's text.
+        let stream = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":\"nope\"}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let reply =
+            super::super::with_request(false, |r| parse_stream(stream.as_bytes(), r, &mut |_| {}))
+                .expect("a block that is not an object is skipped");
+        assert_eq!(reply.stop, Stop::EndTurn);
+        assert_eq!(reply.content, vec![Block::Text { text: "Hi".into() }]);
+    }
+
+    #[test]
     fn effort_and_thinking_follow_the_model() {
         let sent = |id: &str, effort: &'static str| {
             let model = crate::provider::Model::parse(&format!("anthropic/{id}"));
