@@ -47,7 +47,7 @@ cargo build --release --locked && sh e2e/all.sh target/release/axio
 - **Start with a failing test.** Every change in behaviour has one.
 - **Tests never call a model.** Provider streams are tested from recorded
   server-sent events, and whole runs against a local stand-in server, as
-  `tests/print_json.rs` does. A live run spends someone's money.
+  `crates/axio/tests/print_json.rs` does. A live run spends someone's money.
 - **Never edit history in place.** Anthropic binds thinking blocks to the
   exact prefix: append, or compact between prompts.
 - **Title the pull request as a Conventional Commit**, such as

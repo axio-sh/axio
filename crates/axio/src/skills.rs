@@ -337,7 +337,7 @@ mod tests {
     }
     #[test]
     fn the_example_review_plugin_loads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/review");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/review");
         let mut lib = Library::default();
         lib.add_dir(&root, Some("review"));
         assert!(lib.shadowed.is_empty(), "{:?}", lib.shadowed);

@@ -2,7 +2,7 @@ name: release
 
 # Pushing a tag vX.Y.Z builds each platform's binary and publishes a GitHub
 # release with SHA256SUMS and the CHANGELOG section for X.Y.Z. `axio update`
-# reads these asset names, so keep them in step with src/update.rs.
+# reads these asset names, so keep them in step with crates/axio/src/update.rs.
 on:
   push:
     tags: ['v*']
