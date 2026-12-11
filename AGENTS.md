@@ -99,6 +99,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-tui/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
 - `crates/axio-core/src/import.rs`, `toml_lite.rs`: offers from other harnesses, and the TOML subset they need
 - `crates/axio/src/plugin_cli.rs`, `crates/axio-core/src/plugin_cli.rs`: `axio plugin install | list | update | remove`; the plugin management itself is in core
+- `crates/axio/src/settings_cli.rs`: `axio settings get | set | list | path`, and the `/settings` list at a terminal; dotted keys, the closest known key and safe writes are in `crates/axio-core/src/settings.rs`
 - `crates/axio-core/src/profile.rs`, `plugins.rs`: profiles and plugin folders
 - `crates/axio-core/src/search.rs`, `crates/axio-core/src/plan.rs`, `crates/axio-core/src/background.rs`, `crates/axio-core/src/sandbox.rs`: the built-in modules
 - `crates/axio-core/src/web.rs`: the built-in module that fetches a page
