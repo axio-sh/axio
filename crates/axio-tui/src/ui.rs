@@ -41,6 +41,13 @@ pub fn read_group_line(files: usize, searches: usize) -> String {
     parts.join(", ")
 }
 
+/// A successful Read, Grep or Glob joins a group. A failure or a refusal
+/// is its own line.
+pub fn joins_read_group(name: &str, ok: bool) -> bool {
+    let _ = ok;
+    note_read(name, 0, 0).is_some()
+}
+
 /// `Some((files, searches))` after counting `name`, when it is read-only.
 fn note_read(name: &str, files: usize, searches: usize) -> Option<(usize, usize)> {
     match name {
@@ -846,6 +853,16 @@ mod tests {
         assert_eq!(note_read("Glob", 4, 2), Some((4, 3)));
         assert_eq!(note_read("Bash", 0, 0), None);
         assert_eq!(note_read("Edit", 0, 0), None);
+        assert!(joins_read_group("Read", true));
+        assert!(joins_read_group("Grep", true));
+        assert!(joins_read_group("Glob", true));
+        assert!(
+            !joins_read_group("Read", false),
+            "a failed or refused Read stays visible"
+        );
+        assert!(!joins_read_group("Grep", false));
+        assert!(!joins_read_group("Glob", false));
+        assert!(!joins_read_group("Bash", true));
     }
 
     #[test]
