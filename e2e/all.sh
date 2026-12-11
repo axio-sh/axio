@@ -4,15 +4,7 @@
 #   sh e2e/all.sh target/release/axio
 # The binary must be named axio: axio-<name> would select a profile.
 set -u
-case $1 in /*) B=$1 ;; *) B=$(pwd)/$1 ;; esac
 D=$(cd "$(dirname "$0")" && pwd)
-P=$(cd "$D/.." && pwd)/examples/plugins
-# Resolved, because axio's working directory is (macOS: /var is /private/var).
-T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/axio-e2e.XXXXXX")" && pwd -P) || exit 1
-trap 'rm -rf "$T"' EXIT
-OUT=$T/results.txt
-CASE=$T/case.txt
-cases=0
 
 # Older macOS has no timeout(1); without this every check exits 127.
 if ! command -v timeout >/dev/null 2>&1; then
@@ -27,76 +19,107 @@ except subprocess.TimeoutExpired:
   }
 fi
 
+# One script: `all.sh --one <n> <seconds> <name>`, started by xargs below
+# with B, P and T exported. Results go to $T/r.<n>, output on failure to
+# $T/e.<n>, and the time taken to $T/s.<n>.
 check() {
-  seconds=$1 name=$2
-  shift 2
-  cases=$((cases + 1))
+  n=$1 seconds=$2 name=$3
+  CASE=$T/case.$n
+  set --
+  if [ "$name" = ask_check ]; then set -- "$P"; fi
+  start=$(date +%s)
   if timeout "$seconds" python3 "$D/$name.py" "$B" "$(mktemp -d "$T/h.XXXXXX")" "$@" > "$CASE" 2>&1; then
     case $name in
       progress) sed -i.bak '/fast toggled/d; /\/model shows both/d' "$CASE" ;;
       fkey) sed -i.bak '/F5/!d' "$CASE" ;;
-      modules_check)
-        if grep -Fq "minimal tools: ['Read', 'Write', 'Edit', 'Bash']" "$CASE"; then
-          echo "PASS modules"
-        else
-          echo "FAIL modules"
-        fi
-        return
-        ;;
     esac
-    grep -E '^(PASS|FAIL)' "$CASE"
-    if ! grep -q '^PASS' "$CASE"; then
-      echo "FAIL $name reported no passing checks"
-      cat "$CASE" >&2
+    if [ "$name" = modules_check ]; then
+      if grep -Fq "minimal tools: ['Read', 'Write', 'Edit', 'Bash']" "$CASE"; then
+        echo "PASS modules"
+      else
+        echo "FAIL modules"
+      fi
+    else
+      grep -E '^(PASS|FAIL)' "$CASE"
+      if ! grep -q '^PASS' "$CASE"; then
+        echo "FAIL $name reported no passing checks"
+        cat "$CASE" >&2
+      fi
     fi
   else
     echo "FAIL $name exited with status $?"
     cat "$CASE" >&2
   fi
+  echo "$(($(date +%s) - start)) $name" > "$T/s.$n"
 }
+if [ "${1:-}" = --one ]; then
+  shift
+  check "$@" > "$T/r.$1" 2> "$T/e.$1"
+  exit 0
+fi
 
+case $1 in /*) B=$1 ;; *) B=$(pwd)/$1 ;; esac
+P=$(cd "$D/.." && pwd)/examples/plugins
+# Resolved, because axio's working directory is (macOS: /var is /private/var).
+T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/axio-e2e.XXXXXX")" && pwd -P) || exit 1
+trap 'rm -rf "$T"' EXIT
+export B P T
 # The checks are about features; e2e/permissions.py turns asking back on.
 export AXIO_PERMISSION_MODE=bypassPermissions
-{
-  check 90 pty_check
-  check 120 ask_check "$P"
-  check 60 progress
-  check 60 firstrun
-  check 30 tab
-  check 40 pickers
-  check 60 r4
-  check 120 modules_check
-  check 60 retry
-  check 60 liveout
-  check 60 undo
-  check 60 resume
-  check 60 resize
-  check 60 mention
-  check 60 escapes
-  check 60 compact
-  check 60 pick
-  check 60 output
-  check 60 shell
-  check 60 steer
-  check 60 steer_color
-  check 60 fkey
-  check 60 stdin_wait
-  check 60 hook_banner
-  check 90 agents_tui
-  check 60 fast_mode
-  check 90 panels
-  check 60 status_line
-  check 60 settings_context
-  check 60 rewind_history
-  check 90 permissions
-  check 60 acp
-  check 60 get
-} > "$OUT"
-awk -v cases="$cases" '
+# Each script has its own home and ports, so they can run side by side.
+jobs=${AXIO_E2E_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+
+# Timeout in seconds, then the script. Results print in this order.
+awk '{ print NR, $0 }' > "$T/list" <<'LIST'
+90 pty_check
+120 ask_check
+60 progress
+60 firstrun
+30 tab
+40 pickers
+60 r4
+120 modules_check
+60 retry
+60 liveout
+60 undo
+60 resume
+60 resize
+60 mention
+60 escapes
+60 compact
+60 pick
+60 output
+60 shell
+60 steer
+60 steer_color
+60 fkey
+60 stdin_wait
+60 hook_banner
+90 agents_tui
+60 fast_mode
+90 panels
+60 status_line
+60 settings_context
+60 rewind_history
+90 permissions
+60 acp
+60 get
+LIST
+cases=$(wc -l < "$T/list" | tr -d ' ')
+xargs -L 1 -P "$jobs" sh "$D/all.sh" --one < "$T/list"
+
+i=1
+while [ "$i" -le "$cases" ]; do
+  cat "$T/r.$i"
+  cat "$T/e.$i" >&2
+  i=$((i + 1))
+done > "$T/results.txt"
+echo "slowest: $(cat "$T"/s.* | sort -rn | head -5 | awk '{ printf "%s %ss  ", $2, $1 }')" >&2
+awk -v cases="$cases" -v jobs="$jobs" '
   /^PASS/ { passed++ }
   /^FAIL/ { failed++; print }
   END {
-    printf "%d passed, %d failed across %d scripts\n", passed, failed, cases
+    printf "%d passed, %d failed across %d scripts, %d at a time\n", passed, failed, cases, jobs
     exit (!passed || failed)
   }
-' "$OUT"
+' "$T/results.txt"
