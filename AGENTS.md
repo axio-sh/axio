@@ -81,6 +81,7 @@ disposable container. See `e2e/README.md`.
 ## Layout
 
 - `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, the built-in modules, the providers, the credential store, MCP, and the roles and skills
+- `crates/axio-dev/`: the `ax-dev` binary, which builds and runs a dev copy of axio. It is not a default member, so a release build of `axio` does not include it
 - `crates/axio/src/main.rs`: arguments, terminal output, interactive loop
 - `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
 - `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
