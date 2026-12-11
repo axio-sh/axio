@@ -1,5 +1,7 @@
 mod auth;
 mod child;
+mod cli;
+mod doctor;
 mod export;
 mod oauth;
 mod plugin_cli;
@@ -30,6 +32,8 @@ Usage: axio [options] [prompt...]
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio update [--check]   (install the latest release)
+       axio completions <bash|zsh|fish|powershell>   (print shell completions)
+       axio doctor [--json] [--online]   (check this installation)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
@@ -182,13 +186,27 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args::default();
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
-        let mut value = |flag: &str| it.next().ok_or(format!("{flag} needs a value"));
-        match arg.as_str() {
-            "-h" | "--help" => {
+        if arg == "--" {
+            a.prompt.extend(it.by_ref());
+            break;
+        }
+        if !arg.starts_with('-') || arg.len() == 1 {
+            a.prompt.push(arg);
+            continue;
+        }
+        let Some(flag) = cli::flag_named(&arg) else {
+            return Err(format!("unknown option {arg}"));
+        };
+        let mut value = |value: Option<cli::Value>| -> Result<String, String> {
+            debug_assert!(value.is_some(), "{} does not take a value", flag.names[0]);
+            it.next().ok_or(format!("{arg} needs a value"))
+        };
+        match flag.id {
+            cli::FlagId::Help => {
                 println!("{}", usage());
                 return Ok(None);
             }
-            "-V" | "--version" => {
+            cli::FlagId::Version => {
                 let dev = option_env!("AXIO_DEV").map(|version| {
                     (
                         version,
@@ -199,26 +217,21 @@ fn parse_args() -> Result<Option<Args>, String> {
                 println!("{}", version_line(env!("CARGO_PKG_VERSION"), dev));
                 return Ok(None);
             }
-            "-p" | "--print" => a.print = true,
-            "--output-format" => a.format = print::Format::parse(&value(&arg)?)?,
-            "-m" | "--model" => a.model = Some(value(&arg)?),
-            "-e" | "--effort" => a.effort = Some(value(&arg)?),
-            "--ultra" => a.ultra = true,
-            "-c" | "--continue" => a.resume_latest = true,
-            "-r" | "--resume" => a.pick_session = true,
-            "-s" | "--session" => a.session = Some(value(&arg)?.into()),
-            "--no-session" => a.no_session = true,
-            "--trust" => a.trust = true,
-            "--permission-mode" => a.permission_mode = Some(value(&arg)?),
-            "--dangerously-skip-permissions" => {
-                a.permission_mode = Some("bypassPermissions".into())
-            }
-            "--profile" => a.profile = Some(value(&arg)?),
-            "--no-project-config" => a.no_project_config = true,
-            "--no-import" => a.no_import = true,
-            "--" => a.prompt.extend(it.by_ref()),
-            s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s}")),
-            _ => a.prompt.push(arg),
+            cli::FlagId::Print => a.print = true,
+            cli::FlagId::OutputFormat => a.format = print::Format::parse(&value(flag.value)?)?,
+            cli::FlagId::Model => a.model = Some(value(flag.value)?),
+            cli::FlagId::Effort => a.effort = Some(value(flag.value)?),
+            cli::FlagId::Ultra => a.ultra = true,
+            cli::FlagId::Continue => a.resume_latest = true,
+            cli::FlagId::Resume => a.pick_session = true,
+            cli::FlagId::Session => a.session = Some(value(flag.value)?.into()),
+            cli::FlagId::NoSession => a.no_session = true,
+            cli::FlagId::Trust => a.trust = true,
+            cli::FlagId::PermissionMode => a.permission_mode = Some(value(flag.value)?),
+            cli::FlagId::SkipPermissions => a.permission_mode = Some("bypassPermissions".into()),
+            cli::FlagId::Profile => a.profile = Some(value(flag.value)?),
+            cli::FlagId::NoProjectConfig => a.no_project_config = true,
+            cli::FlagId::NoImport => a.no_import = true,
         }
     }
     Ok(Some(a))
@@ -428,6 +441,7 @@ fn main() -> ExitCode {
 /// `axio <command> --help`: the command's usage, for commands that would
 /// otherwise act on the flag or ignore it.
 fn command_help(command: &str) -> Option<&'static str> {
+    cli::command_named(command)?;
     Some(match command {
         "import" => {
             "Usage: axio import\n\nOffers the hooks, plugins and MCP servers found in other harnesses and uses\nthe ones you accept."
@@ -439,6 +453,10 @@ fn command_help(command: &str) -> Option<&'static str> {
             "Usage: axio acp [--profile <name>] [--trust]\n\nServes the Agent Client Protocol on stdin and stdout."
         }
         "update" => update::USAGE,
+        "completions" => {
+            "Usage: axio completions <bash|zsh|fish|powershell>\n\nPrints a completion script generated from axio's command and flag table."
+        }
+        "doctor" => doctor::USAGE,
         "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
         #[cfg(feature = "gui")]
         "gui" => axio_gui::USAGE,
@@ -472,6 +490,19 @@ fn run() -> Result<ExitCode, String> {
     {
         println!("{help}");
         return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "completions") {
+        if all.len() != 2 {
+            return Err("usage: axio completions <bash|zsh|fish|powershell>".into());
+        }
+        let shell = cli::Shell::parse(&all[1])
+            .ok_or("usage: axio completions <bash|zsh|fish|powershell>")?;
+        print!("{}", cli::completion(shell)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "doctor") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        return doctor::main(&all[1..], &context::home(), &cwd);
     }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();

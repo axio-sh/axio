@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(dead_code)]
 #[path = "../src/cli.rs"]
 mod cli;
 
@@ -91,7 +92,11 @@ fn doctor_json_reports_a_broken_settings_file_and_its_path() {
 
     let run = home.doctor(&["--json"]);
     assert!(!run.status.success(), "doctor ignored broken settings");
-    assert!(run.stderr.is_empty(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let json: Value = serde_json::from_slice(&run.stdout).unwrap();
     let settings_check = json["checks"]
         .as_array()
@@ -119,6 +124,9 @@ fn doctor_never_prints_a_key_from_auth_json() {
         let all = [run.stdout.as_slice(), run.stderr.as_slice()].concat();
         let all = String::from_utf8_lossy(&all);
         assert!(!all.contains(secret), "doctor printed the key: {all}");
-        assert!(all.contains("anthropic"), "doctor omitted the provider: {all}");
+        assert!(
+            all.contains("anthropic"),
+            "doctor omitted the provider: {all}"
+        );
     }
 }
