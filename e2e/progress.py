@@ -1,5 +1,6 @@
 """A slowly streamed Write call: the spinner should count lines; then /fast and /effort."""
 import http.server, json, os, pty, re, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 n = [0]
 class Stub(http.server.BaseHTTPRequestHandler):

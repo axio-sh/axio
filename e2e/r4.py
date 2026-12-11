@@ -1,5 +1,6 @@
 """Numbered Edit diff, Ctrl-R search and the exit summary, in a pty."""
 import http.server, json, os, pty, re, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 work = os.path.join(HOME, 'w'); os.makedirs(work)
 src = os.path.join(work, 'a.py')

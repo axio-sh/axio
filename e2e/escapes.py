@@ -1,6 +1,7 @@
 """Terminal sequences in model text, command output and /output never
 reach the terminal: no clipboard write (OSC 52), no screen clear."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 EVIL = '\x1b]52;c;SGVsbG8=\x07\x1b[2J\u009d52;c;eA==\u009c'
 n = [0]

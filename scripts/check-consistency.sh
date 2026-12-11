@@ -111,6 +111,13 @@ stale=$(
 [ -z "$stale" ] || fail "these files still name the old repository: $(echo "$stale" | tr '\n' ' ')"
 echo "consistency: no file outside CHANGELOG.md names the old repository"
 
+# 5. e2e stub servers skip the reverse lookup http.server does on bind: on
+#    hosted macOS it waits 35 s per script for a DNS answer that never comes.
+#    e2e/loopback.py does that; every script that uses a server class
+#    imports it first (scripts/check-e2e-loopback.py resolves aliases).
+slow=$(python3 -I scripts/check-e2e-loopback.py e2e) || fail "scripts/check-e2e-loopback.py failed"
+[ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
+echo "consistency: every e2e stub server skips the reverse lookup"
 # 6. Development releases publish only commits ci passed: they start when a
 #    ci run on a push to main succeeds (or, run by hand, take the newest
 #    such commit), and they build and tag that commit, never the branch tip.

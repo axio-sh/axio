@@ -1,5 +1,6 @@
 """Shrink the terminal while the spinner runs: its lines must fit the new width."""
 import fcntl, http.server, json, os, pty, re, select, struct, sys, termios, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
@@ -37,5 +38,11 @@ pump(1); os.write(fd, b'go\r'); pump(1.2)
 size(50); mark = len(out); pump(1.5)
 frames = re.findall(r'\r\x1b\[K([^\r\n]*)', out[mark:].decode(errors='replace'))
 visible = [len(re.sub(r'\x1b\[[0-9;]*m', '', f)) for f in frames if f]
+# Frames drawn before axio saw SIGWINCH can still be in the pty buffer on a
+# slow runner: up to 3 (a quarter second of spinner) may be wide. A slower
+# resize, or none, still fails.
+first = next((i for i, w in enumerate(visible) if w <= 50), None)
+if first is not None and first <= 3:
+    visible = visible[first:]
 print(('PASS' if visible and max(visible) <= 50 else 'FAIL') + f' spinner fits after shrinking to 50 (widest {max(visible) if visible else None})')
 pump(2.5); os.write(fd, b'\x04'); pump(0.5)

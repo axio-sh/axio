@@ -100,7 +100,12 @@ impl Fixture {
             .spawn()
             .unwrap();
         let mut input = child.stdin.take().unwrap();
-        input.write_all(stdin.as_bytes()).unwrap();
+        // axio may exit before reading its input (it refused the arguments,
+        // say); the output below is what the test checks.
+        match input.write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            r => r.unwrap(),
+        }
         drop(input);
         child.wait_with_output().unwrap()
     }
