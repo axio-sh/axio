@@ -42,6 +42,18 @@ cargo build --release --locked && sh e2e/all.sh target/release/axio
 [`e2e/README.md`](e2e/README.md) says what each check covers, and
 `sh e2e/linux.sh` repeats everything on Linux in a disposable container.
 
+On a pull request, CI runs Linux and Windows for every change to code, and
+macOS only when [`scripts/ci-scope.sh`](scripts/ci-scope.sh) finds a change
+that can behave differently there: platform-gated code, the terminal
+interface, the terminal checks, build inputs, the installers or CI itself.
+Add the `ci:macos` label to run macOS anyway. Main and a nightly run always
+cover every platform.
+
+The macOS terminal checks only really ran from #191 (December 2026): before
+it, the runner had no `timeout` command, every check exited at once, and
+the job passed without testing anything. Treat older macOS terminal greens
+as no evidence.
+
 ## Making a change
 
 - **Start with a failing test.** Every change in behaviour has one.
