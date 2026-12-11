@@ -1,4 +1,6 @@
 use crate::message::Block;
+#[cfg(test)]
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 const BASE: &str = "You are a coding agent running in axio, a minimal harness. You help the user by reading files, running commands, editing code and writing new files.
@@ -223,7 +225,19 @@ pub fn files(cwd: &Path) -> Vec<(PathBuf, String)> {
 
 const SUB_AGENT: &str = "You are a sub-agent in axio, a minimal coding agent harness. Another agent gave you the task in the first message. You cannot ask it questions, so make reasonable choices and say what you assumed. Use only the tools you have. Only say something is done, fixed or tested when tool output shows it. Your final reply is all the other agent receives: answer the task completely and concisely, and name files by their paths.";
 
+/// Git state after the working directory. Off unless the setting or
+/// `--git-context` asks for it. `trusted` is the only case that may run git.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GitPrompt {
+    pub on: bool,
+    pub trusted: bool,
+}
+
 pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
+    system_prompt_for(cwd, skills, &GitPrompt::default())
+}
+
+pub fn system_prompt_for(cwd: &Path, skills: Option<&str>, git: &GitPrompt) -> String {
     let mut prompt = BASE.to_string();
     if let Some(skills) = skills {
         prompt.push_str("\n\n");
@@ -231,7 +245,47 @@ pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
     }
     prompt.push_str(&project_instructions(cwd));
     prompt.push_str(&place(cwd));
+    if git.on {
+        if let Some(section) = git_section(cwd, git.trusted) {
+            prompt.push_str(&section);
+        }
+    }
     prompt
+}
+
+/// Branch, dirty counts and recent subjects, or nothing outside a repository.
+/// The dirty count is the only git command, and only when `trusted`.
+fn git_section(_cwd: &Path, _trusted: bool) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_SPAWNS: Cell<u32> = const { Cell::new(0) };
+    static STATUS_CHILD: RefCell<Option<std::process::Child>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn reset_git_spawns() {
+    GIT_SPAWNS.with(|n| n.set(0));
+}
+
+#[cfg(test)]
+fn git_spawns() -> u32 {
+    GIT_SPAWNS.with(|n| n.get())
+}
+
+#[cfg(test)]
+fn set_status_child(child: std::process::Child) {
+    STATUS_CHILD.with(|slot| *slot.borrow_mut() = Some(child));
+}
+
+#[cfg(test)]
+fn clear_status_child() {
+    if let Some(mut child) = STATUS_CHILD.with(|slot| slot.borrow_mut().take()) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
 pub fn init_prompt(root: &Path, extra: &str) -> String {
@@ -494,5 +548,272 @@ mod tests {
             config_dirs(&custom, Some(user)),
             [PathBuf::from("/cache"), user.join(".axio")]
         );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Four commits, packed, with one modified file and one untracked file.
+    fn sample_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "axio-gitctx-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        for subject in ["alpha", &"L".repeat(400), "gamma", "delta"] {
+            std::fs::write(dir.join("f.txt"), subject).unwrap();
+            git(&dir, &["add", "f.txt"]);
+            git(&dir, &["commit", "-m", subject]);
+        }
+        git(&dir, &["pack-refs", "--all"]);
+        git(&dir, &["gc", "--quiet"]);
+        std::fs::write(dir.join("f.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("u.txt"), "new\n").unwrap();
+        dir
+    }
+
+    fn after_place(prompt: &str, cwd: &Path) -> String {
+        let place = place(cwd);
+        let at = prompt.rfind(&place).expect("place");
+        prompt[at + place.len()..].to_string()
+    }
+
+    fn prompt_without_git(cwd: &Path, skills: Option<&str>) -> String {
+        let mut want = BASE.to_string();
+        if let Some(skills) = skills {
+            want.push_str("\n\n");
+            want.push_str(skills);
+        }
+        want.push_str(&project_instructions(cwd));
+        want.push_str(&place(cwd));
+        want
+    }
+
+    #[test]
+    fn git_context_lists_branch_commits_and_dirty_files() {
+        let dir = sample_repo("on");
+        reset_git_spawns();
+        clear_status_child();
+        let prompt = system_prompt_for(
+            &dir,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: true,
+            },
+        );
+        let rest = after_place(&prompt, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            rest.starts_with("\n\nGit: main, dirty, 1 modified, 1 untracked\ndelta\ngamma\n"),
+            "{rest:?}"
+        );
+        assert!(rest.len() <= 300, "{}", rest.len());
+        assert!(!rest.contains("alpha"), "{rest:?}");
+        assert!(rest.contains(&"L".repeat(20)), "{rest:?}");
+        assert!(!rest.contains(&"L".repeat(400)), "{rest:?}");
+        assert_eq!(git_spawns(), 1, "dirty state is one git status");
+    }
+
+    #[test]
+    fn git_context_off_matches_the_prompt_without_it() {
+        let dir = sample_repo("off");
+        let got = system_prompt_for(&dir, None, &GitPrompt::default());
+        let with_skills = system_prompt(&dir, Some("Skills: ship"));
+        let rest = after_place(&got, &dir);
+        let want = prompt_without_git(&dir, None);
+        let want_skills = prompt_without_git(&dir, Some("Skills: ship"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, want);
+        assert_eq!(with_skills, want_skills);
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn untrusted_project_spawns_no_git() {
+        let dir = sample_repo("untrusted");
+        reset_git_spawns();
+        clear_status_child();
+        let prompt = system_prompt_for(
+            &dir,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: false,
+            },
+        );
+        let rest = after_place(&prompt, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            rest.starts_with("\n\nGit: main\ndelta\ngamma\n"),
+            "{rest:?}"
+        );
+        assert!(
+            !rest.contains("dirty") && !rest.contains("clean"),
+            "{rest:?}"
+        );
+        assert_eq!(git_spawns(), 0);
+    }
+
+    #[test]
+    fn a_branch_name_with_an_escape_is_cleaned() {
+        let dir = sample_repo("escape");
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\u{1b}[31mred\n").unwrap();
+        reset_git_spawns();
+        let prompt = system_prompt_for(
+            &dir,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: false,
+            },
+        );
+        let rest = after_place(&prompt, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(rest.starts_with("\n\nGit: mainred"), "{rest:?}");
+        assert!(!rest.contains('\u{1b}'), "{rest:?}");
+    }
+
+    #[test]
+    fn a_worktree_gitdir_file_is_followed() {
+        let repo = sample_repo("worktree");
+        git(&repo, &["checkout", "-b", "feature"]);
+        let root = repo.parent().unwrap();
+        let linked = root.join(format!(
+            "axio-gitctx-linked-{}",
+            repo.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&linked);
+        let gitdir = repo.join(".git/worktrees/linked");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        let gitdir_file = linked.join(".git");
+        // Relative to the worktree, as git writes it.
+        let rel = pathdiff(&gitdir, &linked);
+        std::fs::write(&gitdir_file, format!("gitdir: {}\n", rel.display())).unwrap();
+        let prompt = system_prompt_for(
+            &linked,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: false,
+            },
+        );
+        let rest = after_place(&prompt, &linked);
+        let sha = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let sha = String::from_utf8(sha.stdout).unwrap();
+        let sha = sha.trim();
+        std::fs::write(gitdir.join("HEAD"), format!("{sha}\n")).unwrap();
+        let detached = system_prompt_for(
+            &linked,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: false,
+            },
+        );
+        let detached = after_place(&detached, &linked);
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&linked);
+        assert!(rest.starts_with("\n\nGit: feature\n"), "{rest:?}");
+        assert!(rest.contains("delta"), "{rest:?}");
+        assert!(
+            detached.starts_with(&format!("\n\nGit: {}\n", &sha[..7])),
+            "{detached:?}"
+        );
+        assert!(!detached.contains(sha), "{detached:?}");
+        assert!(detached.contains("delta"), "{detached:?}");
+    }
+
+    #[test]
+    fn git_status_timeout_leaves_dirty_state_out() {
+        let dir = sample_repo("timeout");
+        reset_git_spawns();
+        clear_status_child();
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "8", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        let child = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        set_status_child(child);
+        let started = std::time::Instant::now();
+        let prompt = system_prompt_for(
+            &dir,
+            None,
+            &GitPrompt {
+                on: true,
+                trusted: true,
+            },
+        );
+        let elapsed = started.elapsed();
+        clear_status_child();
+        let rest = after_place(&prompt, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            rest.starts_with("\n\nGit: main\ndelta\ngamma\n"),
+            "{rest:?}"
+        );
+        assert!(
+            !rest.contains("dirty") && !rest.contains("clean"),
+            "{rest:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "status waited {elapsed:?}"
+        );
+        assert_eq!(git_spawns(), 1);
+    }
+
+    /// `target` relative to `from`.
+    fn pathdiff(target: &Path, from: &Path) -> PathBuf {
+        let target: Vec<_> = target.components().collect();
+        let from: Vec<_> = from.components().collect();
+        let mut i = 0;
+        while i < target.len() && i < from.len() && target[i] == from[i] {
+            i += 1;
+        }
+        let mut out = PathBuf::new();
+        for _ in i..from.len() {
+            out.push("..");
+        }
+        for c in &target[i..] {
+            out.push(c);
+        }
+        out
     }
 }
