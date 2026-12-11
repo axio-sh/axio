@@ -59,7 +59,7 @@ pub fn signin_note(doc: &Map<String, Value>) -> Option<String> {
     }
     let list = which.join(" and ");
     Some(format!(
-        "ax-dev: {list} sign-ins were not copied; their refresh tokens are single-use. Sign in once inside the dev build."
+        "axd: {list} sign-ins were not copied; their refresh tokens are single-use. Sign in once inside the dev build."
     ))
 }
 
@@ -83,7 +83,7 @@ pub fn merge_into(path: &Path, release: &Map<String, Value>) -> Result<(), Strin
 }
 
 pub fn copied_line(dir: &Path) -> String {
-    format!("ax-dev: copied API keys into {}", dir.display())
+    format!("axd: copied API keys into {}", dir.display())
 }
 
 pub fn write_auth(path: &Path, doc: &Map<String, Value>) -> Result<(), String> {
@@ -139,7 +139,7 @@ mod tests {
         let keys_only = json!({"anthropic": {"apiKey": "sk-test"}});
         assert!(signin_note(keys_only.as_object().unwrap()).is_none());
 
-        let dir = std::env::temp_dir().join(format!("ax-dev-keys-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("axd-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("home").join("auth.json");
         write_auth(&path, &copied).unwrap();
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn a_permission_error_is_returned() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ax-dev-keys-ro-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("axd-keys-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();

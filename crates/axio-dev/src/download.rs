@@ -6,9 +6,9 @@
 //! Actions artifact when `gh` is installed and signed in. Combined pull
 //! requests, and anything missing, are built from source.
 //!
-//! A file ax-dev writes is not given `com.apple.quarantine` (that attribute
+//! A file axd writes is not given `com.apple.quarantine` (that attribute
 //! is set by browsers and some other apps, not by ureq). If the attribute is
-//! present anyway, ax-dev stops and says how to clear it. It never strips
+//! present anyway, axd stops and says how to clear it. It never strips
 //! attributes itself.
 
 use crate::github;
@@ -223,7 +223,7 @@ pub fn stops(err: &str) -> bool {
 
 pub fn quarantine_notice(path: &Path) -> String {
     format!(
-        "{} has com.apple.quarantine set, so macOS may refuse to run it. ax-dev does not remove it. Clear it with: xattr -d com.apple.quarantine '{}'",
+        "{} has com.apple.quarantine set, so macOS may refuse to run it. axd does not remove it. Clear it with: xattr -d com.apple.quarantine '{}'",
         path.display(),
         path.display()
     )
@@ -513,7 +513,7 @@ pub fn guard_cached(path: &Path, digest: Option<&str>) -> Result<(), String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("the chosen build is missing; run ax-dev --pick".into());
+            return Err("the chosen build is missing; run axd --pick".into());
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -531,13 +531,13 @@ pub fn guard_cached(path: &Path, digest: Option<&str>) -> Result<(), String> {
     }
     let Some(want) = digest.map(str::trim).filter(|text| !text.is_empty()) else {
         return Err(
-            "this build has no checksum, so it must be fetched again; run ax-dev --update".into(),
+            "this build has no checksum, so it must be fetched again; run axd --update".into(),
         );
     };
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !hash::hex(&bytes).eq_ignore_ascii_case(want) {
         return Err(format!(
-            "cached binary {} does not match its checksum and will not run; removed it, run ax-dev --update to fetch it again",
+            "cached binary {} does not match its checksum and will not run; removed it, run axd --update to fetch it again",
             path.display()
         ));
     }
@@ -735,7 +735,7 @@ mod tests {
         .unwrap();
         let release = select_dev_release(&list, "axio-test").unwrap();
         assert_eq!(release.version, "0.13.2-dev.4");
-        let dest = std::env::temp_dir().join(format!("ax-dev-sum-{}", std::process::id()));
+        let dest = std::env::temp_dir().join(format!("axd-sum-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dest);
         let file = dest.join("axio");
         install_release(&release, "axio-test", &file, Duration::from_secs(2)).unwrap();
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn an_artifact_must_be_the_exact_file_name_in_a_fresh_directory() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-artifact-{}",
+            "axd-artifact-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn a_quarantined_artifact_is_not_copied_or_stripped() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-quarantine-{}",
+            "axd-quarantine-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -839,7 +839,7 @@ mod tests {
         let src = root.join("axio-test");
         std::fs::write(&src, b"binary").unwrap();
         let wrote = Command::new("xattr")
-            .args(["-w", "com.apple.quarantine", "0083;00000000;ax-dev-test;"])
+            .args(["-w", "com.apple.quarantine", "0083;00000000;axd-test;"])
             .arg(&src)
             .status()
             .unwrap();
@@ -861,7 +861,7 @@ mod tests {
         let cached = root.join("cached");
         std::fs::write(&cached, b"cached").unwrap();
         let marked = Command::new("xattr")
-            .args(["-w", "com.apple.quarantine", "0083;00000000;ax-dev-test;"])
+            .args(["-w", "com.apple.quarantine", "0083;00000000;axd-test;"])
             .arg(&cached)
             .status()
             .unwrap();
@@ -874,7 +874,7 @@ mod tests {
     #[test]
     fn placing_a_binary_does_not_follow_a_partial_symlink() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-partial-{}",
+            "axd-partial-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -905,7 +905,7 @@ mod tests {
     #[test]
     fn a_cached_binary_must_match_its_recorded_digest() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-digest-{}",
+            "axd-digest-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -932,7 +932,7 @@ mod tests {
     #[test]
     fn a_symlinked_cached_binary_is_not_run() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-run-link-{}",
+            "axd-run-link-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

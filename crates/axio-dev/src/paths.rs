@@ -1,4 +1,4 @@
-//! Where ax-dev keeps its clone, builds and the dev home.
+//! Where axd keeps its clone, builds and the dev home.
 //!
 //! The cache is `~/.local/share/axio-dev` on Unix and `%LOCALAPPDATA%\axio-dev`
 //! on Windows. `AXIO_DEV_CACHE` points at another directory; tests and a
@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 /// `AXIO_DEV_CACHE`, resolved to an absolute path. A relative value is anchored
-/// at the current directory when ax-dev starts, so a later working-directory
+/// at the current directory when axd starts, so a later working-directory
 /// change does not point the cache somewhere else.
 pub fn cache_dir() -> PathBuf {
     absolute_dir(cache_dir_raw())
@@ -170,10 +170,10 @@ pub fn replace_file(tmp: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Shown when a Windows `AXIO_DEV_CACHE` is not the per-user default.
-/// ax-dev does not change that folder's ACL.
+/// axd does not change that folder's ACL.
 pub fn custom_cache_warning(windows: bool, custom: bool) -> Option<&'static str> {
     if windows && custom {
-        Some("AXIO_DEV_CACHE is a custom folder; ax-dev relies on that folder's permissions")
+        Some("AXIO_DEV_CACHE is a custom folder; axd relies on that folder's permissions")
     } else {
         None
     }
@@ -352,7 +352,7 @@ pub fn bin_dir(cache: &Path, id: &str) -> PathBuf {
     cache.join("bin").join(id)
 }
 
-/// `axio`, never `ax-dev` or `axio-<profile>`: the file name is what axio
+/// `axio`, never `axd` or `axio-<profile>`: the file name is what axio
 /// reads as a profile command (`axio-full`, `ax-min`).
 pub fn axio_bin_name() -> &'static str {
     if cfg!(windows) { "axio.exe" } else { "axio" }
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn finds_axio_on_path_and_skips_the_cache() {
-        let root = std::env::temp_dir().join(format!("ax-dev-path-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("axd-path-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         let cache = root.join("cache");
@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_windows_cache_warns_that_its_permissions_are_outside_ax_dev() {
+    fn a_custom_windows_cache_warns_that_its_permissions_are_outside_axd() {
         let msg = custom_cache_warning(true, true).unwrap();
         assert!(msg.contains("AXIO_DEV_CACHE"), "{msg}");
         assert!(msg.contains("permissions"), "{msg}");
@@ -450,7 +450,7 @@ mod tests {
     fn the_cache_root_is_created_private_and_an_open_one_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-private-{}",
+            "axd-private-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn managed_paths_reject_a_traversal_id() {
-        let root = std::env::temp_dir().join(format!("ax-dev-managed-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("axd-managed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = root.join("cache");
         std::fs::create_dir_all(cache.join("bin")).unwrap();

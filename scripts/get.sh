@@ -14,7 +14,7 @@
 #
 # To take axio out again, from the same folder:
 #   curl -fsSL https://axio.sh/install | sh -s -- --uninstall
-# To install ax-dev beside the release, without replacing axio:
+# To install axd beside the release, without replacing axio:
 #   curl -fsSL https://axio.sh/install | sh -s -- --dev
 # This file is axio-sh/axio's scripts/get.sh; axio.sh serves a copy of it.
 set -eu
@@ -60,13 +60,13 @@ uninstall() {
   fi
 }
 
-# Removes ax-dev only. The release axio, ax, axio-full and axio-min stay.
+# Removes axd only. The release axio, ax, axio-full and axio-min stay.
 uninstall_dev() {
-  if [ -f "$dir/ax-dev" ] || [ -L "$dir/ax-dev" ]; then
-    rm -f "$dir/ax-dev"
-    echo "removed ax-dev from $dir"
+  if [ -f "$dir/axd" ] || [ -L "$dir/axd" ]; then
+    rm -f "$dir/axd"
+    echo "removed axd from $dir"
   else
-    echo "no ax-dev in $dir; nothing was removed"
+    echo "no axd in $dir; nothing was removed"
   fi
   if [ -n "${HOME:-}" ] && [ -d "$HOME/.local/share/axio-dev" ]; then
     echo "dev builds and their settings are still in $HOME/.local/share/axio-dev; remove that folder to erase them"
@@ -74,26 +74,26 @@ uninstall_dev() {
   echo "the release axio was left as it is"
 }
 
-# Builds ax-dev from main and puts it next to the release.
+# Builds axd from main and puts it next to the release.
 install_dev() {
   if ! command -v cargo >/dev/null 2>&1; then
-    echo "axio: no cargo to build ax-dev with." >&2
+    echo "axio: no cargo to build axd with." >&2
     echo "Install Rust from https://rustup.rs, then run this again." >&2
     exit 1
   fi
-  echo "axio: building ax-dev from main, which takes a few minutes"
+  echo "axio: building axd from main, which takes a few minutes"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT INT TERM
   cargo install --git "https://github.com/$repo" --locked --root "$tmp/build" axio-dev || {
-    echo "axio: could not build ax-dev" >&2
+    echo "axio: could not build axd" >&2
     exit 1
   }
   mkdir -p "$dir"
-  mv -f "$tmp/build/bin/ax-dev" "$dir/ax-dev"
-  chmod 755 "$dir/ax-dev"
-  echo "installed ax-dev in $dir"
+  mv -f "$tmp/build/bin/axd" "$dir/axd"
+  chmod 755 "$dir/axd"
+  echo "installed axd in $dir"
   echo "the release axio in that folder was left as it is"
-  echo "next: ax-dev --pick chooses a build; ax-dev runs it"
+  echo "next: axd --pick chooses a build; axd runs it"
 }
 
 # The whole line is read before anything is done: one unknown word and

@@ -12,7 +12,7 @@
 #
 # To take axio out again, from the same folder:
 #   $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_UNINSTALL = $null
-# To install ax-dev beside the release, without replacing axio:
+# To install axd beside the release, without replacing axio:
 #   powershell -File scripts/get.ps1 -Dev
 #   $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null
 # This file is axio-sh/axio's scripts/get.ps1; axio.sh serves a copy of it.
@@ -42,15 +42,15 @@ if ($env:AXIO_DEV -eq '1') { $axDev = $true }
     elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\axio' }
     else { throw 'axio: LOCALAPPDATA is not set, so there is no default folder; set $env:AXIO_INSTALL_DIR to the one to use' }
 
-  # Removes ax-dev only. The release axio.exe stays.
+  # Removes axd only. The release axio.exe stays.
   if ($env:AXIO_UNINSTALL -and $axDev) {
-    $dev = Join-Path $dir 'ax-dev.exe'
+    $dev = Join-Path $dir 'axd.exe'
     if (Test-Path -LiteralPath $dev -PathType Leaf) {
       try { Remove-Item -LiteralPath $dev -Force }
-      catch { throw "axio: could not remove $dev; close any running ax-dev and try again ($($_.Exception.Message))" }
-      Write-Output "removed ax-dev from $dir"
+      catch { throw "axio: could not remove $dev; close any running axd and try again ($($_.Exception.Message))" }
+      Write-Output "removed axd from $dir"
     } else {
-      Write-Output "no ax-dev in $dir; nothing was removed"
+      Write-Output "no axd in $dir; nothing was removed"
     }
     if ($env:LOCALAPPDATA) {
       $cache = Join-Path $env:LOCALAPPDATA 'axio-dev'
@@ -89,26 +89,26 @@ if ($env:AXIO_DEV -eq '1') { $axDev = $true }
   $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
   if ($axDev) {
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-      throw 'axio: no cargo to build ax-dev with. Install Rust from https://rustup.rs, then run this again.'
+      throw 'axio: no cargo to build axd with. Install Rust from https://rustup.rs, then run this again.'
     }
-    Write-Output 'axio: building ax-dev from main, which takes a few minutes'
+    Write-Output 'axio: building axd from main, which takes a few minutes'
     $devTmp = Join-Path ([IO.Path]::GetTempPath()) ("axio-dev-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $devTmp | Out-Null
     try {
       $root = Join-Path $devTmp 'build'
       & cargo install --git "https://github.com/$repo" --locked --root $root axio-dev
-      if ($LASTEXITCODE -ne 0) { throw 'axio: could not build ax-dev' }
-      $built = Join-Path $root 'bin\ax-dev.exe'
+      if ($LASTEXITCODE -ne 0) { throw 'axio: could not build axd' }
+      $built = Join-Path $root 'bin\axd.exe'
       New-Item -ItemType Directory -Force -Path $dir | Out-Null
-      $installedDev = Join-Path $dir 'ax-dev.exe'
+      $installedDev = Join-Path $dir 'axd.exe'
       try { Move-Item -Force $built $installedDev }
       catch { throw "axio: could not write $installedDev ($($_.Exception.Message))" }
     } finally {
       Remove-Item -Recurse -Force $devTmp -ErrorAction SilentlyContinue
     }
-    Write-Output "installed ax-dev in $dir"
+    Write-Output "installed axd in $dir"
     Write-Output 'the release axio in that folder was left as it is'
-    Write-Output 'next: ax-dev --pick chooses a build; ax-dev runs it'
+    Write-Output 'next: axd --pick chooses a build; axd runs it'
     return
   }
 

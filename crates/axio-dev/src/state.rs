@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_malicious_state_file_is_treated_as_empty() {
-        let root = std::env::temp_dir().join(format!("ax-dev-state-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("axd-state-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_valid_state_file_loads_and_is_replaced_atomically() {
-        let root = std::env::temp_dir().join(format!("ax-dev-state-ok-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("axd-state-ok-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = root.join("cache");
         let id = "0123456789abcdef0123456789abcdef01234567";

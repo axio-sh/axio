@@ -1,5 +1,5 @@
-//! Records what `ax-dev --update` needs to know about this build:
-//! `AX_DEV_INPUTS`, the paths ax-dev is built from (`src/inputs.rs` reads
+//! Records what `axd --update` needs to know about this build:
+//! `AX_DEV_INPUTS`, the paths axd is built from (`src/inputs.rs` reads
 //! them from the manifests), and `AX_DEV_COMMIT`, the commit it is built
 //! from. A value set by the builder wins; otherwise git is asked. A checkout
 //! with uncommitted changes to any input gets `+modified`, which `--update`

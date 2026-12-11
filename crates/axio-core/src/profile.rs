@@ -139,6 +139,12 @@ mod tests {
     }
 
     #[test]
+    fn the_dev_tool_selects_no_profile() {
+        assert_eq!(from_program("axd"), None);
+        assert_eq!(from_program("/x/axd.exe"), None);
+    }
+
+    #[test]
     fn sets_the_default_and_keeps_other_settings() {
         let home =
             std::env::temp_dir().join(format!("axio-profile-default-{}", std::process::id()));

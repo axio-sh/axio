@@ -1,4 +1,4 @@
-//! What ax-dev is built from, relative to the workspace root: its own crate,
+//! What axd is built from, relative to the workspace root: its own crate,
 //! every crate it reaches through `path` dependencies (read from the
 //! manifests, never listed by hand), and the workspace's build files.
 //! `build.rs` includes this file, checks these paths for `+modified` and
@@ -15,7 +15,7 @@ pub const BUILD_FILES: [&str; 5] = [
     ".cargo",
 ];
 
-/// `krate` is ax-dev's folder relative to `root`, such as `crates/axio-dev`.
+/// `krate` is axd's folder relative to `root`, such as `crates/axio-dev`.
 /// Crates come sorted, then [`BUILD_FILES`].
 pub fn inputs(root: &Path, krate: &str) -> Vec<String> {
     let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
@@ -181,7 +181,7 @@ fixtures = { path = "../fixtures" }
     }
 
     #[test]
-    fn ax_dev_reaches_core_and_the_build_files_and_build_rs_agrees() {
+    fn axd_reaches_core_and_the_build_files_and_build_rs_agrees() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let found = inputs(&root, "crates/axio-dev");
         assert_eq!(

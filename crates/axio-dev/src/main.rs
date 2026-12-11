@@ -1,4 +1,4 @@
-//! `ax-dev` runs a dev build of axio. Its own flags are `--pick`, `--status`,
+//! `axd` runs a dev build of axio. Its own flags are `--pick`, `--status`,
 //! `--update` and `--help`; anything else is passed to the dev build.
 //!
 //! A pull request is pinned to the commit that was picked. The hourly check
@@ -19,7 +19,7 @@ use std::process::Command;
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("ax-dev: {e}");
+        eprintln!("axd: {e}");
         std::process::exit(1);
     }
 }
@@ -34,8 +34,8 @@ fn run() -> Result<(), String> {
         Some("--pick") if args.len() == 1 => pick(),
         Some("--status") if args.len() == 1 => status(),
         Some("--update") if args.len() == 1 => update(),
-        Some("--ax-dev-rebuild") if args.len() == 1 => compile::worker(),
-        Some("--pick" | "--status" | "--update" | "--help" | "-h" | "--ax-dev-rebuild") => {
+        Some("--axd-rebuild") if args.len() == 1 => compile::worker(),
+        Some("--pick" | "--status" | "--update" | "--help" | "-h" | "--axd-rebuild") => {
             Err(format!("{} takes no arguments", args[0]))
         }
         _ => launch(&args),
@@ -45,7 +45,7 @@ fn run() -> Result<(), String> {
 fn cache() -> Result<PathBuf, String> {
     let dir = paths::cache_dir();
     if let Some(warning) = paths::prepare_cache(&dir)? {
-        eprintln!("ax-dev: {warning}");
+        eprintln!("axd: {warning}");
     }
     Ok(dir)
 }
@@ -126,7 +126,7 @@ fn pick() -> Result<(), String> {
             if let Some(err) = missing {
                 return Err(err);
             }
-            println!("ax-dev: next launch uses that build");
+            println!("axd: next launch uses that build");
             Ok(())
         }
         Action::Release(None) => Err("the release is not installed (no axio or ax on PATH)".into()),
@@ -143,7 +143,7 @@ fn pick() -> Result<(), String> {
                 state.pending = None;
                 state.fallback = None;
             })?;
-            println!("ax-dev: next launch runs the release at {}", path.display());
+            println!("axd: next launch runs the release at {}", path.display());
             Ok(())
         }
     }
@@ -155,7 +155,7 @@ fn build(cache: &Path, pulls: &[Pin]) -> Result<(), String> {
     let built =
         compile::build_and_install(cache, |lock| compile::provide_locked(cache, pulls, lock))?;
     println!(
-        "ax-dev: ready {} at {}; next launch uses it",
+        "axd: ready {} at {}; next launch uses it",
         built.label,
         check::short_sha(&built.sha)
     );
@@ -234,14 +234,14 @@ fn update() -> Result<(), String> {
     let source = state
         .source
         .clone()
-        .ok_or("no build chosen; run ax-dev --pick")?;
+        .ok_or("no build chosen; run axd --pick")?;
     if source.label == "release" {
-        println!("ax-dev: the release is the installed axio; axio update installs a newer one");
+        println!("axd: the release is the installed axio; axio update installs a newer one");
         return Ok(());
     }
     match check::inspect(&github::api_base(), &source)? {
         Notice::None => println!(
-            "ax-dev: {} at {} is up to date",
+            "axd: {} at {} is up to date",
             source.label,
             check::short_sha(&source.sha)
         ),
@@ -267,17 +267,13 @@ fn update_self(cache: &Path) {
     match self_update::update(cache) {
         Ok(Outcome::Current) => {}
         Ok(Outcome::Updated(sha)) => {
-            println!("ax-dev: updated ax-dev itself to {sha}; the next run uses it")
+            println!("axd: updated axd itself to {sha}; the next run uses it")
         }
         Ok(Outcome::Skipped(why)) => {
-            eprintln!(
-                "ax-dev: not updating ax-dev itself: {why}; to reinstall it from main: {manual}"
-            )
+            eprintln!("axd: not updating axd itself: {why}; to reinstall it from main: {manual}")
         }
         Err(e) => {
-            eprintln!(
-                "ax-dev: could not update ax-dev itself: {e}; to reinstall it from main: {manual}"
-            )
+            eprintln!("axd: could not update axd itself: {e}; to reinstall it from main: {manual}")
         }
     }
 }
@@ -298,7 +294,7 @@ fn launch(args: &[String]) -> Result<(), String> {
     let id = state
         .current
         .clone()
-        .ok_or("no build chosen; run ax-dev --pick")?;
+        .ok_or("no build chosen; run axd --pick")?;
     paths::managed(&cache, "bin", &id)?;
     let bin = paths::binary(&cache, &id);
     let digest = state
@@ -380,7 +376,7 @@ fn promote(cache: &Path) -> Result<(), String> {
         }
     }?;
     if let Err(err) = compile::sweep_trees_locked(cache, &lock) {
-        eprintln!("ax-dev: {err}");
+        eprintln!("axd: {err}");
     }
     Ok(())
 }
@@ -565,6 +561,11 @@ mod tests {
     use axio_dev::state::{Build, Fallback};
 
     #[test]
+    fn the_binary_is_axd() {
+        assert_eq!(env!("CARGO_BIN_NAME"), "axd");
+    }
+
+    #[test]
     fn status_reports_the_build_that_is_running_while_main_is_pending() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let mut state = State {
@@ -646,7 +647,7 @@ mod tests {
     fn an_installed_main_build_can_replace_the_pull_and_a_missing_one_cannot() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-switch-{}",
+            "axd-switch-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -710,7 +711,7 @@ mod tests {
     fn a_symlinked_cached_binary_is_not_treated_as_installed() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-switch-link-{}",
+            "axd-switch-link-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
