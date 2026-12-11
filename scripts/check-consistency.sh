@@ -169,4 +169,15 @@ grep -q 'git show "$BASE:scripts/ci-scope.sh"' .github/workflows/ci.yml ||
   fail ".github/workflows/ci.yml runs the pull request's own scripts/ci-scope.sh"
 echo "consistency: the macOS scope fixtures pass"
 
+# 9. Pull requests build release artifacts only when scripts/build-scope.sh
+#    says so; its fixtures pin which changes count as build inputs.
+#    pr-build.yml runs the base branch's copy, so a pull request cannot
+#    rewrite the rule for its own run.
+sh scripts/test-build-scope.sh > /dev/null || fail "scripts/test-build-scope.sh failed: run it to see which case"
+grep -q 'git show "$BASE:scripts/build-scope.sh"' .github/workflows/pr-build.yml ||
+  fail ".github/workflows/pr-build.yml does not run the base branch's scripts/build-scope.sh"
+! grep -Eq '^ +(bash +)?scripts/build-scope\.sh' .github/workflows/pr-build.yml ||
+  fail ".github/workflows/pr-build.yml runs the pull request's own scripts/build-scope.sh"
+echo "consistency: the build scope fixtures pass"
+
 echo "consistency: everything agrees"

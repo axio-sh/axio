@@ -100,8 +100,10 @@ still main's head (a prerelease whose tag contains `-dev`, never GitHub's
 "latest"). axd checks that file against the release's `SHA256SUMS`
 before it runs it. When main has moved past that commit, axd says so and
 builds main's head locally. One pull request is its Actions artifact from
-`pr-build.yml`, and only when `gh` is installed and signed in; otherwise,
-and for several pull requests combined, axd builds locally. A pull
+`pr-build.yml`, and only when `gh` is installed and signed in and the pull
+request built one: it builds only when a build input changed or it carries
+the `ci:build` label (see `scripts/build-scope.sh`). Otherwise, and for
+several pull requests combined, axd builds locally. A pull
 request that changes no file under `crates/` or the Cargo files is listed
 last as `no binary change` and is not built, since its build would be
 main's binary. Picking a pull request approves that exact commit. On launch, at most once an hour,
