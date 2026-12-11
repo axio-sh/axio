@@ -534,6 +534,21 @@ mod tests {
             format!("{DIM}b */{NO_DIM} {K}int{E}")
         );
         assert_eq!(line("c", "/*/ x"), format!("{DIM}/*/ x{NO_DIM}"));
+        assert_eq!(
+            line("c", "/* /*/ int"),
+            format!("{DIM}/* /*/{NO_DIM} {K}int{E}"),
+            "only the opening star is not a closing one"
+        );
+    }
+
+    /// Go's raw strings and JavaScript's templates go on over lines; each
+    /// line still ends with the colour off.
+    #[test]
+    fn backtick_strings_carry_over_lines() {
+        let mut h = Highlighter::new("go", theme(None)).unwrap();
+        assert_eq!(h.feed("s := `a") + &h.end_line(), format!("s := {S}`a{E}"));
+        assert_eq!(h.end_line(), "", "an empty line opens nothing");
+        assert_eq!(h.feed("b` + x") + &h.end_line(), format!("{S}b`{E} + x"));
     }
 
     #[test]
