@@ -928,10 +928,20 @@ mod tests {
 
     impl Render for TabHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // The app's root window moves focus on Tab; this host stands in for it.
             div()
                 .size_full()
                 .flex()
                 .flex_col()
+                .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "tab" {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                })
                 .child(
                     div()
                         .id("before-diff")
