@@ -1,5 +1,6 @@
 """/fast: toggles fast mode, which reaches the request only on models that have it."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 seen = []
 EVENTS = [

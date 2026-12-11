@@ -1,5 +1,6 @@
 """Edit + Write through the stub, /undo puts both back, the model hears about it."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 work = os.path.join(HOME, 'w'); os.makedirs(work)
 src, new = os.path.join(work, 'a.py'), os.path.join(work, 'b.py')

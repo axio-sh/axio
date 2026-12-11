@@ -1,5 +1,6 @@
 """The status line under the prompt: model, context and an estimated cost; Ctrl-O shows the last output."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 EVENTS = [
     {"type": "message_start", "message": {"usage": {"input_tokens": 100000, "output_tokens": 0}}},

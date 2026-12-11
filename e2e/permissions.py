@@ -1,5 +1,6 @@
 """Permission modes: asking, remembering for the session, Shift+Tab to accept edits and plan mode, and a sub-agent's question."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 work = os.path.join(HOME, 'work'); os.makedirs(work, exist_ok=True)
 ran, edited, sub, note = (os.path.join(work, n) for n in ('ran.txt', 'edited.txt', 'sub.txt', 'note.txt'))

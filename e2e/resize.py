@@ -1,5 +1,6 @@
 """Shrink the terminal while the spinner runs: its lines must fit the new width."""
 import fcntl, http.server, json, os, pty, re, select, struct, sys, termios, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
