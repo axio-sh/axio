@@ -83,7 +83,7 @@ struct ThreadScreen: View {
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.sm)
         .background(.bar)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel([model.running ? "Running" : "Idle", model.subtitle].joined(separator: ", "))
     }
 
@@ -193,7 +193,7 @@ struct UserBubble: View {
                 .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("You, from \(from): \(text)")
     }
 }
@@ -225,7 +225,7 @@ struct ToolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Button { open.toggle() } label: {
+            Button { if expandable { open.toggle() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
                     ToolStatusGlyph(status: tool.status)
                     Text(Self.verb(tool.kind))
@@ -236,7 +236,7 @@ struct ToolCard: View {
                         .foregroundStyle(Color(token: Tokens.text))
                         .lineLimit(open ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if !tool.output.isEmpty || tool.diff != nil {
+                    if expandable {
                         Image(systemName: open ? "chevron.up" : "chevron.down")
                             .font(.caption)
                             .foregroundStyle(Color(token: Tokens.muted))
@@ -245,7 +245,6 @@ struct ToolCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(tool.output.isEmpty && tool.diff == nil)
             if open {
                 if let diff = tool.diff { DiffView(diff: diff) }
                 if !tool.output.isEmpty {
@@ -263,8 +262,10 @@ struct ToolCard: View {
         .background(Color(token: Tokens.surface), in: RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(Self.verb(tool.kind)) \(Self.target(tool)), \(ToolStatusGlyph.word(tool.status))")
-        .accessibilityHint(tool.output.isEmpty && tool.diff == nil ? "" : (open ? "Hides the output" : "Shows the output"))
+        .accessibilityHint(expandable ? (open ? "Hides the output" : "Shows the output") : "")
     }
+
+    private var expandable: Bool { !tool.output.isEmpty || tool.diff != nil }
 
     static func verb(_ kind: String) -> String {
         switch kind {

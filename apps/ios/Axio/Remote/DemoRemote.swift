@@ -318,7 +318,7 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
         }
     }
 
-    private func row(from s: JSON) {
+    private func row(from s: JSON, at time: Date? = nil) {
         let session = s["sessionId"].string ?? ""
         let axio = s["_meta"]["axio"]
         let old = rows[session]
@@ -335,7 +335,7 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
             state: state,
             pending: UInt32(s["pending"].int ?? axio["pending"].int ?? 0),
             preview: axio["preview"].string ?? old?.preview ?? "",
-            updatedAt: date(s["updatedAt"]))
+            updatedAt: time ?? date(s["updatedAt"]))
     }
 
     /// Builds the view from the fixture's reset snapshot and queues the
@@ -389,7 +389,8 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
         let params = frame["params"]
         switch frame["method"].string {
         case "sessions/changed":
-            row(from: params)
+            // A live change happens now, whatever time the fixture wrote.
+            row(from: params, at: Date())
             return [.threadsChanged(computer: host)]
         case "session/update":
             let session = params["sessionId"].string ?? ""
@@ -401,11 +402,11 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
             }
             let changedAt = reducer.apply(u) ?? reducer.view.items.count
             threads[session] = reducer
-            var events: [RemoteEvent] = [.threadChanged(computer: host, session: session, fromItem: UInt32(changedAt))]
+            var events: [RemoteEvent] = []
             switch u {
             case .permissionRequest:
                 if var q = reducer.view.pending {
-                    q.askedAt = date(params["update"]["askedAt"])
+                    q.askedAt = Date()
                     threads[session]?.view.pending = q
                     events.append(.question(computer: host, session: session, question: q))
                 }
@@ -416,6 +417,9 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
                 events.append(.turnEnded(computer: host, session: session, stop: stop, unsent: unsent))
             default: break
             }
+            // What happened to the question first, then "re-read": the
+            // order a screen needs to say who answered before it closes.
+            events.append(.threadChanged(computer: host, session: session, fromItem: UInt32(changedAt)))
             return events
         default:
             return []

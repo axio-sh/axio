@@ -19,7 +19,7 @@ struct PermissionSheet: View {
                         .accessibilityIdentifier("resolved-elsewhere")
                         .task {
                             AccessibilityNotification.Announcement(elsewhere).post()
-                            try? await Task.sleep(for: .seconds(1.5))
+                            try? await Task.sleep(for: .seconds(3))
                             dismiss()
                         }
                 } else {
@@ -33,9 +33,14 @@ struct PermissionSheet: View {
         .presentationDragIndicator(.visible)
         .onDisappear { model.dismissed() }
         .onChange(of: model.closed) { _, closed in
-            // Closed without our answer and without a known resolver (the
-            // turn ended): nothing left to answer.
-            if closed && !model.answered && model.resolvedElsewhere == nil { dismiss() }
+            guard closed, !model.answered else { return }
+            // Who answered may arrive just after the question goes; wait a
+            // moment so the sheet can say so. With nobody named (the turn
+            // ended), there is nothing left to answer.
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if model.resolvedElsewhere == nil { dismiss() }
+            }
         }
     }
 
@@ -84,6 +89,11 @@ struct PermissionSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(Color(token: Tokens.text))
+                .overlay {
+                    if model.armed == option.id {
+                        Capsule().strokeBorder(Color(token: Tokens.warning), lineWidth: 2)
+                    }
+                }
                 .accessibilityIdentifier("option-\(option.id)")
                 .accessibilityHint(PermissionModel.needsConfirm(option) ? "Asks you to tap again to confirm" : "")
             }

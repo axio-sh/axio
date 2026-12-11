@@ -40,6 +40,25 @@ final class PermissionFlowUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout: 15), "the turn carries on and streams its reply")
     }
 
+    func testAnAnswerFromTheComputerClosesTheSheetSayingWho() {
+        let app = launch()
+        let row = app.descendants(matching: .any)["thread-1765497700000-1717"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+
+        let review = app.buttons["review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10), "the edit question arrives")
+        review.tap()
+        XCTAssertTrue(app.buttons["option-0"].waitForExistence(timeout: 5))
+
+        // Nobody answers on the phone; the computer does.
+        let said = app.descendants(matching: .any)["resolved-elsewhere"]
+        XCTAssertTrue(said.waitForExistence(timeout: 20), "the sheet says who answered")
+        XCTAssertTrue(said.label.contains("studio-mac"), said.label)
+        XCTAssertTrue(said.waitForNonExistence(timeout: 10), "then it closes")
+        XCTAssertFalse(review.exists, "and nothing is left to answer")
+    }
+
     func testSwipingTheSheetAwayLeavesTheQuestionOpen() {
         let app = launch()
         openLoginThread(app)

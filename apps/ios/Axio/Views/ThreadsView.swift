@@ -21,10 +21,9 @@ struct ThreadsView: View {
                     ForEach(section.rows) { row in
                         NavigationLink(value: Route.thread(row.session)) {
                             ThreadRowView(row: row)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(ThreadListModel.spokenLabel(row))
                         }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(ThreadListModel.spokenLabel(row))
-                        .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("thread-\(row.session)")
                     }
                 } header: {
@@ -44,8 +43,14 @@ struct ThreadsView: View {
         .navigationTitle(model.computerName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                ConnectionBadge(state: store.computer?.state, text: model.connection)
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(model.computerName).font(TypeToken.title)
+                    ConnectionBadge(state: store.computer?.state, text: model.connection)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(model.computerName), \(model.connection)")
+                .accessibilityAddTraits(.isHeader)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { newTask = true } label: { Image(systemName: "plus") }
@@ -120,7 +125,8 @@ struct StateGlyph: View {
             case .elsewhere:
                 Image(systemName: "lock.fill").foregroundStyle(Color(token: Tokens.muted))
             case .idle:
-                Color.clear
+                // Keeps the column without drawing: idle has no dot (§5.1).
+                Image(systemName: "circle").hidden()
             }
         }
         .accessibilityHidden(true)
@@ -139,8 +145,9 @@ struct ConnectionBadge: View {
             Text(text)
                 .font(TypeToken.label)
                 .foregroundStyle(Color(token: Tokens.muted))
+                .fixedSize()
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Connection: \(text)")
     }
 

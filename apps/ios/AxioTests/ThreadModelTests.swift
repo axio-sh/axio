@@ -104,6 +104,22 @@ final class ThreadModelTests: XCTestCase {
         XCTAssertEqual(store.rows.first { $0.session == parserThread }?.state, .waiting)
     }
 
+    func testALiveQuestionIsAskedWhenItArrives() throws {
+        // The app was launched ten minutes ago; the question comes now.
+        var demo: DemoRemote!
+        let store = RemoteStore { listener in
+            demo = DemoRemote(listener: listener, pacing: .manual, now: Date().addingTimeInterval(-600))
+            return demo
+        }
+        let model = ThreadModel(store: store, session: parserThread)
+        model.appear()
+        demo.drain()
+        let q = try XCTUnwrap(model.question)
+        XCTAssertLessThan(abs(q.askedAt.timeIntervalSinceNow), 5)
+        let row = try XCTUnwrap(store.rows.first { $0.session == parserThread })
+        XCTAssertLessThan(abs(row.updatedAt.timeIntervalSinceNow), 5)
+    }
+
     func testAllowingLetsTheTurnFinish() throws {
         let (store, demo) = makeStore()
         let model = ThreadModel(store: store, session: loginThread)
