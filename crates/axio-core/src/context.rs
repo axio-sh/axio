@@ -466,6 +466,55 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_prompt_keeps_the_project_instructions_and_the_place() {
+        let dir = std::env::temp_dir().join(format!("axio-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "Indent with tabs.").unwrap();
+        let default = system_prompt(&dir, Some("Skills: none"), None, None);
+        assert!(default.starts_with(BASE), "unset keeps the base prompt");
+        let replaced = system_prompt(&dir, Some("Skills: none"), Some("You review code."), None);
+        assert!(replaced.starts_with("You review code.\n\nSkills: none"));
+        assert!(!replaced.contains(BASE));
+        assert!(replaced.contains("Indent with tabs."));
+        assert!(replaced.contains("\nDate: "));
+        assert!(replaced.contains(&format!("Working directory: {}", dir.display())));
+        assert_eq!(
+            replaced.strip_prefix("You review code."),
+            default.strip_prefix(BASE),
+            "only the base prompt changes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_appended_prompt_follows_the_base_prompt() {
+        let dir = std::env::temp_dir().join(format!("axio-append-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "Indent with tabs.").unwrap();
+        let appended = system_prompt(&dir, None, None, Some("Answer in French."));
+        assert!(appended.starts_with(&format!("{BASE}\n\nAnswer in French.")));
+        assert!(appended.contains("Indent with tabs."));
+        let both = system_prompt(&dir, None, Some("You review code."), Some("Be brief."));
+        assert!(both.starts_with("You review code.\n\nBe brief.\n\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_text_reads_an_at_file() {
+        let dir = std::env::temp_dir().join(format!("axio-prompt-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("role.md"), "You review code.\n").unwrap();
+        assert_eq!(prompt_text("@role.md", &dir).unwrap(), "You review code.\n");
+        assert_eq!(prompt_text("plain words", &dir).unwrap(), "plain words");
+        let missing = prompt_text("@gone.md", &dir).unwrap_err();
+        assert!(missing.contains("gone.md"), "{missing}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn converts_days_to_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_768), (2026, 11, 11));

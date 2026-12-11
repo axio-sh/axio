@@ -2832,6 +2832,34 @@ mod tests {
     }
 
     #[test]
+    fn compact_passes_the_users_instructions_to_the_summary_request() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut agent = agent(move |req, _| {
+            let text = if req.system == SUMMARY_SYSTEM {
+                seen.lock().unwrap().push(req.messages[0].text());
+                "<summary>old work</summary>"
+            } else {
+                "ok"
+            };
+            reply(vec![Block::Text { text: text.into() }], Stop::EndTurn, 10)
+        });
+        agent.prompt("old", &mut Log::default()).unwrap();
+        let focus = "focus on the parser";
+        assert!(agent.compact("manual", focus, &mut Log::default()).unwrap());
+        agent.prompt("newer", &mut Log::default()).unwrap();
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
+        let asked = asked.lock().unwrap();
+        let (with, bare) = (&asked[0], &asked[1]);
+        let (_, after) = with.split_once(compact::INSTRUCTION).unwrap();
+        assert!(after.contains(focus), "{after}");
+        assert!(
+            bare.ends_with(compact::INSTRUCTION),
+            "bare /compact asks as before"
+        );
+    }
+
+    #[test]
     fn compacts_before_the_prompt_once_the_window_fills() {
         let summarized = Arc::new(Mutex::new(false));
         let seen = summarized.clone();
