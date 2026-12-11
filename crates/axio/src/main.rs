@@ -109,6 +109,13 @@ struct Args {
     prompt: Vec<String>,
 }
 
+fn version_line(release: &str, dev: Option<(&str, &str, &str)>) -> String {
+    match dev {
+        Some((version, source, built)) => format!("axio {version} ({source}, built {built})"),
+        None => format!("axio {release}"),
+    }
+}
+
 /// This executable, which sub-agents run as `axio agent --attached`.
 fn axio_exe() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))
@@ -125,7 +132,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("axio {}", env!("CARGO_PKG_VERSION"));
+                let dev = option_env!("AXIO_DEV").map(|version| {
+                    (
+                        version,
+                        option_env!("AXIO_DEV_FROM").unwrap_or("main"),
+                        option_env!("AXIO_DEV_BUILT").unwrap_or("unknown"),
+                    )
+                });
+                println!("{}", version_line(env!("CARGO_PKG_VERSION"), dev));
                 return Ok(None);
             }
             "-p" | "--print" => a.print = true,
@@ -2049,6 +2063,20 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_line_distinguishes_release_main_and_pr_builds() {
+        let built = "2026-12-11T04:05:06Z";
+        assert_eq!(version_line("0.13.1", None), "axio 0.13.1");
+        assert_eq!(
+            version_line("0.13.1", Some(("0.13.2-dev.4+ff5c632", "main", built))),
+            "axio 0.13.2-dev.4+ff5c632 (main, built 2026-12-11T04:05:06Z)"
+        );
+        assert_eq!(
+            version_line("0.13.1", Some(("0.13.1-pr.175+ff5c632", "#175", built))),
+            "axio 0.13.1-pr.175+ff5c632 (#175, built 2026-12-11T04:05:06Z)"
+        );
+    }
 
     #[test]
     fn app_opens_the_desktop_app_by_its_identifier() {

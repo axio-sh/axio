@@ -1,0 +1,42 @@
+name: pull request artifacts
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'axio-sh/axio' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      built: ${{ steps.metadata.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sh e2e/dev-release.sh
+      - name: Prepare version
+        id: metadata
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          version=$(sh scripts/dev-version.sh --pr "$PR_NUMBER")
+          built=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          printf 'version=%s\nbuilt=%s\n' "$version" "$built" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build-binaries.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      source: '#${{ github.event.pull_request.number }}'
+      built: ${{ needs.prepare.outputs.built }}
+      retention-days: 7

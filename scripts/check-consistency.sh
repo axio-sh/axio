@@ -47,11 +47,13 @@ other=$(grep -o 'https://github.com/[A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*' "$formula" 
 echo "consistency: $formula is $formula_version and points at axio-sh/axio"
 
 # 3. The release assets are named the same way everywhere: the release
-#    workflow builds them, `axio update` downloads them, the installers and
+#    builds (build-binaries.yml, shared by releases, dev releases and pull
+#    requests) make them, `axio update` downloads them, the installers and
 #    the formula point at them.
-targets=$(sed -n 's/.*target: \([A-Za-z0-9_.-]*\).*/\1/p' .github/workflows/release.yml | sort -u)
-[ -n "$targets" ] || fail ".github/workflows/release.yml has no build targets"
-# The naming rule the release workflow follows: axio-<target>, .exe on
+builds=.github/workflows/build-binaries.yml
+targets=$(sed -n 's/.*target: \([A-Za-z0-9_.-]*\).*/\1/p' "$builds" | sort -u)
+[ -n "$targets" ] || fail "$builds has no build targets"
+# The naming rule the builds follow: axio-<target>, .exe on
 # Windows.
 assets=$(echo "$targets" | tr ' ' '\n' |
   sed -e 's/^\(.*\)$/axio-\1/' -e 's/\(.*windows.*\)$/\1.exe/' | sort -u)
