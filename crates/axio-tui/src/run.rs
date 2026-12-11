@@ -11,10 +11,10 @@ use axio_core::front_end::{Event, FrontEnd};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-/// The interactive header's name. A dev build adds a short `dev` tag.
 /// Branch name from `.git/HEAD`, including a worktree `gitdir:` file.
 /// No subprocess: a dirty mark would mean reading the index and the
-/// worktree, so the header shows the branch only.
+/// worktree, so the header shows the branch only. The name is cleaned
+/// and capped: `.git/HEAD` is repository data, not a terminal sequence.
 pub fn git_branch(start: &std::path::Path) -> Option<String> {
     let mut dir = start.to_path_buf();
     loop {
@@ -23,7 +23,7 @@ pub fn git_branch(start: &std::path::Path) -> Option<String> {
             return branch_from_gitdir(&git);
         }
         if git.is_file() {
-            let text = std::fs::read_to_string(&git).ok()?;
+            let text = read_text_file(&git, 512)?;
             let rest = text.trim().strip_prefix("gitdir:")?.trim();
             let rel = std::path::Path::new(rest);
             let gitdir = if rel.is_absolute() {
@@ -39,23 +39,33 @@ pub fn git_branch(start: &std::path::Path) -> Option<String> {
     }
 }
 
-fn branch_from_gitdir(git: &std::path::Path) -> Option<String> {
-    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
-    let head = head.trim();
-    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
-        return (!name.is_empty()).then(|| name.to_string());
+/// A short regular file. A FIFO or a huge HEAD must not stall startup.
+fn read_text_file(path: &std::path::Path, max: usize) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
     }
-    if let Some(rest) = head.strip_prefix("ref: ") {
-        return rest
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-    }
-    let short: String = head.chars().take(7).collect();
-    (!short.is_empty()).then_some(short)
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0; max];
+    let n = std::io::Read::read(&mut file, &mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
+fn branch_from_gitdir(git: &std::path::Path) -> Option<String> {
+    let head = read_text_file(&git.join("HEAD"), 512)?;
+    let head = head.trim();
+    let raw = if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        name.to_string()
+    } else if let Some(rest) = head.strip_prefix("ref: ") {
+        rest.rsplit('/').next().unwrap_or("").to_string()
+    } else {
+        head.chars().take(7).collect()
+    };
+    let name: String = term::clean(&raw).chars().take(80).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The interactive header's name. A dev build adds a short `dev` tag.
 fn program_title(dev: Option<&str>) -> &'static str {
     match dev {
         Some(sha) if !sha.is_empty() => "axio dev",
@@ -1045,6 +1055,24 @@ mod tests {
             "header branch {name:?}"
         );
         assert!(name.chars().count() <= 80);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_named_head_does_not_stall_startup() {
+        let root = std::env::temp_dir().join(format!("axio-branch-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let head = git.join("HEAD");
+        let made = std::process::Command::new("mkfifo").arg(&head).status();
+        if made.as_ref().is_ok_and(|s| s.success()) {
+            let started = std::time::Instant::now();
+            assert_eq!(git_branch(&proj), None);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
