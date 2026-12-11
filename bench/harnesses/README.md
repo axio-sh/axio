@@ -79,6 +79,10 @@ The paired pass matched all 6,000 paragraph chunks per tool. In the newline-rich
 
 Pi's external Node distribution adds **227.86 MiB**, including **146.09 MiB** for the Node executable. The shared `fdfind` and `rg` executables add 2.44 and 3.75 MiB. OpenCode's embedded Bun runtime is counted in the OpenCode executable.
 
+## Nightly on hosted Linux
+
+[`harness-compare.yml`](../../.github/workflows/harness-compare.yml) runs this comparison every night on a GitHub-hosted `ubuntu-latest` runner (x86_64). It builds Axio from `main` and uses the same pinned releases for Pi and fx, at five launches per tool. OpenCode and Codex CLI run only when a manual dispatch names them: on x86_64 runners OpenCode's ready marker can arrive split across a redraw, and Codex's launch did not finish in the first trial run. The JSON report is kept for 90 days as a run artifact; that is the history. The table and a list of tools whose latest release is newer than the pinned one go in the run summary. A pull request that touches this folder runs `--quick` to check the wiring. Hosted numbers are for spotting a change from one night to the next; they are not comparable with the OrbStack arm64 runs above. Bumping a tool means a new pinned version and hash in the [Dockerfile](Dockerfile), or a new [Pi lockfile](install/pi/), in their own pull request.
+
 ## Rerun on OrbStack
 
 From the repository root on a Linux arm64 Docker context, build a local image and record its source revision. The pinned Rust base digest is in the [Dockerfile](Dockerfile). Release archive hashes and the Pi lockfile fix the tool inputs. Debian package revisions may move and a rebuilt image can have a different digest.
