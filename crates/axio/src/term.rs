@@ -1,12 +1,13 @@
 //! Terminal input without a terminal library: `stty` switches modes, a thread
 //! reads raw bytes, and `parse` turns them into keys.
 
+use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// How long a lone Escape waits for the rest of an escape sequence.
@@ -39,10 +40,10 @@ pub enum Key {
 
 /// Reads one key, pulling bytes from `next` (which waits up to the given time
 /// and returns `None` when nothing arrived).
-pub fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Option<Key> {
+fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duration) -> Option<Key> {
     let b = next(None)?;
     Some(match b {
-        0x1b => escape(next),
+        0x1b => escape(next, esc_wait),
         b'\r' | b'\n' => Key::Enter,
         0x7f | 0x08 => Key::Backspace,
         0x02 => Key::Left,
@@ -76,8 +77,8 @@ fn utf8(first: u8, next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> char
         .unwrap_or('\u{fffd}')
 }
 
-fn escape(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
-    let Some(b) = next(Some(ESC_WAIT)) else {
+fn escape(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duration) -> Key {
+    let Some(b) = next(Some(esc_wait)) else {
         return Key::Esc;
     };
     match b {
@@ -148,8 +149,9 @@ fn paste(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
 /// Keys from the terminal, read by a background thread so a running turn can
 /// still notice Escape and Ctrl-C.
 pub struct Keys {
-    rx: Receiver<u8>,
+    rx: Receiver<Vec<u8>>,
     pending: VecDeque<u8>,
+    wake: Arc<Mutex<Option<InputWake>>>,
     /// Keys typed during a turn, replayed into the next prompt.
     typed_ahead: VecDeque<Key>,
     /// Lines sent with Enter during a turn, for the model mid-turn.
@@ -159,31 +161,53 @@ pub struct Keys {
 impl Keys {
     pub fn spawn() -> Keys {
         let (tx, rx) = channel();
+        let wake = Arc::new(Mutex::new(None::<InputWake>));
+        let reader_wake = wake.clone();
         std::thread::spawn(move || {
             let mut stdin = std::io::stdin();
             let mut buf = [0u8; 256];
             while let Ok(n) = stdin.read(&mut buf) {
-                if n == 0 || buf[..n].iter().any(|b| tx.send(*b).is_err()) {
+                // Publish the whole read before Escape can be interpreted.
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
                     break;
+                }
+                if buf[..n]
+                    .iter()
+                    .any(|b| matches!(b, b'\r' | b'\n' | 0x1b | 0x03))
+                    && let Some(wake) = &*reader_wake.lock().unwrap()
+                {
+                    wake();
                 }
             }
         });
         Keys {
             rx,
             pending: VecDeque::new(),
+            wake,
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
         }
     }
 
+    pub fn set_input_waker(&mut self, wake: Option<InputWake>) {
+        *self.wake.lock().unwrap() = wake;
+    }
+
+    fn refill(&mut self, wait: Option<Duration>) -> Option<()> {
+        if self.pending.is_empty() {
+            let bytes = match wait {
+                None => self.rx.recv().ok(),
+                Some(d) if d.is_zero() => self.rx.try_recv().ok(),
+                Some(d) => self.rx.recv_timeout(d).ok(),
+            }?;
+            self.pending = bytes.into();
+        }
+        Some(())
+    }
+
     fn byte(&mut self, wait: Option<Duration>) -> Option<u8> {
-        if let Some(b) = self.pending.pop_front() {
-            return Some(b);
-        }
-        match wait {
-            None => self.rx.recv().ok(),
-            Some(d) => self.rx.recv_timeout(d).ok(),
-        }
+        self.refill(wait)?;
+        self.pending.pop_front()
     }
 
     /// Blocks for the next key, typed-ahead keys first; `None` when stdin closed.
@@ -191,7 +215,7 @@ impl Keys {
         if let Some(k) = self.typed_ahead.pop_front() {
             return Some(k);
         }
-        parse(&mut |w| self.byte(w))
+        parse(&mut |w| self.byte(w), ESC_WAIT)
     }
 
     /// The next key if one arrives within `wait`.
@@ -199,24 +223,18 @@ impl Keys {
         if let Some(k) = self.typed_ahead.pop_front() {
             return Some(k);
         }
-        if self.pending.is_empty() {
-            let b = self.rx.recv_timeout(wait).ok()?;
-            self.pending.push_back(b);
-        }
-        parse(&mut |w| self.byte(w))
+        self.refill(Some(wait))?;
+        parse(&mut |w| self.byte(w), ESC_WAIT)
     }
 
     /// During a turn: whether Esc or Ctrl-C was pressed. Other keys are kept
     /// for the next prompt.
     pub fn stop_requested(&mut self) -> bool {
-        loop {
-            if self.pending.is_empty() {
-                match self.rx.try_recv() {
-                    Ok(b) => self.pending.push_back(b),
-                    Err(_) => return false,
-                }
-            }
-            match parse(&mut |w| self.byte(w)) {
+        // Keep the first-byte wait on consoles whose read boundaries aren't
+        // covered by the PTY suite. CSI, SS3 and paste still wait for their tails.
+        let esc_wait = if cfg!(unix) { Duration::ZERO } else { ESC_WAIT };
+        while self.refill(Some(Duration::ZERO)).is_some() {
+            match parse(&mut |w| self.byte(w), esc_wait) {
                 Some(Key::Esc | Key::Ctrl('c')) => {
                     self.typed_ahead.clear();
                     return true;
@@ -231,6 +249,7 @@ impl Keys {
                 None => return false,
             }
         }
+        false
     }
 }
 
@@ -532,10 +551,22 @@ mod tests {
     fn keys(input: &[u8]) -> Vec<Key> {
         let mut bytes: VecDeque<u8> = input.iter().copied().collect();
         let mut out = Vec::new();
-        while let Some(k) = parse(&mut |_| bytes.pop_front()) {
+        while let Some(k) = parse(&mut |_| bytes.pop_front(), ESC_WAIT) {
             out.push(k);
         }
         out
+    }
+
+    fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
+        let (tx, rx) = channel();
+        let keys = Keys {
+            rx,
+            pending: VecDeque::new(),
+            wake: Arc::default(),
+            typed_ahead: VecDeque::new(),
+            steered: Vec::new(),
+        };
+        (tx, keys)
     }
 
     #[test]
@@ -566,6 +597,36 @@ mod tests {
             [Key::BackTab, Key::Other, Key::Other, Key::Other, Key::Other],
             "Shift-Tab, F5, Alt-d, focus-in and F1 are not Esc"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn lone_escape_stops_without_waiting_for_more_input() {
+        let (tx, mut keys) = input();
+        tx.send(vec![0x1b]).unwrap();
+        let start = std::time::Instant::now();
+        assert!(keys.stop_requested());
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(25),
+            "Esc waited {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn turn_input_keeps_sequences_split_across_buffered_reads() {
+        let (tx, mut keys) = input();
+        for chunk in [b"\x1b".as_slice(), b"[A\x1b[1", b"5~\x1b[", b"Z"] {
+            tx.send(chunk.to_vec()).unwrap();
+        }
+        assert!(!keys.stop_requested());
+        assert_eq!(keys.next(), Some(Key::Up));
+        assert_eq!(keys.next(), Some(Key::Other));
+        assert_eq!(keys.next(), Some(Key::BackTab));
+
+        tx.send(b"reply\r".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert_eq!(keys.take_steered(), ["reply"]);
     }
 
     #[test]

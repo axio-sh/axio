@@ -196,6 +196,7 @@ fn search_refused(err: &str) -> bool {
 }
 
 enum WorkerEvent {
+    Input,
     Text(String),
     Thinking,
     ThinkingText(String),
@@ -745,6 +746,14 @@ impl Agent {
         let cancel = Arc::new(AtomicBool::new(false));
         let started = std::time::Instant::now();
         let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        // An input producer may keep a clone after the worker exits.
+        let input_tx = Arc::downgrade(&tx);
+        ui.set_input_waker(Some(Arc::new(move || {
+            if let Some(tx) = input_tx.upgrade() {
+                let _ = tx.send(WorkerEvent::Input);
+            }
+        })));
         // A side job runs on its own model without the main effort.
         let fast = self.fast && side.is_none() && !self.fast_refused.load(Ordering::Relaxed);
         let web_search = stream && side.is_none() && self.web_search();
@@ -770,11 +779,10 @@ impl Agent {
                 web_search,
                 cancel: &flag,
             };
-            let deltas = tx.clone();
             let mut first = None;
             let result = complete(&req, &mut |d| {
                 first.get_or_insert_with(std::time::Instant::now);
-                let _ = deltas.send(match d {
+                let _ = tx.send(match d {
                     Delta::Text(t) => WorkerEvent::Text(t.to_string()),
                     Delta::Thinking => WorkerEvent::Thinking,
                     Delta::ThinkingText(t) => WorkerEvent::ThinkingText(t.to_string()),
@@ -791,13 +799,13 @@ impl Agent {
         // A search shown as started, whose end has not come.
         let mut searching = false;
         let unfinished: Result<String, String> = Err("the search did not finish".into());
-        loop {
+        let result = loop {
             if ui.interrupted() {
                 cancel.store(true, Ordering::Relaxed);
                 if searching {
                     ui.event(Event::ToolEnd(&unfinished));
                 }
-                return Err(ABORTED.into());
+                break Err(ABORTED.into());
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(WorkerEvent::Done(result, first)) => {
@@ -813,7 +821,7 @@ impl Agent {
                             }
                         }
                     }
-                    return result;
+                    break result;
                 }
                 Ok(_) if !stream => {}
                 Ok(WorkerEvent::Text(t)) => {
@@ -838,12 +846,14 @@ impl Agent {
                     searching = false;
                     ui.event(Event::ToolEnd(&result));
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(WorkerEvent::Input) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err("the model call ended without a reply".into());
+                    break Err("the model call ended without a reply".into());
                 }
             }
-        }
+        };
+        ui.set_input_waker(None);
+        result
     }
 
     /// Runs the hooks for `event` with the fields every hook receives, and
@@ -1818,6 +1828,66 @@ mod tests {
             self.events.push(format!("ask {q}"));
             self.answer
         }
+    }
+
+    #[test]
+    fn input_wakes_the_turn_before_a_later_stream_event() {
+        use crate::front_end::InputWake;
+
+        struct Input {
+            wake: Option<InputWake>,
+            start: Option<mpsc::Sender<()>>,
+            sent: mpsc::Receiver<()>,
+            showed_text: bool,
+        }
+
+        impl FrontEnd for Input {
+            fn event(&mut self, event: Event<'_>) {
+                self.showed_text |= matches!(event, Event::Text(_));
+            }
+
+            fn set_input_waker(&mut self, wake: Option<InputWake>) {
+                self.wake = wake;
+            }
+
+            fn interrupted(&mut self) -> bool {
+                let Some(start) = self.start.take() else {
+                    return true;
+                };
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
+                start.send(()).unwrap();
+                self.sent.recv_timeout(Duration::from_secs(5)).unwrap();
+                false
+            }
+        }
+
+        let (start, ready) = mpsc::channel();
+        let ready = Mutex::new(ready);
+        let (sent, received) = mpsc::channel();
+        let mut agent = agent(move |_, on| {
+            ready
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            on(Delta::Text("later token"));
+            sent.send(()).unwrap();
+            reply(Vec::new(), Stop::EndTurn, 1)
+        });
+        let mut ui = Input {
+            wake: None,
+            start: Some(start),
+            sent: received,
+            showed_text: false,
+        };
+        assert_eq!(agent.prompt("go", &mut ui).unwrap_err(), ABORTED);
+        assert!(
+            !ui.showed_text,
+            "input should wake the turn before the token"
+        );
+        assert!(ui.wake.is_none(), "the turn should clear its registration");
     }
 
     #[test]
