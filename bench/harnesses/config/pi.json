@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "stub": {
+      "baseUrl": "@BASE@/v1",
+      "api": "openai-completions",
+      "apiKey": "$BENCH_API_KEY",
+      "models": [
+        {
+          "id": "test",
+          "contextWindow": 128000,
+          "maxTokens": 8192
+        }
+      ]
+    }
+  }
+}

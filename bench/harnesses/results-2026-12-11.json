@@ -1,0 +1,5393 @@
+{
+  "schema": 2,
+  "image_digest": "sha256:401230fd12408cf88c3af4ada1a4fe53c60f0888c047202f558df182287b047c",
+  "axio_source_commit": "b2e28a9b866b1f99d9a62592ba472bb28e834751",
+  "started_at_utc": "2026-12-11T08:59:01.047109+00:00",
+  "host_cpu": "Apple M5 Max",
+  "platform": "Linux-7.2.12-orbstack-00394-gbecdd6130068-aarch64-with-glibc2.36",
+  "libc": [
+    "glibc",
+    "2.36"
+  ],
+  "cpu_quota": "400000 100000",
+  "memory_limit_bytes": 4294967296,
+  "load_before": [
+    3.46142578125,
+    2.291015625,
+    1.61767578125
+  ],
+  "hyperfine": "hyperfine 1.15.0",
+  "gnu_time": "time (GNU Time) UNKNOWN",
+  "node": "v26.15.0",
+  "node_distribution": {
+    "allocated_bytes": 238927872,
+    "apparent_bytes": 227572007
+  },
+  "node_executable": {
+    "allocated_bytes": 153186304,
+    "apparent_bytes": 153185128
+  },
+  "shared_search_dependencies": {
+    "fdfind": {
+      "allocated_bytes": 2560000,
+      "apparent_bytes": 2558544
+    },
+    "rg": {
+      "allocated_bytes": 3936256,
+      "apparent_bytes": 3935592
+    }
+  },
+  "terminal": {
+    "columns": 100,
+    "rows": 30,
+    "term": "xterm-256color"
+  },
+  "pi_startup_action": "Dismiss the Radius overlay with two Esc keys once its title is visible.",
+  "session_chunks_per_turn": [
+    1200,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120
+  ],
+  "chunk_interval_ms": 8.0,
+  "idle_rss_delay_s": 2,
+  "idle_cpu_window_s": 10,
+  "version_orders": [
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ],
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ],
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ],
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ],
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ],
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ]
+  ],
+  "tui_orders": [
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ]
+  ],
+  "tools": {
+    "axio": {
+      "version": "axio 0.13.1",
+      "install": {
+        "allocated_bytes": 3743744,
+        "apparent_bytes": 3740816
+      },
+      "first_frame_marker": "\r\u001b[2C",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 2.4438760001430637,
+          "idle_rss_mib": 3.98828125,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 3.98828125,
+          "long_reply_rss_mib": 4.6015625,
+          "session_rss_mib": 4.69921875,
+          "session_peak_mib": 4.91796875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.8307,
+            "min": 8.0151,
+            "max": 11.5974,
+            "stdev": 0.6708,
+            "p95": 9.7566
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.04",
+            "System time (seconds)": "0.04",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.25",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4596",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "4",
+            "Minor (reclaiming a frame) page faults": "524",
+            "Voluntary context switches": "5377",
+            "Involuntary context switches": "3897",
+            "Swaps": "0",
+            "File system inputs": "5528",
+            "File system outputs": "104",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20353,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21353,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22353,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 23353,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 24353,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 25353,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 26353,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 27353,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 28353,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.098,
+            "min": 0.0329,
+            "max": 3.7175,
+            "stdev": 0.1905,
+            "p95": 0.2093,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5.404582999290142,
+          "idle_rss_mib": 3.98828125,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 3.98828125,
+          "long_reply_rss_mib": 4.6015625,
+          "session_rss_mib": 4.859375,
+          "session_peak_mib": 5.015625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2952,
+            "min": 8.0215,
+            "max": 11.5373,
+            "stdev": 0.5579,
+            "p95": 9.7049
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.04",
+            "System time (seconds)": "0.05",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.66",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4764",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "4",
+            "Minor (reclaiming a frame) page faults": "746",
+            "Voluntary context switches": "5558",
+            "Involuntary context switches": "2164",
+            "Swaps": "0",
+            "File system inputs": "8440",
+            "File system outputs": "64",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20353,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21353,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22353,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 23353,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 24353,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 25353,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 26353,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 27353,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 28353,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.0986,
+            "min": 0.0181,
+            "max": 0.6021,
+            "stdev": 0.0522,
+            "p95": 0.1893,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 4.502834000049916,
+          "idle_rss_mib": 3.984375,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 3.984375,
+          "long_reply_rss_mib": 4.59375,
+          "session_rss_mib": 4.85546875,
+          "session_peak_mib": 5.01171875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3535,
+            "min": 8.0725,
+            "max": 11.5876,
+            "stdev": 0.516,
+            "p95": 9.7112
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.07",
+            "System time (seconds)": "0.08",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.83",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4700",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "732",
+            "Voluntary context switches": "5253",
+            "Involuntary context switches": "1098",
+            "Swaps": "0",
+            "File system inputs": "8800",
+            "File system outputs": "144",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20353,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21353,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22353,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 23353,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 24353,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 25353,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 26353,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 27353,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 28353,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1507,
+            "min": 0.0369,
+            "max": 1.1467,
+            "stdev": 0.1045,
+            "p95": 0.3798,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 7.445180999638978,
+          "idle_rss_mib": 3.9921875,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 3.9921875,
+          "long_reply_rss_mib": 4.60546875,
+          "session_rss_mib": 4.859375,
+          "session_peak_mib": 5.015625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3331,
+            "min": 8.0506,
+            "max": 13.1851,
+            "stdev": 0.5185,
+            "p95": 9.7006
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.05",
+            "System time (seconds)": "0.10",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.75",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4668",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "731",
+            "Voluntary context switches": "5234",
+            "Involuntary context switches": "971",
+            "Swaps": "0",
+            "File system inputs": "8800",
+            "File system outputs": "48",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20353,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21353,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22353,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 23353,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 24353,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 25353,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 26353,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 27353,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 28353,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1645,
+            "min": 0.0572,
+            "max": 0.4993,
+            "stdev": 0.0592,
+            "p95": 0.2834,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 4.8243000001093606,
+          "idle_rss_mib": 3.9921875,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 3.9921875,
+          "long_reply_rss_mib": 4.6015625,
+          "session_rss_mib": 4.84765625,
+          "session_peak_mib": 5.01953125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3584,
+            "min": 8.0757,
+            "max": 11.6705,
+            "stdev": 0.5403,
+            "p95": 9.7097
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.06",
+            "System time (seconds)": "0.07",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.82",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4948",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "730",
+            "Voluntary context switches": "5300",
+            "Involuntary context switches": "1148",
+            "Swaps": "0",
+            "File system inputs": "8800",
+            "File system outputs": "56",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20353,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21353,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22353,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 23353,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 24353,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 25353,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 26353,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 27353,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 28353,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1754,
+            "min": 0.016,
+            "max": 0.9135,
+            "stdev": 0.0845,
+            "p95": 0.2978,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 30,
+          "median": 0.2935,
+          "min": 0.2251,
+          "max": 0.4829,
+          "stdev": 0.0601,
+          "p95": 0.4004,
+          "samples": [
+            0.2818,
+            0.2767,
+            0.2556,
+            0.381,
+            0.2793,
+            0.3434,
+            0.3158,
+            0.3155,
+            0.4004,
+            0.4829,
+            0.3761,
+            0.3046,
+            0.3636,
+            0.3765,
+            0.3404,
+            0.3891,
+            0.2735,
+            0.2571,
+            0.2822,
+            0.2251,
+            0.2366,
+            0.2686,
+            0.2508,
+            0.2917,
+            0.3147,
+            0.2581,
+            0.3635,
+            0.2953,
+            0.2478,
+            0.2558
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 5,
+          "median": 4.8243,
+          "min": 2.4439,
+          "max": 7.4452,
+          "stdev": 1.7976,
+          "samples": [
+            2.4439,
+            5.4046,
+            4.5028,
+            7.4452,
+            4.8243
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 3.9883,
+          "min": 3.9844,
+          "max": 3.9922,
+          "stdev": 0.0033,
+          "samples": [
+            3.9883,
+            3.9883,
+            3.9844,
+            3.9922,
+            3.9922
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 3.9883,
+          "min": 3.9844,
+          "max": 3.9922,
+          "stdev": 0.0033,
+          "samples": [
+            3.9883,
+            3.9883,
+            3.9844,
+            3.9922,
+            3.9922
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 4.6016,
+          "min": 4.5938,
+          "max": 4.6055,
+          "stdev": 0.0043,
+          "samples": [
+            4.6016,
+            4.6016,
+            4.5938,
+            4.6055,
+            4.6016
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 4.8555,
+          "min": 4.6992,
+          "max": 4.8594,
+          "stdev": 0.07,
+          "samples": [
+            4.6992,
+            4.8594,
+            4.8555,
+            4.8594,
+            4.8477
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 5.0156,
+          "min": 4.918,
+          "max": 5.0195,
+          "stdev": 0.0438,
+          "samples": [
+            4.918,
+            5.0156,
+            5.0117,
+            5.0156,
+            5.0195
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 5,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "stdev": 0.0,
+          "samples": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 6000,
+          "median": 0.1325,
+          "min": 0.016,
+          "max": 3.7175,
+          "stdev": 0.114,
+          "p95": 0.2953,
+          "runs": 5,
+          "eligible_chunks": 6000,
+          "run_medians": {
+            "unit": "ms",
+            "n": 5,
+            "median": 0.1507,
+            "min": 0.098,
+            "max": 0.1754,
+            "stdev": 0.0368,
+            "samples": [
+              0.098,
+              0.0986,
+              0.1507,
+              0.1645,
+              0.1754
+            ]
+          }
+        }
+      }
+    },
+    "pi": {
+      "version": "1.9.1",
+      "install": {
+        "allocated_bytes": 173375488,
+        "apparent_bytes": 126814975
+      },
+      "first_frame_marker": "0.0%/128k (auto)",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 5875.807695999356,
+          "idle_rss_mib": 179.08203125,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 179.08203125,
+          "long_reply_rss_mib": 187.39453125,
+          "session_rss_mib": 134.90625,
+          "session_peak_mib": 191.39453125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.0914,
+            "min": 8.0138,
+            "max": 14.6787,
+            "stdev": 0.6808,
+            "p95": 10.0084
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.98",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:47.52",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "195092",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "22",
+            "Minor (reclaiming a frame) page faults": "19611",
+            "Voluntary context switches": "6896",
+            "Involuntary context switches": "1587",
+            "Swaps": "0",
+            "File system inputs": "80464",
+            "File system outputs": "6240",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 14237,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 15210,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 16183,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 17156,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 18129,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 19102,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20075,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21048,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22021,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.4563,
+            "min": 0.3552,
+            "max": 18.3985,
+            "stdev": 4.8821,
+            "p95": 15.9228,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5873.994483000388,
+          "idle_rss_mib": 184.39453125,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 184.39453125,
+          "long_reply_rss_mib": 187.55859375,
+          "session_rss_mib": 187.51171875,
+          "session_peak_mib": 194.64453125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1264,
+            "min": 8.0294,
+            "max": 16.7146,
+            "stdev": 0.8138,
+            "p95": 11.0105
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "3.06",
+            "System time (seconds)": "0.18",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:47.79",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "199316",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "25",
+            "Minor (reclaiming a frame) page faults": "18634",
+            "Voluntary context switches": "6455",
+            "Involuntary context switches": "706",
+            "Swaps": "0",
+            "File system inputs": "83024",
+            "File system outputs": "6232",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 14237,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 15210,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 16183,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 17156,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 18129,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 19102,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20075,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21048,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22021,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.0415,
+            "min": 0.477,
+            "max": 25.1417,
+            "stdev": 4.9348,
+            "p95": 16.7241,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5887.717629999315,
+          "idle_rss_mib": 176.609375,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 176.609375,
+          "long_reply_rss_mib": 179.5703125,
+          "session_rss_mib": 134.4375,
+          "session_peak_mib": 187.8359375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.0823,
+            "min": 8.0269,
+            "max": 11.8513,
+            "stdev": 0.7074,
+            "p95": 10.3365
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.56",
+            "System time (seconds)": "0.18",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:47.60",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "192344",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "57",
+            "Minor (reclaiming a frame) page faults": "18941",
+            "Voluntary context switches": "6597",
+            "Involuntary context switches": "646",
+            "Swaps": "0",
+            "File system inputs": "229720",
+            "File system outputs": "6360",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 14237,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 15210,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 16183,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 17156,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 18129,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 19102,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20075,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21048,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22021,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.8472,
+            "min": 0.4008,
+            "max": 19.4141,
+            "stdev": 4.8971,
+            "p95": 16.2752,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5891.5327919994525,
+          "idle_rss_mib": 186.66796875,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 186.66796875,
+          "long_reply_rss_mib": 190.33203125,
+          "session_rss_mib": 191.01953125,
+          "session_peak_mib": 196.91015625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1005,
+            "min": 8.0252,
+            "max": 12.21,
+            "stdev": 0.7287,
+            "p95": 10.6359
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.89",
+            "System time (seconds)": "0.18",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:47.63",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "201636",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "57",
+            "Minor (reclaiming a frame) page faults": "20136",
+            "Voluntary context switches": "6516",
+            "Involuntary context switches": "613",
+            "Swaps": "0",
+            "File system inputs": "226024",
+            "File system outputs": "6392",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 14237,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 15210,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 16183,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 17156,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 18129,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 19102,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20075,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21048,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22021,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.9159,
+            "min": 0.2505,
+            "max": 19.8497,
+            "stdev": 4.8935,
+            "p95": 16.5694,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5908.157291999487,
+          "idle_rss_mib": 187.92578125,
+          "idle_cpu_msec_per_second": 0.9994614300138811,
+          "idle_peak_mib": 187.92578125,
+          "long_reply_rss_mib": 191.12890625,
+          "session_rss_mib": 190.04296875,
+          "session_peak_mib": 197.890625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.0617,
+            "min": 8.0189,
+            "max": 11.5866,
+            "stdev": 0.7529,
+            "p95": 10.8292
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.86",
+            "System time (seconds)": "0.21",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:47.74",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "202640",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "57",
+            "Minor (reclaiming a frame) page faults": "20590",
+            "Voluntary context switches": "6548",
+            "Involuntary context switches": "722",
+            "Swaps": "0",
+            "File system inputs": "230048",
+            "File system outputs": "6264",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 14237,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 15210,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 16183,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 17156,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 18129,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 19102,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20075,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21048,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 22021,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.096,
+            "min": 0.6126,
+            "max": 19.5724,
+            "stdev": 4.8863,
+            "p95": 16.6386,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 30,
+          "median": 148.9858,
+          "min": 123.6654,
+          "max": 234.6258,
+          "stdev": 25.5373,
+          "p95": 182.784,
+          "samples": [
+            158.7349,
+            143.5958,
+            170.0026,
+            174.8338,
+            182.6376,
+            166.5981,
+            154.3757,
+            157.5141,
+            234.6258,
+            155.0496,
+            170.2552,
+            174.9058,
+            182.784,
+            180.9123,
+            179.633,
+            181.4649,
+            136.3944,
+            135.0369,
+            136.2201,
+            125.5996,
+            125.6609,
+            126.9299,
+            123.6654,
+            126.0644,
+            138.8328,
+            130.4268,
+            134.2218,
+            136.9697,
+            136.8065,
+            142.0745
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 5,
+          "median": 5887.7176,
+          "min": 5873.9945,
+          "max": 5908.1573,
+          "stdev": 13.8033,
+          "samples": [
+            5875.8077,
+            5873.9945,
+            5887.7176,
+            5891.5328,
+            5908.1573
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 184.3945,
+          "min": 176.6094,
+          "max": 187.9258,
+          "stdev": 4.8947,
+          "samples": [
+            179.082,
+            184.3945,
+            176.6094,
+            186.668,
+            187.9258
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 184.3945,
+          "min": 176.6094,
+          "max": 187.9258,
+          "stdev": 4.8947,
+          "samples": [
+            179.082,
+            184.3945,
+            176.6094,
+            186.668,
+            187.9258
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 187.5586,
+          "min": 179.5703,
+          "max": 191.1289,
+          "stdev": 4.5723,
+          "samples": [
+            187.3945,
+            187.5586,
+            179.5703,
+            190.332,
+            191.1289
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 187.5117,
+          "min": 134.4375,
+          "max": 191.0195,
+          "stdev": 30.0719,
+          "samples": [
+            134.9062,
+            187.5117,
+            134.4375,
+            191.0195,
+            190.043
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 194.6445,
+          "min": 187.8359,
+          "max": 197.8906,
+          "stdev": 4.1369,
+          "samples": [
+            191.3945,
+            194.6445,
+            187.8359,
+            196.9102,
+            197.8906
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 5,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.9995,
+          "stdev": 0.447,
+          "samples": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.9995
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 6000,
+          "median": 8.8887,
+          "min": 0.2505,
+          "max": 25.1417,
+          "stdev": 4.8996,
+          "p95": 16.5307,
+          "runs": 5,
+          "eligible_chunks": 6000,
+          "run_medians": {
+            "unit": "ms",
+            "n": 5,
+            "median": 8.9159,
+            "min": 8.4563,
+            "max": 9.096,
+            "stdev": 0.2521,
+            "samples": [
+              8.4563,
+              9.0415,
+              8.8472,
+              8.9159,
+              9.096
+            ]
+          }
+        }
+      }
+    },
+    "fx": {
+      "version": "0.0.20",
+      "install": {
+        "allocated_bytes": 8036352,
+        "apparent_bytes": 8034119
+      },
+      "first_frame_marker": "Run /help for commands",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 5.849665999448916,
+          "idle_rss_mib": 7.1328125,
+          "idle_cpu_msec_per_second": 0.9997065440416708,
+          "idle_peak_mib": 8.03515625,
+          "long_reply_rss_mib": 22.7421875,
+          "session_rss_mib": 35.2890625,
+          "session_peak_mib": 35.69921875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2805,
+            "min": 8.0207,
+            "max": 13.9365,
+            "stdev": 0.6079,
+            "p95": 9.8301
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "1.24",
+            "System time (seconds)": "0.26",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.76",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "35324",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "5",
+            "Minor (reclaiming a frame) page faults": "56146",
+            "Voluntary context switches": "7567",
+            "Involuntary context switches": "922",
+            "Swaps": "0",
+            "File system inputs": "16720",
+            "File system outputs": "3032",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 124.0947,
+            "min": 19.0455,
+            "max": 149.0159,
+            "stdev": 15.6019,
+            "p95": 138.1,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5.692623999493662,
+          "idle_rss_mib": 7.06640625,
+          "idle_cpu_msec_per_second": 0.9998911858418136,
+          "idle_peak_mib": 7.95703125,
+          "long_reply_rss_mib": 23.7109375,
+          "session_rss_mib": 40.9453125,
+          "session_peak_mib": 41.03515625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2095,
+            "min": 8.0316,
+            "max": 11.5885,
+            "stdev": 0.6098,
+            "p95": 10.0172
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "1.26",
+            "System time (seconds)": "0.32",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.69",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "41000",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "10",
+            "Minor (reclaiming a frame) page faults": "54787",
+            "Voluntary context switches": "7562",
+            "Involuntary context switches": "721",
+            "Swaps": "0",
+            "File system inputs": "19752",
+            "File system outputs": "3968",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 126.1135,
+            "min": 13.4143,
+            "max": 145.8872,
+            "stdev": 13.825,
+            "p95": 139.2755,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 5.911332999858132,
+          "idle_rss_mib": 7.0390625,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 7.94140625,
+          "long_reply_rss_mib": 24.7890625,
+          "session_rss_mib": 39.1171875,
+          "session_peak_mib": 39.41015625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.2035,
+            "min": 8.0179,
+            "max": 11.4913,
+            "stdev": 0.5491,
+            "p95": 9.5451
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.97",
+            "System time (seconds)": "0.24",
+            "Percent of CPU this job got": "2%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:40.70",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "39928",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "55568",
+            "Voluntary context switches": "7594",
+            "Involuntary context switches": "1369",
+            "Swaps": "0",
+            "File system inputs": "18960",
+            "File system outputs": "3048",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 113.6385,
+            "min": 11.2111,
+            "max": 136.464,
+            "stdev": 17.4069,
+            "p95": 127.7635,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 6.019884999659553,
+          "idle_rss_mib": 7.1171875,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 8.05078125,
+          "long_reply_rss_mib": 23.7421875,
+          "session_rss_mib": 40.8671875,
+          "session_peak_mib": 40.8984375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2148,
+            "min": 8.0596,
+            "max": 11.6446,
+            "stdev": 0.5533,
+            "p95": 9.819
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "1.23",
+            "System time (seconds)": "0.32",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.83",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "41272",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "55253",
+            "Voluntary context switches": "7566",
+            "Involuntary context switches": "878",
+            "Swaps": "0",
+            "File system inputs": "19088",
+            "File system outputs": "3088",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 122.2517,
+            "min": 19.0059,
+            "max": 146.7232,
+            "stdev": 18.9192,
+            "p95": 137.6036,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 6.514378999781911,
+          "idle_rss_mib": 7.0703125,
+          "idle_cpu_msec_per_second": 0.0,
+          "idle_peak_mib": 7.97265625,
+          "long_reply_rss_mib": 20.60546875,
+          "session_rss_mib": 36.32421875,
+          "session_peak_mib": 36.40234375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.297,
+            "min": 8.0534,
+            "max": 11.6525,
+            "stdev": 0.562,
+            "p95": 9.7121
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "1.45",
+            "System time (seconds)": "0.36",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.90",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "36388",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "6",
+            "Minor (reclaiming a frame) page faults": "55981",
+            "Voluntary context switches": "7545",
+            "Involuntary context switches": "1023",
+            "Swaps": "0",
+            "File system inputs": "15704",
+            "File system outputs": "3120",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 125.6151,
+            "min": 18.7534,
+            "max": 148.3076,
+            "stdev": 15.2217,
+            "p95": 138.8876,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 30,
+          "median": 0.2004,
+          "min": 0.1524,
+          "max": 0.3345,
+          "stdev": 0.045,
+          "p95": 0.3197,
+          "samples": [
+            0.3345,
+            0.1942,
+            0.1663,
+            0.2301,
+            0.3197,
+            0.231,
+            0.2158,
+            0.1805,
+            0.3067,
+            0.1768,
+            0.1928,
+            0.225,
+            0.2068,
+            0.2111,
+            0.2052,
+            0.1978,
+            0.1696,
+            0.1524,
+            0.1799,
+            0.203,
+            0.1574,
+            0.1647,
+            0.1641,
+            0.2187,
+            0.2286,
+            0.2173,
+            0.1967,
+            0.1613,
+            0.2033,
+            0.1849
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 5,
+          "median": 5.9113,
+          "min": 5.6926,
+          "max": 6.5144,
+          "stdev": 0.3122,
+          "samples": [
+            5.8497,
+            5.6926,
+            5.9113,
+            6.0199,
+            6.5144
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 7.0703,
+          "min": 7.0391,
+          "max": 7.1328,
+          "stdev": 0.0387,
+          "samples": [
+            7.1328,
+            7.0664,
+            7.0391,
+            7.1172,
+            7.0703
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 7.9727,
+          "min": 7.9414,
+          "max": 8.0508,
+          "stdev": 0.0487,
+          "samples": [
+            8.0352,
+            7.957,
+            7.9414,
+            8.0508,
+            7.9727
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 23.7109,
+          "min": 20.6055,
+          "max": 24.7891,
+          "stdev": 1.5802,
+          "samples": [
+            22.7422,
+            23.7109,
+            24.7891,
+            23.7422,
+            20.6055
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 39.1172,
+          "min": 35.2891,
+          "max": 40.9453,
+          "stdev": 2.5985,
+          "samples": [
+            35.2891,
+            40.9453,
+            39.1172,
+            40.8672,
+            36.3242
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 39.4102,
+          "min": 35.6992,
+          "max": 41.0352,
+          "stdev": 2.5037,
+          "samples": [
+            35.6992,
+            41.0352,
+            39.4102,
+            40.8984,
+            36.4023
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 5,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.9999,
+          "stdev": 0.5476,
+          "samples": [
+            0.9997,
+            0.9999,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 6000,
+          "median": 122.5481,
+          "min": 11.2111,
+          "max": 149.0159,
+          "stdev": 17.1224,
+          "p95": 137.926,
+          "runs": 5,
+          "eligible_chunks": 6000,
+          "run_medians": {
+            "unit": "ms",
+            "n": 5,
+            "median": 124.0947,
+            "min": 113.6385,
+            "max": 126.1135,
+            "stdev": 5.0933,
+            "samples": [
+              124.0947,
+              126.1135,
+              113.6385,
+              122.2517,
+              125.6151
+            ]
+          }
+        }
+      }
+    },
+    "opencode": {
+      "version": "opencode v2.5.1",
+      "install": {
+        "allocated_bytes": 267833344,
+        "apparent_bytes": 267832328
+      },
+      "first_frame_marker": "Benchmark model",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 472.44299199974193,
+          "idle_rss_mib": 433.75390625,
+          "idle_cpu_msec_per_second": 16.99796413343776,
+          "idle_peak_mib": 545.49609375,
+          "long_reply_rss_mib": 441.578125,
+          "session_rss_mib": 493.6796875,
+          "session_peak_mib": 559.0859375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3034,
+            "min": 8.0328,
+            "max": 11.5343,
+            "stdev": 0.5758,
+            "p95": 9.7617
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "2.67",
+            "System time (seconds)": "0.20",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:42.55",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "263464",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "38",
+            "Minor (reclaiming a frame) page faults": "50431",
+            "Voluntary context switches": "12995",
+            "Involuntary context switches": "2114",
+            "Swaps": "0",
+            "File system inputs": "145584",
+            "File system outputs": "15352",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 29322,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30270,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31218,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32166,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33114,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34062,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35010,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35958,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36906,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.3999,
+            "min": 13.0218,
+            "max": 131.1817,
+            "stdev": 30.4859,
+            "p95": 117.1406,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 464.9952909994681,
+          "idle_rss_mib": 434.44921875,
+          "idle_cpu_msec_per_second": 13.994682627971237,
+          "idle_peak_mib": 554.26171875,
+          "long_reply_rss_mib": 443.234375,
+          "session_rss_mib": 480.07421875,
+          "session_peak_mib": 570.1171875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2399,
+            "min": 8.0198,
+            "max": 11.4409,
+            "stdev": 0.5762,
+            "p95": 9.782
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "2.63",
+            "System time (seconds)": "0.20",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:42.61",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "253708",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "66",
+            "Minor (reclaiming a frame) page faults": "50860",
+            "Voluntary context switches": "12806",
+            "Involuntary context switches": "2513",
+            "Swaps": "0",
+            "File system inputs": "314408",
+            "File system outputs": "15352",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 29322,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30270,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31218,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32166,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33114,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34062,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35010,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35958,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36906,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 69.7981,
+            "min": 12.7128,
+            "max": 130.5022,
+            "stdev": 30.3806,
+            "p95": 116.4262,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "error": "no b'Benchmark model'; last output b'32m\\xe2\\x95\\xb9\\x1b[0m\\x1b[0m\\x1b[17;17H\\x1b[?25h\\x1b[?2026l\\x1b[?2026h\\x1b[?25l\\x1b[16;14H\\x1b[38;5;105m\\x1b[48;5;232m\\xe2\\x94\\x83\\x1b[0m\\x1b[17;14H\\x1b[38;5;105m\\x1b[48;5;232m\\xe2\\x94\\x83\\x1b[0m\\x1b[18;14H\\x1b[38;5;105m\\x1b[48;5;232m\\xe2\\x94\\x83\\x1b[0m\\x1b[19;14H\\x1b[38;5;105m\\x1b[48;5;232m\\xe2\\x94\\x83\\x1b[0m\\x1b[19;17H\\x1b[38;5;105m\\x1b[48;5;234mBuild\\x1b[0m\\x1b[20;14H\\x1b[38;5;105m\\x1b[48;5;232m\\xe2\\x95\\xb9\\x1b[0m\\x1b[0m\\x1b[17;17H\\x1b[?25h\\x1b[?2026l' | TUI tail '                                                2.5.1                                                                                                      \u2503\u2503\u2503\u2503Build\u00b7Big PickleOpenCode\u2579\u2503\u2503\u2503\u2503Build\u00b7Big PickleOpenCode\u2579\u2503\u2503\u2503\u2503Build\u00b7Big PickleOpenCode\u2579\u2503\u2503\u2503\u2503Build\u00b7Big PickleOpenCode\u2579\u2503\u2503\u2503\u2503Buildenchmark model Benchmark stub\u2579\u2503\u2503\u2503\u2503Build\u2579\u2503\u2503\u2503\u2503Build\u2579\u2503\u2503\u2503\u2503Build\u2579\u2503\u2503\u2503\u2503Build\u2579\u2503\u2503\u2503\u2503Build\u2579'",
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "0.57",
+            "System time (seconds)": "0.08",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.05",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "237584",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "52",
+            "Minor (reclaiming a frame) page faults": "17546",
+            "Voluntary context switches": "3514",
+            "Involuntary context switches": "479",
+            "Swaps": "0",
+            "File system inputs": "248168",
+            "File system outputs": "15272",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [],
+          "auxiliary_requests": [],
+          "get_paths": []
+        },
+        {
+          "prompt_ready_ms": 431.87157700049283,
+          "idle_rss_mib": 438.9296875,
+          "idle_cpu_msec_per_second": 18.989971244266506,
+          "idle_peak_mib": 553.4765625,
+          "long_reply_rss_mib": 440.8984375,
+          "session_rss_mib": 488.29296875,
+          "session_peak_mib": 566.4609375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2984,
+            "min": 8.0439,
+            "max": 11.5966,
+            "stdev": 0.5591,
+            "p95": 9.785
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "2.75",
+            "System time (seconds)": "0.25",
+            "Percent of CPU this job got": "7%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:42.70",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "260332",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "69",
+            "Minor (reclaiming a frame) page faults": "50924",
+            "Voluntary context switches": "12958",
+            "Involuntary context switches": "1736",
+            "Swaps": "0",
+            "File system inputs": "321848",
+            "File system outputs": "15448",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 29322,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30270,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31218,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32166,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33114,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34062,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35010,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35958,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36906,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.702,
+            "min": 13.9495,
+            "max": 131.5606,
+            "stdev": 30.5807,
+            "p95": 117.2718,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 468.5027979994629,
+          "idle_rss_mib": 425.74609375,
+          "idle_cpu_msec_per_second": 15.999078160315166,
+          "idle_peak_mib": 549.5703125,
+          "long_reply_rss_mib": 442.26171875,
+          "session_rss_mib": 509.37890625,
+          "session_peak_mib": 575.93359375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2943,
+            "min": 8.0271,
+            "max": 11.5388,
+            "stdev": 0.5761,
+            "p95": 9.7694
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "2.97",
+            "System time (seconds)": "0.27",
+            "Percent of CPU this job got": "7%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:42.76",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "275592",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "68",
+            "Minor (reclaiming a frame) page faults": "46640",
+            "Voluntary context switches": "12793",
+            "Involuntary context switches": "1927",
+            "Swaps": "0",
+            "File system inputs": "330320",
+            "File system outputs": "15448",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 29322,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30270,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31218,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32166,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33114,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34062,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35010,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35958,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36906,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 71.6945,
+            "min": 12.473,
+            "max": 131.978,
+            "stdev": 30.4356,
+            "p95": 117.9241,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 443.4389839998403,
+          "idle_rss_mib": 433.46875,
+          "idle_cpu_msec_per_second": 11.993383488998134,
+          "idle_peak_mib": 547.3203125,
+          "long_reply_rss_mib": 439.30078125,
+          "session_rss_mib": 471.390625,
+          "session_peak_mib": 581.125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2583,
+            "min": 8.0233,
+            "max": 11.5709,
+            "stdev": 0.5743,
+            "p95": 9.8528
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "3.18",
+            "System time (seconds)": "0.29",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:42.66",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "261896",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "50",
+            "Minor (reclaiming a frame) page faults": "49912",
+            "Voluntary context switches": "12912",
+            "Involuntary context switches": "1861",
+            "Swaps": "0",
+            "File system inputs": "246360",
+            "File system outputs": "15352",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 29322,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30270,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31218,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32166,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33114,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34062,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35010,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35958,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36906,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 71.4838,
+            "min": 14.1036,
+            "max": 133.3588,
+            "stdev": 30.5438,
+            "p95": 118.0315,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 30,
+          "median": 37.6802,
+          "min": 29.5888,
+          "max": 51.5933,
+          "stdev": 6.1527,
+          "p95": 49.3501,
+          "samples": [
+            42.9786,
+            33.5351,
+            33.1268,
+            41.6346,
+            51.5933,
+            37.6063,
+            40.2382,
+            37.8227,
+            37.754,
+            40.34,
+            40.201,
+            39.8335,
+            43.2043,
+            47.9734,
+            49.0396,
+            49.3501,
+            31.0614,
+            32.5392,
+            34.995,
+            32.8885,
+            30.5906,
+            34.5564,
+            29.6692,
+            29.5888,
+            31.4608,
+            34.7422,
+            33.8181,
+            38.3296,
+            31.1568,
+            38.6774
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 5,
+          "median": 464.9953,
+          "min": 431.8716,
+          "max": 472.443,
+          "stdev": 17.6582,
+          "samples": [
+            472.443,
+            464.9953,
+            431.8716,
+            468.5028,
+            443.439
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 433.7539,
+          "min": 425.7461,
+          "max": 438.9297,
+          "stdev": 4.7515,
+          "samples": [
+            433.7539,
+            434.4492,
+            438.9297,
+            425.7461,
+            433.4688
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 549.5703,
+          "min": 545.4961,
+          "max": 554.2617,
+          "stdev": 3.8045,
+          "samples": [
+            545.4961,
+            554.2617,
+            553.4766,
+            549.5703,
+            547.3203
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 441.5781,
+          "min": 439.3008,
+          "max": 443.2344,
+          "stdev": 1.4818,
+          "samples": [
+            441.5781,
+            443.2344,
+            440.8984,
+            442.2617,
+            439.3008
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 488.293,
+          "min": 471.3906,
+          "max": 509.3789,
+          "stdev": 14.3745,
+          "samples": [
+            493.6797,
+            480.0742,
+            488.293,
+            509.3789,
+            471.3906
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 570.1172,
+          "min": 559.0859,
+          "max": 581.125,
+          "stdev": 8.5021,
+          "samples": [
+            559.0859,
+            570.1172,
+            566.4609,
+            575.9336,
+            581.125
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 5,
+          "median": 15.9991,
+          "min": 11.9934,
+          "max": 18.99,
+          "stdev": 2.7014,
+          "samples": [
+            16.998,
+            13.9947,
+            18.99,
+            15.9991,
+            11.9934
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 6000,
+          "median": 70.9844,
+          "min": 12.473,
+          "max": 133.3588,
+          "stdev": 30.4797,
+          "p95": 117.4189,
+          "runs": 5,
+          "eligible_chunks": 6000,
+          "run_medians": {
+            "unit": "ms",
+            "n": 5,
+            "median": 70.702,
+            "min": 69.7981,
+            "max": 71.6945,
+            "stdev": 0.781,
+            "samples": [
+              70.3999,
+              69.7981,
+              70.702,
+              71.6945,
+              71.4838
+            ]
+          }
+        }
+      }
+    },
+    "codex": {
+      "version": "codex-cli 0.177.1",
+      "install": {
+        "allocated_bytes": 496795648,
+        "apparent_bytes": 496711500
+      },
+      "first_frame_marker": "test default",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 2323.3540379997066,
+          "idle_rss_mib": 401.25390625,
+          "idle_cpu_msec_per_second": 0.9998695577174103,
+          "idle_peak_mib": 631.39453125,
+          "long_reply_rss_mib": 422.1875,
+          "session_rss_mib": 434.3984375,
+          "session_peak_mib": 661.90625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.0372,
+            "min": 8.0191,
+            "max": 11.4707,
+            "stdev": 0.6723,
+            "p95": 10.0065
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.49",
+            "System time (seconds)": "0.60",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:45.91",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362396",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "143",
+            "Minor (reclaiming a frame) page faults": "72817",
+            "Voluntary context switches": "26362",
+            "Involuntary context switches": "8324",
+            "Swaps": "0",
+            "File system inputs": "1009704",
+            "File system outputs": "978808",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 5,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 55704,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 56859,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 58014,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 59169,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 60324,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 61479,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 62634,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 63789,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 64944,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.0191,
+            "min": 0.6329,
+            "max": 35.2569,
+            "stdev": 5.4817,
+            "p95": 22.3208,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 1624.6496639996622,
+          "idle_rss_mib": 402.34765625,
+          "idle_cpu_msec_per_second": 0.9998570138480077,
+          "idle_peak_mib": 632.3984375,
+          "long_reply_rss_mib": 423.36328125,
+          "session_rss_mib": 435.34765625,
+          "session_peak_mib": 662.19921875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3182,
+            "min": 8.043,
+            "max": 12.8959,
+            "stdev": 0.6176,
+            "p95": 10.0107
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.13",
+            "System time (seconds)": "0.48",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:45.14",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362236",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "83",
+            "Minor (reclaiming a frame) page faults": "73636",
+            "Voluntary context switches": "26645",
+            "Involuntary context switches": "8455",
+            "Swaps": "0",
+            "File system inputs": "854416",
+            "File system outputs": "978720",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 55704,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 56859,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 58014,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 59169,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 60324,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 61479,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 62634,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 63789,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 64944,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.4229,
+            "min": 0.5036,
+            "max": 39.7735,
+            "stdev": 5.2259,
+            "p95": 20.1134,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 2029.1223610001907,
+          "idle_rss_mib": 402.59765625,
+          "idle_cpu_msec_per_second": 1.999725627045319,
+          "idle_peak_mib": 631.953125,
+          "long_reply_rss_mib": 422.3046875,
+          "session_rss_mib": 433.18359375,
+          "session_peak_mib": 662.2890625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.46,
+            "min": 8.027,
+            "max": 12.1856,
+            "stdev": 0.5121,
+            "p95": 9.7353
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.47",
+            "System time (seconds)": "0.61",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:45.82",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362548",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "23",
+            "Minor (reclaiming a frame) page faults": "73693",
+            "Voluntary context switches": "26495",
+            "Involuntary context switches": "6833",
+            "Swaps": "0",
+            "File system inputs": "817120",
+            "File system outputs": "978800",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 3,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 55704,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 56859,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 58014,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 59169,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 60324,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 61479,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 62634,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 63789,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 64944,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.9276,
+            "min": 0.4981,
+            "max": 38.8507,
+            "stdev": 5.2188,
+            "p95": 20.1697,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 1594.9024120000104,
+          "idle_rss_mib": 401.6640625,
+          "idle_cpu_msec_per_second": 0.9996911675069684,
+          "idle_peak_mib": 631.3828125,
+          "long_reply_rss_mib": 422.18359375,
+          "session_rss_mib": 433.3359375,
+          "session_peak_mib": 660.7109375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3677,
+            "min": 8.0488,
+            "max": 11.6154,
+            "stdev": 0.5687,
+            "p95": 9.933
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.04",
+            "System time (seconds)": "0.42",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:45.31",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362184",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "29",
+            "Minor (reclaiming a frame) page faults": "73593",
+            "Voluntary context switches": "26750",
+            "Involuntary context switches": "6753",
+            "Swaps": "0",
+            "File system inputs": "832280",
+            "File system outputs": "978800",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 55704,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 56859,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 58014,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 59169,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 60324,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 61479,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 62634,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 63789,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 64944,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.7259,
+            "min": 0.538,
+            "max": 35.9008,
+            "stdev": 5.1726,
+            "p95": 19.9377,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "prompt_ready_ms": 1629.0417010004603,
+          "idle_rss_mib": 401.84765625,
+          "idle_cpu_msec_per_second": 1.999304406809128,
+          "idle_peak_mib": 632.01171875,
+          "long_reply_rss_mib": 422.51953125,
+          "session_rss_mib": 433.78515625,
+          "session_peak_mib": 662.09765625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.5141,
+            "min": 8.0392,
+            "max": 11.5116,
+            "stdev": 0.4894,
+            "p95": 9.7865
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.24",
+            "System time (seconds)": "0.51",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:45.53",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "361848",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "28",
+            "Minor (reclaiming a frame) page faults": "73488",
+            "Voluntary context switches": "26319",
+            "Involuntary context switches": "6984",
+            "Swaps": "0",
+            "File system inputs": "831944",
+            "File system outputs": "978872",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 55704,
+              "items": 6,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 56859,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 58014,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 59169,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 60324,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 61479,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 62634,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 63789,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 64944,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.9243,
+            "min": 0.3812,
+            "max": 38.101,
+            "stdev": 5.0127,
+            "p95": 20.5569,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 30,
+          "median": 1.3231,
+          "min": 1.0368,
+          "max": 1.7852,
+          "stdev": 0.1795,
+          "p95": 1.671,
+          "samples": [
+            1.2423,
+            1.2438,
+            1.2754,
+            1.4566,
+            1.3146,
+            1.5486,
+            1.3381,
+            1.618,
+            1.7852,
+            1.671,
+            1.3317,
+            1.5458,
+            1.5361,
+            1.5859,
+            1.3851,
+            1.1877,
+            1.365,
+            1.3659,
+            1.269,
+            1.1476,
+            1.1813,
+            1.2698,
+            1.0632,
+            1.2194,
+            1.3348,
+            1.1646,
+            1.2225,
+            1.3059,
+            1.0368,
+            1.3454
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 5,
+          "median": 1629.0417,
+          "min": 1594.9024,
+          "max": 2323.354,
+          "stdev": 324.1721,
+          "samples": [
+            2323.354,
+            1624.6497,
+            2029.1224,
+            1594.9024,
+            1629.0417
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 401.8477,
+          "min": 401.2539,
+          "max": 402.5977,
+          "stdev": 0.5371,
+          "samples": [
+            401.2539,
+            402.3477,
+            402.5977,
+            401.6641,
+            401.8477
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 631.9531,
+          "min": 631.3828,
+          "max": 632.3984,
+          "stdev": 0.4361,
+          "samples": [
+            631.3945,
+            632.3984,
+            631.9531,
+            631.3828,
+            632.0117
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 422.3047,
+          "min": 422.1836,
+          "max": 423.3633,
+          "stdev": 0.4952,
+          "samples": [
+            422.1875,
+            423.3633,
+            422.3047,
+            422.1836,
+            422.5195
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 433.7852,
+          "min": 433.1836,
+          "max": 435.3477,
+          "stdev": 0.8843,
+          "samples": [
+            434.3984,
+            435.3477,
+            433.1836,
+            433.3359,
+            433.7852
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 5,
+          "median": 662.0977,
+          "min": 660.7109,
+          "max": 662.2891,
+          "stdev": 0.6474,
+          "samples": [
+            661.9062,
+            662.1992,
+            662.2891,
+            660.7109,
+            662.0977
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 5,
+          "median": 0.9999,
+          "min": 0.9997,
+          "max": 1.9997,
+          "stdev": 0.5476,
+          "samples": [
+            0.9999,
+            0.9999,
+            1.9997,
+            0.9997,
+            1.9993
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 6000,
+          "median": 9.7279,
+          "min": 0.3812,
+          "max": 39.7735,
+          "stdev": 5.2326,
+          "p95": 20.2467,
+          "runs": 5,
+          "eligible_chunks": 6000,
+          "run_medians": {
+            "unit": "ms",
+            "n": 5,
+            "median": 9.7259,
+            "min": 9.0191,
+            "max": 9.9276,
+            "stdev": 0.3864,
+            "samples": [
+              9.0191,
+              9.4229,
+              9.9276,
+              9.7259,
+              9.9243
+            ]
+          }
+        }
+      }
+    }
+  },
+  "load_after": [
+    0.10791015625,
+    0.34375,
+    0.904296875
+  ],
+  "follow_up": {
+    "reason": "OpenCode redrew only the changed cells, so the original raw model marker missed a ready frame.",
+    "replacement_marker": "Benchmark stub",
+    "started_at_utc": "2026-12-11T09:17:01.497876+00:00",
+    "tui_orders": [
+      [
+        "fx",
+        "opencode"
+      ]
+    ],
+    "load_before": [
+      0.09912109375,
+      0.337890625,
+      0.8994140625
+    ],
+    "load_after": [
+      0.1025390625,
+      0.26806640625,
+      0.822265625
+    ],
+    "fx_control": {
+      "version": "0.0.20",
+      "install": {
+        "allocated_bytes": 8036352,
+        "apparent_bytes": 8034119
+      },
+      "first_frame_marker": "Run /help for commands",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "prompt_ready_ms": 3.5362509997867164,
+          "idle_rss_mib": 7.13671875,
+          "idle_cpu_msec_per_second": 0.9997828295732912,
+          "idle_peak_mib": 8.0703125,
+          "long_reply_rss_mib": 20.6171875,
+          "session_rss_mib": 39.6171875,
+          "session_peak_mib": 39.796875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2481,
+            "min": 8.0455,
+            "max": 11.5477,
+            "stdev": 0.5539,
+            "p95": 9.846
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "1.39",
+            "System time (seconds)": "0.38",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:41.93",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "39768",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "2",
+            "Minor (reclaiming a frame) page faults": "56872",
+            "Voluntary context switches": "7566",
+            "Involuntary context switches": "802",
+            "Swaps": "0",
+            "File system inputs": "1920",
+            "File system outputs": "2896",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 30445,
+              "items": 10,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 1
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 31393,
+              "items": 12,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 2
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 32341,
+              "items": 14,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 3
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 33289,
+              "items": 16,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 4
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 34237,
+              "items": 18,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 5
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 35185,
+              "items": 20,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 6
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 36133,
+              "items": 22,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 7
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 37081,
+              "items": 24,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 8
+            },
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 38029,
+              "items": 26,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 9
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 125.428,
+            "min": 10.2715,
+            "max": 147.0116,
+            "stdev": 19.2213,
+            "p95": 138.5937,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summary": {
+        "version_ms": {
+          "unit": "ms",
+          "n": 1,
+          "median": 0.1848,
+          "min": 0.1848,
+          "max": 0.1848,
+          "stdev": 0.0,
+          "samples": [
+            0.1848
+          ]
+        },
+        "prompt_ready_ms": {
+          "unit": "ms",
+          "n": 1,
+          "median": 3.5363,
+          "min": 3.5363,
+          "max": 3.5363,
+          "stdev": 0.0,
+          "samples": [
+            3.5363
+          ]
+        },
+        "idle_rss_mib": {
+          "unit": "MiB",
+          "n": 1,
+          "median": 7.1367,
+          "min": 7.1367,
+          "max": 7.1367,
+          "stdev": 0.0,
+          "samples": [
+            7.1367
+          ]
+        },
+        "idle_peak_mib": {
+          "unit": "MiB",
+          "n": 1,
+          "median": 8.0703,
+          "min": 8.0703,
+          "max": 8.0703,
+          "stdev": 0.0,
+          "samples": [
+            8.0703
+          ]
+        },
+        "long_reply_rss_mib": {
+          "unit": "MiB",
+          "n": 1,
+          "median": 20.6172,
+          "min": 20.6172,
+          "max": 20.6172,
+          "stdev": 0.0,
+          "samples": [
+            20.6172
+          ]
+        },
+        "session_rss_mib": {
+          "unit": "MiB",
+          "n": 1,
+          "median": 39.6172,
+          "min": 39.6172,
+          "max": 39.6172,
+          "stdev": 0.0,
+          "samples": [
+            39.6172
+          ]
+        },
+        "session_peak_mib": {
+          "unit": "MiB",
+          "n": 1,
+          "median": 39.7969,
+          "min": 39.7969,
+          "max": 39.7969,
+          "stdev": 0.0,
+          "samples": [
+            39.7969
+          ]
+        },
+        "idle_cpu_msec_per_second": {
+          "unit": "ms CPU/s",
+          "n": 1,
+          "median": 0.9998,
+          "min": 0.9998,
+          "max": 0.9998,
+          "stdev": 0.0,
+          "samples": [
+            0.9998
+          ]
+        },
+        "token_to_pty_ms": {
+          "unit": "ms",
+          "n": 1200,
+          "median": 125.428,
+          "min": 10.2715,
+          "max": 147.0116,
+          "stdev": 19.2213,
+          "p95": 138.5937,
+          "runs": 1,
+          "eligible_chunks": 1200,
+          "run_medians": {
+            "unit": "ms",
+            "n": 1,
+            "median": 125.428,
+            "min": 125.428,
+            "max": 125.428,
+            "stdev": 0.0,
+            "samples": [
+              125.428
+            ]
+          }
+        }
+      }
+    }
+  }
+}
