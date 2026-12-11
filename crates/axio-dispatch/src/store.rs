@@ -701,6 +701,7 @@ fn options() -> OpenOptions {
 }
 
 fn create_dir(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut options = fs::DirBuilder::new();
     #[cfg(unix)]
     {
