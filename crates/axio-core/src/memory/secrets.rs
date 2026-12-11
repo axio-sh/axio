@@ -1,4 +1,4 @@
-//! Heuristics for user-entered text. Rules return labels only.
+//! Best-effort screening of memory text. Rules return labels only.
 
 pub(super) fn rule(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();

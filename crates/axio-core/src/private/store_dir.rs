@@ -5,6 +5,11 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static SYNCED_DIRECTORIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct StoreDir {
     path: PathBuf,
     file: File,
@@ -67,6 +72,11 @@ impl StoreDir {
         })
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn completed_directory_syncs() -> usize {
+        SYNCED_DIRECTORIES.get()
+    }
+
     pub(crate) fn read(&self, name: &str) -> io::Result<File> {
         self.regular(name, platform::Access::Read)
     }
@@ -112,7 +122,12 @@ impl StoreDir {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-            platform::rename(self, &temp, name)
+            platform::rename(self, &temp, name)?;
+            #[cfg(unix)]
+            self.file.sync_all()?;
+            #[cfg(all(test, unix))]
+            SYNCED_DIRECTORIES.set(SYNCED_DIRECTORIES.get() + 1);
+            Ok(())
         });
         if result.is_err() {
             let _ = platform::unlink(self, &temp);

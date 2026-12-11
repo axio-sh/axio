@@ -103,6 +103,7 @@ jobs:
       - run: cargo test --workspace --exclude axio-gui --locked
       - run: cargo clippy -p axio-core --features memory --all-targets --locked -- -D warnings
       - run: cargo test -p axio-core --features memory --locked --lib memory::
+      - run: cargo test -p axio-core --features memory --locked --doc memory::
       # The PowerShell installer, against a release served from a local folder.
       - if: runner.os == 'Windows'
         shell: bash
