@@ -123,3 +123,10 @@ pub mod workspace;
 /// A loopback HTTP server the tests serve recorded replies from.
 #[cfg(test)]
 mod testserve;
+
+#[cfg(feature = "ordered-json")]
+fn sorted_json(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    value
+}
