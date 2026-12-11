@@ -33,6 +33,13 @@ pub fn live_speed_mark(custom: bool, tokens: u64, secs: f64) -> Option<String> {
     }
     Some(format!("{:.0} tok/s", tokens as f64 / secs))
 }
+
+/// Speed across whole replies. A tool between them is not a reply and
+/// must not be passed in.
+pub fn reply_speed(replies: &[(u64, f64)]) -> Option<String> {
+    let _ = replies;
+    None
+}
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
@@ -778,6 +785,15 @@ mod tests {
             crate::panels::shown(&custom.after_turn, &crate::panels::AFTER_TURN),
             ["context", "output"],
             "time and speed stay off that list"
+        );
+    }
+
+    #[test]
+    fn two_replies_keep_their_speed_across_a_slow_tool() {
+        assert_eq!(
+            reply_speed(&[(100, 1.0), (100, 1.0)]).as_deref(),
+            Some("100 tok/s"),
+            "a tool between replies is not part of the speed"
         );
     }
 
