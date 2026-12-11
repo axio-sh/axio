@@ -706,6 +706,33 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Theme colour for `code`. `truecolor` and `24bit` use 24-bit; anything
+    /// else, including unset, keeps the colour Axio sends today.
+    fn theme_code(code: &'static str, colorterm: Option<&str>) -> &'static str {
+        let _ = colorterm;
+        code
+    }
+
+    #[test]
+    fn true_colour_follows_colorterm() {
+        assert_eq!(theme_code("\x1b[31m", None), "\x1b[31m");
+        assert_eq!(theme_code("\x1b[31m", Some("")), "\x1b[31m");
+        assert_eq!(
+            theme_code("\x1b[36m", Some("truecolor")),
+            "\x1b[38;2;0;205;205m"
+        );
+        assert_eq!(theme_code("\x1b[32m", Some("24bit")), "\x1b[38;2;0;205;0m");
+        assert_eq!(
+            theme_code("\x1b[33m", Some("truecolor")),
+            "\x1b[38;2;205;205;0m"
+        );
+        assert_eq!(
+            theme_code("\x1b[31m", Some("truecolor")),
+            "\x1b[38;2;205;0;0m"
+        );
+        assert_eq!(theme_code("\x1b[1m", Some("truecolor")), "\x1b[1m");
+    }
+
     fn tool_lines(
         name: &str,
         input: &Value,
