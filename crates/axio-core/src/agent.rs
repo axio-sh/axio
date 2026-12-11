@@ -6,9 +6,7 @@ use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tool_status::{
-    HOOK_BLOCKED, HOOK_ENDED_TURN_PREFIX, NOT_FINISHED_PREFIX, NOT_RUN_PREFIX,
-    PERMISSION_WITHOUT_PROMPT, POST_TOOL_USE_MARKER, SKIPPED_AFTER_STOP, STOPPED,
-    TURN_LIMIT_REACHED, USER_DECLINED,
+    SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED, tool_status_text,
 };
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
@@ -535,7 +533,13 @@ impl Agent {
                 format!("--permission-mode bypassPermissions, or {rule}")
             };
             return Some(format!(
-                "{NOT_RUN_PREFIX} {name}{PERMISSION_WITHOUT_PROMPT}{how}"
+                concat!(
+                    tool_status_text!(NOT_RUN_PREFIX),
+                    " {}",
+                    tool_status_text!(PERMISSION_WITHOUT_PROMPT),
+                    "{}"
+                ),
+                name, how
             ));
         }
         #[derive(Clone)]
@@ -1138,7 +1142,10 @@ impl Agent {
     ) -> Result<(), String> {
         let submit = self.hook(Hook::UserPromptSubmit, None, json!({"prompt": text}), ui);
         if let Some(reason) = submit.block.or(submit.stop) {
-            ui.event(Event::Notice(&format!("prompt {HOOK_BLOCKED}: {reason}")));
+            ui.event(Event::Notice(&format!(
+                concat!("prompt ", tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
+            )));
             return Ok(());
         }
         if self.context >= self.compact_at() {
@@ -1275,7 +1282,10 @@ impl Agent {
                 let result = if stopped {
                     Err(SKIPPED_AFTER_STOP.into())
                 } else if let Some(reason) = &hook_stop {
-                    Err(format!("{HOOK_ENDED_TURN_PREFIX}{reason})"))
+                    Err(format!(
+                        concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                        reason
+                    ))
                 } else if !self.tools.iter().any(|t| t.name == name)
                     && !self.held.iter().any(|t| t.name == name)
                 {
@@ -1353,8 +1363,14 @@ impl Agent {
                         .collect()
                 };
                 let outs = match (&hook_stop, stopped) {
-                    (Some(reason), _) => skip(format!("{HOOK_ENDED_TURN_PREFIX}{reason})")),
-                    (None, true) => skip(format!("{NOT_RUN_PREFIX} {STOPPED}")),
+                    (Some(reason), _) => skip(format!(
+                        concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                        reason
+                    )),
+                    (None, true) => skip(format!(
+                        concat!(tool_status_text!(NOT_RUN_PREFIX), " {}"),
+                        STOPPED
+                    )),
                     (None, false) => host.run_all(&plans, self.mcp.clone(), ui),
                 };
                 for ((slot, id, input, context, plan), done) in pending.into_iter().zip(outs) {
@@ -1662,7 +1678,10 @@ impl Agent {
         let pre = self.hook(Hook::PreToolUse, Some(name), fields, ui);
         if let Some(reason) = pre.stop {
             return Err((
-                Err(format!("{HOOK_ENDED_TURN_PREFIX}{reason})")),
+                Err(format!(
+                    concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                    reason
+                )),
                 Some(reason),
                 input,
             ));
@@ -1671,9 +1690,10 @@ impl Agent {
             input = changed;
         }
         let refusal = match (pre.block, pre.permission) {
-            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => {
-                Some(format!("{HOOK_BLOCKED}: {reason}"))
-            }
+            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => Some(format!(
+                concat!(tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
+            )),
             (None, Some(Permission::Allow)) => None,
             (None, None) => self.check_permission(name, &input, ui),
             (None, Some(Permission::Ask(reason))) => {
@@ -1688,7 +1708,7 @@ impl Agent {
                     .or(input["description"].as_str())
                     .unwrap_or("");
                 (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
-                    .then(|| format!("{USER_DECLINED}{why}"))
+                    .then(|| format!(concat!(tool_status_text!(USER_DECLINED), "{}"), why))
             }
         };
         Ok((input, refusal, pre.context))
@@ -1717,7 +1737,10 @@ impl Agent {
             ui,
         );
         if let Some(reason) = post.block {
-            extra.push(format!("{POST_TOOL_USE_MARKER} {reason}"));
+            extra.push(format!(
+                concat!(tool_status_text!(POST_TOOL_USE_MARKER), " {}"),
+                reason
+            ));
         }
         extra.extend(post.context);
         if !extra.is_empty() {
@@ -1797,7 +1820,10 @@ impl Agent {
                 let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
                 let r = match (name, r, prompt) {
                     ("WebFetch", Ok(page), Some(prompt)) => match self.digest(&page, prompt, ui) {
-                        Err(e) if e == ABORTED => Err(format!("{NOT_FINISHED_PREFIX} {STOPPED}")),
+                        Err(e) if e == ABORTED => Err(format!(
+                            concat!(tool_status_text!(NOT_FINISHED_PREFIX), " {}"),
+                            STOPPED
+                        )),
                         Err(e) => Ok(format!(
                             "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
                         )),
