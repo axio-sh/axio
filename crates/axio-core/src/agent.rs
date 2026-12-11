@@ -180,6 +180,8 @@ pub struct Agent {
     mcp: Arc<Mcp>,
     subagents: Option<Arc<crate::subagent::Host>>,
     tools: Vec<ToolSpec>,
+    /// What `axio work --read/--write` lets the file tools touch.
+    pub scope: Option<Arc<crate::scope::Scope>>,
     /// MCP tools held back until the model loads them (see `set_tools`).
     held: Vec<ToolSpec>,
     complete: Arc<Complete>,
@@ -230,6 +232,7 @@ impl Agent {
             max_retries: 4,
             retry_unit: Duration::from_secs(1),
             max_turns: None,
+            scope: None,
             compact_model: None,
             fast_model: None,
             fast: false,
@@ -615,6 +618,17 @@ impl Agent {
         }
         self.tools.retain(|t| names.contains(&t.name));
         Ok(())
+    }
+
+    /// Changes the offered tools in place, as `axio work` slims their text.
+    pub fn map_tools(&mut self, f: impl FnMut(&mut ToolSpec)) {
+        self.tools.iter_mut().for_each(f);
+    }
+
+    /// The files the latest turn wrote or edited, with what they held
+    /// before (`None`: the turn created them).
+    pub fn changed_files(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        self.changed.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
@@ -1603,6 +1617,11 @@ impl Agent {
             Ok(x) => x,
             Err(done) => return done,
         };
+        let refusal = refusal.or_else(|| {
+            self.scope
+                .as_ref()
+                .and_then(|s| s.refuse(name, &input, &self.cwd))
+        });
         let result = match refusal {
             Some(r) => {
                 // Show refused calls too, so the user sees what was asked.
