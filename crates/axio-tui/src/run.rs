@@ -280,6 +280,63 @@ fn history_path() -> std::path::PathBuf {
     context::home().join("history.jsonl")
 }
 
+/// Notices for loads that finish after the prompt is on screen.
+struct LateHost;
+
+impl workspace::SetupHost for LateHost {
+    fn notice(&mut self, notice: workspace::Notice<'_>) {
+        match notice {
+            workspace::Notice::Untrusted => eprintln!(
+                "axio: ignoring this project's configuration (not trusted; run with --trust to allow it)"
+            ),
+            workspace::Notice::Duplicate(what) => eprintln!("axio: ignored duplicate {what}"),
+            workspace::Notice::InvalidRule(rule) => {
+                eprintln!("axio: ignored the permission rule {rule:?}")
+            }
+            workspace::Notice::SkippedHook(why) => eprintln!("axio: skipped hook: {why}"),
+            workspace::Notice::SkippedMcp(why) => eprintln!("axio: skipped MCP server: {why}"),
+            workspace::Notice::McpFailed(why) => {
+                eprintln!(
+                    "axio: MCP server failed to start: {}",
+                    crate::term::clean(why)
+                )
+            }
+            workspace::Notice::McpPending(line) => eprintln!("axio: {line}"),
+            workspace::Notice::SkippedRole(why) => eprintln!("axio: skipped role file {why}"),
+            workspace::Notice::ImportLater => {
+                eprintln!("asking again next time; `axio import` reviews this any time")
+            }
+        }
+    }
+
+    fn trust_project(
+        &mut self,
+        _: &std::path::Path,
+        _: &[std::path::PathBuf],
+    ) -> Result<bool, String> {
+        Err("the project is already open".into())
+    }
+
+    fn pick_session(&mut self, _: &[crate::session::Summary]) -> Result<usize, String> {
+        Err("the project is already open".into())
+    }
+
+    fn review_imports(
+        &mut self,
+        _: workspace::ImportReview<'_>,
+    ) -> Result<workspace::ImportDecision, String> {
+        Err("the project is already open".into())
+    }
+
+    fn choose_import(&mut self, _: &axio_core::import::Item) -> Result<bool, String> {
+        Err("the project is already open".into())
+    }
+
+    fn executable(&mut self) -> Result<std::path::PathBuf, String> {
+        std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))
+    }
+}
+
 fn load_history() -> Vec<String> {
     let text = std::fs::read_to_string(history_path()).unwrap_or_default();
     let mut all: Vec<String> = text
@@ -315,6 +372,7 @@ fn read_prompt(
     keys: &mut term::Keys,
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
+    paint: bool,
 ) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
@@ -322,8 +380,10 @@ fn read_prompt(
     }
     let mut width = term::width();
     let mut drawn = editor.layout(width);
-    print!("{}", drawn.redraw(0));
-    let _ = io::stdout().flush();
+    if paint {
+        print!("{}", drawn.redraw(0));
+        let _ = io::stdout().flush();
+    }
     let mut last_interrupt: Option<Instant> = None;
     loop {
         let key = if watch {
@@ -629,6 +689,78 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         mut prompt,
         prepared,
     } = launch;
+    let sessions = session::dir_for(&home, &cwd);
+    let mut term = crate::term_for(&cwd);
+    let mut prepared = prepared;
+
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
+    term.keys = Some(term::Keys::spawn());
+    eprintln!(
+        "{} {}",
+        term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
+        term.dim(&format!(
+            "{} · {} · {}",
+            model_line(&prepared.agent),
+            prepared.profile.name,
+            ui::short_path(
+                &cwd.display().to_string(),
+                std::path::Path::new("/nonexistent")
+            )
+        ))
+    );
+    let resumed_line = match prepared.resumed {
+        0 => String::new(),
+        n => format!("resumed {n} message{} · ", if n == 1 { "" } else { "s" }),
+    };
+    eprintln!(
+        "{}",
+        term.dim(&format!(
+            "{resumed_line}Esc stops a turn · /help · Ctrl-D exits"
+        ))
+    );
+    let recap = ui::recap(&prepared.agent.messages);
+    if !recap.is_empty() {
+        eprintln!();
+        for line in recap {
+            eprintln!("{}", term.dim(&line));
+        }
+    }
+    let mut shell_notes: Vec<String> = Vec::new();
+    let mut editor = editor::Editor::default();
+    editor.history = load_history();
+    editor.cwd = Some(cwd.clone());
+    let mut models = interactive::ModelCache::new();
+    editor.color = term.color;
+    if auth::missing_key(&prepared.agent.model.provider) {
+        eprintln!(
+            "{}",
+            term.dim(&format!(
+                "not signed in to {} yet",
+                prepared.agent.model.provider
+            ))
+        );
+        interactive::login(&mut prepared.agent, &mut term, &mut models, "");
+        if auth::missing_key(&prepared.agent.model.provider) {
+            eprintln!(
+                "{}",
+                term.dim(
+                    "still not signed in: /login signs in, and /model picks another provider's model"
+                )
+            );
+        }
+    }
+    // The prompt is on screen before skills, instructions and connectors load.
+    println!();
+    editor.footer = footer(
+        &prepared.agent,
+        &panels::shown(&prepared.status_line.under_prompt, &panels::UNDER_PROMPT),
+    );
+    print!("{}", editor.layout(term::width()).redraw(0));
+    let _ = io::stdout().flush();
+    prepared.finish(&mut LateHost)?;
+    let source = prepared.source;
+    prepared.agent.start(source, &mut term)?;
+    editor.commands = command_list(&prepared.library);
     let workspace::Prepared {
         mut agent,
         library,
@@ -639,70 +771,16 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         servers,
         mcp_failed: _,
         role_list,
-        resumed,
-        source,
+        ..
     } = prepared;
-    let sessions = session::dir_for(&home, &cwd);
-    let mut term = crate::term_for(&cwd);
-
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
-    term.keys = Some(term::Keys::spawn());
-    agent.start(source, &mut term)?;
-    eprintln!(
-        "{} {}",
-        term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
-        term.dim(&format!(
-            "{} · {} · {}",
-            model_line(&agent),
-            profile.name,
-            ui::short_path(
-                &cwd.display().to_string(),
-                std::path::Path::new("/nonexistent")
-            )
-        ))
-    );
-    let resumed = match resumed {
-        0 => String::new(),
-        n => format!("resumed {n} message{} · ", if n == 1 { "" } else { "s" }),
-    };
-    eprintln!(
-        "{}",
-        term.dim(&format!("{resumed}Esc stops a turn · /help · Ctrl-D exits"))
-    );
-    let recap = ui::recap(&agent.messages);
-    if !recap.is_empty() {
-        eprintln!();
-        for line in recap {
-            eprintln!("{}", term.dim(&line));
-        }
-    }
-    // `!` commands run since the last message, for the model with the next.
-    let mut shell_notes: Vec<String> = Vec::new();
-    let mut editor = editor::Editor::default();
-    editor.history = load_history();
-    editor.cwd = Some(cwd.clone());
-    editor.commands = command_list(&library);
-    let mut models = interactive::ModelCache::new();
-    editor.color = term.color;
-    // With no credential for the model's provider there is nothing to talk
-    // to yet: offer every way to sign in, a subscription included, before
-    // the first prompt. Leaving the list still gets a prompt.
-    if auth::missing_key(&agent.model.provider) {
-        eprintln!(
-            "{}",
-            term.dim(&format!("not signed in to {} yet", agent.model.provider))
-        );
-        interactive::login(&mut agent, &mut term, &mut models, "");
-        if auth::missing_key(&agent.model.provider) {
-            eprintln!(
-                "{}",
-                term.dim("still not signed in: /login signs in, and /model picks another provider's model")
-            );
-        }
-    }
+    let mut first_frame = true;
     loop {
         if prompt.is_empty() {
-            println!();
+            let paint = !first_frame;
+            if !first_frame {
+                println!();
+            }
+            first_frame = false;
             editor.footer = footer(
                 &agent,
                 &panels::shown(&status_line.under_prompt, &panels::UNDER_PROMPT),
@@ -713,7 +791,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, paint) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;

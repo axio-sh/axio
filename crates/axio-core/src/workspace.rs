@@ -389,6 +389,9 @@ pub struct Prepared {
     pub resumed: usize,
     /// `startup` or `resume`, for the SessionStart hooks.
     pub source: &'static str,
+    /// Skills, instructions, hooks, roles and MCP, loaded after the first
+    /// frame when this is set.
+    pending: Option<Later>,
 }
 
 /// What [`prepare`] built: an agent, or the listing [`Options::inspect`]
@@ -429,10 +432,6 @@ pub fn prepare(
         allowed: profile.plugins.clone(),
         imported,
     };
-    let library = sources.library();
-    for shadowed in &library.shadowed {
-        host.notice(Notice::Duplicate(shadowed));
-    }
     let spec = options
         .model
         .clone()
@@ -440,11 +439,7 @@ pub fn prepare(
         .or(config.model)
         .or(profile.model.clone())
         .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
-    let mut agent = Agent::new(
-        Model::parse(&spec),
-        cwd.to_path_buf(),
-        context::system_prompt(cwd, library.prompt_section().as_deref()),
-    );
+    let mut agent = Agent::new(Model::parse(&spec), cwd.to_path_buf(), String::new());
     agent.effort = options
         .effort
         .clone()
@@ -515,6 +510,42 @@ pub fn prepare(
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
     }
+    if options.interactive && options.inspect.is_none() {
+        if profile.modules.sandbox && !options.preview {
+            sandbox::activate(sandbox::Sandbox::for_project(
+                &settings::project_root(cwd),
+                config.sandbox_network.unwrap_or(false),
+            ))?;
+        }
+        if !agent.messages.is_empty() {
+            agent.context = agent.estimated_context();
+        }
+        return Ok(Opened::Ready(Box::new(Prepared {
+            agent,
+            library: skills::Library::default(),
+            sources,
+            project,
+            profile,
+            status_line,
+            servers: mcp::Config::default(),
+            mcp_failed: Vec::new(),
+            role_list: Vec::new(),
+            resumed,
+            source,
+            pending: Some(Later {
+                preview: options.preview,
+                interactive: true,
+                client_mcp: options.client_mcp.clone(),
+                subagents: config.subagents,
+                sandbox_network: config.sandbox_network.unwrap_or(false),
+            }),
+        })));
+    }
+    let library = sources.library();
+    for shadowed in &library.shadowed {
+        host.notice(Notice::Duplicate(shadowed));
+    }
+    agent.system = context::system_prompt(cwd, library.prompt_section().as_deref());
     agent.hooks = sources.hooks(cwd)?;
     for skipped in &agent.hooks.skipped {
         host.notice(Notice::SkippedHook(skipped));
@@ -604,7 +635,112 @@ pub fn prepare(
         role_list,
         resumed,
         source,
+        pending: None,
     })))
+}
+
+/// What an interactive open still has to load after the prompt is drawn.
+struct Later {
+    preview: bool,
+    interactive: bool,
+    client_mcp: Option<Value>,
+    subagents: settings::Subagents,
+    /// Already applied for an interactive open, before the frame.
+    sandbox_network: bool,
+}
+
+impl Prepared {
+    /// Loads skills, instruction files, hooks, roles and MCP configuration.
+    /// Independent reads run on threads. The system prompt and tool list
+    /// match a non-interactive open of the same home. Safe to call twice.
+    pub fn finish(&mut self, host: &mut dyn SetupHost) -> Result<(), String> {
+        let Some(later) = self.pending.take() else {
+            return Ok(());
+        };
+        let cwd = self.agent.cwd.clone();
+        let sources = &self.sources;
+        let (library, hooks, servers, roles) = std::thread::scope(|scope| {
+            let library = scope.spawn(|| sources.library());
+            let hooks = scope.spawn(|| sources.hooks(&cwd));
+            let servers = scope.spawn(|| sources.mcp());
+            let roles = scope.spawn(|| sources.roles());
+            (
+                library.join().expect("skills"),
+                hooks.join().expect("hooks"),
+                servers.join().expect("mcp"),
+                roles.join().expect("roles"),
+            )
+        });
+        for shadowed in &library.shadowed {
+            host.notice(Notice::Duplicate(shadowed));
+        }
+        self.agent.system = context::system_prompt(&cwd, library.prompt_section().as_deref());
+        self.agent.hooks = hooks?;
+        for skipped in &self.agent.hooks.skipped {
+            host.notice(Notice::SkippedHook(skipped));
+        }
+        let mut servers = servers?;
+        if let Some(doc) = &later.client_mcp {
+            servers.add(doc, None, Path::new("the ACP client"));
+        }
+        for skipped in &servers.skipped {
+            host.notice(Notice::SkippedMcp(skipped));
+        }
+        let (started, connecting) = if later.preview || servers.servers.is_empty() {
+            (mcp::Mcp::rooted(&cwd), None)
+        } else {
+            let mut connecting = mcp::Connecting::spawn(&servers.servers, &cwd);
+            if later.interactive {
+                (mcp::Mcp::rooted(&cwd), Some(connecting))
+            } else {
+                let mut mcp = mcp::Mcp::rooted(&cwd);
+                let waiting = connecting.take(&mut mcp, Some(mcp::join_cap()), &mut || {});
+                for line in &waiting {
+                    host.notice(Notice::McpPending(line));
+                }
+                let keep = if connecting.pending() {
+                    Some(connecting)
+                } else {
+                    None
+                };
+                (mcp, keep)
+            }
+        };
+        self.mcp_failed = started.failed.clone();
+        for failed in &self.mcp_failed {
+            host.notice(Notice::McpFailed(failed));
+        }
+        // Interactive already activated the sandbox, before the frame.
+        if self.profile.modules.sandbox && !later.preview && !later.interactive {
+            sandbox::activate(sandbox::Sandbox::for_project(
+                &settings::project_root(&cwd),
+                later.sandbox_network,
+            ))?;
+        }
+        self.agent.set_tools(self.profile.modules, started);
+        if !later.interactive {
+            self.agent.note_mcp_waited();
+        }
+        if let Some(connecting) = connecting {
+            self.agent.defer_mcp(connecting);
+        }
+        let (roles, role_errors) = roles;
+        for e in &role_errors {
+            host.notice(Notice::SkippedRole(e));
+        }
+        self.role_list = roles.clone();
+        if self.profile.modules.agents && subagent::depth() == 0 {
+            self.agent.set_subagents(subagent::Host::new(
+                host.executable()?,
+                roles,
+                later.subagents,
+                0,
+            ));
+        }
+        self.library = library;
+        self.servers = servers;
+        Ok(())
+    }
 }
 
 /// This directory's recent sessions, and the one the host picks.
@@ -961,5 +1097,32 @@ mod tests {
             p.library.skills.is_empty(),
             "skills wait until after the first frame"
         );
+        let mut interactive = p;
+        interactive.finish(&mut Script::default()).unwrap();
+        let Opened::Ready(sync) = prepare(
+            &home,
+            &work,
+            &Options {
+                interactive: false,
+                no_session: true,
+                profile: Some("minimal".into()),
+                ..Options::default()
+            },
+            &mut Script::default(),
+        )
+        .unwrap() else {
+            panic!("ready");
+        };
+        assert_eq!(
+            interactive.agent.system, sync.agent.system,
+            "the first request's rules match a synchronous open"
+        );
+        assert_eq!(
+            interactive.agent.tool_names(),
+            sync.agent.tool_names(),
+            "the first request's tools match a synchronous open"
+        );
+        assert!(interactive.agent.system.contains("MARKER-INSTRUCTION-xyz"));
+        assert!(interactive.library.skills.iter().any(|s| s.name == "demo"));
     }
 }
