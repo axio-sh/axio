@@ -570,7 +570,10 @@ fn run() -> Result<ExitCode, String> {
         && command != "mcp"
         && let Some(piece) = handoff::piece_for(command)
     {
-        return handoff::run(&piece, &all[1..]);
+        return match piece.path {
+            Some(path) => handoff::run_at(&piece.name, &path, &all[1..]),
+            None => handoff::run(&piece.name, &all[1..]),
+        };
     }
     let args = if all.first().is_some_and(|a| a == "agents") {
         Args {

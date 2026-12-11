@@ -78,12 +78,14 @@ A piece can add commands without a change to axio. `~/.axio/pieces.json`
 lists them:
 
 ```json
-{"pieces": [{"name": "dictation", "commands": ["dictate"]}]}
+{"pieces": [{"name": "dictation", "path": "/absolute/path/to/axio-dictation", "commands": [{"name": "dictate", "summary": "push-to-talk, on this computer"}]}]}
 ```
 
-`axio dictate` then hands off to `axio-dictation`. A command axio already
-knows stays axio's. If the file is missing or not this manifest, nothing
-changes.
+`axio dictate` then hands off to that program, or to `axio-dictation` beside
+`axio` or in an absolute directory on `PATH` when `path` is absent. A
+relative path, and a `PATH` entry that is `.`, empty or relative, is not
+used. A command axio already knows stays axio's. If the file is missing,
+a symlink, or not this manifest, nothing changes.
 
 `ax pieces add <piece>` will install a piece. That command is not built
 yet. Until it is, put `axio-<piece>` beside `axio` or on `PATH` yourself.

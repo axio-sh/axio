@@ -1,6 +1,6 @@
 //! `ax gui` / `ax app` and commands declared in `~/.axio/pieces.json` hand off
 //! to `axio-<piece>`. The piece is the file beside the running executable, or
-//! else the one on `PATH`. These tests run a copy of axio so the stub can sit
+//! else an absolute directory on `PATH`. These tests run a copy of axio so the stub can sit
 //! next to it; nothing here calls a model.
 
 use std::fs;
@@ -110,7 +110,7 @@ impl Fixture {
     fn run(
         &self,
         args: &[&str],
-        path: impl AsRef<std::ffi::OsStr>,
+        path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
         extra: &[(&str, &str)],
     ) -> Output {
         let mut cmd = Command::new(self.exe());
@@ -299,6 +299,33 @@ fn a_recorded_absolute_path_is_the_program() {
 }
 
 #[test]
+fn a_missing_recorded_path_does_not_fall_back_to_path() {
+    let fx = Fixture::new("missing-recorded");
+    fx.place(&fx.root.join("path"), "axio-dictation");
+    let missing = fx
+        .root
+        .join("recorded")
+        .join(format!("axio-dictation{}", std::env::consts::EXE_SUFFIX));
+    fx.pieces(&design_manifest(
+        "dictation",
+        Some(&missing),
+        "dictate",
+        "push-to-talk, on this computer",
+    ));
+    let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
+    assert!(
+        !text(&out.stdout).contains("stub-ran"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        text(&out.stderr).contains("not installed"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn a_relative_manifest_path_is_not_a_program() {
     let fx = Fixture::new("rel-manifest");
     fs::create_dir_all(fx.root.join("work/rel")).unwrap();
@@ -333,7 +360,8 @@ fn dot_empty_and_relative_path_entries_are_skipped() {
         text(&dot.stdout)
     );
 
-    let empty = fx.run(&["gui", "--version"], join_path(&["", ""]), &[]);
+    let empty_path = join_path(&["", ""]);
+    let empty = fx.run(&["gui", "--version"], &empty_path, &[]);
     assert!(
         !text(&empty.stdout).contains("stub-ran"),
         "an empty PATH entry ran the copy in the working directory\n{}",
