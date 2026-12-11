@@ -2,28 +2,28 @@
 class Axio < Formula
   desc "Minimal, fast coding agent in one Rust binary"
   homepage "https://github.com/axio-sh/axio"
-  version "0.13.1"
+  version "0.14.0"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/axio-sh/axio/releases/download/v0.13.1/axio-aarch64-apple-darwin"
-      sha256 "6a569a2a5cdc290067631629dff85ad95a2ee013897529f218402e47fb105eff"
+      url "https://github.com/axio-sh/axio/releases/download/v0.14.0/axio-aarch64-apple-darwin"
+      sha256 "52035e44d25de3ccdf0636c75c83d2a153fdb9c8f939342fbb0e7ca83a9e9c56"
     end
     on_intel do
-      url "https://github.com/axio-sh/axio/releases/download/v0.13.1/axio-x86_64-apple-darwin"
-      sha256 "237c64c31bc261dcdd7e616a10fc0e0ed5f30bbde3a523279c464e0f50a83c70"
+      url "https://github.com/axio-sh/axio/releases/download/v0.14.0/axio-x86_64-apple-darwin"
+      sha256 "b99faba268d9950604b2ef88d76e0a9a7c31c3402f72839c1482a02c175b45c7"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/axio-sh/axio/releases/download/v0.13.1/axio-aarch64-unknown-linux-musl"
-      sha256 "25e2dce1b0244fb99962a747bbdf8f476ba1fbd0bcc6c3ed582ae18812080f1f"
+      url "https://github.com/axio-sh/axio/releases/download/v0.14.0/axio-aarch64-unknown-linux-musl"
+      sha256 "8ca7e0e57031e06c0bc0cc21fd860cabfe36b97669fcfabaeed0f7a0b0888b5a"
     end
     on_intel do
-      url "https://github.com/axio-sh/axio/releases/download/v0.13.1/axio-x86_64-unknown-linux-musl"
-      sha256 "faa4341529885d9e6cf61bb92c27daa850e86baa4920c946e8bb10d79b67ee03"
+      url "https://github.com/axio-sh/axio/releases/download/v0.14.0/axio-x86_64-unknown-linux-musl"
+      sha256 "f278c4686d2d397c13b1c6155b309228540431355455bd78325ee2258064ed8f"
     end
   end
 
