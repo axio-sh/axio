@@ -34,12 +34,16 @@ else
 fi
 
 # 2. The Homebrew formula names the newest released version, and every
-#    GitHub URL in it points at this repository.
+#    GitHub URL in it points at this repository. The formula needs the
+#    release's SHA256SUMS, so it follows in its own pull request
+#    (docs/releasing.md): from the release pull request until then, it may
+#    still name the version before.
 formula=Formula/axio.rb
 [ -f "$formula" ] || fail "$formula is missing"
 formula_version=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$formula")
 [ -n "$formula_version" ] || fail "$formula has no version line"
-[ "$formula_version" = "$latest" ] ||
+previous=$(sed -n 's/^## \[\([^][]*\)\].*/\1/p' CHANGELOG.md | sed -n 2p)
+[ "$formula_version" = "$latest" ] || [ "$formula_version" = "$previous" ] ||
   fail "$formula says $formula_version but the newest released version is $latest"
 other=$(grep -o 'https://github.com/[A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*' "$formula" |
   grep -v '^https://github.com/axio-sh/axio$' || true)
