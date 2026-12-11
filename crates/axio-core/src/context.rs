@@ -198,6 +198,80 @@ pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
     prompt.push_str(&place(cwd));
     prompt
 }
+/// `/init`: asks the model to write or improve the project's AGENTS.md.
+pub fn init_prompt(root: &Path, extra: &str) -> String {
+    let mut p = format!(
+        "Study this project and write an AGENTS.md at {} for coding agents who will work in it later. Include the exact commands to build, test, lint and run it, checked against the repository (package files, scripts, CI configuration); how the code is laid out; conventions and constraints that are not obvious from reading the code; and what commonly goes wrong. Keep it short and specific to this project: no generic advice and nothing a reader gets from the file tree. If an AGENTS.md or CLAUDE.md already exists, improve it rather than starting over, and keep what is still true. Fold in rules from .cursor/rules, .cursorrules or .github/copilot-instructions.md where they apply.",
+        root.join("AGENTS.md").display()
+    );
+    if !extra.is_empty() {
+        p.push_str(&format!("\n\nAlso: {extra}"));
+    }
+    p
+}
+
+/// One part of the context window, for `/context` and ACP clients.
+pub struct Part {
+    pub label: String,
+    pub tokens: u64,
+}
+
+/// What fills the context window, part by part, for `/context` and ACP
+/// clients. Sizes are estimates at four characters a token, like
+/// compaction's. MCP servers' instructions arrive with their first loaded
+/// tool, so they count under Messages.
+pub fn context_parts(
+    agent: &crate::agent::Agent,
+    library: &crate::skills::Library,
+    cwd: &Path,
+) -> Vec<Part> {
+    let tokens = |chars: usize| (chars / 4) as u64;
+    let project: usize = files(cwd)
+        .iter()
+        .map(|(p, t)| t.len() + p.display().to_string().len() + 50)
+        .sum();
+    let skills = library.prompt_section().map_or(0, |s| s.len());
+    let held = agent.held_list_size();
+    let base = agent.system.len().saturating_sub(project + skills + held);
+    let mut builtin = 0;
+    let mut agent_tool = 0;
+    let mut servers: Vec<(String, usize)> = Vec::new();
+    for t in agent.tool_specs() {
+        let size = t.name.len() + t.description.len() + t.schema.to_string().len();
+        if t.name == "Agent" {
+            agent_tool += size;
+        } else if let Some(rest) = t.name.strip_prefix("mcp__") {
+            let server = rest.split("__").next().unwrap_or(rest).to_string();
+            match servers.iter_mut().find(|(s, _)| *s == server) {
+                Some((_, n)) => *n += size,
+                None => servers.push((server, size)),
+            }
+        } else {
+            builtin += size;
+        }
+    }
+    let part = |label: &str, tokens: u64| Part {
+        label: label.into(),
+        tokens,
+    };
+    let mut parts = vec![
+        part("System prompt", tokens(base)),
+        part("AGENTS.md", tokens(project)),
+        part("Skills list", tokens(skills)),
+        part("MCP tool list", tokens(held)),
+        part("Built-in tools", tokens(builtin)),
+        part("Agent tool", tokens(agent_tool)),
+    ];
+    for (server, size) in servers {
+        parts.push(part(&format!("MCP: {server}"), tokens(size)));
+    }
+    parts.push(part(
+        "Messages",
+        crate::compact::estimate_tokens(&agent.messages),
+    ));
+    parts.retain(|p| p.tokens > 0);
+    parts
+}
 
 /// A sub-agent's system prompt: its role, the project's instructions when
 /// `rules` is set, and where it works.

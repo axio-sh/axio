@@ -504,7 +504,7 @@ impl Server {
         let result = if text.trim() == "/compact" {
             s.agent.compact("manual", &mut turn).map(|_| ())
         } else {
-            match crate::command(&s.library, &text) {
+            match crate::skills::command(&s.library, &text) {
                 Some(Err(e)) => Err(e),
                 Some(Ok(expanded)) => s.agent.prompt_with(&expanded, attached, &mut turn),
                 None => s.agent.prompt_with(&text, attached, &mut turn),
@@ -524,7 +524,7 @@ impl Server {
             "cachedWriteTokens": u.cache_write,
         });
         // What fills the context now, for clients that show it part by part.
-        let parts: Vec<Value> = crate::context_parts(&s.agent, &s.library, &s.agent.cwd)
+        let parts: Vec<Value> = crate::context::context_parts(&s.agent, &s.library, &s.agent.cwd)
             .iter()
             .map(|p| json!({"label": p.label, "tokens": p.tokens}))
             .collect();

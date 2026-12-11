@@ -224,6 +224,20 @@ fn command_description(f: &HashMap<String, String>, body: &str) -> String {
     }
 }
 
+/// `/name args` for a command or invocable skill. `None` for ordinary text,
+/// including paths such as `/usr/bin/x`.
+pub fn command(lib: &Library, input: &str) -> Option<Result<String, String>> {
+    let rest = input.strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    Some(
+        lib.expand(name, args.trim())
+            .ok_or_else(|| format!("unknown command /{name}; /help lists them")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +366,20 @@ mod tests {
         let tester = roles.iter().find(|r| r.name == "tester").expect("tester");
         assert!(tester.tools.as_ref().unwrap().contains(&"Bash".to_string()));
         assert!(!tester.instructions.is_empty());
+    }
+
+    #[test]
+    fn slash_input_is_a_command_only_when_it_names_one() {
+        let lib = Library::default();
+        assert_eq!(command(&lib, "fix the bug"), None);
+        assert_eq!(
+            command(&lib, "/usr/bin/env is broken"),
+            None,
+            "paths are text"
+        );
+        assert_eq!(
+            command(&lib, "/nope a b"),
+            Some(Err("unknown command /nope; /help lists them".into()))
+        );
     }
 }

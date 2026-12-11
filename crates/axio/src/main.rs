@@ -10,6 +10,7 @@ mod oauth;
 mod panels;
 mod plugin_cli;
 mod print;
+mod setup;
 mod term;
 mod ui;
 mod update;
@@ -18,7 +19,7 @@ mod update;
 pub use axio_core::{
     agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
     permissions, plan, plugins, private, profile, provider, roles, sandbox, search, session,
-    settings, skills, sse, subagent, toml_lite, tools, web,
+    settings, skills, sse, subagent, toml_lite, tools, web, workspace,
 };
 
 use agent::Agent;
@@ -92,9 +93,6 @@ struct Args {
     pick_session: bool,
     session: Option<PathBuf>,
     no_session: bool,
-    /// Only what a new session would offer: no session file, MCP servers or
-    /// sandbox.
-    preview: bool,
     trust: bool,
     permission_mode: Option<String>,
     profile: Option<String>,
@@ -104,9 +102,46 @@ struct Args {
     mcp_command: Option<Vec<String>>,
     /// `axio agents`: list the sub-agent roles.
     list_roles: bool,
-    /// MCP servers an ACP client adds, in `mcp.json` form.
-    client_mcp: Option<serde_json::Value>,
     prompt: Vec<String>,
+}
+
+impl Args {
+    /// How to open the workspace for these arguments.
+    fn options(&self, interactive: bool) -> workspace::Options {
+        workspace::Options {
+            interactive,
+            trust: self.trust,
+            no_project_config: self.no_project_config,
+            no_import: self.no_import,
+            profile: self.profile.clone().or_else(program_profile),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            ultra: self.ultra,
+            permission_mode: self.permission_mode.clone(),
+            resume: match (&self.session, self.resume_latest, self.pick_session) {
+                (Some(p), _, _) => workspace::Resume::Named(p.clone()),
+                (None, true, _) => workspace::Resume::Latest,
+                (None, false, true) => workspace::Resume::Pick,
+                _ => workspace::Resume::New,
+            },
+            no_session: self.no_session,
+            inspect: if self.mcp_command.is_some() {
+                Some(workspace::Inspect::Mcp)
+            } else if self.list_roles {
+                Some(workspace::Inspect::Roles)
+            } else {
+                None
+            },
+            ..workspace::Options::default()
+        }
+    }
+}
+
+/// The profile this program's name picks: `axio-full` picks `full`.
+fn program_profile() -> Option<String> {
+    std::env::args()
+        .next()
+        .and_then(|a| profile::from_program(&a))
 }
 
 fn version_line(release: &str, dev: Option<(&str, &str, &str)>) -> String {
@@ -165,54 +200,6 @@ fn parse_args() -> Result<Option<Args>, String> {
         }
     }
     Ok(Some(a))
-}
-
-/// Lists this directory's recent sessions and reads which to continue.
-fn pick_session(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let recent = session::recent(dir, 10);
-    if recent.is_empty() {
-        return Err("no saved sessions in this directory".into());
-    }
-    let now = std::time::SystemTime::now();
-    for (i, s) in recent.iter().enumerate() {
-        let secs = now.duration_since(s.modified).map_or(0, |d| d.as_secs());
-        let age = match secs {
-            0..60 => "just now".to_string(),
-            60..3600 => format!("{}m ago", secs / 60),
-            3600..86_400 => format!("{}h ago", secs / 3600),
-            _ => format!("{}d ago", secs / 86_400),
-        };
-        let first: String = s
-            .first_prompt
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(70)
-            .collect();
-        eprintln!(
-            "{:>2}  {age:>8}  {first}  \x1b[2m({} messages)\x1b[0m",
-            i + 1,
-            s.messages
-        );
-    }
-    eprint!("Continue which? [1] ");
-    let _ = io::stderr().flush();
-    let mut line = String::new();
-    io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    let n = match line.trim() {
-        "" => 1,
-        t => t
-            .parse::<usize>()
-            .map_err(|_| format!("not a number: {t}"))?,
-    };
-    recent
-        .into_iter()
-        .nth(n.wrapping_sub(1))
-        .map(|s| s.path)
-        .ok_or_else(|| format!("there is no session {n}"))
 }
 
 /// The model with its effort, for the header and /model. Ultra shows in
@@ -325,72 +312,6 @@ fn status_lines(
     ]
 }
 
-/// `/init`: asks the model to write or improve the project's AGENTS.md.
-fn init_prompt(root: &std::path::Path, extra: &str) -> String {
-    let mut p = format!(
-        "Study this project and write an AGENTS.md at {} for coding agents who will work in it later. Include the exact commands to build, test, lint and run it, checked against the repository (package files, scripts, CI configuration); how the code is laid out; conventions and constraints that are not obvious from reading the code; and what commonly goes wrong. Keep it short and specific to this project: no generic advice and nothing a reader gets from the file tree. If an AGENTS.md or CLAUDE.md already exists, improve it rather than starting over, and keep what is still true. Fold in rules from .cursor/rules, .cursorrules or .github/copilot-instructions.md where they apply.",
-        root.join("AGENTS.md").display()
-    );
-    if !extra.is_empty() {
-        p.push_str(&format!("\n\nAlso: {extra}"));
-    }
-    p
-}
-
-/// What fills the context window, part by part, for `/context` and ACP
-/// clients. Sizes are estimates at four characters a token, like
-/// compaction's. MCP servers' instructions arrive with their first loaded
-/// tool, so they count under Messages.
-pub(crate) fn context_parts(
-    agent: &Agent,
-    library: &skills::Library,
-    cwd: &std::path::Path,
-) -> Vec<panels::Part> {
-    let tokens = |chars: usize| (chars / 4) as u64;
-    let project: usize = context::files(cwd)
-        .iter()
-        .map(|(p, t)| t.len() + p.display().to_string().len() + 50)
-        .sum();
-    let skills = library.prompt_section().map_or(0, |s| s.len());
-    let held = agent.held_list_size();
-    let base = agent.system.len().saturating_sub(project + skills + held);
-    let mut builtin = 0;
-    let mut agent_tool = 0;
-    let mut servers: Vec<(String, usize)> = Vec::new();
-    for t in agent.tool_specs() {
-        let size = t.name.len() + t.description.len() + t.schema.to_string().len();
-        if t.name == "Agent" {
-            agent_tool += size;
-        } else if let Some(rest) = t.name.strip_prefix("mcp__") {
-            let server = rest.split("__").next().unwrap_or(rest).to_string();
-            match servers.iter_mut().find(|(s, _)| *s == server) {
-                Some((_, n)) => *n += size,
-                None => servers.push((server, size)),
-            }
-        } else {
-            builtin += size;
-        }
-    }
-    let part = |label: &str, tokens: u64| panels::Part {
-        label: label.into(),
-        tokens,
-    };
-    let mut parts = vec![
-        part("System prompt", tokens(base)),
-        part("AGENTS.md", tokens(project)),
-        part("Skills list", tokens(skills)),
-        part("MCP tool list", tokens(held)),
-        part("Built-in tools", tokens(builtin)),
-        part("Agent tool", tokens(agent_tool)),
-    ];
-    for (server, size) in servers {
-        parts.push(part(&format!("MCP: {server}"), tokens(size)));
-    }
-    parts.push(part("Messages", compact::estimate_tokens(&agent.messages)));
-    parts.retain(|p| p.tokens > 0);
-    parts
-}
-
 /// `/context`: what fills the context window, part by part.
 fn context_lines(
     agent: &Agent,
@@ -398,7 +319,7 @@ fn context_lines(
     cwd: &std::path::Path,
     color: bool,
 ) -> Vec<String> {
-    let parts = context_parts(agent, library, cwd);
+    let parts = context::context_parts(agent, library, cwd);
     let mut lines = panels::context_view(
         &parts,
         agent.model.context_window(),
@@ -626,245 +547,10 @@ fn read_prompt(
     }
 }
 
-/// The project root when its configuration may load. Asks once per project in
-/// interactive mode; `-p` runs only use projects trusted earlier or `--trust`.
-fn trusted_project(
-    home: &std::path::Path,
-    cwd: &std::path::Path,
-    args: &Args,
-    interactive: bool,
-) -> Result<Option<std::path::PathBuf>, String> {
-    let root = settings::project_root(cwd);
-    let files = settings::project_config(&root);
-    if args.no_project_config || files.is_empty() {
-        return Ok(None);
-    }
-    let mut trust = settings::Trust::load(home);
-    let trusted = match trust.decision(&root) {
-        settings::Decision::Trusted => true,
-        _ if args.trust => true,
-        settings::Decision::Declined => false,
-        settings::Decision::Unknown if interactive => {
-            eprintln!("This project has configuration that can make axio run programs:");
-            for f in &files {
-                eprintln!("  {}", f.display());
-            }
-            eprint!("Trust {}? [y/N] ", root.display());
-            let _ = io::stderr().flush();
-            let mut answer = String::new();
-            io::stdin()
-                .read_line(&mut answer)
-                .map_err(|e| e.to_string())?;
-            let yes = matches!(answer.trim(), "y" | "Y" | "yes");
-            trust.record(home, &root, yes)?;
-            yes
-        }
-        settings::Decision::Unknown => false,
-    };
-    if !trusted {
-        eprintln!(
-            "axio: ignoring this project's configuration (not trusted; run with --trust to allow it)"
-        );
-    }
-    Ok(trusted.then_some(root))
-}
-
-/// Where configuration comes from: `~/.axio/agent`, then a trusted project,
-/// with plugins limited to those the profile allows.
-struct Sources {
-    home: PathBuf,
-    project: Option<PathBuf>,
-    allowed: Option<Vec<String>>,
-    /// Accepted items from other harnesses, used in place.
-    imported: Vec<import::Item>,
-}
-
-impl Sources {
-    fn imported_plugins(&self) -> impl Iterator<Item = (&str, &std::path::Path, bool)> {
-        self.imported
-            .iter()
-            .filter_map(|i| match &i.kind {
-                import::Kind::Plugin { root, codex } => {
-                    Some((i.name.as_str(), root.as_path(), *codex))
-                }
-                _ => None,
-            })
-            .filter(|(name, _, _)| {
-                self.allowed
-                    .as_ref()
-                    .is_none_or(|a| a.iter().any(|n| n == "*" || n == name))
-            })
-    }
-
-    fn plugins(&self, dir: std::path::PathBuf) -> Vec<plugins::Plugin> {
-        plugins::list(&dir, self.allowed.as_deref())
-    }
-
-    /// Hooks from global settings and plugins, then a trusted project's.
-    fn hooks(&self, cwd: &std::path::Path) -> Result<hooks::Hooks, String> {
-        let mut h = hooks::Hooks::new(self.project.as_deref().unwrap_or(cwd).to_path_buf());
-        let mut add = |settings: std::path::PathBuf, dir: std::path::PathBuf| {
-            h.add_file(&settings, None)?;
-            for p in self.plugins(dir) {
-                h.add_file(&p.root.join("hooks/hooks.json"), Some(&p.root))?;
-            }
-            Ok::<_, String>(())
-        };
-        add(self.home.join("settings.json"), self.home.join("plugins"))?;
-        if let Some(root) = &self.project {
-            add(root.join(".axio/settings.json"), root.join(".axio/plugins"))?;
-        }
-        // `axio import` already listed what an imported item cannot do.
-        let noticed = h.skipped.len();
-        for i in &self.imported {
-            if let import::Kind::Hooks(file) = &i.kind {
-                h.add_file(file, None)?;
-            }
-        }
-        for (_, root, codex) in self.imported_plugins() {
-            let file = if codex {
-                root.join(".codex-plugin/hooks.json")
-            } else {
-                root.join("hooks/hooks.json")
-            };
-            h.add_file(&file, Some(root))?;
-        }
-        h.skipped.truncate(noticed);
-        Ok(h)
-    }
-
-    /// Role files: plugins' (global, imported, then the project's), then
-    /// `~/.axio/agent/agents`, then a trusted project's `.axio/agents`.
-    fn roles(&self) -> (Vec<roles::Role>, Vec<String>) {
-        let mut plugin_roots: Vec<std::path::PathBuf> = self
-            .plugins(self.home.join("plugins"))
-            .into_iter()
-            .map(|p| p.root)
-            .collect();
-        plugin_roots.extend(
-            self.imported_plugins()
-                .map(|(_, root, _)| root.to_path_buf()),
-        );
-        if let Some(root) = &self.project {
-            plugin_roots.extend(
-                self.plugins(root.join(".axio/plugins"))
-                    .into_iter()
-                    .map(|p| p.root),
-            );
-        }
-        let mut dirs = roles::dirs(&self.home, self.project.as_deref(), &plugin_roots);
-        // Imported folders sit just below axio's own.
-        let at = plugin_roots.len();
-        for i in &self.imported {
-            if let import::Kind::Agents(dir) = &i.kind {
-                dirs.insert(at, dir.clone());
-            }
-        }
-        roles::load(&dirs)
-    }
-
-    /// Every plugin that loads: name, version and folder.
-    fn all_plugins(&self) -> Vec<(String, Option<String>, std::path::PathBuf)> {
-        let mut v: Vec<(String, Option<String>, std::path::PathBuf)> = self
-            .plugins(self.home.join("plugins"))
-            .into_iter()
-            .map(|p| (p.name, p.version, p.root))
-            .collect();
-        if let Some(root) = &self.project {
-            v.extend(
-                self.plugins(root.join(".axio/plugins"))
-                    .into_iter()
-                    .map(|p| (format!("{} (project)", p.name), p.version, p.root)),
-            );
-        }
-        v.extend(
-            self.imported_plugins()
-                .map(|(n, root, _)| (format!("{n} (imported)"), None, root.to_path_buf())),
-        );
-        v
-    }
-
-    /// MCP servers from `mcp.json` and plugins, then a trusted project's.
-    fn mcp(&self) -> Result<mcp::Config, String> {
-        let mut c = mcp::Config::default();
-        let mut add = |file: std::path::PathBuf, dir: std::path::PathBuf| {
-            c.add_file(&file, None)?;
-            for p in self.plugins(dir) {
-                c.add_file(&p.root.join(".mcp.json"), Some(&p.root))?;
-            }
-            Ok::<_, String>(())
-        };
-        add(self.home.join("mcp.json"), self.home.join("plugins"))?;
-        if let Some(root) = &self.project {
-            add(root.join(".mcp.json"), root.join(".axio/plugins"))?;
-        }
-        let noticed = c.skipped.len();
-        for i in &self.imported {
-            if let import::Kind::Mcp(entry) = &i.kind {
-                let source = std::path::PathBuf::from(format!("{} (imported)", i.harness));
-                c.add(
-                    &serde_json::json!({"mcpServers": {i.name.clone(): entry}}),
-                    None,
-                    &source,
-                );
-            }
-        }
-        for (_, root, codex) in self.imported_plugins() {
-            let file = if codex {
-                root.join(".codex-plugin/mcp.json")
-            } else {
-                root.join(".mcp.json")
-            };
-            c.add_file(&file, Some(root))?;
-        }
-        c.skipped.truncate(noticed);
-        Ok(c)
-    }
-
-    /// Skills and commands: a trusted project's first, so it can override
-    /// global ones, then `~/.axio/agent` and its plugins.
-    fn library(&self) -> skills::Library {
-        let mut lib = skills::Library::default();
-        if let Some(root) = &self.project {
-            lib.add_dir(&root.join(".axio"), None);
-            for p in self.plugins(root.join(".axio/plugins")) {
-                lib.add_dir(&p.root, Some(&p.name));
-            }
-        }
-        lib.add_dir(&self.home, None);
-        for p in self.plugins(self.home.join("plugins")) {
-            lib.add_dir(&p.root, Some(&p.name));
-        }
-        // The same skill installed in several harnesses is expected.
-        let noticed = lib.shadowed.len();
-        for i in &self.imported {
-            if let import::Kind::Skills(base) = &i.kind {
-                lib.add_dir(base, None);
-            }
-        }
-        for (name, root, _) in self.imported_plugins() {
-            lib.add_dir(root, Some(name));
-        }
-        lib.shadowed.truncate(noticed);
-        lib
-    }
-}
-
 /// The command after a leading `!`, which runs in the shell without the
 /// model.
 fn shell_command(input: &str) -> Option<&str> {
     Some(input.strip_prefix('!')?.trim()).filter(|c| !c.is_empty())
-}
-
-/// What the model is told about a `!` command, with the next message.
-fn shell_note(command: &str, result: &Result<String, String>) -> String {
-    let output = match result {
-        Ok(t) | Err(t) if t.is_empty() => "(no output)",
-        Ok(t) | Err(t) => t,
-    };
-    format!(
-        "[axio] Before this message the user ran a command in the shell themselves:\n$ {command}\n{output}"
-    )
 }
 
 /// Runs a `!` command, printing its output line by line as it arrives.
@@ -904,20 +590,6 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     };
     term.last_output = Some((format!("$ {command}"), text));
     result
-}
-
-/// `/name args` for a command or invocable skill. `None` for ordinary text,
-/// including paths such as `/usr/bin/x`.
-fn command(lib: &skills::Library, input: &str) -> Option<Result<String, String>> {
-    let rest = input.strip_prefix('/')?;
-    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    if name.is_empty() || name.contains('/') {
-        return None;
-    }
-    Some(
-        lib.expand(name, args.trim())
-            .ok_or_else(|| format!("unknown command /{name}; /help lists them")),
-    )
 }
 
 /// Built-in commands: name, arguments, what each does and its section in
@@ -1100,70 +772,6 @@ fn help(lib: &skills::Library) -> String {
     s
 }
 
-/// Items from other harnesses to use this session. Asks about new or
-/// changed ones in interactive mode; `review` asks about everything again.
-fn imports(
-    home: &std::path::Path,
-    interactive: bool,
-    review: bool,
-) -> Result<Vec<import::Item>, String> {
-    let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-        return Ok(Vec::new());
-    };
-    let items = import::scan(&user_home);
-    let mut record = import::Record::load(home);
-    if review {
-        record.never = false;
-    }
-    let pending: Vec<&import::Item> = if review {
-        items.iter().collect()
-    } else {
-        record.pending(&items)
-    };
-    if interactive && !record.never && !pending.is_empty() {
-        let cache = std::cell::RefCell::new(std::collections::HashMap::new());
-        let versions = |h: &str| {
-            cache
-                .borrow_mut()
-                .entry(h.to_string())
-                .or_insert_with(|| import::harness_version(h, &user_home))
-                .clone()
-        };
-        eprint!("{}", import::render(&pending, &versions));
-        eprintln!("\n[a] import everything that works  [c] choose  [l] later  [n] never ask");
-        eprintln!(
-            "Turn this off any time: \"importFromOtherHarnesses\": \"off\" in {}",
-            home.join("settings.json").display()
-        );
-        let ask = |q: &str| -> Result<String, String> {
-            eprint!("{q}");
-            let _ = io::stderr().flush();
-            let mut a = String::new();
-            io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
-            Ok(a.trim().to_lowercase())
-        };
-        let usable = |i: &import::Item| !matches!(i.support, import::Support::No(_));
-        match ask("> ")?.as_str() {
-            "a" => pending.iter().for_each(|i| record.answer(i, usable(i))),
-            "c" => {
-                for i in &pending {
-                    let yes = usable(i)
-                        && matches!(
-                            ask(&format!("Use {} {} {}? [y/N] ", i.harness, i.label, i.name))?
-                                .as_str(),
-                            "y" | "yes"
-                        );
-                    record.answer(i, yes);
-                }
-            }
-            "n" => record.never = true,
-            _ => eprintln!("asking again next time; `axio import` reviews this any time"),
-        }
-        record.save(home)?;
-    }
-    Ok(record.accepted(&items).into_iter().cloned().collect())
-}
-
 /// `axio mcp list | login <name> | logout <name>`.
 fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
     let find = |name: &str| {
@@ -1228,228 +836,27 @@ fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
     }
 }
 
-/// An agent configured from settings, the profile, plugins and imports,
-/// with what the interactive loop shows about where it came from.
-struct Prepared {
-    agent: Agent,
-    library: skills::Library,
-    sources: Sources,
-    project: Option<PathBuf>,
-    profile: profile::Profile,
-    status_line: settings::StatusLine,
-    servers: mcp::Config,
-    mcp_failed: Vec<String>,
-    role_list: Vec<roles::Role>,
-    resumed: usize,
-    source: &'static str,
-}
-
-/// Builds the agent for `cwd`. `None` when `args` asked for a listing
-/// (`axio mcp`, `axio agents`) that has been printed.
-fn prepare(
-    home: &std::path::Path,
-    cwd: &std::path::Path,
-    args: &Args,
-    interactive: bool,
-) -> Result<Option<Prepared>, String> {
-    let project = trusted_project(home, cwd, args, interactive)?;
-    let config = settings::Settings::load(home, project.as_deref())?;
-    let profile_name = args
-        .profile
-        .clone()
-        .or_else(|| {
-            std::env::args()
-                .next()
-                .and_then(|a| profile::from_program(&a))
-        })
-        .or_else(|| std::env::var("AXIO_PROFILE").ok())
-        .or(config.profile.clone())
-        .unwrap_or_else(|| profile::DEFAULT.into());
-    let profile = profile::load(home, &profile_name)?;
-    // Off unless the user opted in with `axio import` or the setting.
-    let imported = if args.no_import || config.import_from_other_harnesses.as_deref() != Some("ask")
-    {
-        Vec::new()
-    } else {
-        imports(home, interactive, false)?
-    };
-    let sources = Sources {
-        home: home.to_path_buf(),
-        project: project.clone(),
-        allowed: profile.plugins.clone(),
-        imported,
-    };
-    let library = sources.library();
-    for shadowed in &library.shadowed {
-        eprintln!("axio: ignored duplicate {shadowed}");
+/// `axio agents`: the sub-agent roles.
+fn list_roles(roles: &[roles::Role]) {
+    for r in roles {
+        let pick = |p: &roles::Pick| match p {
+            roles::Pick::Inherit => "inherit".to_string(),
+            roles::Pick::Choose => "choose".to_string(),
+            roles::Pick::Value(v) => v.clone(),
+        };
+        let tools = r
+            .tools
+            .as_ref()
+            .map_or("the main agent's".into(), |t| t.join(", "));
+        println!(
+            "{}  model {} · effort {} · tools {tools}\n    {}\n    {}",
+            r.name,
+            pick(&r.model),
+            pick(&r.effort),
+            r.description,
+            r.source
+        );
     }
-    let spec = args
-        .model
-        .clone()
-        .or_else(|| std::env::var("AXIO_MODEL").ok())
-        .or(config.model)
-        .or(profile.model.clone())
-        .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
-    let mut agent = Agent::new(
-        Model::parse(&spec),
-        cwd.to_path_buf(),
-        context::system_prompt(cwd, library.prompt_section().as_deref()),
-    );
-    agent.effort = args
-        .effort
-        .clone()
-        .or_else(|| std::env::var("AXIO_EFFORT").ok())
-        .or(config.effort)
-        .or(profile.effort.clone());
-    // Ultra saved or passed as an effort level, as it was before it became
-    // a switch, turns the switch on.
-    if agent.effort.as_deref() == Some(provider::ULTRA) {
-        agent.effort = None;
-        agent.ultra = true;
-    }
-    agent.ultra |= args.ultra;
-    agent.compact_ratio = profile.compact_at;
-    agent.compact_model = config.compact_model.clone();
-    agent.fast = config.fast_mode.unwrap_or(false);
-    let mode_name = args
-        .permission_mode
-        .clone()
-        .or_else(|| std::env::var("AXIO_PERMISSION_MODE").ok())
-        .or(config.permissions.default_mode.clone())
-        .unwrap_or_else(|| "default".into());
-    let mode = permissions::Mode::parse(&mode_name).ok_or_else(|| {
-        format!(
-            "unknown permission mode {mode_name}: default, acceptEdits, plan or bypassPermissions"
-        )
-    })?;
-    let parse_rules = |list: &[String]| -> Vec<permissions::Rule> {
-        list.iter()
-            .filter_map(|r| {
-                let parsed = permissions::Rule::parse(r);
-                if parsed.is_none() {
-                    eprintln!("axio: ignored the permission rule {r:?}");
-                }
-                parsed
-            })
-            .collect()
-    };
-    let root = settings::project_root(cwd);
-    let mut allow = parse_rules(&config.permissions.allow);
-    allow.extend(permissions::project_rules(home, &root));
-    agent.set_permissions(permissions::Permissions {
-        mode,
-        allow,
-        deny: parse_rules(&config.permissions.deny),
-    });
-    agent.rules_home = Some((home.to_path_buf(), root));
-    let status_line = config.status_line.clone();
-    agent.fast_model = config.subagents.fast_model.clone();
-
-    let sessions = session::dir_for(home, cwd);
-    let resume = match (args.session.clone(), args.resume_latest, args.pick_session) {
-        (Some(p), _, _) => Some(session::named(home, &p)?),
-        (None, true, _) => Some(session::latest(&sessions).ok_or("no session to continue here")?),
-        (None, false, true) => Some(pick_session(&sessions)?),
-        _ => None,
-    };
-    let source = if resume.is_some() {
-        "resume"
-    } else {
-        "startup"
-    };
-    let mut resumed = 0;
-    if let Some(path) = resume {
-        agent.messages = session::load(&path)?;
-        resumed = agent.messages.len();
-        agent.session = Some(session::Session::open(path)?);
-    } else if !args.no_session {
-        agent.session = Some(session::Session::create(&sessions, cwd)?);
-    }
-    agent.hooks = sources.hooks(cwd)?;
-    for skipped in &agent.hooks.skipped {
-        eprintln!("axio: skipped hook: {skipped}");
-    }
-    let mut servers = sources.mcp()?;
-    if let Some(doc) = &args.client_mcp {
-        servers.add(doc, None, std::path::Path::new("the ACP client"));
-    }
-    if let Some(sub) = &args.mcp_command {
-        mcp_command(sub, &servers)?;
-        return Ok(None);
-    }
-    for skipped in &servers.skipped {
-        eprintln!("axio: skipped MCP server: {skipped}");
-    }
-    let started = if args.preview {
-        mcp::Mcp::default()
-    } else {
-        mcp::Mcp::start(&servers, cwd)
-    };
-    let mcp_failed = started.failed.clone();
-    for failed in &started.failed {
-        eprintln!("axio: MCP server failed to start: {}", term::clean(failed));
-    }
-    if profile.modules.sandbox && !args.preview {
-        let root = settings::project_root(cwd);
-        sandbox::activate(sandbox::Sandbox::for_project(
-            &root,
-            config.sandbox_network.unwrap_or(false),
-        ))?;
-    }
-    agent.set_tools(profile.modules, started);
-    let (roles, role_errors) = sources.roles();
-    for e in &role_errors {
-        eprintln!("axio: skipped role file {e}");
-    }
-    if args.list_roles {
-        for r in &roles {
-            let pick = |p: &roles::Pick| match p {
-                roles::Pick::Inherit => "inherit".to_string(),
-                roles::Pick::Choose => "choose".to_string(),
-                roles::Pick::Value(v) => v.clone(),
-            };
-            let tools = r
-                .tools
-                .as_ref()
-                .map_or("the main agent's".into(), |t| t.join(", "));
-            println!(
-                "{}  model {} · effort {} · tools {tools}\n    {}\n    {}",
-                r.name,
-                pick(&r.model),
-                pick(&r.effort),
-                r.description,
-                r.source
-            );
-        }
-        return Ok(None);
-    }
-    let role_list = roles.clone();
-    if profile.modules.agents && subagent::depth() == 0 {
-        agent.set_subagents(subagent::Host::new(
-            axio_exe()?,
-            roles,
-            config.subagents.clone(),
-            0,
-        ));
-    }
-    if !agent.messages.is_empty() {
-        // No reply has measured the context yet; estimate it so a long
-        // resumed session can still compact before its first prompt.
-        agent.context = agent.estimated_context();
-    }
-    Ok(Some(Prepared {
-        agent,
-        library,
-        sources,
-        project,
-        profile,
-        status_line,
-        servers,
-        mcp_failed,
-        role_list,
-        resumed,
-        source,
-    }))
 }
 
 /// `axio acp`: serves the Agent Client Protocol on stdin and stdout. Each
@@ -1472,16 +879,17 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
     let sessions_home = home.clone();
     let (preview_home, preview_profile) = (home.clone(), profile.clone());
     let preview: acp::Preview = Box::new(move |cwd| {
-        let args = Args {
-            print: true,
+        let options = workspace::Options {
             trust,
-            profile: preview_profile.clone(),
+            profile: preview_profile.clone().or_else(program_profile),
             no_session: true,
             preview: true,
-            ..Args::default()
+            ..workspace::Options::default()
         };
-        let p = prepare(&preview_home, cwd, &args, false)?.ok_or("nothing to run")?;
-        Ok(p.agent)
+        match workspace::prepare(&preview_home, cwd, &options, &mut setup::Console)? {
+            workspace::Opened::Ready(p) => Ok(p.agent),
+            _ => Err("nothing to run".into()),
+        }
     });
     let make: acp::Make = Box::new(move |cwd, resume, mcp| {
         let session = match resume {
@@ -1494,15 +902,18 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
             }
             None => None,
         };
-        let args = Args {
-            print: true,
+        let options = workspace::Options {
             trust,
-            profile: profile.clone(),
-            session,
+            profile: profile.clone().or_else(program_profile),
+            resume: session.map_or(workspace::Resume::New, workspace::Resume::Named),
             client_mcp: Some(mcp.clone()),
-            ..Args::default()
+            ..workspace::Options::default()
         };
-        let p = prepare(&home, cwd, &args, false)?.ok_or("nothing to run")?;
+        let workspace::Opened::Ready(p) =
+            workspace::prepare(&home, cwd, &options, &mut setup::Console)?
+        else {
+            return Err("nothing to run".into());
+        };
         let root = settings::project_root(cwd);
         let root = root.canonicalize().unwrap_or(root);
         // The sandbox is set once per process, for the first folder.
@@ -1565,7 +976,7 @@ fn run() -> Result<ExitCode, String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
-        let accepted = imports(&home, true, true)?;
+        let accepted = workspace::imports(&home, true, true, &mut setup::Console)?;
         // Scanning is off until the user opts in; accepting something
         // turns it on so those items load and new ones are offered.
         if !accepted.is_empty() {
@@ -1643,7 +1054,7 @@ fn run() -> Result<ExitCode, String> {
             .import_from_other_harnesses
             .is_some_and(|v| v == "ask");
         let imported = if importing {
-            imports(&home, false, false)?
+            workspace::imports(&home, false, false, &mut setup::Console)?
         } else {
             Vec::new()
         };
@@ -1681,7 +1092,19 @@ fn run() -> Result<ExitCode, String> {
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
     }
-    let Some(Prepared {
+    let opened = workspace::prepare(&home, &cwd, &args.options(interactive), &mut setup::Console)?;
+    let prepared = match opened {
+        workspace::Opened::Ready(p) => *p,
+        workspace::Opened::Mcp(servers) => {
+            mcp_command(args.mcp_command.as_deref().unwrap_or_default(), &servers)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        workspace::Opened::Roles(roles) => {
+            list_roles(&roles);
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    let workspace::Prepared {
         mut agent,
         library,
         sources,
@@ -1693,10 +1116,7 @@ fn run() -> Result<ExitCode, String> {
         role_list,
         resumed,
         source,
-    }) = prepare(&home, &cwd, &args, interactive)?
-    else {
-        return Ok(ExitCode::SUCCESS);
-    };
+    } = prepared;
     let sessions = session::dir_for(&home, &cwd);
 
     let no_color = std::env::var_os("NO_COLOR").is_some();
@@ -1724,7 +1144,7 @@ fn run() -> Result<ExitCode, String> {
         if prompt.is_empty() {
             return Err("no prompt".into());
         }
-        let expand = |prompt: String| match command(&library, &prompt) {
+        let expand = |prompt: String| match skills::command(&library, &prompt) {
             Some(Ok(expanded)) => Ok(expanded),
             Some(Err(e)) => Err(e),
             None => Ok(prompt),
@@ -1830,7 +1250,7 @@ fn run() -> Result<ExitCode, String> {
         if input.starts_with('!') {
             if let Some(command) = shell_command(input) {
                 let result = run_shell(command, &agent.cwd, &mut term);
-                shell_notes.push(shell_note(command, &result));
+                shell_notes.push(tools::shell_note(command, &result));
             }
             continue;
         }
@@ -1963,7 +1383,7 @@ fn run() -> Result<ExitCode, String> {
                     eprintln!("  {l}");
                 }
             }
-            ("/init", extra) => prompt = init_prompt(&settings::project_root(&cwd), extra),
+            ("/init", extra) => prompt = context::init_prompt(&settings::project_root(&cwd), extra),
             ("/status", _) => {
                 for l in status_lines(
                     &agent,
@@ -1999,7 +1419,7 @@ fn run() -> Result<ExitCode, String> {
                     .map_or("all".to_string(), |p| p.join(", "))
             ),
             _ => {
-                let text = match command(&library, input) {
+                let text = match skills::command(&library, input) {
                     Some(Ok(expanded)) => expanded,
                     Some(Err(e)) => {
                         eprintln!("axio: {e}");
@@ -2231,125 +1651,11 @@ mod tests {
     }
 
     #[test]
-    fn imported_items_load_without_repeating_import_notices() {
-        let root = std::env::temp_dir().join(format!("axio-quiet-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let write = |p: &str, t: &str| {
-            let p = root.join(p);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, t).unwrap();
-        };
-        write(
-            "home/mcp.json",
-            r#"{"mcpServers": {"browse": {"command": "browse"}}}"#,
-        );
-        write("home/skills/pdf/SKILL.md", "---\nname: pdf\n---\nmine");
-        write(
-            "codex/hooks.json",
-            r#"{"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "true"}]}],
-                "Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
-        );
-        write("pi/skills/pdf/SKILL.md", "---\nname: pdf\n---\ntheirs");
-        let item = |kind, label: &'static str| import::Item {
-            harness: "Codex",
-            kind,
-            label,
-            name: if label == "mcp" { "browse" } else { "x" }.into(),
-            version: None,
-            support: import::Support::Works,
-            fingerprint: String::new(),
-        };
-        let sources = Sources {
-            home: root.join("home"),
-            project: None,
-            allowed: None,
-            imported: vec![
-                item(import::Kind::Hooks(root.join("codex/hooks.json")), "hooks"),
-                item(
-                    import::Kind::Mcp(serde_json::json!({"command": "other"})),
-                    "mcp",
-                ),
-                item(import::Kind::Skills(root.join("pi")), "skills"),
-            ],
-        };
-        let hooks = sources.hooks(&root).unwrap();
-        assert!(hooks.skipped.is_empty(), "{:?}", hooks.skipped);
-        assert!(hooks.has(hooks::Event::Stop), "the Stop hook still loads");
-        let mcp = sources.mcp().unwrap();
-        assert!(mcp.skipped.is_empty(), "{:?}", mcp.skipped);
-        assert_eq!(mcp.servers.len(), 1);
-        assert!(sources.library().shadowed.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn trust_flag_decides_one_run_only() {
-        let root = std::env::temp_dir().join(format!("axio-trust-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (home, project) = (root.join("home"), root.join("project"));
-        std::fs::create_dir_all(project.join(".axio")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(project.join(".axio/settings.json"), "{}").unwrap();
-        std::fs::create_dir_all(project.join(".git")).unwrap();
-        let trusting = Args {
-            trust: true,
-            ..Args::default()
-        };
-        assert!(
-            trusted_project(&home, &project, &trusting, false)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(
-            settings::Trust::load(&home).decision(&project.canonicalize().unwrap()),
-            settings::Decision::Unknown,
-            "--trust is not remembered"
-        );
-        assert!(
-            trusted_project(&home, &project, &Args::default(), false)
-                .unwrap()
-                .is_none()
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_leading_bang_runs_the_rest_in_the_shell() {
         assert_eq!(shell_command("!ls -la"), Some("ls -la"));
         assert_eq!(shell_command("!  git status "), Some("git status"));
         assert_eq!(shell_command("!"), None, "nothing to run");
         assert_eq!(shell_command("!   "), None);
         assert_eq!(shell_command("why does !x fail"), None);
-    }
-
-    #[test]
-    fn a_shell_command_reaches_the_model_with_the_next_message() {
-        assert_eq!(
-            shell_note("ls", &Ok("a\nb".into())),
-            "[axio] Before this message the user ran a command in the shell themselves:\n$ ls\na\nb"
-        );
-        assert_eq!(
-            shell_note("true", &Ok(String::new())),
-            "[axio] Before this message the user ran a command in the shell themselves:\n$ true\n(no output)"
-        );
-        assert!(
-            shell_note("false", &Err("\n[exit code 1]".into()))
-                .ends_with("$ false\n\n[exit code 1]")
-        );
-    }
-
-    #[test]
-    fn slash_input_is_a_command_only_when_it_names_one() {
-        let lib = skills::Library::default();
-        assert_eq!(command(&lib, "fix the bug"), None);
-        assert_eq!(
-            command(&lib, "/usr/bin/env is broken"),
-            None,
-            "paths are text"
-        );
-        assert_eq!(
-            command(&lib, "/nope a b"),
-            Some(Err("unknown command /nope; /help lists them".into()))
-        );
     }
 }

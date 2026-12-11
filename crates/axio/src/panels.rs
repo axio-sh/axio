@@ -6,6 +6,7 @@ use crate::mcp::{ServerConfig, ServerInfo};
 use crate::menu::Choice;
 use crate::roles::{Pick, Role};
 use crate::skills::Library;
+pub use axio_core::context::Part;
 use std::path::Path;
 
 /// The first line of `text`, at most `n` characters.
@@ -208,12 +209,6 @@ pub fn plugin_provides(root: &Path) -> Vec<&'static str> {
         }
     }
     v
-}
-
-/// One part of the context window, for `/context`.
-pub struct Part {
-    pub label: String,
-    pub tokens: u64,
 }
 
 /// `/context`: a bar of the window, then each part with its tokens and

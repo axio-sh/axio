@@ -1,0 +1,908 @@
+//! Opening a workspace: where configuration comes from, whether a project's
+//! may load, what other harnesses offer, and the agent built from all of it.
+//! The questions and notices go to a [`SetupHost`]; this module neither
+//! prints nor reads.
+
+use crate::agent::Agent;
+use crate::provider::Model;
+use crate::{
+    context, hooks, import, mcp, permissions, plugins, profile, provider, roles, sandbox, session,
+    settings, skills, subagent,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// Which saved session to continue, if any.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Resume {
+    #[default]
+    New,
+    /// The most recent one in this directory.
+    Latest,
+    /// One the host picks from this directory's recent sessions.
+    Pick,
+    /// A session file, or an id.
+    Named(PathBuf),
+}
+
+/// A listing to stop at instead of building a ready agent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Inspect {
+    /// The configured MCP servers, before any starts.
+    Mcp,
+    /// The sub-agent roles, once role files have loaded.
+    Roles,
+}
+
+/// How to open the workspace. Fields left empty fall back to the
+/// environment, then settings, then the profile.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The host can ask about trust and imports.
+    pub interactive: bool,
+    /// Trust this project's configuration for this run only.
+    pub trust: bool,
+    pub no_project_config: bool,
+    pub no_import: bool,
+    /// Before `AXIO_PROFILE`; the host puts a program-name profile here.
+    pub profile: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub ultra: bool,
+    pub permission_mode: Option<String>,
+    pub resume: Resume,
+    pub no_session: bool,
+    /// Only what a new session would offer: no session file, MCP servers
+    /// or sandbox.
+    pub preview: bool,
+    /// MCP servers a client adds, in `mcp.json` form.
+    pub client_mcp: Option<Value>,
+    pub inspect: Option<Inspect>,
+}
+
+/// Something startup could not use, or chose not to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notice<'a> {
+    /// The project's configuration is left out.
+    Untrusted,
+    /// A skill or command that an earlier one shadows.
+    Duplicate(&'a str),
+    /// A permission rule that does not parse.
+    InvalidRule(&'a str),
+    SkippedHook(&'a str),
+    SkippedMcp(&'a str),
+    /// An MCP server that did not start, as the server said it.
+    McpFailed(&'a str),
+    SkippedRole(&'a str),
+    /// Imports were neither accepted nor declined.
+    ImportLater,
+}
+
+/// New or changed items from other harnesses, in order.
+pub struct ImportReview<'a> {
+    pub pending: &'a [&'a import::Item],
+    /// The user's home, where the other harnesses live.
+    pub user_home: &'a Path,
+    /// The settings file that turns the offer off.
+    pub settings: PathBuf,
+}
+
+/// The answer to an [`ImportReview`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImportDecision {
+    /// Everything that works.
+    All,
+    /// Each usable item in turn, through [`SetupHost::choose_import`].
+    Choose,
+    Later,
+    Never,
+}
+
+/// The startup questions and notices: a terminal, a protocol client or a
+/// window.
+pub trait SetupHost {
+    fn notice(&mut self, notice: Notice<'_>);
+    /// Whether to trust the project at `root`, whose `files` can run
+    /// programs. The answer is remembered.
+    fn trust_project(&mut self, root: &Path, files: &[PathBuf]) -> Result<bool, String>;
+    /// The index in `sessions` (newest first) to continue.
+    fn pick_session(&mut self, sessions: &[session::Summary]) -> Result<usize, String>;
+    fn review_imports(&mut self, review: ImportReview<'_>) -> Result<ImportDecision, String>;
+    fn choose_import(&mut self, item: &import::Item) -> Result<bool, String>;
+    /// The axio executable sub-agents run as, asked for when the agent gets
+    /// sub-agents.
+    fn executable(&mut self) -> Result<PathBuf, String>;
+}
+
+/// The project root when its configuration may load. Asks once per project
+/// when the host can ask; otherwise only projects trusted earlier or
+/// `trust` load.
+fn trusted_project(
+    home: &Path,
+    cwd: &Path,
+    options: &Options,
+    host: &mut dyn SetupHost,
+) -> Result<Option<PathBuf>, String> {
+    let root = settings::project_root(cwd);
+    let files = settings::project_config(&root);
+    if options.no_project_config || files.is_empty() {
+        return Ok(None);
+    }
+    let mut trust = settings::Trust::load(home);
+    let trusted = match trust.decision(&root) {
+        settings::Decision::Trusted => true,
+        _ if options.trust => true,
+        settings::Decision::Declined => false,
+        settings::Decision::Unknown if options.interactive => {
+            let yes = host.trust_project(&root, &files)?;
+            trust.record(home, &root, yes)?;
+            yes
+        }
+        settings::Decision::Unknown => false,
+    };
+    if !trusted {
+        host.notice(Notice::Untrusted);
+    }
+    Ok(trusted.then_some(root))
+}
+
+/// Where configuration comes from: `~/.axio/agent`, then a trusted project,
+/// with plugins limited to those the profile allows.
+pub struct Sources {
+    home: PathBuf,
+    project: Option<PathBuf>,
+    allowed: Option<Vec<String>>,
+    /// Accepted items from other harnesses, used in place.
+    imported: Vec<import::Item>,
+}
+
+impl Sources {
+    fn imported_plugins(&self) -> impl Iterator<Item = (&str, &std::path::Path, bool)> {
+        self.imported
+            .iter()
+            .filter_map(|i| match &i.kind {
+                import::Kind::Plugin { root, codex } => {
+                    Some((i.name.as_str(), root.as_path(), *codex))
+                }
+                _ => None,
+            })
+            .filter(|(name, _, _)| {
+                self.allowed
+                    .as_ref()
+                    .is_none_or(|a| a.iter().any(|n| n == "*" || n == name))
+            })
+    }
+
+    fn plugins(&self, dir: std::path::PathBuf) -> Vec<plugins::Plugin> {
+        plugins::list(&dir, self.allowed.as_deref())
+    }
+
+    /// Hooks from global settings and plugins, then a trusted project's.
+    fn hooks(&self, cwd: &std::path::Path) -> Result<hooks::Hooks, String> {
+        let mut h = hooks::Hooks::new(self.project.as_deref().unwrap_or(cwd).to_path_buf());
+        let mut add = |settings: std::path::PathBuf, dir: std::path::PathBuf| {
+            h.add_file(&settings, None)?;
+            for p in self.plugins(dir) {
+                h.add_file(&p.root.join("hooks/hooks.json"), Some(&p.root))?;
+            }
+            Ok::<_, String>(())
+        };
+        add(self.home.join("settings.json"), self.home.join("plugins"))?;
+        if let Some(root) = &self.project {
+            add(root.join(".axio/settings.json"), root.join(".axio/plugins"))?;
+        }
+        // `axio import` already listed what an imported item cannot do.
+        let noticed = h.skipped.len();
+        for i in &self.imported {
+            if let import::Kind::Hooks(file) = &i.kind {
+                h.add_file(file, None)?;
+            }
+        }
+        for (_, root, codex) in self.imported_plugins() {
+            let file = if codex {
+                root.join(".codex-plugin/hooks.json")
+            } else {
+                root.join("hooks/hooks.json")
+            };
+            h.add_file(&file, Some(root))?;
+        }
+        h.skipped.truncate(noticed);
+        Ok(h)
+    }
+
+    /// Role files: plugins' (global, imported, then the project's), then
+    /// `~/.axio/agent/agents`, then a trusted project's `.axio/agents`.
+    fn roles(&self) -> (Vec<roles::Role>, Vec<String>) {
+        let mut plugin_roots: Vec<std::path::PathBuf> = self
+            .plugins(self.home.join("plugins"))
+            .into_iter()
+            .map(|p| p.root)
+            .collect();
+        plugin_roots.extend(
+            self.imported_plugins()
+                .map(|(_, root, _)| root.to_path_buf()),
+        );
+        if let Some(root) = &self.project {
+            plugin_roots.extend(
+                self.plugins(root.join(".axio/plugins"))
+                    .into_iter()
+                    .map(|p| p.root),
+            );
+        }
+        let mut dirs = roles::dirs(&self.home, self.project.as_deref(), &plugin_roots);
+        // Imported folders sit just below axio's own.
+        let at = plugin_roots.len();
+        for i in &self.imported {
+            if let import::Kind::Agents(dir) = &i.kind {
+                dirs.insert(at, dir.clone());
+            }
+        }
+        roles::load(&dirs)
+    }
+
+    /// Every plugin that loads: name, version and folder.
+    pub fn all_plugins(&self) -> Vec<(String, Option<String>, std::path::PathBuf)> {
+        let mut v: Vec<(String, Option<String>, std::path::PathBuf)> = self
+            .plugins(self.home.join("plugins"))
+            .into_iter()
+            .map(|p| (p.name, p.version, p.root))
+            .collect();
+        if let Some(root) = &self.project {
+            v.extend(
+                self.plugins(root.join(".axio/plugins"))
+                    .into_iter()
+                    .map(|p| (format!("{} (project)", p.name), p.version, p.root)),
+            );
+        }
+        v.extend(
+            self.imported_plugins()
+                .map(|(n, root, _)| (format!("{n} (imported)"), None, root.to_path_buf())),
+        );
+        v
+    }
+
+    /// MCP servers from `mcp.json` and plugins, then a trusted project's.
+    fn mcp(&self) -> Result<mcp::Config, String> {
+        let mut c = mcp::Config::default();
+        let mut add = |file: std::path::PathBuf, dir: std::path::PathBuf| {
+            c.add_file(&file, None)?;
+            for p in self.plugins(dir) {
+                c.add_file(&p.root.join(".mcp.json"), Some(&p.root))?;
+            }
+            Ok::<_, String>(())
+        };
+        add(self.home.join("mcp.json"), self.home.join("plugins"))?;
+        if let Some(root) = &self.project {
+            add(root.join(".mcp.json"), root.join(".axio/plugins"))?;
+        }
+        let noticed = c.skipped.len();
+        for i in &self.imported {
+            if let import::Kind::Mcp(entry) = &i.kind {
+                let source = std::path::PathBuf::from(format!("{} (imported)", i.harness));
+                c.add(
+                    &serde_json::json!({"mcpServers": {i.name.clone(): entry}}),
+                    None,
+                    &source,
+                );
+            }
+        }
+        for (_, root, codex) in self.imported_plugins() {
+            let file = if codex {
+                root.join(".codex-plugin/mcp.json")
+            } else {
+                root.join(".mcp.json")
+            };
+            c.add_file(&file, Some(root))?;
+        }
+        c.skipped.truncate(noticed);
+        Ok(c)
+    }
+
+    /// Skills and commands: a trusted project's first, so it can override
+    /// global ones, then `~/.axio/agent` and its plugins.
+    fn library(&self) -> skills::Library {
+        let mut lib = skills::Library::default();
+        if let Some(root) = &self.project {
+            lib.add_dir(&root.join(".axio"), None);
+            for p in self.plugins(root.join(".axio/plugins")) {
+                lib.add_dir(&p.root, Some(&p.name));
+            }
+        }
+        lib.add_dir(&self.home, None);
+        for p in self.plugins(self.home.join("plugins")) {
+            lib.add_dir(&p.root, Some(&p.name));
+        }
+        // The same skill installed in several harnesses is expected.
+        let noticed = lib.shadowed.len();
+        for i in &self.imported {
+            if let import::Kind::Skills(base) = &i.kind {
+                lib.add_dir(base, None);
+            }
+        }
+        for (name, root, _) in self.imported_plugins() {
+            lib.add_dir(root, Some(name));
+        }
+        lib.shadowed.truncate(noticed);
+        lib
+    }
+}
+
+/// Items from other harnesses to use this session. Asks about new or
+/// changed ones when `interactive`; `review` asks about everything again.
+pub fn imports(
+    home: &Path,
+    interactive: bool,
+    review: bool,
+    host: &mut dyn SetupHost,
+) -> Result<Vec<import::Item>, String> {
+    let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return Ok(Vec::new());
+    };
+    let items = import::scan(&user_home);
+    let mut record = import::Record::load(home);
+    if review {
+        record.never = false;
+    }
+    let pending: Vec<&import::Item> = if review {
+        items.iter().collect()
+    } else {
+        record.pending(&items)
+    };
+    if interactive && !record.never && !pending.is_empty() {
+        let usable = |i: &import::Item| !matches!(i.support, import::Support::No(_));
+        let decision = host.review_imports(ImportReview {
+            pending: &pending,
+            user_home: &user_home,
+            settings: home.join("settings.json"),
+        })?;
+        match decision {
+            ImportDecision::All => pending.iter().for_each(|i| record.answer(i, usable(i))),
+            ImportDecision::Choose => {
+                for i in &pending {
+                    let yes = usable(i) && host.choose_import(i)?;
+                    record.answer(i, yes);
+                }
+            }
+            ImportDecision::Never => record.never = true,
+            ImportDecision::Later => host.notice(Notice::ImportLater),
+        }
+        record.save(home)?;
+    }
+    Ok(record.accepted(&items).into_iter().cloned().collect())
+}
+
+/// An agent configured from settings, the profile, plugins and imports,
+/// with what a front end shows about where it came from.
+pub struct Prepared {
+    pub agent: Agent,
+    pub library: skills::Library,
+    pub sources: Sources,
+    pub project: Option<PathBuf>,
+    pub profile: profile::Profile,
+    pub status_line: settings::StatusLine,
+    pub servers: mcp::Config,
+    pub mcp_failed: Vec<String>,
+    pub role_list: Vec<roles::Role>,
+    /// Messages loaded from a continued session.
+    pub resumed: usize,
+    /// `startup` or `resume`, for the SessionStart hooks.
+    pub source: &'static str,
+}
+
+/// What [`prepare`] built: an agent, or the listing [`Options::inspect`]
+/// asked for.
+pub enum Opened {
+    Ready(Box<Prepared>),
+    /// The configured MCP servers, none started.
+    Mcp(mcp::Config),
+    Roles(Vec<roles::Role>),
+}
+
+/// Builds the agent for `cwd`.
+pub fn prepare(
+    home: &Path,
+    cwd: &Path,
+    options: &Options,
+    host: &mut dyn SetupHost,
+) -> Result<Opened, String> {
+    let project = trusted_project(home, cwd, options, host)?;
+    let config = settings::Settings::load(home, project.as_deref())?;
+    let profile_name = options
+        .profile
+        .clone()
+        .or_else(|| std::env::var("AXIO_PROFILE").ok())
+        .or(config.profile.clone())
+        .unwrap_or_else(|| profile::DEFAULT.into());
+    let profile = profile::load(home, &profile_name)?;
+    // Off unless the user opted in with `axio import` or the setting.
+    let imported =
+        if options.no_import || config.import_from_other_harnesses.as_deref() != Some("ask") {
+            Vec::new()
+        } else {
+            imports(home, options.interactive, false, host)?
+        };
+    let sources = Sources {
+        home: home.to_path_buf(),
+        project: project.clone(),
+        allowed: profile.plugins.clone(),
+        imported,
+    };
+    let library = sources.library();
+    for shadowed in &library.shadowed {
+        host.notice(Notice::Duplicate(shadowed));
+    }
+    let spec = options
+        .model
+        .clone()
+        .or_else(|| std::env::var("AXIO_MODEL").ok())
+        .or(config.model)
+        .or(profile.model.clone())
+        .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
+    let mut agent = Agent::new(
+        Model::parse(&spec),
+        cwd.to_path_buf(),
+        context::system_prompt(cwd, library.prompt_section().as_deref()),
+    );
+    agent.effort = options
+        .effort
+        .clone()
+        .or_else(|| std::env::var("AXIO_EFFORT").ok())
+        .or(config.effort)
+        .or(profile.effort.clone());
+    // Ultra saved or passed as an effort level, as it was before it became
+    // a switch, turns the switch on.
+    if agent.effort.as_deref() == Some(provider::ULTRA) {
+        agent.effort = None;
+        agent.ultra = true;
+    }
+    agent.ultra |= options.ultra;
+    agent.compact_ratio = profile.compact_at;
+    agent.compact_model = config.compact_model.clone();
+    agent.fast = config.fast_mode.unwrap_or(false);
+    let mode_name = options
+        .permission_mode
+        .clone()
+        .or_else(|| std::env::var("AXIO_PERMISSION_MODE").ok())
+        .or(config.permissions.default_mode.clone())
+        .unwrap_or_else(|| "default".into());
+    let mode = permissions::Mode::parse(&mode_name).ok_or_else(|| {
+        format!(
+            "unknown permission mode {mode_name}: default, acceptEdits, plan or bypassPermissions"
+        )
+    })?;
+    let mut parse_rules = |list: &[String]| -> Vec<permissions::Rule> {
+        list.iter()
+            .filter_map(|r| {
+                let parsed = permissions::Rule::parse(r);
+                if parsed.is_none() {
+                    host.notice(Notice::InvalidRule(r));
+                }
+                parsed
+            })
+            .collect()
+    };
+    let root = settings::project_root(cwd);
+    let mut allow = parse_rules(&config.permissions.allow);
+    allow.extend(permissions::project_rules(home, &root));
+    agent.set_permissions(permissions::Permissions {
+        mode,
+        allow,
+        deny: parse_rules(&config.permissions.deny),
+    });
+    agent.rules_home = Some((home.to_path_buf(), root));
+    let status_line = config.status_line.clone();
+    agent.fast_model = config.subagents.fast_model.clone();
+
+    let sessions = session::dir_for(home, cwd);
+    let resume = match &options.resume {
+        Resume::Named(p) => Some(session::named(home, p)?),
+        Resume::Latest => Some(session::latest(&sessions).ok_or("no session to continue here")?),
+        Resume::Pick => Some(pick_session(&sessions, host)?),
+        Resume::New => None,
+    };
+    let source = if resume.is_some() {
+        "resume"
+    } else {
+        "startup"
+    };
+    let mut resumed = 0;
+    if let Some(path) = resume {
+        agent.messages = session::load(&path)?;
+        resumed = agent.messages.len();
+        agent.session = Some(session::Session::open(path)?);
+    } else if !options.no_session {
+        agent.session = Some(session::Session::create(&sessions, cwd)?);
+    }
+    agent.hooks = sources.hooks(cwd)?;
+    for skipped in &agent.hooks.skipped {
+        host.notice(Notice::SkippedHook(skipped));
+    }
+    let mut servers = sources.mcp()?;
+    if let Some(doc) = &options.client_mcp {
+        servers.add(doc, None, std::path::Path::new("the ACP client"));
+    }
+    if options.inspect == Some(Inspect::Mcp) {
+        return Ok(Opened::Mcp(servers));
+    }
+    for skipped in &servers.skipped {
+        host.notice(Notice::SkippedMcp(skipped));
+    }
+    let started = if options.preview {
+        mcp::Mcp::default()
+    } else {
+        mcp::Mcp::start(&servers, cwd)
+    };
+    let mcp_failed = started.failed.clone();
+    for failed in &started.failed {
+        host.notice(Notice::McpFailed(failed));
+    }
+    if profile.modules.sandbox && !options.preview {
+        let root = settings::project_root(cwd);
+        sandbox::activate(sandbox::Sandbox::for_project(
+            &root,
+            config.sandbox_network.unwrap_or(false),
+        ))?;
+    }
+    agent.set_tools(profile.modules, started);
+    let (roles, role_errors) = sources.roles();
+    for e in &role_errors {
+        host.notice(Notice::SkippedRole(e));
+    }
+    if options.inspect == Some(Inspect::Roles) {
+        return Ok(Opened::Roles(roles));
+    }
+    let role_list = roles.clone();
+    if profile.modules.agents && subagent::depth() == 0 {
+        agent.set_subagents(subagent::Host::new(
+            host.executable()?,
+            roles,
+            config.subagents.clone(),
+            0,
+        ));
+    }
+    if !agent.messages.is_empty() {
+        // No reply has measured the context yet; estimate it so a long
+        // resumed session can still compact before its first prompt.
+        agent.context = agent.estimated_context();
+    }
+    Ok(Opened::Ready(Box::new(Prepared {
+        agent,
+        library,
+        sources,
+        project,
+        profile,
+        status_line,
+        servers,
+        mcp_failed,
+        role_list,
+        resumed,
+        source,
+    })))
+}
+
+/// This directory's recent sessions, and the one the host picks.
+fn pick_session(dir: &Path, host: &mut dyn SetupHost) -> Result<PathBuf, String> {
+    let recent = session::recent(dir, 10);
+    if recent.is_empty() {
+        return Err("no saved sessions in this directory".into());
+    }
+    let n = host.pick_session(&recent)?;
+    recent
+        .into_iter()
+        .nth(n)
+        .map(|s| s.path)
+        // Counted from 1, as the list shows them.
+        .ok_or_else(|| format!("there is no session {}", n.wrapping_add(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records what startup tells and asks, and answers from a script.
+    #[derive(Default)]
+    struct Script {
+        said: Vec<String>,
+        trust: Option<bool>,
+        pick: Option<usize>,
+        decision: Option<ImportDecision>,
+        chosen: Vec<String>,
+        executable_asked: bool,
+    }
+
+    impl SetupHost for Script {
+        fn notice(&mut self, notice: Notice<'_>) {
+            self.said.push(format!("{notice:?}"));
+        }
+
+        fn trust_project(&mut self, root: &Path, files: &[PathBuf]) -> Result<bool, String> {
+            self.said
+                .push(format!("trust? {} {}", root.display(), files.len()));
+            self.trust.ok_or_else(|| "no answer".to_string())
+        }
+
+        fn pick_session(&mut self, sessions: &[session::Summary]) -> Result<usize, String> {
+            self.said.push(format!("pick of {}", sessions.len()));
+            self.pick.ok_or_else(|| "no answer".to_string())
+        }
+
+        fn review_imports(&mut self, review: ImportReview<'_>) -> Result<ImportDecision, String> {
+            self.said.push(format!("imports {}", review.pending.len()));
+            self.decision.ok_or_else(|| "no answer".to_string())
+        }
+
+        fn choose_import(&mut self, item: &import::Item) -> Result<bool, String> {
+            self.chosen.push(item.name.clone());
+            Ok(true)
+        }
+
+        fn executable(&mut self) -> Result<PathBuf, String> {
+            self.executable_asked = true;
+            Ok(PathBuf::from("axio"))
+        }
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let root =
+                std::env::temp_dir().join(format!("axio-workspace-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Dir(root)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let p = self.0.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn imported_items_load_without_repeating_import_notices() {
+        let root = std::env::temp_dir().join(format!("axio-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |p: &str, t: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        write(
+            "home/mcp.json",
+            r#"{"mcpServers": {"browse": {"command": "browse"}}}"#,
+        );
+        write("home/skills/pdf/SKILL.md", "---\nname: pdf\n---\nmine");
+        write(
+            "codex/hooks.json",
+            r#"{"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "true"}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
+        );
+        write("pi/skills/pdf/SKILL.md", "---\nname: pdf\n---\ntheirs");
+        let item = |kind, label: &'static str| import::Item {
+            harness: "Codex",
+            kind,
+            label,
+            name: if label == "mcp" { "browse" } else { "x" }.into(),
+            version: None,
+            support: import::Support::Works,
+            fingerprint: String::new(),
+        };
+        let sources = Sources {
+            home: root.join("home"),
+            project: None,
+            allowed: None,
+            imported: vec![
+                item(import::Kind::Hooks(root.join("codex/hooks.json")), "hooks"),
+                item(
+                    import::Kind::Mcp(serde_json::json!({"command": "other"})),
+                    "mcp",
+                ),
+                item(import::Kind::Skills(root.join("pi")), "skills"),
+            ],
+        };
+        let hooks = sources.hooks(&root).unwrap();
+        assert!(hooks.skipped.is_empty(), "{:?}", hooks.skipped);
+        assert!(hooks.has(hooks::Event::Stop), "the Stop hook still loads");
+        let mcp = sources.mcp().unwrap();
+        assert!(mcp.skipped.is_empty(), "{:?}", mcp.skipped);
+        assert_eq!(mcp.servers.len(), 1);
+        assert!(sources.library().shadowed.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trust_flag_decides_one_run_only() {
+        let root = std::env::temp_dir().join(format!("axio-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        std::fs::create_dir_all(project.join(".axio")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(project.join(".axio/settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let trusting = Options {
+            trust: true,
+            ..Options::default()
+        };
+        assert!(
+            trusted_project(&home, &project, &trusting, &mut Script::default())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            settings::Trust::load(&home).decision(&project.canonicalize().unwrap()),
+            settings::Decision::Unknown,
+            "--trust is not remembered"
+        );
+        assert!(
+            trusted_project(&home, &project, &Options::default(), &mut Script::default())
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_an_interactive_host_is_asked_to_trust_and_its_answer_is_kept() {
+        let d = Dir::new("trust-ask");
+        let (home, project) = (d.0.join("home"), d.0.join("project"));
+        d.write("home/settings.json", "{}");
+        d.write("project/.axio/settings.json", "{}");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+
+        let mut quiet = Script::default();
+        let found = trusted_project(&home, &project, &Options::default(), &mut quiet).unwrap();
+        assert_eq!((found, quiet.said), (None, vec!["Untrusted".to_string()]));
+
+        let asking = Options {
+            interactive: true,
+            ..Options::default()
+        };
+        let mut yes = Script {
+            trust: Some(true),
+            ..Script::default()
+        };
+        let found = trusted_project(&home, &project, &asking, &mut yes).unwrap();
+        assert!(found.is_some());
+        assert_eq!(yes.said.len(), 1, "{:?}", yes.said);
+        assert!(yes.said[0].starts_with("trust? ") && yes.said[0].ends_with(" 1"));
+        // Remembered: asked no more, even by a host that could.
+        let mut again = Script::default();
+        assert!(
+            trusted_project(&home, &project, &asking, &mut again)
+                .unwrap()
+                .is_some()
+        );
+        assert!(again.said.is_empty(), "{:?}", again.said);
+    }
+
+    #[test]
+    fn a_preview_creates_no_session_and_starts_nothing() {
+        let d = Dir::new("preview");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        let mark = d.0.join("started");
+        d.write(
+            "home/mcp.json",
+            &serde_json::json!({"mcpServers": {
+                "mark": {"command": "sh", "args": ["-c", format!("touch '{}'; cat", mark.display())]},
+                "nowhere": {"type": "http"},
+            }})
+            .to_string(),
+        );
+        let options = Options {
+            no_session: true,
+            preview: true,
+            profile: Some("minimal".into()),
+            ..Options::default()
+        };
+        let mut host = Script::default();
+        let Opened::Ready(p) = prepare(&home, &work, &options, &mut host).unwrap() else {
+            panic!("a preview builds an agent");
+        };
+        assert!(p.agent.session.is_none());
+        assert!(p.mcp_failed.is_empty());
+        assert!(!home.join("sessions").exists());
+        assert_eq!(host.said.len(), 1, "{:?}", host.said);
+        assert!(
+            host.said[0].starts_with("SkippedMcp(")
+                && host.said[0].ends_with("nowhere: it has no url\")"),
+            "{:?}",
+            host.said
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!mark.exists(), "no MCP server started");
+    }
+
+    #[test]
+    fn inspecting_mcp_stops_before_servers_and_roles() {
+        let d = Dir::new("inspect");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        d.write(
+            "home/mcp.json",
+            r#"{"mcpServers": {"absent": {"command": "axio-no-such-program"}, "nowhere": {"type": "http"}}}"#,
+        );
+        d.write("home/agents/odd.md", "---\nmaxTurns: lots\n---\nbody");
+        let mut host = Script::default();
+        let options = Options {
+            no_session: true,
+            profile: Some("standard".into()),
+            inspect: Some(Inspect::Mcp),
+            ..Options::default()
+        };
+        let Opened::Mcp(servers) = prepare(&home, &work, &options, &mut host).unwrap() else {
+            panic!("the MCP listing");
+        };
+        assert_eq!(servers.servers.len(), 1);
+        assert_eq!(servers.skipped.len(), 1);
+        assert!(host.said.is_empty(), "{:?}", host.said);
+
+        let mut host = Script::default();
+        let options = Options {
+            inspect: Some(Inspect::Roles),
+            ..options
+        };
+        let Opened::Roles(roles) = prepare(&home, &work, &options, &mut host).unwrap() else {
+            panic!("the role listing");
+        };
+        assert_eq!(roles.len(), 4, "the built-in roles");
+        let kinds: Vec<&str> = host
+            .said
+            .iter()
+            .map(|s| s.split('(').next().unwrap())
+            .collect();
+        assert_eq!(kinds, ["SkippedMcp", "McpFailed", "SkippedRole"]);
+        assert!(!host.executable_asked, "a listing starts no sub-agents");
+        assert!(!home.join("sessions").exists());
+    }
+
+    #[test]
+    fn the_picked_session_is_counted_from_one_in_errors() {
+        let d = Dir::new("pick");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        let options = Options {
+            resume: Resume::Pick,
+            profile: Some("minimal".into()),
+            ..Options::default()
+        };
+        let mut host = Script {
+            pick: Some(0),
+            ..Script::default()
+        };
+        let err = prepare(&home, &work, &options, &mut host).err();
+        assert_eq!(err.as_deref(), Some("no saved sessions in this directory"));
+        assert!(host.said.is_empty(), "nothing to pick from: not asked");
+
+        let mut s = session::Session::create(&session::dir_for(&home, &work), &work).unwrap();
+        s.append(&crate::message::Message::user_text("first"))
+            .unwrap();
+        for (pick, want) in [
+            (Some(1), Err("there is no session 2".to_string())),
+            (Some(usize::MAX), Err("there is no session 0".to_string())),
+            (Some(0), Ok(1)),
+        ] {
+            let mut host = Script {
+                pick,
+                ..Script::default()
+            };
+            let got = prepare(&home, &work, &options, &mut host).map(|o| match o {
+                Opened::Ready(p) => {
+                    assert_eq!(p.source, "resume");
+                    p.resumed
+                }
+                _ => unreachable!(),
+            });
+            assert_eq!(got, want);
+            assert_eq!(host.said, ["pick of 1"]);
+        }
+    }
+}
