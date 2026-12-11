@@ -46,6 +46,16 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
     let b = next(None)?;
     Some(match b {
         0x1b => escape(next, esc_wait),
+        0x00..=0x1f | 0x7f => control(b),
+        _ => Key::Char(utf8(b, next)),
+    })
+}
+
+/// A control byte, the way a terminal without the kitty protocol sends
+/// Ctrl+letter. The kitty path maps Ctrl+letter here too, so the keys keep
+/// one meaning either way.
+fn control(b: u8) -> Key {
+    match b {
         b'\r' | b'\n' => Key::Enter,
         0x7f | 0x08 => Key::Backspace,
         0x02 => Key::Left,
@@ -54,9 +64,8 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
         0x0e => Key::Down,
         0x01 => Key::Home,
         0x05 => Key::End,
-        0x00..=0x1f => Key::Ctrl((b + b'a' - 1) as char),
-        _ => Key::Char(utf8(b, next)),
-    })
+        _ => Key::Ctrl((b + b'a' - 1) as char),
+    }
 }
 
 fn utf8(first: u8, next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> char {
@@ -150,7 +159,7 @@ fn kitty_key(params: &str) -> Key {
     let ctrl = bits & 4 != 0;
     match (code, shift, alt, ctrl) {
         (27, false, false, false) => Key::Esc,
-        (13, true, false, false) => Key::AltEnter,
+        (13, _, true, false) | (13, true, false, false) => Key::AltEnter,
         (13, false, false, false) => Key::Enter,
         (9, true, _, false) => Key::BackTab,
         (9, false, false, false) => Key::Tab,
@@ -158,7 +167,7 @@ fn kitty_key(params: &str) -> Key {
         (127 | 8, false, false, false) => Key::Backspace,
         (98, false, true, false) => Key::WordLeft,
         (102, false, true, false) => Key::WordRight,
-        (n @ 97..=122, false, false, true) => Key::Ctrl(char::from_u32(n).unwrap_or('?')),
+        (n @ 97..=122, false, false, true) => control((n - 96) as u8),
         _ => Key::Other,
     }
 }
@@ -570,6 +579,23 @@ mod tests {
             out.push(k);
         }
         out
+    }
+
+    /// With the protocol on, Ctrl and Alt keys arrive as CSI u. They must
+    /// mean what the same keys mean on a terminal without it.
+    #[test]
+    fn kitty_ctrl_and_alt_keys_keep_their_legacy_meaning() {
+        for b in 0x01u8..=0x1a {
+            let letter = b + b'a' - 1;
+            let csi = format!("\x1b[{letter};5u");
+            assert_eq!(
+                keys(csi.as_bytes()),
+                keys(&[b]),
+                "Ctrl+{} under the kitty protocol",
+                letter as char
+            );
+        }
+        assert_eq!(keys(b"\x1b[13;3u"), keys(b"\x1b\r"), "Alt+Enter");
     }
 
     #[test]
