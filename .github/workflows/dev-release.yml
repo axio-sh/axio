@@ -1,7 +1,11 @@
 name: development release
 
+# Only commits ci passed are published. A finished ci run on a push to main
+# starts this; run by hand, it takes the newest main commit ci passed.
 on:
-  push:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -11,17 +15,45 @@ permissions:
 jobs:
   prepare:
     # The owner sets AXIO_DEV_RELEASES to 'on' after reviewing the first manual release.
+    # head_branch alone is not enough: a fork's branch can be named main.
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || vars.AXIO_DEV_RELEASES == 'on')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (vars.AXIO_DEV_RELEASES == 'on' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      commit: ${{ steps.commit.outputs.commit }}
       version: ${{ steps.metadata.outputs.version }}
       built: ${{ steps.metadata.outputs.built }}
       notes: ${{ steps.metadata.outputs.notes }}
     steps:
+      - name: Choose the commit ci passed
+        id: commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          commit=$RUN_COMMIT
+          if [ -z "$commit" ]; then
+            commit=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --branch main --event push --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // empty')
+          fi
+          case $commit in
+            [0-9a-f]*) [ ${#commit} -eq 40 ] || { echo "not a full commit: $commit" >&2; exit 1; } ;;
+            *) echo "no main commit has passed ci" >&2; exit 1 ;;
+          esac
+          echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.commit.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - name: Prepare version and notes
@@ -41,6 +73,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/build-binaries.yml
     with:
+      ref: ${{ needs.prepare.outputs.commit }}
       version: ${{ needs.prepare.outputs.version }}
       source: main
       built: ${{ needs.prepare.outputs.built }}
@@ -64,6 +97,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
           VERSION: ${{ needs.prepare.outputs.version }}
           NOTES: ${{ needs.prepare.outputs.notes }}
         run: |
@@ -72,13 +106,13 @@ jobs:
           published=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
             --json isDraft,isPrerelease,targetCommitish \
             --jq 'select(.isPrerelease and (.isDraft | not)) | .targetCommitish' 2>/dev/null || :)
-          if [ "$published" = "$GITHUB_SHA" ]; then
+          if [ "$published" = "$COMMIT" ]; then
             exit 0
           fi
           (cd dist && sha256sum axio-* > SHA256SUMS && cat SHA256SUMS)
           printf '%s\n' "$NOTES" > notes.md
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "axio $VERSION" --notes-file notes.md \
+            --target "$COMMIT" --title "axio $VERSION" --notes-file notes.md \
             --prerelease --latest=false
       - name: Keep the ten newest development releases
         shell: bash

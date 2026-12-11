@@ -111,4 +111,22 @@ stale=$(
 [ -z "$stale" ] || fail "these files still name the old repository: $(echo "$stale" | tr '\n' ' ')"
 echo "consistency: no file outside CHANGELOG.md names the old repository"
 
+# 6. Development releases publish only commits ci passed: they start when a
+#    ci run on a push to main succeeds (or, run by hand, take the newest
+#    such commit), and they build and tag that commit, never the branch tip.
+dev=.github/workflows/dev-release.yml
+grep -q '^name: ci$' .github/workflows/ci.yml ||
+  fail ".github/workflows/ci.yml is no longer named ci, which $dev waits for"
+! grep -Eq '^  (push|pull_request|pull_request_target|schedule):' "$dev" ||
+  fail "$dev starts on an event other than a finished ci run or a manual run"
+grep -q "workflows: \[ci\]" "$dev" ||
+  fail "$dev does not wait for the ci workflow"
+grep -q "github.event.workflow_run.conclusion == 'success'" "$dev" ||
+  fail "$dev does not check that ci passed"
+grep -q "github.event.workflow_run.event == 'push'" "$dev" ||
+  fail "$dev does not check that ci ran on a push"
+! grep -q 'GITHUB_SHA\|github.sha' "$dev" ||
+  fail "$dev uses the branch tip instead of the commit ci passed"
+echo "consistency: development releases publish only commits ci passed"
+
 echo "consistency: everything agrees"
