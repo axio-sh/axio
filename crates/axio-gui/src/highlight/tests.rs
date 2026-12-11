@@ -1,3 +1,4 @@
+use super::lexer::Mode;
 use super::*;
 use std::fmt::Write as _;
 
@@ -593,6 +594,337 @@ fn fence_aliases() {
     assert_eq!(Lang::from_path(".gitignore"), Lang::Plain);
 }
 
+// Regressions from the review of #282.
+
+/// The kind of the byte at `at`.
+fn kind_at(lang: Lang, src: &str, at: usize) -> Kind {
+    let tokens = highlight(lang, src);
+    check_cover(src, &tokens);
+    tokens.iter().find(|(r, _)| r.contains(&at)).unwrap().1
+}
+
+fn heredoc_word(state: &LineState) -> *const u8 {
+    match state.stack.last() {
+        Some(Mode::Heredoc { word, .. }) => word.as_ptr(),
+        other => panic!("no heredoc on top: {other:?}"),
+    }
+}
+
+/// P1: a heredoc's delimiter is shared by the states of its body lines, not
+/// copied into each one.
+#[test]
+fn heredoc_word_is_shared_not_copied() {
+    let word = "E".repeat(160 * 1024);
+    let (_, mut state) =
+        highlight_line(Lang::Shell, &LineState::default(), &format!("cat <<{word}"));
+    let first = heredoc_word(&state);
+    for _ in 0..100 {
+        let (_, next) = highlight_line(Lang::Shell, &state, "body $x");
+        assert_eq!(heredoc_word(&next), first, "the delimiter was copied");
+        state = next;
+    }
+    let (_, done) = highlight_line(Lang::Shell, &state, &word);
+    assert_eq!(done, LineState::default());
+}
+
+/// P1: a backslash at the start of a quoted segment escapes what follows.
+#[test]
+fn shell_escape_opens_a_quoted_segment() {
+    golden(
+        Lang::Shell,
+        &[
+            (r#"echo "\\" x"#, r#"«F:echo» «S:"\\"» x"#),
+            (r#"echo "\"" y"#, r#"«F:echo» «S:"\""» y"#),
+            (r#"echo "a\"b" z"#, r#"«F:echo» «S:"a\"b"» z"#),
+        ],
+    );
+}
+
+/// P1: `<<` inside arithmetic is a shift, not a heredoc.
+#[test]
+fn shell_arithmetic_shift_is_not_a_heredoc() {
+    golden(
+        Lang::Shell,
+        &[
+            (
+                "echo $((1 << 2))",
+                "«F:echo» «P:$((»«N:1» «O:<<» «N:2»«P:))»",
+            ),
+            ("ls", "«F:ls»"),
+            (
+                "x=$(( (a + 1) >> 2 )); cat <<EOF",
+                "«V:x»«O:=»«P:$((» «P:(»a «O:+» «N:1»«P:)» «O:>>» «N:2» «P:))»«O:;» «F:cat» «O:<<»«V:EOF»",
+            ),
+            ("body", "«S:body»"),
+            ("EOF", "«V:EOF»"),
+        ],
+    );
+}
+
+/// P1: TypeScript generics are not JSX: always in `.ts`, and in `.tsx` when
+/// the head reads as a generic arrow's (`<T,>`, `<T extends U>`).
+#[test]
+fn typescript_generics_are_not_jsx() {
+    golden(
+        Lang::from_name("ts"),
+        &[
+            (
+                "const id = <T>(x: T) => x;",
+                "«K:const» id «O:=» «O:<»«T:T»«O:>»«P:(»x«P::» «T:T»«P:)» «O:=>» x«P:;»",
+            ),
+            (
+                "let n = <number>v;",
+                "«K:let» n «O:=» «O:<»«T:number»«O:>»v«P:;»",
+            ),
+        ],
+    );
+    golden(
+        Lang::from_name("tsx"),
+        &[
+            (
+                "const f = <T,>(x: T) => x;",
+                "«K:const» f «O:=» «O:<»«T:T»«P:,»«O:>»«P:(»x«P::» «T:T»«P:)» «O:=>» x«P:;»",
+            ),
+            (
+                "const g = <T extends object>(x: T) => x;",
+                "«K:const» g «O:=» «O:<»«T:T» «K:extends» «T:object»«O:>»«P:(»x«P::» «T:T»«P:)» «O:=>» x«P:;»",
+            ),
+            (
+                "const e = <b>hi</b>;",
+                "«K:const» e «O:=» «P:<»«G:b»«P:>»hi«P:</»«G:b»«P:>;»",
+            ),
+        ],
+    );
+    golden(
+        Lang::from_name("jsx"),
+        &[(
+            "const e = <b>hi</b>;",
+            "«K:const» e «O:=» «P:<»«G:b»«P:>»hi«P:</»«G:b»«P:>;»",
+        )],
+    );
+}
+
+/// P1: Rust raw strings take up to 255 hashes, and fewer hashes after a
+/// quote do not close them.
+#[test]
+fn rust_raw_strings_take_many_hashes() {
+    for n in [33, 255] {
+        let hashes = "#".repeat(n);
+        let short = "#".repeat(n - 1);
+        let src = format!("let s = r{hashes}\"a\"{short}b\"{hashes}; x");
+        let raw = format!("r{hashes}\"a\"{short}b\"{hashes}");
+        assert_eq!(
+            marked(Lang::Rust, &src),
+            format!("«K:let» s «O:=» «S:{raw}»«P:;» x"),
+            "{n}"
+        );
+    }
+    golden(
+        Lang::Rust,
+        &[
+            (
+                r###"let s = r##"one "# still"###,
+                r###"«K:let» s «O:=» «S:r##"one "# still»"###,
+            ),
+            (r###"two"## ;"###, r###"«S:two"##» «P:;»"###),
+        ],
+    );
+}
+
+/// P2: heredocs on one line come in source order, and quotes anywhere in
+/// the delimiter make it literal and are not part of it.
+#[test]
+fn shell_heredocs_queue_and_unquote() {
+    golden(
+        Lang::Shell,
+        &[
+            ("cat <<A <<B", "«F:cat» «O:<<»«V:A» «O:<<»«V:B»"),
+            ("a body", "«S:a body»"),
+            ("A", "«V:A»"),
+            ("b body", "«S:b body»"),
+            ("B", "«V:B»"),
+            ("ls", "«F:ls»"),
+            ("cat <<E'OF'", "«F:cat» «O:<<»«V:E'OF'»"),
+            ("$x", "«S:$x»"),
+            ("EOF", "«V:EOF»"),
+            ("ls", "«F:ls»"),
+        ],
+    );
+}
+
+/// P2: whether a `/` divides carries over lines, and a control header's
+/// `)` lets a regex follow.
+#[test]
+fn javascript_slash_context() {
+    golden(
+        Lang::JavaScript,
+        &[
+            ("const a = 24", "«K:const» a «O:=» «N:24»"),
+            ("  / 3 / 2;", "  «O:/» «N:3» «O:/» «N:2»«P:;»"),
+            (
+                "if (ok) /a/.test(s);",
+                "«K:if» «P:(»ok«P:)» «S:/a/»«P:.»«F:test»«P:(»s«P:);»",
+            ),
+            (
+                "while (f(x)) /b/g.exec(s);",
+                "«K:while» «P:(»«F:f»«P:(»x«P:))» «S:/b/g»«P:.»«F:exec»«P:(»s«P:);»",
+            ),
+            ("x = (a) / 2;", "x «O:=» «P:(»a«P:)» «O:/» «N:2»«P:;»"),
+        ],
+    );
+}
+
+/// P2: 65,536 nested Rust comments are one comment. One a line, to stay
+/// under the line cap.
+#[test]
+fn deep_nested_comments() {
+    let n = 65_536;
+    let src = format!("{}x\n{}fn y() {{}}", "/*\n".repeat(n), "*/\n".repeat(n));
+    let last_close = src.rfind("*/").unwrap();
+    assert_eq!(kind_at(Lang::Rust, &src, last_close), Kind::Comment);
+    assert!(marked(Lang::Rust, &src).ends_with("«K:fn» «F:y»«P:()» «P:{}»"));
+}
+
+/// P2: a `${…}` with 65,536 braces inside still closes where it should.
+#[test]
+fn deep_interpolation_braces() {
+    let n = 65_536;
+    let src = format!(
+        "let t = `${{\n{}{}}}`; let y = 1;",
+        "{\n".repeat(n),
+        "}\n".repeat(n)
+    );
+    let last_brace = src.rfind('}').unwrap();
+    assert_eq!(
+        kind_at(Lang::JavaScript, &src, last_brace),
+        Kind::Punctuation
+    );
+    assert!(marked(Lang::JavaScript, &src).ends_with("«K:let» y «O:=» «N:1»«P:;»"));
+}
+
+/// P2: sixteen nested template literals inside a fence keep every frame,
+/// and nesting past the stack keeps the enclosing state.
+#[test]
+fn deep_templates_keep_their_frames() {
+    for levels in [16, 40] {
+        let line = format!(
+            "let s = {}x{}; let y = 1;",
+            "`${".repeat(levels),
+            "}`".repeat(levels)
+        );
+        let src = format!("```js\n{line}\n```\nafter `c`");
+        let at = src.find('x').unwrap() + 1;
+        for (k, b) in src[at..at + 2 * levels].bytes().enumerate() {
+            let want = if b == b'}' {
+                Kind::Punctuation
+            } else {
+                Kind::String
+            };
+            if levels == 16 {
+                assert_eq!(
+                    kind_at(Lang::Markdown, &src, at + k),
+                    want,
+                    "{levels} levels, byte {k}"
+                );
+            }
+        }
+        let got = marked(Lang::Markdown, &src);
+        assert!(
+            got.contains("«K:let» y «O:=» «N:1»«P:;»"),
+            "{levels}: {got}"
+        );
+        assert!(got.ends_with("«P:```»\nafter «S:`c`»"), "{levels}: {got}");
+        by_lines_matches_whole(Lang::Markdown, &src);
+    }
+}
+
+/// P2: `</scripture>` does not end a script, and an attribute's quote
+/// carries over lines.
+#[test]
+fn html_end_tags_and_open_quotes() {
+    golden(
+        Lang::Html,
+        &[
+            (
+                r#"<script>let a = "</scripture>";</script>"#,
+                r#"«P:<»«G:script»«P:>»«K:let» a «O:=» «S:"</scripture>"»«P:;</»«G:script»«P:>»"#,
+            ),
+            (
+                r#"<a title="multi"#,
+                r#"«P:<»«G:a» «A:title»«O:=»«S:"multi»"#,
+            ),
+            (r#"line">x</a>"#, r#"«S:line"»«P:>»x«P:</»«G:a»«P:>»"#),
+        ],
+    );
+}
+
+/// P2: a block scalar's content indent comes from its first content line,
+/// or from its indentation indicator.
+#[test]
+fn yaml_block_scalar_indent() {
+    golden(
+        Lang::Yaml,
+        &[
+            ("a: |", "«A:a»«P::» «P:|»"),
+            ("", ""),
+            ("    x", "«S:    x»"),
+            ("  y: 1", "  «A:y»«P::» «N:1»"),
+            ("b: >2", "«A:b»«P::» «P:>2»"),
+            ("    z", "«S:    z»"),
+            ("  w", "«S:  w»"),
+            ("c: 1", "«A:c»«P::» «N:1»"),
+        ],
+    );
+}
+
+/// P2: Markdown fences nest up to four deep, so a fence inside a Markdown
+/// fence is coloured; an outer closer wins over the inner lexer.
+#[test]
+fn markdown_inside_markdown() {
+    golden(
+        Lang::Markdown,
+        &[
+            ("~~~markdown", "«P:~~~»«A:markdown»"),
+            ("# Inner", "«K:# Inner»"),
+            ("```rust", "«P:```»«A:rust»"),
+            ("fn x() {}", "«K:fn» «F:x»«P:()» «P:{}»"),
+            ("```", "«P:```»"),
+            ("~~~", "«P:~~~»"),
+            ("````md", "«P:````»«A:md»"),
+            ("```rust", "«P:```»«A:rust»"),
+            ("let a = /* open", "«K:let» a «O:=» «C:/* open»"),
+            ("````", "«P:````»"),
+            ("after `x`", "after «S:`x`»"),
+        ],
+    );
+    // Five Markdown fences deep, the fifth body is plain.
+    let mut src = String::new();
+    for n in (4..=8).rev() {
+        src.push_str(&format!("{}md\n# h{n}\n", "`".repeat(n)));
+    }
+    let got = marked(Lang::Markdown, &src);
+    assert!(got.contains("«K:# h5»"), "{got}");
+    assert!(got.contains("\n# h4\n"), "{got}");
+    by_lines_matches_whole(Lang::Markdown, &src);
+}
+
+/// P3: four spaces of indent make a code line, which neither opens nor
+/// closes a fence.
+#[test]
+fn indented_code_is_not_a_fence() {
+    golden(
+        Lang::Markdown,
+        &[
+            ("    ```rust", "    ```rust"),
+            ("x `y`", "x «S:`y`»"),
+            ("   ```", "   «P:```»"),
+            ("    ```", "    ```"),
+            ("```", "«P:```»"),
+            ("x `y`", "x «S:`y`»"),
+        ],
+    );
+}
+
 const ALL: [Lang; 17] = [
     Lang::Plain,
     Lang::Rust,
@@ -766,59 +1098,71 @@ fn input_past_the_cap_is_plain() {
     assert!(last.start <= INPUT_CAP && last.end == src.len());
 }
 
+/// One small text of each language, for the whole-text and throughput tests.
+const FIXTURES: &[(Lang, &str)] = &[
+    (Lang::Plain, "plain text\n"),
+    (
+        Lang::Rust,
+        "/* a /* b */ */ fn main() { let s = r#\"x\"#; let c = 'c'; vec![1]; } // x\n",
+    ),
+    (
+        Lang::JavaScript,
+        "const a = `x ${b} y` / 2; let r = /a[/]b/g; <div a=\"b\">t {x}</div>;\n",
+    ),
+    (
+        Lang::Python,
+        "def f(x):\n    return f'{x}' + \"\"\"doc\n\"\"\" # c\n",
+    ),
+    (Lang::Go, "func f() { s := `a\nb`; return \"x\\n\" }\n"),
+    (
+        Lang::Shell,
+        "echo \"$(date \"+%s\") ${HOME}\" 'x' | grep a # c\ncat <<EOF\nx $y\nEOF\n",
+    ),
+    (Lang::Console, "$ ls -la\noutput line\n"),
+    (Lang::Json, "{\"a\": [1, -2.5e3, true, null, \"x\\\"y\"]}\n"),
+    (Lang::Toml, "[a]\nb = \"c\"\nd = [\n 1,\n]\ne = '''\nx'''\n"),
+    (Lang::Yaml, "a:\n  - b: |\n      text\n    c: 'd'\n"),
+    (
+        Lang::Markdown,
+        "# h\ntext `code` [l](u)\n```rust\nfn x() {}\n```\n",
+    ),
+    (Lang::Diff, "--- a\n+++ b\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n"),
+    (
+        Lang::Html,
+        "<p class=\"a\">x &amp; y</p><!-- c -->\n<script>let a = 1;</script>\n",
+    ),
+    (
+        Lang::Css,
+        "a > b:hover { color: #fff; width: calc(1px + 2em); }\n",
+    ),
+    (
+        Lang::C,
+        "#include <x.h>\nint main(void) { return R\"d(x)d\"[0]; } /* c */\n",
+    ),
+    (
+        Lang::Swift,
+        "func f() -> String { #\"a\"# + \"\"\"\nb\n\"\"\" }\n",
+    ),
+    (Lang::Kotlin, "fun f() = \"\"\"a\nb\"\"\" + 'c' // x\n"),
+];
+
+/// Lexing line by line with the carried state gives what lexing the whole
+/// text does, for every fixture (the goldens check the same).
+#[test]
+fn incremental_matches_whole_on_every_fixture() {
+    for (lang, fixture) in FIXTURES {
+        by_lines_matches_whole(*lang, fixture);
+        by_lines_matches_whole(*lang, &fixture.repeat(3));
+    }
+}
+
 /// 1 MiB of each language, of its fixture and of noise, costs a bounded
 /// number of steps per byte.
 #[test]
 fn throughput_is_linear() {
     let mut rng = Rng(3);
-    let fixtures: &[(Lang, &str)] = &[
-        (Lang::Plain, "plain text\n"),
-        (
-            Lang::Rust,
-            "/* a /* b */ */ fn main() { let s = r#\"x\"#; let c = 'c'; vec![1]; } // x\n",
-        ),
-        (
-            Lang::JavaScript,
-            "const a = `x ${b} y` / 2; let r = /a[/]b/g; <div a=\"b\">t {x}</div>;\n",
-        ),
-        (
-            Lang::Python,
-            "def f(x):\n    return f'{x}' + \"\"\"doc\n\"\"\" # c\n",
-        ),
-        (Lang::Go, "func f() { s := `a\nb`; return \"x\\n\" }\n"),
-        (
-            Lang::Shell,
-            "echo \"$(date \"+%s\") ${HOME}\" 'x' | grep a # c\ncat <<EOF\nx $y\nEOF\n",
-        ),
-        (Lang::Console, "$ ls -la\noutput line\n"),
-        (Lang::Json, "{\"a\": [1, -2.5e3, true, null, \"x\\\"y\"]}\n"),
-        (Lang::Toml, "[a]\nb = \"c\"\nd = [\n 1,\n]\ne = '''\nx'''\n"),
-        (Lang::Yaml, "a:\n  - b: |\n      text\n    c: 'd'\n"),
-        (
-            Lang::Markdown,
-            "# h\ntext `code` [l](u)\n```rust\nfn x() {}\n```\n",
-        ),
-        (Lang::Diff, "--- a\n+++ b\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n"),
-        (
-            Lang::Html,
-            "<p class=\"a\">x &amp; y</p><!-- c -->\n<script>let a = 1;</script>\n",
-        ),
-        (
-            Lang::Css,
-            "a > b:hover { color: #fff; width: calc(1px + 2em); }\n",
-        ),
-        (
-            Lang::C,
-            "#include <x.h>\nint main(void) { return R\"d(x)d\"[0]; } /* c */\n",
-        ),
-        (
-            Lang::Swift,
-            "func f() -> String { #\"a\"# + \"\"\"\nb\n\"\"\" }\n",
-        ),
-        (Lang::Kotlin, "fun f() = \"\"\"a\nb\"\"\" + 'c' // x\n"),
-    ];
     let mut inputs: Vec<(Lang, String)> = Vec::new();
-    for (lang, fixture) in fixtures {
+    for (lang, fixture) in FIXTURES {
         inputs.push((*lang, fixture.repeat(INPUT_CAP / fixture.len())));
         inputs.push((*lang, nasty(&mut rng, INPUT_CAP)));
         // One huge line of openers that never close.
