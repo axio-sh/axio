@@ -10,10 +10,8 @@ import time
 HERE = Path(__file__).resolve().parent
 SKIP = {
     'pty_check': 'uses /bin/sh and compares stty settings before and after Axio',
-    'firstrun': 'asserts POSIX auth.json mode 0600, which has no Windows equivalent',
     'resize': 'uses TIOCSWINSZ and measures the raw spinner bytes ConPTY redraws',
     'escapes': 'asserts forbidden escapes on the raw application stream, upstream of ConPTY',
-    'agents_tui': 'uses pgrep to inspect attached subagents after cancellation',
 }
 STANDALONE_SKIP = {
     'golden_tui': 'snapshot captures the Unix PTY byte stream; ConPTY translates screen updates',
@@ -40,7 +38,7 @@ def run_case(binary, root, env, case):
     except subprocess.TimeoutExpired as exc:
         output = (exc.stdout or b'').decode('utf-8', errors='replace')
         return False, f'{name} timed out after {timeout}s\n{output}'
-    lines = [line for line in output.splitlines() if line.startswith(('PASS ', 'FAIL '))]
+    lines = [line for line in output.splitlines() if line.startswith(('PASS ', 'FAIL ', 'SKIP '))]
     # These fixtures share scenarios in Unix CI and select the same assertions.
     if name == 'progress':
         lines = [line for line in lines if 'fast toggled' not in line and '/model shows both' not in line]
@@ -64,6 +62,7 @@ def main():
             cases.append((int(timeout), name))
     for name, reason in (SKIP | STANDALONE_SKIP).items():
         print(f'SKIP {name}: {reason}', flush=True)
+    cases.append((30, 'auth_console'))
     git_exec = subprocess.check_output(['git', '--exec-path'], text=True, timeout=10).strip()
     git = next(path for path in Path(git_exec).parents if (path / 'bin/bash.exe').is_file())
     env = dict(os.environ, AXIO_PERMISSION_MODE='bypassPermissions', PYTHONUTF8='1',

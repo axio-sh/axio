@@ -9,7 +9,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
-        asked.append(json.dumps(body['messages'][-1]))
+        asked.append(body['messages'][-1]['content'])
         self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
         for c in [{'choices': [{'delta': {'content': 'done'}}]}, {'choices': [{'delta': {}, 'finish_reason': 'stop'}]}]:
             self.wfile.write(f'data: {json.dumps(c)}\n\n'.encode())
