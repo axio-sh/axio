@@ -693,7 +693,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let mut term = crate::term_for(&cwd);
     let mut prepared = prepared;
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     eprintln!(
         "{} {}",
