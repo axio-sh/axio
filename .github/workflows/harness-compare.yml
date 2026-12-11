@@ -1,0 +1,88 @@
+name: harness-compare
+
+# Every night, Axio from main against Pi, fx, OpenCode and Codex CLI on one
+# hosted Linux runner: bench/harnesses (start, memory, idle CPU, streaming
+# latency, install size), with each tool's pinned release. The JSON report
+# is kept as an artifact (the history), the table goes in the run summary,
+# and the summary names any tool with a newer release than the pinned one.
+# Nothing is published from here.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Launches per tool
+        default: "5"
+  pull_request:
+    paths:
+      - "bench/harnesses/**"
+      - ".github/workflows/harness-compare.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-compare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image (Axio from this commit, the others pinned)
+        run: |
+          docker build --tag axio-harness-footprint:local \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --file bench/harnesses/Dockerfile .
+      - name: Measure
+        env:
+          # A pull request only checks the wiring; the nightly run measures.
+          ARGS: ${{ github.event_name == 'pull_request' && '--quick' || format('--runs {0}', inputs.runs || '5') }}
+        run: |
+          bench/harnesses/run.sh $ARGS > "$RUNNER_TEMP/harness-$GITHUB_SHA.json"
+          python3 bench/harnesses/report.py "$RUNNER_TEMP/harness-$GITHUB_SHA.json" > "$RUNNER_TEMP/table.md"
+          cat "$RUNNER_TEMP/table.md"
+          {
+            echo "## Axio against other harnesses (${{ github.event_name }}, $(date -u +%F))"
+            echo
+            cat "$RUNNER_TEMP/table.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Newer releases than the pinned ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, re, subprocess, urllib.request
+          pinned = {
+              "Pi": ("npm", "@earendil-works/pi-coding-agent",
+                     json.load(open("bench/harnesses/install/pi/package.json"))["dependencies"]["@earendil-works/pi-coding-agent"]),
+          }
+          docker = open("bench/harnesses/Dockerfile").read()
+          for name, repo, pattern in (("fx", "vercel-labs/fx", r"fx/releases/download/(v[\d.]+)"),
+                                      ("OpenCode", "anomalyco/opencode", r"opencode/releases/download/(v[\d.]+)"),
+                                      ("Codex CLI", "openai/codex", r"codex/releases/download/(rust-v[\d.]+)")):
+              pinned[name] = ("github", repo, re.search(pattern, docker).group(1))
+          print("\n### Pinned against latest\n\n| Tool | Pinned | Latest |\n|---|---|---|")
+          for name, (kind, where, version) in pinned.items():
+              try:
+                  if kind == "npm":
+                      with urllib.request.urlopen(f"https://registry.npmjs.org/{where}/latest", timeout=20) as r:
+                          latest = json.load(r)["version"]
+                  else:
+                      latest = subprocess.run(["gh", "api", f"repos/{where}/releases/latest", "-q", ".tag_name"],
+                                              capture_output=True, text=True, check=True).stdout.strip()
+              except Exception as e:
+                  latest = f"unknown ({type(e).__name__})"
+              mark = "" if latest.lstrip("v").endswith(version.lstrip("^~v").split("rust-v")[-1]) else " **newer**"
+              print(f"| {name} | {version} | {latest}{mark} |")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-${{ github.run_id }}
+          path: ${{ runner.temp }}/harness-${{ github.sha }}.json
+          retention-days: 90
