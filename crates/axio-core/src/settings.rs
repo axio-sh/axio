@@ -448,14 +448,25 @@ fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
 
 /// Changes the JSON object in `file` under a lock held from reading it to
 /// replacing it, so changes made at once by other axio processes are kept.
-/// The new file is written beside the old one (with its mode, or 0600 when
-/// new), synced, and takes its name, so a reader sees the old file or the
-/// new one and a failed write leaves the old one whole. A link is followed
-/// to the file it names. Refuses a file that does not parse or is not a
-/// JSON object.
+/// It is written as `auth.json` is: whole, at 0600, through a file beside
+/// it that takes its name, so a failed write leaves the old one whole. A
+/// link is followed to the file it names. Refuses a file that does not
+/// parse, is not a JSON object or is not a regular file.
 pub fn update_object(
     file: &Path,
     change: &mut dyn FnMut(&mut Object) -> Result<(), String>,
+) -> Result<(), String> {
+    locked(file, &mut |target| {
+        let mut doc = read_doc(target)?.unwrap_or_default();
+        change(&mut doc)?;
+        Ok(doc)
+    })
+}
+
+/// Writes what `make` gives for the file `file` names, under its lock.
+fn locked(
+    file: &Path,
+    make: &mut dyn FnMut(&Path) -> Result<Object, String>,
 ) -> Result<(), String> {
     let target = match std::fs::symlink_metadata(file) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -463,52 +474,12 @@ pub fn update_object(
         }
         _ => file.to_path_buf(),
     };
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return Err(format!("{} is not a file", target.display()));
-    };
-    let name = name.to_string_lossy();
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock_path = dir.join(format!(".{name}.lock"));
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
-    lock.lock()
-        .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
-    let mut doc = read_doc(&target)?.unwrap_or_default();
-    change(&mut doc)?;
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&target).map_or(0o600, |m| m.permissions().mode() & 0o7777)
-    };
-    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
-    let written = (|| {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| format!("{}: {e}", temp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(mode))
-                .map_err(|e| format!("{}: {e}", temp.display()))?;
-        }
-        writeln!(f, "{:#}", serde_json::Value::Object(doc))
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("{}: {e}", temp.display()))?;
-        std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    if std::fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
+        return Err(format!("{} is not a regular file", target.display()));
     }
-    written
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let _held = crate::auth::hold_at(&target.with_file_name(format!(".{name}.lock")))?;
+    crate::auth::write(&target, &make(&target)?)
 }
 
 /// Sets a dotted `key` in the settings file `file`, keeping every other key
@@ -899,16 +870,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_new_file_is_private_and_an_old_one_keeps_its_mode() {
+    fn every_write_leaves_the_file_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp("modes");
         let file = dir.join("settings.json");
         write(&file, "effort", serde_json::json!("high")).unwrap();
         let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&file), 0o600);
+        // A file made readable to others goes back to private, as
+        // auth.json does.
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         write(&file, "effort", serde_json::json!("low")).unwrap();
-        assert_eq!(mode(&file), 0o644);
+        assert_eq!(mode(&file), 0o600);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
