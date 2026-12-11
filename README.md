@@ -220,8 +220,15 @@ read-only sub-agents are held to read-only by permission rules instead.
   tool saw, secrets included; `--full` adds them.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
-  of everything else. `/compact` does it on
-  demand; `AXIO_CONTEXT_WINDOW` and `AXIO_COMPACT_AT` override the numbers.
+  of everything else. `/compact` does it on demand, and `/compact focus on
+  the parser` tells the summary what to keep;
+  `AXIO_CONTEXT_WINDOW` and `AXIO_COMPACT_AT` override the numbers.
+- **System prompt**: `--system-prompt <text|@file>` replaces axio's base
+  prompt, and `--append-system-prompt <text|@file>` adds to it, in `-p` and
+  in the terminal. A replaced prompt still has the AGENTS.md files, the
+  skills list, the date and the working directory after it. `@file` is read
+  relative to the working directory. The settings `systemPrompt` and
+  `appendSystemPrompt` do the same, and a flag beats its setting.
 
 ## In scripts
 
@@ -432,7 +439,8 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 
 `~/.axio/agent/settings.json` holds `model`, `effort` and `profile`, and
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
-compaction summaries; it defaults to the main model.
+compaction summaries; it defaults to the main model. `systemPrompt` and
+`appendSystemPrompt` replace or add to the system prompt, as the flags do.
 
 Fast mode runs the same model up to 2.5x faster at a higher price, on the
 models that have it: Claude Opus 5.5 ($8 / $40 per million tokens), Fable 5.2
@@ -645,7 +653,7 @@ Commands:
   source, `/plugins` what each plugin provides, and `/status` the model,
   profile, project, session, context and servers at a glance.
 - `/new`, `/undo` (put back the files the last turn wrote or edited),
-  `/output` (the last tool call's full result), `/compact`, `/profile`,
+  `/output` (the last tool call's full result), `/compact [focus]`, `/profile`,
   `/session`, `/help`, `/quit`, plus plugin commands and skills.
 
 In both, Enter makes the choice the default for new sessions (saved as

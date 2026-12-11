@@ -447,7 +447,12 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 const BUILTINS: [(&str, &str, &str, &str); 30] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
-    ("compact", "", "summarize the conversation now", "Session"),
+    (
+        "compact",
+        "[focus]",
+        "summarize the conversation now, on what you name",
+        "Session",
+    ),
     (
         "undo",
         "",
@@ -752,7 +757,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 }
                 eprintln!("{}", term.dim("new session"));
             }
-            ("/compact", _) => match agent.compact("manual", &mut term) {
+            ("/compact", focus) => match agent.compact("manual", focus, &mut term) {
                 Ok(true) => {}
                 Ok(false) => eprintln!("{}", term.dim("nothing older to compact")),
                 Err(e) => eprintln!("axio: {}", term::clean(&e)),

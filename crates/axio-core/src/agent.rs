@@ -1036,15 +1036,21 @@ impl Agent {
     }
 
     /// Replaces the history with recent requests and a summary. Returns
-    /// whether there was anything to compact. `trigger` is "manual" or "auto".
-    pub fn compact(&mut self, trigger: &str, ui: &mut dyn FrontEnd) -> Result<bool, String> {
+    /// whether there was anything to compact. `trigger` is "manual" or "auto";
+    /// `instructions` are the user's, from `/compact <instructions>`.
+    pub fn compact(
+        &mut self,
+        trigger: &str,
+        instructions: &str,
+        ui: &mut dyn FrontEnd,
+    ) -> Result<bool, String> {
         if !compact::worthwhile(&self.messages) {
             return Ok(false);
         }
         let pre = self.hook(
             Hook::PreCompact,
             None,
-            json!({"trigger": trigger, "custom_instructions": ""}),
+            json!({"trigger": trigger, "custom_instructions": instructions}),
             ui,
         );
         if let Some(reason) = pre.block.or(pre.stop) {
@@ -1055,6 +1061,10 @@ impl Agent {
         }
         ui.event(Event::Notice("compacting the conversation…"));
         let mut instruction = compact::INSTRUCTION.to_string();
+        if !instructions.is_empty() {
+            instruction.push_str("\n\nThe user's instructions for this summary: ");
+            instruction.push_str(instructions);
+        }
         for c in pre.context {
             instruction.push_str("\n\n");
             instruction.push_str(&c);
@@ -1139,7 +1149,7 @@ impl Agent {
             return Ok(());
         }
         if self.context >= self.compact_at() {
-            match self.compact("auto", ui) {
+            match self.compact("auto", "", ui) {
                 Err(e) if e == ABORTED => return Err(e),
                 Err(e) => ui.event(Event::Notice(&format!("compaction failed: {e}"))),
                 Ok(_) => {}
@@ -2823,7 +2833,7 @@ mod tests {
         });
         agent.system = "s".repeat(40_000);
         agent.prompt("old", &mut Log::default()).unwrap();
-        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
         assert!(
             agent.context >= 10_000,
             "the system prompt still counts after compacting, got {}",
@@ -3059,7 +3069,7 @@ mod tests {
         agent.effort = Some("high".into());
         agent.compact_model = Some("fast".into());
         agent.prompt("old", &mut Log::default()).unwrap();
-        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
         let models = models.lock().unwrap();
         assert_eq!(models[0], ("claude-opus-5-5".into(), Some("high".into())));
         assert_eq!(models[1], ("claude-haiku-4-5".into(), None));
@@ -3368,7 +3378,7 @@ mod tests {
         agent.fast = true;
         agent.compact_model = Some("fast".into());
         agent.prompt("old", &mut Log::default()).unwrap();
-        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
         assert_eq!(*seen.lock().unwrap(), [(false, true), (true, false)]);
     }
 
@@ -3422,7 +3432,7 @@ mod tests {
         agent.compact_model = Some("fast".into());
         agent.prompt("old", &mut Log::default()).unwrap();
         assert_eq!(agent.spent().label(), "~$0.60");
-        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
         // Haiku 4.5 (the fast model here): 0.10 + 0.05.
         assert_eq!(agent.spent().label(), "~$0.75");
     }
@@ -3722,7 +3732,7 @@ mod tests {
         agent.modules.websearch = true;
         agent.prompt("two", &mut Log::default()).unwrap();
         // A side job, here the summary for compaction, never searches.
-        assert!(agent.compact("manual", &mut Log::default()).unwrap());
+        assert!(agent.compact("manual", "", &mut Log::default()).unwrap());
         let mut p = agent.permissions();
         p.deny
             .push(crate::permissions::Rule::parse("WebSearch").unwrap());

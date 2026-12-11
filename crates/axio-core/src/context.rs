@@ -223,8 +223,19 @@ pub fn files(cwd: &Path) -> Vec<(PathBuf, String)> {
 
 const SUB_AGENT: &str = "You are a sub-agent in axio, a minimal coding agent harness. Another agent gave you the task in the first message. You cannot ask it questions, so make reasonable choices and say what you assumed. Use only the tools you have. Only say something is done, fixed or tested when tool output shows it. Your final reply is all the other agent receives: answer the task completely and concisely, and name files by their paths.";
 
-pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
-    let mut prompt = BASE.to_string();
+/// The main agent's system prompt. `base` replaces axio's own prompt and
+/// `append` follows it; the skills, project instructions and place stay.
+pub fn system_prompt(
+    cwd: &Path,
+    skills: Option<&str>,
+    base: Option<&str>,
+    append: Option<&str>,
+) -> String {
+    let mut prompt = base.map_or(BASE, str::trim).to_string();
+    if let Some(append) = append {
+        prompt.push_str("\n\n");
+        prompt.push_str(append.trim());
+    }
     if let Some(skills) = skills {
         prompt.push_str("\n\n");
         prompt.push_str(skills);
@@ -233,6 +244,16 @@ pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
     prompt.push_str(&place(cwd));
     prompt
 }
+/// A `--system-prompt` value or its setting: the text, or the file `@path`
+/// names, relative to `cwd`.
+pub fn prompt_text(value: &str, cwd: &Path) -> Result<String, String> {
+    let Some(name) = value.strip_prefix('@') else {
+        return Ok(value.to_string());
+    };
+    let path = crate::path::resolve(cwd, name);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
 pub fn init_prompt(root: &Path, extra: &str) -> String {
     let mut p = format!(

@@ -50,6 +50,10 @@ pub struct Options {
     pub effort: Option<String>,
     pub ultra: bool,
     pub permission_mode: Option<String>,
+    /// Replaces the base system prompt: text, or `@file`.
+    pub system_prompt: Option<String>,
+    /// Added to the system prompt: text, or `@file`.
+    pub append_system_prompt: Option<String>,
     pub resume: Resume,
     pub no_session: bool,
     /// Only what a new session would offer: no session file, MCP servers
@@ -440,10 +444,23 @@ pub fn prepare(
         .or(config.model)
         .or(profile.model.clone())
         .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
+    let text = |flag: &Option<String>, setting: Option<String>| {
+        flag.clone()
+            .or(setting)
+            .map(|v| context::prompt_text(&v, cwd))
+            .transpose()
+    };
+    let base = text(&options.system_prompt, config.system_prompt)?;
+    let append = text(&options.append_system_prompt, config.append_system_prompt)?;
     let mut agent = Agent::new(
         Model::parse(&spec),
         cwd.to_path_buf(),
-        context::system_prompt(cwd, library.prompt_section().as_deref()),
+        context::system_prompt(
+            cwd,
+            library.prompt_section().as_deref(),
+            base.as_deref(),
+            append.as_deref(),
+        ),
     );
     agent.effort = options
         .effort

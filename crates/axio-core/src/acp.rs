@@ -502,8 +502,14 @@ impl Server {
             cost: s.agent.spent(),
             agents: HashMap::new(),
         };
-        let result = if text.trim() == "/compact" {
-            s.agent.compact("manual", &mut turn).map(|_| ())
+        let compact = text
+            .trim()
+            .strip_prefix("/compact")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        let result = if let Some(focus) = compact {
+            s.agent
+                .compact("manual", focus.trim(), &mut turn)
+                .map(|_| ())
         } else {
             match crate::skills::command(&s.library, &text) {
                 Some(Err(e)) => Err(e),
@@ -856,7 +862,8 @@ fn set_option(a: &mut Agent, key: &str, value: &Value) -> Result<(), (i64, Strin
 /// Commands and invocable skills, and the built-in /compact.
 fn commands(lib: &Library) -> Value {
     let mut out = vec![json!({"name": "compact",
-        "description": "Summarise the conversation to free context"})];
+        "description": "Summarise the conversation to free context",
+        "input": {"hint": "what to focus on"}})];
     for c in &lib.commands {
         out.push(json!({"name": c.name, "description": c.description,
                         "input": {"hint": "arguments"}}));
