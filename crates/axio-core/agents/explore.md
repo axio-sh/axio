@@ -1,6 +1,6 @@
 ---
 name: explore
-description: Finds and explains code without changing anything. Use it to locate files, trace how something works or answer a question about the code base.
+description: Read-only code search and explanation: locate files, trace behavior, answer repo questions.
 tools: Read, Grep, Glob
 model: inherit
 effort: inherit

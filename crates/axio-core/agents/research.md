@@ -1,6 +1,6 @@
 ---
 name: research
-description: Searches the web and reads pages and local files to answer a question that needs outside documentation. Give it the URLs or the exact thing to look up.
+description: Outside research via web search, pages and local files. Give URLs or an exact query.
 tools: WebSearch, WebFetch, Read
 model: inherit
 effort: inherit

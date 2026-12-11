@@ -81,17 +81,22 @@ impl Host {
         ToolSpec {
             name: "Agent".into(),
             description: format!(
-                "Hand a self-contained task to a sub-agent and get back its final answer. It starts fresh and sees only your prompt (plus the project's AGENTS.md for roles that use rules), so the prompt must stand on its own: the goal, the files involved and what to report. Use one for a search, research or review whose details you do not need in your own context, or for an independent piece of work. Several Agent calls in one reply run at the same time. Roles:{list}"
+                "Delegate to a fresh child for its final answer. Standalone prompt: goal, files, what to report. \
+                 Use for independent work or search/research/review whose details you can omit. Calls in one \
+                 reply run in parallel. context (role default): brief = \
+                 prompt only, rules adds project AGENTS.md, fork adds this transcript. Set model/effort only \
+                 where the role says choose (model: provider/model or fast). description: 3-5 word label shown \
+                 to user. Roles:{list}"
             ),
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "description": {"type": "string", "description": "A 3-5 word label for the task, shown to the user"},
-                    "prompt": {"type": "string", "description": "The full brief for the sub-agent"},
-                    "subagent_type": {"type": "string", "enum": names, "description": "The role to run"},
-                    "model": {"type": "string", "description": "Only for roles whose model is `choose`: provider/model, or fast"},
-                    "effort": {"type": "string", "description": "Only for roles whose effort is `choose`"},
-                    "context": {"type": "string", "enum": ["brief", "rules", "fork"], "description": "What the sub-agent sees besides the prompt. fork adds a transcript of this conversation. Leave out for the role's default."}
+                    "description": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "subagent_type": {"type": "string", "enum": names},
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                    "context": {"type": "string", "enum": ["brief", "rules", "fork"]}
                 },
                 "required": ["description", "prompt", "subagent_type"],
                 "additionalProperties": false

@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 pub fn spec() -> crate::tool_types::ToolSpec {
     crate::tool_types::ToolSpec {
         name: "TodoWrite".into(),
-        description: "A short plan for multi-step work. Send the whole list each time; mark one item in_progress while you work on it and completed as soon as it is done. Skip simple tasks.".into(),
+        description: "Short plan for multi-step work. Skip simple tasks. Send the full list each time. While working \
+                 mark one item in_progress, then completed as soon as done.".into(),
         schema: json!({
             "type": "object",
             "properties": {
