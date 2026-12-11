@@ -47,6 +47,8 @@ fn load_tools_spec() -> ToolSpec {
     }
 }
 
+const HELD_MARK: &str = "\n\nThese MCP tools are not loaded yet.";
+
 /// The system prompt's list of held-back tools: each name with the first
 /// sentence of its description.
 fn held_section(held: &[ToolSpec]) -> String {
@@ -188,6 +190,8 @@ pub struct Agent {
     pub scope: Option<Arc<crate::scope::Scope>>,
     /// MCP tools held back until the model loads them (see `set_tools`).
     held: Vec<ToolSpec>,
+    /// Where the held tools' section starts in `system`.
+    held_at: Option<usize>,
     complete: Arc<Complete>,
 }
 
@@ -234,6 +238,7 @@ impl Agent {
             subagents: None,
             tools: tools::specs(),
             held: Vec::new(),
+            held_at: None,
             complete: Arc::new(provider::complete),
             max_retries: 4,
             retry_unit: Duration::from_secs(1),
@@ -270,10 +275,27 @@ impl Agent {
         self.held = mcp.specs.clone();
         if !self.held.is_empty() {
             self.tools.push(load_tools_spec());
+        }
+        self.write_held();
+        self.mcp = Arc::new(mcp);
+    }
+
+    /// Replaces the held tools' section at the end of the system prompt,
+    /// and only that, even when the prompt quotes its heading.
+    fn write_held(&mut self) {
+        if let Some(i) = self.held_at.take()
+            && self
+                .system
+                .get(i..)
+                .is_some_and(|s| s.starts_with(HELD_MARK))
+        {
+            self.system.truncate(i);
+        }
+        if !self.held.is_empty() {
+            self.held_at = Some(self.system.len());
             self.system.push_str("\n\n");
             self.system.push_str(&held_section(&self.held));
         }
-        self.mcp = Arc::new(mcp);
     }
 
     /// Holds servers that are still starting. The first request joins them.
@@ -368,10 +390,6 @@ impl Agent {
         {
             return;
         }
-        const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
-        if let Some(i) = self.system.find(MARK) {
-            self.system.truncate(i);
-        }
         self.tools.retain(|t| t.name != LOAD_TOOLS);
         self.held = specs;
         if !self.held.is_empty() {
@@ -380,9 +398,8 @@ impl Agent {
                 Some(i) => self.tools.insert(i, spec),
                 None => self.tools.push(spec),
             }
-            self.system.push_str("\n\n");
-            self.system.push_str(&held_section(&self.held));
         }
+        self.write_held();
     }
 
     /// The held-back MCP tools the conversation has loaded or called,

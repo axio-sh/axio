@@ -148,11 +148,27 @@ impl Settings {
     }
 
     pub fn load(home: &Path, project: Option<&Path>) -> Result<Settings, String> {
-        let global = Settings::read(&home.join("settings.json"))?;
+        let global = Settings::read(&home.join("settings.json"))?.anchor(home);
         Ok(match project {
-            Some(root) => global.overlay(Settings::read(&root.join(".axio/settings.json"))?),
+            Some(root) => {
+                global.overlay(Settings::read(&root.join(".axio/settings.json"))?.anchor(root))
+            }
             None => global,
         })
+    }
+
+    /// Prompt `@file`s made absolute from `dir`, so a relative one is read
+    /// beside its settings and never from whatever folder axio runs in.
+    fn anchor(mut self, dir: &Path) -> Settings {
+        for value in [&mut self.system_prompt, &mut self.append_system_prompt]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = value.strip_prefix('@') {
+                *value = format!("@{}", crate::path::resolve(dir, name).display());
+            }
+        }
+        self
     }
 }
 

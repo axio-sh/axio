@@ -444,9 +444,11 @@ pub fn prepare(
         .or(config.model)
         .or(profile.model.clone())
         .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
+    // A listing builds no prompt, so it needs no prompt file.
     let text = |flag: &Option<String>, setting: Option<String>| {
         flag.clone()
             .or(setting)
+            .filter(|_| options.inspect.is_none())
             .map(|v| context::prompt_text(&v, cwd))
             .transpose()
     };

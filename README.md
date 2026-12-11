@@ -221,14 +221,18 @@ read-only sub-agents are held to read-only by permission rules instead.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on demand, and `/compact focus on
-  the parser` tells the summary what to keep;
+  the parser` tells the summary what to keep (text only: over ACP, a
+  `/compact` with a file or image attached is refused);
   `AXIO_CONTEXT_WINDOW` and `AXIO_COMPACT_AT` override the numbers.
 - **System prompt**: `--system-prompt <text|@file>` replaces axio's base
   prompt, and `--append-system-prompt <text|@file>` adds to it, in `-p` and
-  in the terminal. A replaced prompt still has the AGENTS.md files, the
-  skills list, the date and the working directory after it. `@file` is read
-  relative to the working directory. The settings `systemPrompt` and
-  `appendSystemPrompt` do the same, and a flag beats its setting.
+  in the terminal. A replaced prompt still has the rules for how AGENTS.md
+  files apply, the AGENTS.md files themselves, the skills list, the date and
+  the working directory. The settings `systemPrompt` and
+  `appendSystemPrompt` do the same, and a flag beats its setting. A flag's
+  `@file` is read relative to the working directory; a setting's relative to
+  its settings file's folder (`~/.axio/agent`, or a trusted project's root),
+  so a checkout never supplies the prompt for your own settings.
 
 ## In scripts
 

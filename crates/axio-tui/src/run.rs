@@ -735,10 +735,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             }
             continue;
         }
-        match input
-            .split_once(' ')
-            .map_or((input, ""), |(c, r)| (c, r.trim()))
-        {
+        match axio_core::skills::split_command(input) {
             ("", _) => continue,
             ("/quit" | "/exit", _) => break,
             ("/model" | "/models", "") => {

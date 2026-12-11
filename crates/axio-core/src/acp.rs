@@ -474,6 +474,15 @@ impl Server {
             return reply(Err((INVALID_PARAMS, format!("no session {sid}"))));
         };
         let (text, attached) = content(&params["prompt"]);
+        let (name, focus) = crate::skills::split_command(&text);
+        let compact = (name == "/compact").then(|| focus.to_string());
+        let blocks = params["prompt"].as_array().into_iter().flatten();
+        if compact.is_some() && blocks.clone().any(|b| b["type"] != "text") {
+            return reply(Err((
+                INVALID_PARAMS,
+                "/compact takes text only; attach files and images to a prompt".into(),
+            )));
+        }
         let mode = s.agent.permissions().mode;
         if let Ok(mut r) = peer.running.lock() {
             *r = Some(sid.clone());
@@ -502,14 +511,8 @@ impl Server {
             cost: s.agent.spent(),
             agents: HashMap::new(),
         };
-        let compact = text
-            .trim()
-            .strip_prefix("/compact")
-            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
         let result = if let Some(focus) = compact {
-            s.agent
-                .compact("manual", focus.trim(), &mut turn)
-                .map(|_| ())
+            s.agent.compact("manual", &focus, &mut turn).map(|_| ())
         } else {
             match crate::skills::command(&s.library, &text) {
                 Some(Err(e)) => Err(e),

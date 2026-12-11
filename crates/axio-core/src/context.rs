@@ -1,7 +1,8 @@
 use crate::message::Block;
 use std::path::{Path, PathBuf};
 
-const BASE: &str = "You are a coding agent running in axio, a minimal harness. You help the user by reading files, running commands, editing code and writing new files.
+/// axio's role, which `--system-prompt` replaces.
+const ROLE: &str = "You are a coding agent running in axio, a minimal harness. You help the user by reading files, running commands, editing code and writing new files.
 
 Tools:
 - Read: read a file
@@ -9,9 +10,10 @@ Tools:
 - Edit: replace exact text in a file
 - Write: create or overwrite a file
 
-Read a file before you edit it. Prefer Edit over Write for changes to existing files. Do not re-read a file after a successful edit. Prefer rg for searching. Only say something is done, fixed or tested when tool output shows it. Keep answers short, and show file paths when you mention files.
+Read a file before you edit it. Prefer Edit over Write for changes to existing files. Do not re-read a file after a successful edit. Prefer rg for searching. Only say something is done, fixed or tested when tool output shows it. Keep answers short, and show file paths when you mention files.";
 
-Project instructions: AGENTS.md (or CLAUDE.md) files apply to the directory tree that contains them. The ones from the filesystem root down to the working directory are included below. When you work in another directory, check for AGENTS.md files there. Deeper files win over shallower ones, and the user's direct instructions win over all of them.";
+/// How AGENTS.md files apply, kept whatever replaces [`ROLE`].
+const RULES: &str = "Project instructions: AGENTS.md (or CLAUDE.md) files apply to the directory tree that contains them. The ones from the filesystem root down to the working directory are included below. When you work in another directory, check for AGENTS.md files there. Deeper files win over shallower ones, and the user's direct instructions win over all of them.";
 
 /// The media type of an image file axio can attach, by its extension.
 pub fn image_type(path: &Path) -> Option<&'static str> {
@@ -223,15 +225,18 @@ pub fn files(cwd: &Path) -> Vec<(PathBuf, String)> {
 
 const SUB_AGENT: &str = "You are a sub-agent in axio, a minimal coding agent harness. Another agent gave you the task in the first message. You cannot ask it questions, so make reasonable choices and say what you assumed. Use only the tools you have. Only say something is done, fixed or tested when tool output shows it. Your final reply is all the other agent receives: answer the task completely and concisely, and name files by their paths.";
 
-/// The main agent's system prompt. `base` replaces axio's own prompt and
-/// `append` follows it; the skills, project instructions and place stay.
+/// The main agent's system prompt. `base` replaces axio's role and `append`
+/// follows the rules for AGENTS.md files; the rules, skills, project
+/// instructions and place always stay.
 pub fn system_prompt(
     cwd: &Path,
     skills: Option<&str>,
     base: Option<&str>,
     append: Option<&str>,
 ) -> String {
-    let mut prompt = base.map_or(BASE, str::trim).to_string();
+    let mut prompt = base.map_or(ROLE, str::trim).to_string();
+    prompt.push_str("\n\n");
+    prompt.push_str(RULES);
     if let Some(append) = append {
         prompt.push_str("\n\n");
         prompt.push_str(append.trim());
