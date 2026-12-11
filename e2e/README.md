@@ -3,7 +3,9 @@
 `all.sh` drives a built axio in pseudo-terminals, one Python script per
 feature, against local stub model servers: no model is called and nothing is
 spent. Each script prints `PASS` or `FAIL` lines; `all.sh` prints only the
-failures and a count, and exits nonzero if a script fails.
+failures, the five slowest scripts and a count, and exits nonzero if a script
+fails. Scripts run one per CPU at a time (`AXIO_E2E_JOBS` sets another
+number); each has its own home and ports.
 
 ```sh
 cargo build --release --locked
