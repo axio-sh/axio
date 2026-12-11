@@ -6,7 +6,7 @@ use crate::plugins;
 use axio_core::plugin_cli::{describe, install, list, parse_source, remove, update};
 use std::path::Path;
 
-const USAGE: &str = "Usage: axio plugin install <git-url | owner/repo | git:host/owner/repo[@ref] | path> [--project]
+pub const USAGE: &str = "Usage: axio plugin install <git-url | owner/repo | git:host/owner/repo[@ref] | path> [--project]
        axio plugin list
        axio plugin update [name] [--project]
        axio plugin remove <name> [--project]";

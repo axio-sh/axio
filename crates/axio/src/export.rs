@@ -5,7 +5,7 @@ use crate::session;
 use std::io::Write;
 use std::path::Path;
 
-const USAGE: &str = "usage: axio export [-s <session>] [-o <file>] [--full]";
+pub const USAGE: &str = "usage: axio export [-s <session>] [-o <file>] [--full]";
 
 pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<(), String> {
     let (mut given, mut to, mut full) = (None, None, false);

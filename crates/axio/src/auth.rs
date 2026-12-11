@@ -8,7 +8,7 @@ pub use axio_core::auth::{forget, read, save, set_home};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
-const USAGE: &str = "Usage: axio auth list
+pub const USAGE: &str = "Usage: axio auth list
        axio auth set <provider> [apiKey|authToken|baseUrl]   (reads the value from stdin)
        axio auth remove <provider>";
 

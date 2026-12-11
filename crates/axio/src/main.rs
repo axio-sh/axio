@@ -394,8 +394,51 @@ fn main() -> ExitCode {
     }
 }
 
+/// `axio <command> --help`: the command's usage, for commands that would
+/// otherwise act on the flag or ignore it.
+fn command_help(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "import" => {
+            "Usage: axio import\n\nOffers the hooks, plugins and MCP servers found in other harnesses and uses\nthe ones you accept."
+        }
+        "agent" => {
+            "Usage: axio agent [--attached]\n\nA sub-agent's process, started by a parent axio: reads a JSON task spec on\nstdin and writes JSON lines on stdout."
+        }
+        "acp" => {
+            "Usage: axio acp [--profile <name>] [--trust]\n\nServes the Agent Client Protocol on stdin and stdout."
+        }
+        "update" => update::USAGE,
+        "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
+        "export" => export::USAGE,
+        "profile" => {
+            "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
+        }
+        "auth" => auth::USAGE,
+        "plugin" => plugin_cli::USAGE,
+        "agents" => "Usage: axio agents\n\nLists the sub-agent roles.",
+        "mcp" => "Usage: axio mcp list | login <name> | logout <name>",
+        _ => return None,
+    })
+}
+
+/// `-h` or `--help` anywhere after a subcommand, up to a `--`, after which
+/// every argument is a value.
+fn wants_help(rest: &[String]) -> bool {
+    rest.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help")
+}
+
 fn run() -> Result<ExitCode, String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
+    // Before anything touches the axio home, starts a program or reads stdin.
+    if let [command, rest @ ..] = all.as_slice()
+        && wants_help(rest)
+        && let Some(help) = command_help(command)
+    {
+        println!("{help}");
+        return Ok(ExitCode::SUCCESS);
+    }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
         let accepted = workspace::imports(&home, true, true, &mut setup::Console)?;
@@ -599,6 +642,16 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_after_a_double_dash_is_a_value() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(wants_help(&args(&["-o", "x", "--help"])));
+        assert!(wants_help(&args(&["-h"])));
+        assert!(!wants_help(&args(&["-o", "--", "--help"])));
+        assert!(!wants_help(&args(&["--", "-h"])));
+        assert!(!wants_help(&args(&["list"])));
+    }
 
     #[test]
     fn version_line_distinguishes_release_main_and_pr_builds() {
