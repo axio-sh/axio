@@ -27,7 +27,12 @@ fn connection(provider: &str) -> Result<super::Connection, String> {
 
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
     let (base, headers) = connection(&req.model.provider)?;
-    let reader = post_stream(&format!("{base}/chat/completions"), &headers, &body(req))?;
+    let reader = post_stream(
+        &format!("{base}/chat/completions"),
+        &headers,
+        &body(req),
+        super::ErrorDetails::Provider,
+    )?;
     parse_stream(reader, req, on)
 }
 
@@ -35,7 +40,11 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
 /// cannot chat, such as embeddings and speech, which are left out.
 pub fn models(provider: &str) -> Result<Vec<String>, String> {
     let (base, headers) = connection(provider)?;
-    let ids = super::model_ids(&super::get_json(&format!("{base}/models"), &headers)?)?;
+    let ids = super::model_ids(&super::get_json(
+        &format!("{base}/models"),
+        &headers,
+        super::ErrorDetails::Provider,
+    )?)?;
     if provider != "openai" {
         return Ok(ids);
     }
