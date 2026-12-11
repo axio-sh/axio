@@ -101,6 +101,8 @@ pub mod subagent;
 pub mod text;
 /// The TOML subset other harnesses' configs use.
 pub mod toml_lite;
+/// Tool result text shared by emitters and front ends.
+pub mod tool_status;
 /// The tool types the harness and its modules share.
 pub mod tool_types;
 /// Read, Write, Edit and Bash, and the modules' tools.
