@@ -2,8 +2,8 @@ name: ci
 
 # Every PR runs this workflow, so `gate` can be a required check. Docs- and
 # config-only changes skip the build jobs: nothing here builds from them.
-# Pull requests run macOS only when scripts/ci-scope.sh finds a change that
-# can behave differently there, or the ci:macos label asks for it. Main, the
+# Pull requests skip macOS only when scripts/ci-scope.sh (the base branch's
+# copy) finds nothing but macOS-neutral files, and no ci:macos label. Main, the
 # nightly run and a run by hand always run everything.
 on:
   pull_request:
@@ -67,7 +67,15 @@ jobs:
             echo "macos=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          scripts/ci-scope.sh "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
+          # The base branch's copy, so a pull request cannot rewrite the rule
+          # that decides its own macOS run. Without one, macOS runs.
+          if ! git cat-file -e "$BASE:scripts/ci-scope.sh" 2> /dev/null; then
+            echo "the base branch has no scripts/ci-scope.sh; macOS jobs run"
+            echo "macos=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git show "$BASE:scripts/ci-scope.sh" > "$RUNNER_TEMP/ci-scope.sh"
+          bash "$RUNNER_TEMP/ci-scope.sh" "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
 
   # One job per OS rather than a matrix: a matrix leg cancelled before it
   # gets a runner can still report success in needs.<job>.result, which

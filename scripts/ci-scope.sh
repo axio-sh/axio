@@ -3,18 +3,16 @@
 #
 # Usage: ci-scope.sh <base-revision> <head-revision>
 #
-# Linux runs every check on every change to code. macOS runs only when a
-# change can behave differently there:
-#   - a changed line, before or after the change, inside a Rust item or block
-#     gated on the platform (cfg on target_os, target_family, target_vendor,
-#     unix or windows; std::env::consts), see ci-scope-rust.py, so removing a
-#     branch counts too; or a Python file that reads the platform
-#     (sys.platform, platform.system, os.name);
-#   - the terminal interface (crates/axio-tui) or the terminal checks (e2e/),
-#     which drive a real pty;
-#   - build inputs (Cargo.toml, Cargo.lock, rust-toolchain.toml, build.rs);
-#   - the installers, which run on the macOS shell and BSD tools;
-#   - this script or the workflow that uses it.
+# Linux runs every check on every change to code. macOS is skipped only when
+# every changed path is on the list below of files that cannot behave
+# differently on macOS; any other path, and any path added later, runs it.
+# Reading Rust for platform code (cfg attributes, cfg_attr modules,
+# std::env::consts) missed real forms; read conservatively enough to be
+# safe, it skips the same 4 of the 40 merges before this list as the list.
+#
+# ci.yml runs the copy of this script on the pull request's base branch, so a
+# pull request cannot change the rule that decides its own macOS run.
+#
 # Set MACOS_REQUESTED to a reason to force the macOS jobs.
 #
 # Prints the reasons and writes macos=true|false to $GITHUB_OUTPUT. Exits
@@ -42,13 +40,6 @@ if [ -n "${MACOS_REQUESTED:-}" ]; then
   need "$MACOS_REQUESTED"
 fi
 
-python_platform='sys\.platform|platform\.system|os\.name'
-
-# Matches either side of the change, so removing a platform branch counts.
-has_platform_code() {
-  { git show "$head:$1" 2> /dev/null || true; git show "$base:$1" 2> /dev/null || true; } | grep -Eq "$2"
-}
-
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 if ! git -c core.quotePath=false diff --name-only --no-renames -z "$base" "$head" > "$tmp"; then
@@ -58,30 +49,14 @@ fi
 
 while IFS= read -r -d '' path; do
   case $path in
-    .github/workflows/ci.yml | scripts/ci-scope.sh)
+    .github/workflows/ci.yml)
       need "$path: the ci jobs changed" ;;
-    Cargo.toml | Cargo.lock | rust-toolchain.toml | */Cargo.toml | */build.rs | .cargo/*)
-      need "$path: build input changed" ;;
-    crates/axio-tui/*)
-      need "$path: terminal interface changed" ;;
-    e2e/*)
-      need "$path: terminal checks changed" ;;
-    scripts/get.sh | scripts/get.ps1 | scripts/formula.sh)
-      need "$path: installer changed" ;;
-    *.rs)
-      if python3 -I "$(dirname "$0")/ci-scope-rust.py" "$base" "$head" "$path"; then
-        need "$path: changes a platform-specific item or block"
-      else
-        status=$?
-        if [ "$status" -ne 1 ]; then
-          printf 'error: could not read %s; cannot decide whether macOS is needed\n' "$path" >&2
-          exit 1
-        fi
-      fi ;;
-    *.py)
-      if has_platform_code "$path" "$python_platform"; then
-        need "$path: has a platform branch"
-      fi ;;
+    # Text, and files only Linux jobs read: the other workflows, the
+    # consistency checks and the Linux-only benchmark.
+    *.md | docs/* | LICENSE* | .github/* | scripts/check-* | scripts/test-* | bench/*)
+      ;;
+    *)
+      need "$path" ;;
   esac
 done < "$tmp"
 
@@ -91,13 +66,13 @@ if [ "${#reasons[@]}" -gt 0 ]; then
   printf 'macOS jobs needed:\n'
   printf '  %s\n' "${reasons[@]}"
 else
-  printf 'No change that can behave differently on macOS; macOS jobs skipped.\n'
+  printf 'Only files that cannot behave differently on macOS changed; macOS jobs skipped.\n'
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   if [ "$macos" = true ]; then
     { printf '### macOS jobs run\n\n'; printf -- '- %s\n' "${reasons[@]}"; } >> "$GITHUB_STEP_SUMMARY"
   else
-    printf 'No change that can behave differently on macOS; macOS jobs skipped.\n' >> "$GITHUB_STEP_SUMMARY"
+    printf 'Only files that cannot behave differently on macOS changed; macOS jobs skipped.\n' >> "$GITHUB_STEP_SUMMARY"
   fi
 fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
