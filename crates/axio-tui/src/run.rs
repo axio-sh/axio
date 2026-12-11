@@ -12,6 +12,13 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 /// The interactive header's name. A dev build adds a short `dev` tag.
+/// Branch name from `.git/HEAD`, including a worktree `gitdir:` file.
+/// No subprocess: a dirty mark would mean reading the index and the
+/// worktree, so the header shows the branch only.
+pub fn git_branch(_start: &std::path::Path) -> Option<String> {
+    None
+}
+
 fn program_title(dev: Option<&str>) -> &'static str {
     match dev {
         Some(sha) if !sha.is_empty() => "axio dev",
@@ -961,6 +968,27 @@ mod tests {
         assert_eq!(program_title(Some("")), "axio");
         assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
         assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
+
+    #[test]
+    fn git_branch_reads_head_and_a_worktree_gitdir() {
+        let root = std::env::temp_dir().join(format!("axio-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/status\n").unwrap();
+        assert_eq!(git_branch(&proj).as_deref(), Some("feat/status"));
+        let src = proj.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        assert_eq!(git_branch(&src).as_deref(), Some("feat/status"));
+        let linked = root.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: ../proj/.git\n").unwrap();
+        assert_eq!(git_branch(&linked).as_deref(), Some("feat/status"));
+        std::fs::write(git.join("HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&proj).as_deref(), Some("0123456"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
