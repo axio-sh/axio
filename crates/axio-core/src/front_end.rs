@@ -76,7 +76,10 @@ pub enum Event<'a> {
         input: &'a Value,
     },
     ToolEnd(&'a Result<String, String>),
-    /// The latest display line from a running command, cleared when it ends.
+    /// Bash progress, between its `ToolStart` and `ToolEnd`. `Some` carries
+    /// the newest non-blank line the command has printed, cleaned, each time
+    /// it changes. `None` comes once, after the command ends, and only if a
+    /// `Some` came before it.
     CommandLine(Option<&'a str>),
     /// Usage reported by a model reply.
     Usage(Usage),

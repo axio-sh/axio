@@ -1,11 +1,11 @@
 use crate::compact;
+use crate::front_end::{Event, FrontEnd, Permission as PermissionQuestion};
 use crate::hooks::{self, Event as Hook, Hooks, Permission};
 use crate::mcp::Mcp;
 use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tools::{self, Modules, ToolSpec};
-use axio_core::front_end::{Event, FrontEnd, Permission as PermissionQuestion};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -525,7 +525,8 @@ impl Agent {
         self.subagents = Some(Arc::new(host));
     }
 
-    #[cfg(test)]
+    /// Test-only: the bin's ACP and print tests use it until those move (3c).
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn set_complete(
         &mut self,
         f: impl Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, String> + Send + Sync + 'static,
@@ -957,8 +958,8 @@ impl Agent {
         let after = self.estimated_context();
         ui.event(Event::Notice(&format!(
             "compacted: {} → about {} tokens",
-            crate::ui::tokens(before),
-            crate::ui::tokens(after)
+            crate::text::tokens(before),
+            crate::text::tokens(after)
         )));
         // An estimate until the next reply reports the real size.
         self.context = after;
@@ -1620,20 +1621,19 @@ impl Agent {
                     self.keep_images(images);
                     r
                 } else {
-                    // The command still tracks its line in tools until that module moves.
-                    let mut last_line = None;
+                    // The newest line the command printed, as last shown.
+                    let mut shown: Option<String> = None;
                     let result =
-                        tools::run_with(self.modules, name, &input, &self.cwd, &mut || {
-                            if name == "Bash" {
-                                let line = tools::latest_output_line();
-                                if line != last_line {
-                                    ui.event(Event::CommandLine(line.as_deref()));
-                                    last_line = line;
-                                }
+                        tools::run_with(self.modules, name, &input, &self.cwd, &mut |line| {
+                            if let Some(line) = line
+                                && shown.as_deref() != Some(line)
+                            {
+                                ui.event(Event::CommandLine(Some(line)));
+                                shown = Some(line.to_string());
                             }
                             ui.interrupted()
                         });
-                    if last_line.is_some() {
+                    if shown.is_some() {
                         ui.event(Event::CommandLine(None));
                     }
                     result
@@ -1930,6 +1930,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bash_progress_clears_once_after_the_command_ends() {
+        #[derive(Default)]
+        struct Progress(Vec<String>);
+
+        impl FrontEnd for Progress {
+            fn event(&mut self, event: Event<'_>) {
+                let step = match event {
+                    Event::ToolStart { .. } => "start",
+                    Event::CommandLine(Some(line)) => line,
+                    Event::CommandLine(None) => "clear",
+                    Event::ToolEnd(_) => "end",
+                    _ => return,
+                };
+                self.0.push(step.into());
+            }
+        }
+
+        // Between the two lines, the newest 512 bytes of output are blank.
+        let mut agent = bash_then_echo(
+            "echo one; sleep 0.3; printf '%600s' ''; sleep 0.3; echo two; sleep 0.3",
+        );
+        agent.set_mode(crate::permissions::Mode::Bypass);
+        let mut progress = Progress::default();
+        agent.prompt("go", &mut progress).unwrap();
+        assert_eq!(progress.0, ["start", "one", "two", "clear", "end"]);
+    }
+
     /// A path as it goes into a bash command: Git Bash on Windows reads a
     /// backslash as an escape.
     fn sh(p: &std::path::Path) -> String {
@@ -2135,7 +2163,25 @@ mod tests {
                 .text()
                 .ends_with("\nbranch: mainhelloit is Tuesday")
         );
-        assert_eq!(crate::ui::recap(&a.messages)[0], "› hello");
+        // The terminal's recap of this transcript is tested in the TUI.
+        let Message::User { content } = &a.messages[0] else {
+            panic!("{:?}", a.messages[0])
+        };
+        let texts: Vec<&str> = content
+            .iter()
+            .map(|b| match b {
+                Block::Text { text } => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "[Context from a SessionStart hook:]\nbranch: main",
+                "hello",
+                "it is Tuesday"
+            ]
+        );
     }
 
     #[test]
@@ -2697,8 +2743,8 @@ mod tests {
             reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
         });
         let (roles, _) = crate::roles::load(&[]);
-        let host =
-            crate::subagent::Host::new(roles, crate::settings::Subagents::default(), 0).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let host = crate::subagent::Host::new(exe, roles, crate::settings::Subagents::default(), 0);
         agent.set_subagents(host);
         with_hooks(
             &mut agent,
