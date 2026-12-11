@@ -455,23 +455,38 @@ one run. Flags beat environment variables, which beat settings.
 
 `axio settings` reads and changes these files without starting a session,
 signing in or touching the network, so it works on a fresh machine or
-offline. With no arguments at a terminal it opens the list `/settings` shows,
-saving each change as it is made; Esc leaves. For scripts:
+offline. With no arguments at a terminal it opens the list `/settings` shows.
+Like `/settings`, it saves each change as it is made rather than on Esc, so
+a closed terminal or Ctrl-C never loses a change; Esc leaves. For scripts:
 
 ```sh
 axio settings get effort
 axio settings set statusLine.afterTurn '["context","speed"]'
 axio settings set fastMode true      # the value is JSON when it parses, else text
 axio settings set compactModel null  # null removes the key
+axio settings set compactModel -- --project  # after --, a value can start with -
 axio settings list --json            # every setting that is set
 axio settings path                   # the files in effect, in the order they apply
 ```
 
-Keys are dotted; an unknown one is refused with the closest known key named,
-and a value of the wrong kind is refused too. Writes keep the file's other
-keys and nesting, and a file that does not parse or is not a JSON object is
-never written over. `--project` reads and writes this project's
-`.axio/settings.json` instead.
+`get` and `list` show the values in effect, merged as a session merges them:
+the project file over yours, a `null` leaving your value, and hooks from both
+files. Keys are dotted; an unknown one is refused with the closest known key
+named (hook events too). A value a session would refuse at start, such as an
+unknown `permissions.defaultMode` or a rule that does not parse, is refused,
+and so is a value of the wrong kind. Writes keep the file's other keys and
+nesting, hold a lock beside the file (`.settings.json.lock`) so two writers
+never lose each other's change, and replace the file whole through a
+temporary file, keeping its mode (`0600` for a new one). A file that does not
+parse or is not a JSON object is never written over.
+
+`--project` reads and writes this project's `.axio/settings.json` instead.
+It says whether the project is trusted before writing, writes an untrusted
+project only with `--force` (its settings apply once you trust it), and
+refuses a `.axio` folder or settings file that is a link, or a settings file
+that is not a regular file, so a project cannot point the write elsewhere.
+Options come before the command; the list itself always changes your own
+settings, so `--project` works with `get`, `set` and `list`.
 
 ## Hooks and plugins
 

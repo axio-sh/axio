@@ -131,13 +131,14 @@ fn set_get_and_list_dotted_keys_in_the_user_file() {
     }
     let listed: Value = serde_json::from_str(&f.ok(&["list", "--json"])).unwrap();
     assert_eq!(listed, Fixture::json(&f.user_file()));
-    // Nothing else was made: no session, no sign-in, no project file.
+    // Nothing else was made: no session, no sign-in, no project file, no
+    // temporary file left behind; only the lock that writes take.
     let mut made: Vec<String> = fs::read_dir(f.root.join("home/.axio/agent"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     made.sort();
-    assert_eq!(made, ["settings.json"]);
+    assert_eq!(made, [".settings.json.lock", "settings.json"]);
     assert!(!f.project_file().exists());
 }
 
