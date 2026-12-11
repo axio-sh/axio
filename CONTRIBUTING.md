@@ -54,7 +54,8 @@ artifacts (`pull request artifacts`) build only when a build input changes
 (Cargo files, build scripts, the build and release workflows, the
 installers; [`scripts/build-scope.sh`](scripts/build-scope.sh) holds the
 list), or with the `ci:build` label; main builds every commit through
-dev-release.
+dev-release. The builds are not a required check, but when they ran on a
+pull request, they must be green before it merges.
 
 The macOS terminal checks only really ran from #191 (December 2026): before
 it, the runner had no `timeout` command, every check exited at once, and
