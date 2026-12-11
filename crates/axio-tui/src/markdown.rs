@@ -432,9 +432,10 @@ fn leading_url(s: &str) -> Option<&str> {
     (extra > 0).then(|| &s[..head + extra])
 }
 
+const LINK_TAIL: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']'];
+
 fn trim_tail(url: &str) -> (&str, usize) {
-    let shown =
-        url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'));
+    let shown = url.trim_end_matches(LINK_TAIL);
     if shown.is_empty() {
         (url, url.len())
     } else {
@@ -448,8 +449,7 @@ fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize
         return None;
     }
     let token = &s[..token_len];
-    let shown = token
-        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'));
+    let shown = token.trim_end_matches(LINK_TAIL);
     if shown.is_empty() || (!shown.contains('/') && !shown.contains('\\')) {
         return None;
     }
@@ -477,6 +477,7 @@ fn file_uri(cwd: &std::path::Path, shown: &str) -> String {
     format!("file://{text}")
 }
 
+#[cfg(test)]
 fn inline(s: &str) -> String {
     inline_in(s, "", true)
 }
