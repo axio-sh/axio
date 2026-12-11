@@ -285,28 +285,7 @@ struct LateHost;
 
 impl workspace::SetupHost for LateHost {
     fn notice(&mut self, notice: workspace::Notice<'_>) {
-        match notice {
-            workspace::Notice::Untrusted => eprintln!(
-                "axio: ignoring this project's configuration (not trusted; run with --trust to allow it)"
-            ),
-            workspace::Notice::Duplicate(what) => eprintln!("axio: ignored duplicate {what}"),
-            workspace::Notice::InvalidRule(rule) => {
-                eprintln!("axio: ignored the permission rule {rule:?}")
-            }
-            workspace::Notice::SkippedHook(why) => eprintln!("axio: skipped hook: {why}"),
-            workspace::Notice::SkippedMcp(why) => eprintln!("axio: skipped MCP server: {why}"),
-            workspace::Notice::McpFailed(why) => {
-                eprintln!(
-                    "axio: MCP server failed to start: {}",
-                    crate::term::clean(why)
-                )
-            }
-            workspace::Notice::McpPending(line) => eprintln!("axio: {line}"),
-            workspace::Notice::SkippedRole(why) => eprintln!("axio: skipped role file {why}"),
-            workspace::Notice::ImportLater => {
-                eprintln!("asking again next time; `axio import` reviews this any time")
-            }
-        }
+        eprintln!("{}", workspace::notice_line(notice));
     }
 
     fn trust_project(
@@ -372,7 +351,6 @@ fn read_prompt(
     keys: &mut term::Keys,
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
-    paint: bool,
 ) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
@@ -380,10 +358,8 @@ fn read_prompt(
     }
     let mut width = term::width();
     let mut drawn = editor.layout(width);
-    if paint {
-        print!("{}", drawn.redraw(0));
-        let _ = io::stdout().flush();
-    }
+    print!("{}", drawn.redraw(0));
+    let _ = io::stdout().flush();
     let mut last_interrupt: Option<Instant> = None;
     loop {
         let key = if watch {
@@ -749,14 +725,21 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             );
         }
     }
-    // The prompt is on screen before skills, instructions and connectors load.
-    println!();
-    editor.footer = footer(
-        &prepared.agent,
-        &panels::shown(&prepared.status_line.under_prompt, &panels::UNDER_PROMPT),
-    );
-    print!("{}", editor.layout(term::width()).redraw(0));
-    let _ = io::stdout().flush();
+    // The prompt is on screen before skills, instructions and connectors load,
+    // and only when there is nothing to run yet. A prompt argument is the
+    // first turn: drawing now would leave it under the reply.
+    if prompt.is_empty() {
+        println!();
+        editor.footer = footer(
+            &prepared.agent,
+            &panels::shown(&prepared.status_line.under_prompt, &panels::UNDER_PROMPT),
+        );
+        print!("{}", editor.layout(term::width()).redraw(0));
+        let _ = io::stdout().flush();
+        // Late notices and hook lines replace that frame; the first read draws it again.
+        print!("\r\x1b[J");
+        let _ = io::stdout().flush();
+    }
     prepared.finish(&mut LateHost)?;
     let source = prepared.source;
     prepared.agent.start(source, &mut term)?;
@@ -776,11 +759,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let mut first_frame = true;
     loop {
         if prompt.is_empty() {
-            let paint = !first_frame;
             if !first_frame {
                 println!();
             }
-            first_frame = false;
             editor.footer = footer(
                 &agent,
                 &panels::shown(&status_line.under_prompt, &panels::UNDER_PROMPT),
@@ -791,7 +772,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, paint) {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
@@ -799,6 +780,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 Input::Exit => break,
             }
         }
+        first_frame = false;
         let input = std::mem::take(&mut prompt);
         let input = input.trim();
         if input.starts_with('!') {

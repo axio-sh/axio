@@ -80,6 +80,24 @@ pub enum Notice<'a> {
     ImportLater,
 }
 
+/// The line a host prints for `notice`. Shared so the terminal and the
+/// command-line host say the same thing.
+pub fn notice_line(notice: Notice<'_>) -> String {
+    match notice {
+        Notice::Untrusted => "axio: ignoring this project's configuration (not trusted; run with --trust to allow it)".into(),
+        Notice::Duplicate(what) => format!("axio: ignored duplicate {what}"),
+        Notice::InvalidRule(rule) => format!("axio: ignored the permission rule {rule:?}"),
+        Notice::SkippedHook(why) => format!("axio: skipped hook: {why}"),
+        Notice::SkippedMcp(why) => format!("axio: skipped MCP server: {why}"),
+        Notice::McpFailed(why) => {
+            format!("axio: MCP server failed to start: {}", crate::text::clean(why))
+        }
+        Notice::McpPending(line) => format!("axio: {line}"),
+        Notice::SkippedRole(why) => format!("axio: skipped role file {why}"),
+        Notice::ImportLater => "asking again next time; `axio import` reviews this any time".into(),
+    }
+}
+
 /// New or changed items from other harnesses, in order.
 pub struct ImportReview<'a> {
     pub pending: &'a [&'a import::Item],
@@ -180,7 +198,6 @@ impl Sources {
     }
 
     /// Hooks from global settings and plugins, then a trusted project's.
-    #[inline(never)]
     fn hooks(&self, cwd: &std::path::Path) -> Result<hooks::Hooks, String> {
         let mut h = hooks::Hooks::new(self.project.as_deref().unwrap_or(cwd).to_path_buf());
         let mut add = |settings: std::path::PathBuf, dir: std::path::PathBuf| {
@@ -215,7 +232,6 @@ impl Sources {
 
     /// Role files: plugins' (global, imported, then the project's), then
     /// `~/.axio/agent/agents`, then a trusted project's `.axio/agents`.
-    #[inline(never)]
     fn roles(&self) -> (Vec<roles::Role>, Vec<String>) {
         let mut plugin_roots: Vec<std::path::PathBuf> = self
             .plugins(self.home.join("plugins"))
@@ -266,7 +282,6 @@ impl Sources {
     }
 
     /// MCP servers from `mcp.json` and plugins, then a trusted project's.
-    #[inline(never)]
     fn mcp(&self) -> Result<mcp::Config, String> {
         let mut c = mcp::Config::default();
         let mut add = |file: std::path::PathBuf, dir: std::path::PathBuf| {
@@ -305,7 +320,6 @@ impl Sources {
 
     /// Skills and commands: a trusted project's first, so it can override
     /// global ones, then `~/.axio/agent` and its plugins.
-    #[inline(never)]
     fn library(&self) -> skills::Library {
         let mut lib = skills::Library::default();
         if let Some(root) = &self.project {
@@ -396,6 +410,9 @@ pub struct Prepared {
     /// Skills, instructions, hooks, roles and MCP, loaded after the first
     /// frame when this is set.
     pending: Option<Later>,
+    /// Already read, with skill notices already shown, when `finish` runs
+    /// on the synchronous path.
+    preloaded: Option<World>,
 }
 
 /// What [`prepare`] built: an agent, or the listing [`Options::inspect`]
@@ -527,15 +544,12 @@ pub fn prepare(
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
     }
-    if options.interactive && options.inspect.is_none() {
+    if defer {
         if profile.modules.sandbox && !options.preview {
             sandbox::activate(sandbox::Sandbox::for_project(
                 &settings::project_root(cwd),
                 config.sandbox_network.unwrap_or(false),
             ))?;
-        }
-        if !agent.messages.is_empty() {
-            agent.context = agent.estimated_context();
         }
         return Ok(Opened::Ready(Box::new(Prepared {
             agent,
@@ -556,14 +570,10 @@ pub fn prepare(
                 subagents: config.subagents,
                 sandbox_network: config.sandbox_network.unwrap_or(false),
             }),
+            preloaded: None,
         })));
     }
     let world = world.expect("loaded with the open");
-    let library = world.library;
-    agent.hooks = world.hooks?;
-    for skipped in &agent.hooks.skipped {
-        host.notice(Notice::SkippedHook(skipped));
-    }
     let mut servers = world.servers?;
     if let Some(doc) = &options.client_mcp {
         servers.add(doc, None, std::path::Path::new("the ACP client"));
@@ -571,86 +581,64 @@ pub fn prepare(
     if options.inspect == Some(Inspect::Mcp) {
         return Ok(Opened::Mcp(servers));
     }
-    for skipped in &servers.skipped {
-        host.notice(Notice::SkippedMcp(skipped));
-    }
-    // Interactive startup does not wait: the prompt is drawn while servers
-    // connect, and the first request joins them. Anything else joins now,
-    // up to the cap, so a server that never answers cannot hold the run.
-    let (started, connecting) = if options.preview || servers.servers.is_empty() {
-        (mcp::Mcp::rooted(cwd), None)
-    } else {
-        let mut connecting = mcp::Connecting::spawn(&servers.servers, cwd);
-        if options.interactive {
-            (mcp::Mcp::rooted(cwd), Some(connecting))
-        } else {
-            let mut mcp = mcp::Mcp::rooted(cwd);
-            let waiting = connecting.take(&mut mcp, Some(mcp::join_cap()), &mut || {});
+    if options.inspect == Some(Inspect::Roles) {
+        agent.hooks = world.hooks?;
+        for skipped in &agent.hooks.skipped {
+            host.notice(Notice::SkippedHook(skipped));
+        }
+        for skipped in &servers.skipped {
+            host.notice(Notice::SkippedMcp(skipped));
+        }
+        let mut started = mcp::Mcp::rooted(cwd);
+        if !options.preview && !servers.servers.is_empty() {
+            let mut connecting = mcp::Connecting::spawn(&servers.servers, cwd);
+            let waiting = connecting.take(&mut started, Some(mcp::join_cap()), &mut || {});
             for line in &waiting {
                 host.notice(Notice::McpPending(line));
             }
-            let keep = if connecting.pending() {
-                Some(connecting)
-            } else {
-                None
-            };
-            (mcp, keep)
         }
-    };
-    let mcp_failed = started.failed.clone();
-    for failed in &mcp_failed {
-        host.notice(Notice::McpFailed(failed));
-    }
-    if profile.modules.sandbox && !options.preview {
-        let root = settings::project_root(cwd);
-        sandbox::activate(sandbox::Sandbox::for_project(
-            &root,
-            config.sandbox_network.unwrap_or(false),
-        ))?;
-    }
-    agent.set_tools(profile.modules, started);
-    if !options.interactive {
-        // The join above already spent the cap.
-        agent.note_mcp_waited();
-    }
-    if let Some(connecting) = connecting {
-        agent.defer_mcp(connecting);
-    }
-    let (roles, role_errors) = world.roles;
-    for e in &role_errors {
-        host.notice(Notice::SkippedRole(e));
-    }
-    if options.inspect == Some(Inspect::Roles) {
+        for failed in &started.failed {
+            host.notice(Notice::McpFailed(failed));
+        }
+        let (roles, role_errors) = world.roles;
+        for e in &role_errors {
+            host.notice(Notice::SkippedRole(e));
+        }
         return Ok(Opened::Roles(roles));
     }
-    let role_list = roles.clone();
-    if profile.modules.agents && subagent::depth() == 0 {
-        agent.set_subagents(subagent::Host::new(
-            host.executable()?,
-            roles,
-            config.subagents.clone(),
-            0,
-        ));
-    }
-    if !agent.messages.is_empty() {
-        // No reply has measured the context yet; estimate it so a long
-        // resumed session can still compact before its first prompt.
-        agent.context = agent.estimated_context();
-    }
-    Ok(Opened::Ready(Box::new(Prepared {
+    let mut prepared = Prepared {
         agent,
-        library,
+        preloaded: Some(World {
+            library: world.library,
+            hooks: world.hooks,
+            servers: Ok(mcp::Config::default()),
+            roles: world.roles,
+        }),
+        library: skills::Library::default(),
         sources,
         project,
         profile,
         status_line,
         servers,
-        mcp_failed,
-        role_list,
+        mcp_failed: Vec::new(),
+        role_list: Vec::new(),
         resumed,
         source,
-        pending: None,
-    })))
+        pending: Some(Later {
+            preview: options.preview,
+            interactive: false,
+            client_mcp: None,
+            subagents: config.subagents,
+            sandbox_network: config.sandbox_network.unwrap_or(false),
+        }),
+    };
+    // Servers were already taken, including a client document. Put them back
+    // for finish without adding the client a second time.
+    if let Some(pre) = prepared.preloaded.as_mut() {
+        pre.servers = Ok(std::mem::take(&mut prepared.servers));
+    }
+    prepared.finish(host)?;
+    Ok(Opened::Ready(Box::new(prepared)))
 }
 
 struct World {
@@ -713,11 +701,17 @@ impl Prepared {
             return Ok(());
         };
         let cwd = self.agent.cwd.clone();
-        let world = gather(&self.sources, &cwd);
-        for shadowed in &world.library.shadowed {
-            host.notice(Notice::Duplicate(shadowed));
-        }
-        self.agent.system = context::system_prompt(&cwd, world.library.prompt_section().as_deref());
+        let world = if let Some(world) = self.preloaded.take() {
+            world
+        } else {
+            let world = gather(&self.sources, &cwd);
+            for shadowed in &world.library.shadowed {
+                host.notice(Notice::Duplicate(shadowed));
+            }
+            self.agent.system =
+                context::system_prompt(&cwd, world.library.prompt_section().as_deref());
+            world
+        };
         self.agent.hooks = world.hooks?;
         for skipped in &self.agent.hooks.skipped {
             host.notice(Notice::SkippedHook(skipped));
@@ -782,6 +776,10 @@ impl Prepared {
         }
         self.library = world.library;
         self.servers = servers;
+        if !self.agent.messages.is_empty() {
+            // The estimate before finish ran without the system prompt or tools.
+            self.agent.context = self.agent.estimated_context();
+        }
         Ok(())
     }
 }
@@ -1112,6 +1110,14 @@ mod tests {
         }
     }
 
+    fn undated(system: &str) -> String {
+        system
+            .lines()
+            .filter(|l| !l.starts_with("Date:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     fn an_interactive_open_leaves_instructions_and_skills_for_after_the_frame() {
         let d = Dir::new("defer-frame");
@@ -1122,13 +1128,32 @@ mod tests {
             "home/skills/demo/SKILL.md",
             "---\nname: demo\ndescription: Demo skill.\n---\nFollow it.\n",
         );
-        let options = Options {
-            interactive: true,
-            no_session: true,
-            profile: Some("minimal".into()),
+        d.write(
+            "home/agents/helper.md",
+            "---\nname: helper\ndescription: Helps.\n---\nDo the thing.\n",
+        );
+        d.write(
+            "home/settings.json",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
+        );
+        d.write(
+            "home/mcp.json",
+            r#"{"mcpServers":{"absent":{"command":"axio-setup-no-such-program"}}}"#,
+        );
+        d.write("home/profiles/std.json", r#"{"extends":"standard"}"#);
+        let mut session = session::Session::create(&session::dir_for(&home, &work), &work).unwrap();
+        session
+            .append(&crate::message::Message::user_text("remember this"))
+            .unwrap();
+        let path = session.path.clone();
+        let options = |interactive| Options {
+            interactive,
+            resume: Resume::Named(path.clone()),
+            profile: Some("std".into()),
             ..Options::default()
         };
-        let Opened::Ready(p) = prepare(&home, &work, &options, &mut Script::default()).unwrap()
+        let Opened::Ready(p) =
+            prepare(&home, &work, &options(true), &mut Script::default()).unwrap()
         else {
             panic!("ready");
         };
@@ -1142,30 +1167,98 @@ mod tests {
         );
         let mut interactive = p;
         interactive.finish(&mut Script::default()).unwrap();
-        let Opened::Ready(sync) = prepare(
-            &home,
-            &work,
-            &Options {
-                interactive: false,
-                no_session: true,
-                profile: Some("minimal".into()),
-                ..Options::default()
-            },
-            &mut Script::default(),
-        )
-        .unwrap() else {
+        let Opened::Ready(sync) =
+            prepare(&home, &work, &options(false), &mut Script::default()).unwrap()
+        else {
             panic!("ready");
         };
         assert_eq!(
-            interactive.agent.system, sync.agent.system,
-            "the first request's rules match a synchronous open"
+            undated(&interactive.agent.system),
+            undated(&sync.agent.system)
+        );
+        assert_eq!(interactive.agent.tool_names(), sync.agent.tool_names());
+        assert!(interactive.agent.tool_names().contains(&"Agent"));
+        assert_eq!(interactive.agent.context, sync.agent.context);
+        assert_eq!(
+            interactive
+                .library
+                .skills
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            sync.library
+                .skills
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
         );
         assert_eq!(
-            interactive.agent.tool_names(),
-            sync.agent.tool_names(),
-            "the first request's tools match a synchronous open"
+            interactive
+                .role_list
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            sync.role_list
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(interactive.role_list.iter().any(|r| r.name == "helper"));
+        assert_eq!(interactive.agent.hooks.list(), sync.agent.hooks.list());
+        assert_eq!(
+            interactive
+                .servers
+                .servers
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            sync.servers
+                .servers
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
         );
         assert!(interactive.agent.system.contains("MARKER-INSTRUCTION-xyz"));
         assert!(interactive.library.skills.iter().any(|s| s.name == "demo"));
+    }
+
+    #[test]
+    fn a_resumed_session_counts_instructions_before_the_first_prompt() {
+        let d = Dir::new("defer-compact");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        d.write(
+            "home/profiles/tight.json",
+            r#"{"extends":"minimal","compactAt":0.1}"#,
+        );
+        d.write("work/AGENTS.md", &"Project rule. ".repeat(12_000));
+        let mut session = session::Session::create(&session::dir_for(&home, &work), &work).unwrap();
+        session
+            .append(&crate::message::Message::user_text("x".repeat(70_000)))
+            .unwrap();
+        let options = Options {
+            interactive: true,
+            resume: Resume::Named(session.path.clone()),
+            profile: Some("tight".into()),
+            model: Some("anthropic/claude-haiku-4-5".into()),
+            ..Options::default()
+        };
+        let Opened::Ready(mut p) = prepare(&home, &work, &options, &mut Script::default()).unwrap()
+        else {
+            panic!("ready");
+        };
+        let early = p.agent.context;
+        p.finish(&mut Script::default()).unwrap();
+        assert!(
+            p.agent.context > early,
+            "the system prompt was missing from the estimate, early {early} finished {}",
+            p.agent.context
+        );
+        assert!(
+            p.agent.context >= p.agent.compact_at(),
+            "a long resume with a large AGENTS.md should reach compact_at, context {} at {}",
+            p.agent.context,
+            p.agent.compact_at()
+        );
     }
 }
