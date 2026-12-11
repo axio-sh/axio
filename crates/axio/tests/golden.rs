@@ -138,13 +138,8 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
         }
         text = text.replace(&escaped, marker);
     }
-    // Some Windows runners' Git Bash warns that it has no /tmp before running
-    // the command; that line comes from the runner image, not from axio.
     if cfg!(windows) {
-        text = text.replace(
-            "bash.exe: warning: could not find /tmp, please create!\\n",
-            "",
-        );
+        text = strip_git_bash_tmp_warning(&text);
     }
     let date_field = "\\nDate: ";
     let mut start = 0;
@@ -166,6 +161,58 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
         }
     }
     text
+}
+
+/// Some Windows runners' Git Bash warns that it has no /tmp before running a
+/// command; that line comes from the runner image, not from axio.
+///
+/// The warning is the first line of a command's output. With no other output,
+/// axio's output is the warning alone, and a marker axio adds after a newline
+/// ("\\n[stopped by the user]") keeps that newline.
+fn strip_git_bash_tmp_warning(text: &str) -> String {
+    let warning = "bash.exe: warning: could not find /tmp, please create!";
+    let mut text = text.to_owned();
+    for marker in [
+        "[stopped by the user]",
+        "[exit code ",
+        "[killed after ",
+        "[terminated by signal]",
+    ] {
+        text = text.replace(&format!("{warning}\\n{marker}"), &format!("\\n{marker}"));
+    }
+    text.replace(&format!("{warning}\\n"), "")
+        .replace(&format!("{warning}\""), "\"")
+}
+
+#[test]
+fn git_bash_tmp_warning_leaves_axio_output_as_it_was() {
+    let w = "bash.exe: warning: could not find /tmp, please create!";
+    // JSON-escaped tool output, as the snapshots hold it.
+    for (with_warning, without) in [
+        (format!("{w}\\nriver\\n"), "river\\n".to_string()),
+        // A stopped or failed command that printed nothing: axio's own marker
+        // follows a newline, and that newline is axio's, not the warning's.
+        (
+            format!("{w}\\n[stopped by the user]"),
+            "\\n[stopped by the user]".to_string(),
+        ),
+        (
+            format!("{w}\\n[exit code 1]"),
+            "\\n[exit code 1]".to_string(),
+        ),
+        (
+            format!("{w}\\n[killed after 5s]"),
+            "\\n[killed after 5s]".to_string(),
+        ),
+        (
+            format!("{w}\\n[terminated by signal]"),
+            "\\n[terminated by signal]".to_string(),
+        ),
+        // A command that succeeded silently.
+        (format!(r#""text":"{w}""#), r#""text":"""#.to_string()),
+    ] {
+        assert_eq!(strip_git_bash_tmp_warning(&with_warning), without);
+    }
 }
 
 fn snapshot(name: &str, actual: &str, update: bool) {
