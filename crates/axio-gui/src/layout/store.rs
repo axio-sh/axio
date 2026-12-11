@@ -1,35 +1,50 @@
 //! Versioned layout files. A save writes a temporary file in the same
 //! directory, flushes it, then renames it over the destination so a reader
-//! never sees a half-written layout. A file that is not a layout is copied
-//! aside and the caller gets one default window.
+//! never sees a half-written layout. Corrupt files move aside and recover
+//! to a default window. A newer version stays in place and save refuses it.
 
 use super::{
-    Axis, DraftId, Layout, Node, Pane, PaneId, Tab, TabBody, TabId, VERSION, Window, WindowId,
-    contains_pane, ratio_bp,
+    Axis, DraftId, Layout, MAX_TABS, Node, Pane, PaneId, Tab, TabBody, TabId, VERSION, Window,
+    WindowId, contains_pane, ratio_bp,
 };
+use crate::thread_id;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// A layout file larger than this is kept aside and not parsed.
 pub const MAX_LAYOUT_BYTES: u64 = 1024 * 1024;
 
-/// A layout read from disk. `aside` is set when the file was not a layout
-/// and those bytes were copied next to it. `emptied` lists thread ids that
-/// were dropped because they were not in the caller's set; that is not
-/// `error`.
+/// A restored layout with any removed threads and retired file-scoped drafts.
+/// A recovery message may be present even when moving the file aside failed.
 #[derive(Debug)]
 pub struct Loaded {
     pub layout: Layout,
     pub emptied: Vec<String>,
+    pub dropped_drafts: Vec<DraftId>,
     pub aside: Option<PathBuf>,
     pub error: Option<String>,
 }
 
-/// Write `layout` to `path`, replacing any file already there.
+impl Loaded {
+    fn fresh(error: String) -> Self {
+        Self {
+            layout: Layout::fresh(),
+            emptied: Vec::new(),
+            dropped_drafts: Vec::new(),
+            aside: None,
+            error: Some(error),
+        }
+    }
+}
+
+/// Atomically create a layout or replace a file of the current version.
+/// To keep newer layouts intact, this refuses existing files whose version
+/// cannot be verified as the current one.
 pub fn save(path: &Path, layout: &Layout) -> io::Result<()> {
     let json = to_json(layout);
     if json.len() as u64 > MAX_LAYOUT_BYTES {
@@ -39,6 +54,7 @@ pub fn save(path: &Path, layout: &Layout) -> io::Result<()> {
         ));
     }
 
+    check_destination(path)?;
     let (temporary, mut file) = create_sibling(path, ".tmp")?;
     let written = file
         .write_all(json.as_bytes())
@@ -54,40 +70,65 @@ pub fn save(path: &Path, layout: &Layout) -> io::Result<()> {
 }
 
 /// Restore a layout and clear references to threads that have disappeared.
-/// Invalid files are preserved beside the original before returning a fresh layout.
+/// Corrupt files are moved aside where possible, including oversized files.
+/// A newer version returns a fresh layout and is left at its original path.
 pub fn load(path: &Path, thread_exists: impl Fn(&str) -> bool) -> io::Result<Loaded> {
-    let mut file = File::open(path)?;
+    clean_stale_temporaries(path, SystemTime::now());
+    let bytes = read_bounded(path)?;
+    let restored = from_json_bytes(&bytes);
+    let loaded = match restored {
+        Ok(mut loaded) => {
+            loaded
+                .emptied
+                .extend(loaded.layout.blank_missing(thread_exists));
+            loaded
+        }
+        Err(RestoreError::NewerVersion) => {
+            Loaded::fresh(RestoreError::NewerVersion.message().into())
+        }
+        Err(RestoreError::Invalid(message)) => match preserve(path) {
+            Ok(aside) => {
+                let mut loaded = Loaded::fresh(message.into());
+                loaded.aside = Some(aside);
+                loaded
+            }
+            Err(error) => Loaded::fresh(format!(
+                "{message}; could not move the layout aside: {error}"
+            )),
+        },
+    };
+    #[cfg(test)]
+    loaded
+        .layout
+        .check()
+        .expect("load returned an invalid layout");
+    Ok(loaded)
+}
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
+    File::open(path)?
         .take(MAX_LAYOUT_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    let loaded = if bytes.len() as u64 > MAX_LAYOUT_BYTES {
-        Err("This layout file is too large.")
-    } else {
-        from_json_bytes(&bytes)
-    };
+    Ok(bytes)
+}
 
-    match loaded {
-        Ok(mut layout) => {
-            let emptied = layout.blank_missing(thread_exists);
-            Ok(Loaded {
-                layout,
-                emptied,
-                aside: None,
-                error: None,
-            })
-        }
-        Err(message) => {
-            let remainder = bytes.as_slice().chain(file);
-            let aside = preserve(path, remainder)?;
-            Ok(Loaded {
-                layout: Layout::fresh(),
-                emptied: Vec::new(),
-                aside: Some(aside),
-                error: Some(message.into()),
-            })
-        }
+fn check_destination(path: &Path) -> io::Result<()> {
+    let bytes = match read_bounded(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let version = document(&bytes)
+        .ok()
+        .and_then(|value| value.get("version").and_then(Value::as_u64));
+    if version == Some(u64::from(VERSION)) {
+        return Ok(());
     }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "cannot replace a layout with a different or unreadable version",
+    ))
 }
 
 pub(crate) fn to_json(layout: &Layout) -> String {
@@ -103,19 +144,51 @@ pub(crate) fn to_json(layout: &Layout) -> String {
 
 pub(crate) fn from_json(text: &str) -> Result<Layout, &'static str> {
     from_json_bytes(text.as_bytes())
+        .map(|loaded| {
+            #[cfg(test)]
+            loaded
+                .layout
+                .check()
+                .expect("JSON restored an invalid layout");
+            loaded.layout
+        })
+        .map_err(RestoreError::message)
 }
 
-fn from_json_bytes(bytes: &[u8]) -> Result<Layout, &'static str> {
+enum RestoreError {
+    NewerVersion,
+    Invalid(&'static str),
+}
+
+impl RestoreError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::NewerVersion => "This layout was saved by a newer version.",
+            Self::Invalid(message) => message,
+        }
+    }
+}
+
+fn document(bytes: &[u8]) -> Result<Value, &'static str> {
     if bytes.len() as u64 > MAX_LAYOUT_BYTES {
         return Err("This layout file is too large.");
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "not utf-8")?;
-    let value: Value = serde_json::from_str(text).map_err(|_| "not json")?;
-    let root = object(&value)?;
-    let version = required_u64(root, "version")?;
-    if version != u64::from(VERSION) {
-        return Err("unsupported version");
+    serde_json::from_str(text).map_err(|_| "not json")
+}
+
+fn from_json_bytes(bytes: &[u8]) -> Result<Loaded, RestoreError> {
+    let value = document(bytes).map_err(RestoreError::Invalid)?;
+    let root = object(&value).map_err(RestoreError::Invalid)?;
+    let version = required_u64(root, "version").map_err(RestoreError::Invalid)?;
+    match version.cmp(&u64::from(VERSION)) {
+        std::cmp::Ordering::Greater => Err(RestoreError::NewerVersion),
+        std::cmp::Ordering::Less => Err(RestoreError::Invalid("unsupported version")),
+        std::cmp::Ordering::Equal => restore(root).map_err(RestoreError::Invalid),
     }
+}
+
+fn restore(root: &Map<String, Value>) -> Result<Loaded, &'static str> {
     let focused = WindowId::new(nonzero(required_u64(root, "focused_window")?)?);
     let next_id = required_u64(root, "next_id")?;
     let windows_value = root
@@ -135,10 +208,6 @@ fn from_json_bytes(bytes: &[u8]) -> Result<Layout, &'static str> {
         focused,
         next_id,
     };
-    let max_id = seen.last().copied().ok_or("id")?;
-    layout.next_id = layout
-        .next_id
-        .max(max_id.checked_add(1).ok_or("id overflow")?);
     if !layout.windows.iter().any(|window| window.id == focused) {
         return Err("focused window");
     }
@@ -147,8 +216,16 @@ fn from_json_bytes(bytes: &[u8]) -> Result<Layout, &'static str> {
             return Err("focused pane");
         }
     }
-    layout.enforce_bounds();
-    Ok(layout)
+    let mut emptied = Vec::new();
+    let dropped_drafts = layout.enforce_bounds(&mut emptied);
+    layout.repair_next_id(&seen);
+    Ok(Loaded {
+        layout,
+        emptied,
+        dropped_drafts,
+        aside: None,
+        error: None,
+    })
 }
 
 fn parse_window(value: &Value, seen: &mut BTreeSet<u64>) -> Result<Window, &'static str> {
@@ -174,7 +251,7 @@ fn parse_node(value: &Value, seen: &mut BTreeSet<u64>, depth: usize) -> Result<N
         "pane" => {
             let id = PaneId::new(fresh_id(required_u64(obj, "id")?, seen)?);
             let tabs_value = obj.get("tabs").and_then(Value::as_array).ok_or("tabs")?;
-            if tabs_value.is_empty() {
+            if tabs_value.is_empty() || tabs_value.len() > MAX_TABS {
                 return Err("tabs");
             }
             let mut tabs = Vec::with_capacity(tabs_value.len());
@@ -215,7 +292,7 @@ fn parse_tab(value: &Value, seen: &mut BTreeSet<u64>) -> Result<Tab, &'static st
     let thread = obj.get("thread").ok_or("thread")?;
     let body = match thread {
         Value::Null => TabBody::Empty,
-        Value::String(text) if !text.is_empty() => TabBody::Thread(text.clone()),
+        Value::String(text) if thread_id::is_valid(text) => TabBody::Thread(text.clone()),
         _ => return Err("thread"),
     };
     Ok(Tab { id, body })
@@ -290,11 +367,10 @@ fn fresh_id(id: u64, seen: &mut BTreeSet<u64>) -> Result<u64, &'static str> {
     }
 }
 
-fn preserve(path: &Path, mut contents: impl Read) -> io::Result<PathBuf> {
-    let (aside, mut file) = create_sibling(path, ".aside")?;
-    let written = io::copy(&mut contents, &mut file).and_then(|_| file.sync_all());
-    drop(file);
-    if let Err(error) = written {
+fn preserve(path: &Path) -> io::Result<PathBuf> {
+    let (aside, reserved) = create_sibling(path, ".aside")?;
+    drop(reserved);
+    if let Err(error) = fs::rename(path, &aside) {
         let _ = fs::remove_file(&aside);
         return Err(error);
     }
@@ -304,13 +380,20 @@ fn preserve(path: &Path, mut contents: impl Read) -> io::Result<PathBuf> {
 
 fn create_sibling(path: &Path, suffix: &str) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut candidate = sibling(path, suffix);
+    let pid = std::process::id();
+    let mut candidate = if suffix == ".aside" {
+        sibling(path, suffix)
+    } else {
+        sibling(
+            path,
+            &format!("{suffix}.{pid}.{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        )
+    };
     loop {
         match File::create_new(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-                let pid = std::process::id();
                 candidate = sibling(path, &format!("{suffix}.{pid}.{sequence}"));
             }
             Err(error) => return Err(error),
@@ -318,16 +401,50 @@ fn create_sibling(path: &Path, suffix: &str) -> io::Result<(PathBuf, File)> {
     }
 }
 
+fn clean_stale_temporaries(path: &Path, now: SystemTime) {
+    // A reader may run alongside a writer. Only remove abandoned files
+    // old enough that they could not belong to a normal save in progress.
+    const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+    let prefix = sibling(path, ".tmp.");
+    let Some(prefix) = prefix.file_name() else {
+        return;
+    };
+    let parent = parent_directory(path);
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && !meta.file_type().is_symlink()
+            && meta
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= STALE_AGE)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 fn sync_parent(_path: &Path) {
     #[cfg(unix)]
-    {
-        let dir = _path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        if let Ok(file) = File::open(dir) {
-            let _ = file.sync_all();
-        }
+    if let Ok(file) = File::open(parent_directory(_path)) {
+        let _ = file.sync_all();
     }
 }
 
@@ -344,15 +461,15 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::layout::{Axis, Layout, TabBody};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct Tmp(PathBuf);
+    pub(in crate::layout) struct Tmp(PathBuf);
 
     impl Tmp {
-        fn new() -> Tmp {
+        pub(in crate::layout) fn new() -> Tmp {
             static N: AtomicU64 = AtomicU64::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("axio-layout-{}-{n}", std::process::id()));
@@ -361,7 +478,7 @@ mod tests {
             Tmp(path)
         }
 
-        fn file(&self, name: &str) -> PathBuf {
+        pub(in crate::layout) fn file(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
     }
@@ -401,26 +518,33 @@ mod tests {
         let path = tmp.file("layout.json");
         let bytes = b"{not json";
         fs::write(&path, bytes).unwrap();
+        #[cfg(unix)]
+        let original = fs::metadata(&path).unwrap();
         let loaded = load(&path, |_| true).unwrap();
         assert_eq!(loaded.layout, Layout::fresh());
         assert_eq!(loaded.error.as_deref(), Some("not json"));
         let aside = loaded.aside.expect("aside path");
         assert_eq!(fs::read(&aside).unwrap(), bytes);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&aside).unwrap().ino(), original.ino());
+        }
+        assert!(!path.exists());
         assert!(!path.with_extension("tmp").exists());
         assert!(!sibling(&path, ".tmp").exists());
     }
 
     #[test]
-    fn an_unknown_version_is_corrupt() {
+    fn an_older_unsupported_version_is_moved_aside() {
         let tmp = Tmp::new();
         let path = tmp.file("layout.json");
-        fs::write(&path, b"{\"version\":99}\n").unwrap();
+        fs::write(&path, b"{\"version\":0}\n").unwrap();
         let loaded = load(&path, |_| true).unwrap();
         assert_eq!(loaded.layout, Layout::fresh());
         assert_eq!(
             fs::read(sibling(&path, ".aside")).unwrap(),
-            b"{\"version\":99}\n"
+            b"{\"version\":0}\n"
         );
     }
 
@@ -433,8 +557,7 @@ mod tests {
         let mut second = Layout::fresh();
         second.new_window().unwrap();
         save(&path, &second).unwrap();
-        assert!(!sibling(&path, ".tmp").exists());
-        assert!(!sibling(&path, ".bak").exists());
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
         let loaded = load(&path, |_| true).unwrap();
         assert_eq!(loaded.layout, second);
         assert!(loaded.error.is_none());
@@ -462,19 +585,31 @@ mod tests {
             "next_id": 1000,
             "windows": windows,
         });
-        let layout = Layout::from_json(&value.to_string()).unwrap();
+        let tmp = Tmp::new();
+        let path = tmp.file("bounded.json");
+        fs::write(&path, value.to_string()).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert_eq!(loaded.dropped_drafts, [DraftId::new(217)]);
+        let layout = loaded.layout;
+        layout.check().unwrap();
         assert_eq!(layout.window_count(), 16);
         assert_eq!(layout.focused_window().get(), 1);
         assert!(!layout.windows().iter().any(|id| id.get() == 17));
 
         let mut node = pane_json(1);
+        node["tabs"][0]["thread"] = json!("first-lost");
         for id in 2..=65 {
             node = serde_json::json!({
                 "type": "split",
                 "axis": "horizontal",
                 "ratio": 0.5,
                 "first": node,
-                "second": pane_json(id),
+                "second": {
+                    "type": "pane",
+                    "id": id,
+                    "active": 0,
+                    "tabs": [{"id": 1_000 + id, "thread": format!("lost-{id}")}],
+                },
             });
         }
         let wide = serde_json::json!({
@@ -488,7 +623,14 @@ mod tests {
                 "root": node,
             }],
         });
-        let layout = Layout::from_json(&wide.to_string()).unwrap();
+        fs::write(&path, wide.to_string()).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert_eq!(loaded.emptied.len(), 65);
+        assert_eq!(loaded.emptied.first().unwrap(), "first-lost");
+        assert_eq!(loaded.emptied.last().unwrap(), "lost-65");
+        assert!(loaded.dropped_drafts.is_empty());
+        let layout = loaded.layout;
+        layout.check().unwrap();
         assert_eq!(layout.window_count(), 1);
         assert_eq!(layout.pane_count(layout.focused_window()).unwrap(), 1);
         assert_eq!(
@@ -496,6 +638,38 @@ mod tests {
             2_001
         );
         assert!(layout.thread_ids().is_empty());
+    }
+
+    #[test]
+    fn renumbered_drafts_do_not_reuse_retired_ids() {
+        let mut value: Value = serde_json::from_str(&Layout::fresh().to_json()).unwrap();
+        value["next_id"] = u64::MAX.into();
+        value["focused_window"] = 100.into();
+        value["windows"] = Value::Array(
+            (0..=16)
+                .map(|i| {
+                    json!({
+                        "id": 100 + i,
+                        "focused_pane": 200 + i,
+                        "draft_id": if i == 16 { 2 } else { 300 + i },
+                        "root": pane_json(200 + i),
+                    })
+                })
+                .collect(),
+        );
+
+        let loaded = from_json_bytes(value.to_string().as_bytes()).ok().unwrap();
+        assert_eq!(loaded.dropped_drafts, [DraftId::new(2)]);
+        let focus = loaded.layout.focused_window();
+        assert_eq!(loaded.layout.windows()[0], focus);
+        for window in loaded.layout.windows() {
+            assert!(
+                !loaded
+                    .dropped_drafts
+                    .contains(&loaded.layout.draft_id(window).unwrap())
+            );
+        }
+        loaded.layout.check().unwrap();
     }
 
     #[test]
@@ -580,6 +754,151 @@ mod tests {
         windows.push(windows[0].clone());
         let err = Layout::from_json(&value.to_string()).unwrap_err();
         assert_eq!(err, "duplicate id");
+    }
+
+    #[test]
+    fn file_size_boundary_and_invalid_bytes() {
+        let tmp = Tmp::new();
+        let path = tmp.file("layout.json");
+        let mut bytes = Layout::fresh().to_json().into_bytes();
+        bytes.resize(MAX_LAYOUT_BYTES as usize, b' ');
+        fs::write(&path, &bytes).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert!(loaded.error.is_none());
+        loaded.layout.check().unwrap();
+
+        bytes.push(b' ');
+        fs::write(&path, &bytes).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert_eq!(
+            loaded.error.as_deref(),
+            Some("This layout file is too large.")
+        );
+        assert_eq!(fs::read(loaded.aside.unwrap()).unwrap(), bytes);
+        assert!(!path.exists());
+        loaded.layout.check().unwrap();
+
+        fs::write(&path, [0xff, 0x00]).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert_eq!(loaded.error.as_deref(), Some("not utf-8"));
+        assert_eq!(fs::read(loaded.aside.unwrap()).unwrap(), [0xff, 0x00]);
+        loaded.layout.check().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_directory_still_returns_a_fresh_layout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = Tmp::new();
+        let path = tmp.file("layout.json");
+        fs::write(&path, b"{broken").unwrap();
+        let orig = fs::metadata(&tmp.0).unwrap().permissions();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let loaded = load(&path, |_| true);
+        fs::set_permissions(&tmp.0, orig).unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.layout, Layout::fresh());
+        assert!(loaded.aside.is_none());
+        assert!(loaded.error.unwrap().contains("could not move"));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        loaded.layout.check().unwrap();
+    }
+
+    #[test]
+    fn newer_file_stays_in_place_and_cannot_be_saved_over() {
+        let tmp = Tmp::new();
+        let path = tmp.file("layout.json");
+        let bytes = br#"{"version":99,"new_field":true}"#;
+        fs::write(&path, bytes).unwrap();
+        let loaded = load(&path, |_| true).unwrap();
+        assert_eq!(loaded.layout, Layout::fresh());
+        assert!(loaded.aside.is_none());
+        assert!(save(&path, &loaded.layout).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        loaded.layout.check().unwrap();
+    }
+
+    #[test]
+    fn stale_temporary_files_are_scoped_to_the_layout() {
+        use std::time::SystemTime;
+
+        let tmp = Tmp::new();
+        let path = tmp.file("layout.json");
+        let stale = tmp.file("layout.json.tmp.123.1");
+        let fresh = tmp.file("layout.json.tmp.123.2");
+        let unrelated = tmp.file("other.json.tmp.123.1");
+        for file in [&stale, &unrelated] {
+            File::create(file)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .unwrap();
+        }
+        File::create(&fresh).unwrap();
+        save(&path, &Layout::fresh()).unwrap();
+        load(&path, |_| true).unwrap().layout.check().unwrap();
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn invalid_thread_references_are_corrupt() {
+        for thread in [
+            json!(""),
+            json!(17),
+            json!("bad.id"),
+            json!("a".repeat(129)),
+        ] {
+            let mut value: Value = serde_json::from_str(&Layout::fresh().to_json()).unwrap();
+            value["windows"][0]["root"]["tabs"][0]["thread"] = thread;
+            assert_eq!(Layout::from_json(&value.to_string()).unwrap_err(), "thread");
+        }
+    }
+
+    #[test]
+    fn rejects_excessive_depth_and_cross_window_focus() {
+        let deep = format!(
+            r#"{{"version":1,"focused_window":1,"next_id":10,"windows":[{{"id":1,"draft_id":4,"focused_pane":2,"root":{}null{}}}]}}"#,
+            r#"{"type":"split","first":"#.repeat(129),
+            r#","axis":"horizontal","ratio":0.5,"second":null}"#.repeat(129),
+        );
+        assert_eq!(Layout::from_json(&deep).unwrap_err(), "not json");
+
+        let mut layout = Layout::fresh();
+        let other = layout.new_window().unwrap();
+        let mut value: Value = serde_json::from_str(&layout.to_json()).unwrap();
+        value["windows"][0]["focused_pane"] = json!(layout.focused_pane(other).unwrap().get());
+        assert_eq!(
+            Layout::from_json(&value.to_string()).unwrap_err(),
+            "focused pane"
+        );
+    }
+
+    #[test]
+    fn mutations_of_saved_json_restore_a_valid_layout() {
+        let tmp = Tmp::new();
+        let mut layout = Layout::fresh();
+        let window = layout.focused_window();
+        let pane = layout.focused_pane(window).unwrap();
+        layout
+            .open_thread(window, pane, "1733970000123-42")
+            .unwrap();
+        layout.split(window, pane, Axis::Horizontal, 0.15).unwrap();
+        layout.new_window().unwrap();
+        let saved = layout.to_json().into_bytes();
+        for (case, index) in (0..saved.len()).step_by(4).enumerate() {
+            let path = tmp.file(&format!("mutation-{case}.json"));
+            let mut mutated = saved.clone();
+            if case % 3 == 0 {
+                mutated.truncate(index);
+            } else {
+                mutated[index] = [b'0', b'"', b'}', 0xff][case % 4];
+            }
+            fs::write(&path, mutated).unwrap();
+            let loaded = load(&path, |id| id == "1733970000123-42").unwrap();
+            loaded.layout.check().unwrap();
+        }
     }
 
     fn pane_json(id: u64) -> Value {

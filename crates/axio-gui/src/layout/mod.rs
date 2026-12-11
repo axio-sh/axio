@@ -5,16 +5,20 @@
 //! be open in two windows without sharing what the person has not sent.
 //! Nothing here opens a window or runs at startup.
 
-#[cfg(test)]
 use std::collections::BTreeSet;
 
 pub mod store;
+
+use crate::thread_id;
 
 /// At most this many windows are restored from a file.
 pub const MAX_WINDOWS: usize = 16;
 
 /// At most this many panes are kept in one window.
 pub const MAX_PANES: usize = 64;
+
+/// At most this many tabs can occupy one pane.
+pub const MAX_TABS: usize = 64;
 
 /// 0.15, in ten-thousandths of the split.
 pub const MIN_RATIO_BP: u16 = 1_500;
@@ -56,8 +60,8 @@ pub enum LayoutError {
     WindowLimit,
     /// That window already has [`MAX_PANES`] panes.
     PaneLimit,
-    /// A thread id was empty.
-    EmptyThread,
+    TabLimit,
+    InvalidThread,
     IdLimit,
 }
 
@@ -69,7 +73,8 @@ impl std::fmt::Display for LayoutError {
             LayoutError::UnknownTab => "That tab is not in the window.",
             LayoutError::WindowLimit => "This session already has 16 windows.",
             LayoutError::PaneLimit => "This window already has 64 panes.",
-            LayoutError::EmptyThread => "A thread id is required.",
+            LayoutError::TabLimit => "This pane already has 64 tabs.",
+            LayoutError::InvalidThread => "The thread id is invalid.",
             LayoutError::IdLimit => "This layout has exhausted its identifiers.",
         })
     }
@@ -133,7 +138,8 @@ struct Window {
     draft_id: DraftId,
 }
 
-/// Every open window of one session.
+/// Every open window of one session. Draft IDs are stored with the windows
+/// and scoped to this layout file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     windows: Vec<Window>,
@@ -190,13 +196,12 @@ impl Layout {
         Ok(self.window(window)?.draft_id)
     }
 
-    /// Replace this window's draft with a new one. Other windows keep theirs.
+    /// Replace this window's draft and return the retired ID.
     pub fn new_draft(&mut self, window: WindowId) -> Result<DraftId, LayoutError> {
         let index = self.window_index(window)?;
         let [id] = self.allocate()?;
         let id = DraftId(id);
-        self.windows[index].draft_id = id;
-        Ok(id)
+        Ok(std::mem::replace(&mut self.windows[index].draft_id, id))
     }
 
     pub fn focused_pane(&self, window: WindowId) -> Result<PaneId, LayoutError> {
@@ -273,8 +278,12 @@ impl Layout {
     /// Remove a pane. The parent split collapses to the sibling that
     /// remains. The last pane of the last window becomes a new empty pane
     /// and keeps the window's draft. The last pane of any other window
-    /// closes that window.
-    pub fn close_pane(&mut self, window: WindowId, pane: PaneId) -> Result<(), LayoutError> {
+    /// closes that window and returns its retired draft ID.
+    pub fn close_pane(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+    ) -> Result<Option<DraftId>, LayoutError> {
         let index = self.window_index(window)?;
         if !contains_pane(&self.windows[index].root, pane) {
             return Err(LayoutError::UnknownPane);
@@ -287,19 +296,20 @@ impl Layout {
                 self.windows[0].root = Node::Pane(replacement);
                 self.windows[0].focused_pane = focused;
             } else {
-                self.windows.remove(index);
+                let dropped = self.windows.remove(index).draft_id;
                 if self.focused == window {
                     self.focused = self.windows[0].id;
                 }
+                return Ok(Some(dropped));
             }
-            return Ok(());
+            return Ok(None);
         }
         let removed_root = cut(&mut self.windows[index].root, pane);
         debug_assert!(!removed_root, "a split root cannot be a single pane");
         if !contains_pane(&self.windows[index].root, self.windows[index].focused_pane) {
             self.windows[index].focused_pane = self.windows[index].root.first_pane().id;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Move a tab into a pane. The source pane stays, with an empty tab
@@ -313,9 +323,10 @@ impl Layout {
     ) -> Result<(), LayoutError> {
         let from_index = self.window_index(from)?;
         let to_index = self.window_index(to)?;
-        if !contains_pane(&self.windows[to_index].root, to_pane) {
-            return Err(LayoutError::UnknownPane);
-        }
+        let dest = self.windows[to_index]
+            .root
+            .find_pane(&|candidate| candidate.id == to_pane)
+            .ok_or(LayoutError::UnknownPane)?;
         let source = self.windows[from_index]
             .root
             .find_pane(&|pane| pane.tabs.iter().any(|candidate| candidate.id == tab))
@@ -323,6 +334,9 @@ impl Layout {
         let source_id = source.id;
         if from == to && source_id == to_pane {
             return Ok(());
+        }
+        if dest.tabs.len() >= MAX_TABS {
+            return Err(LayoutError::TabLimit);
         }
         let empty = if source.tabs.len() == 1 {
             let [id] = self.allocate()?;
@@ -356,8 +370,8 @@ impl Layout {
         pane: PaneId,
         thread: &str,
     ) -> Result<TabId, LayoutError> {
-        if thread.is_empty() {
-            return Err(LayoutError::EmptyThread);
+        if !thread_id::is_valid(thread) {
+            return Err(LayoutError::InvalidThread);
         }
         let index = self.window_index(window)?;
         let found = self.windows[index]
@@ -371,6 +385,9 @@ impl Layout {
             let id = tab.id;
             self.windows[index].root.pane_mut(pane).tabs[0].body = body;
             return Ok(id);
+        }
+        if found.tabs.len() >= MAX_TABS {
+            return Err(LayoutError::TabLimit);
         }
         let [id] = self.allocate()?;
         let id = TabId(id);
@@ -472,18 +489,58 @@ impl Layout {
         gone
     }
 
-    pub(crate) fn enforce_bounds(&mut self) {
-        self.windows.truncate(MAX_WINDOWS);
+    pub(crate) fn enforce_bounds(&mut self, emptied: &mut Vec<String>) -> Vec<DraftId> {
+        let mut dropped_drafts = Vec::new();
+        if self.windows.len() > MAX_WINDOWS {
+            for window in self.windows.drain(MAX_WINDOWS..) {
+                collect_threads(&window.root, emptied);
+                dropped_drafts.push(window.draft_id);
+            }
+        }
         if !self.windows.iter().any(|window| window.id == self.focused) {
             self.focused = self.windows[0].id;
         }
         for window in &mut self.windows {
             if count_panes(&window.root) > MAX_PANES {
+                collect_threads(&window.root, emptied);
                 let pane = window.root.first_pane();
                 window.focused_pane = pane.id;
                 window.root = Node::Pane(Pane::empty(pane.id, pane.tabs[0].id));
             }
         }
+        dropped_drafts
+    }
+
+    /// Leave ordinary saved IDs intact. Recover a counter that has almost
+    /// exhausted the ID space by remapping the retained layout and its focus.
+    fn repair_next_id(&mut self, saved_ids: &BTreeSet<u64>) {
+        let max_id = saved_ids.last().copied().unwrap_or_default();
+        const HEADROOM: u64 = 1 << 32;
+        self.next_id = self.next_id.max(max_id.saturating_add(1));
+        if self.next_id <= u64::MAX - HEADROOM {
+            return;
+        }
+
+        // The restore report still refers to retired IDs in the saved file.
+        let mut ids = (1..).filter(|id| !saved_ids.contains(id));
+        let mut next = || ids.next().expect("bounded layout fits in u64");
+        let old_focus = self.focused;
+        for window in &mut self.windows {
+            let id = WindowId(next());
+            if window.id == old_focus {
+                self.focused = id;
+            }
+            window.id = id;
+            window.draft_id = DraftId(next());
+            let old_pane = window.focused_pane;
+            renumber_node(
+                &mut window.root,
+                old_pane,
+                &mut window.focused_pane,
+                &mut next,
+            );
+        }
+        self.next_id = next();
     }
 
     #[cfg(test)]
@@ -524,15 +581,16 @@ fn check_node(node: &Node, ids: &mut BTreeSet<u64>) -> Result<(), String> {
             if pane.id.get() == 0 || !ids.insert(pane.id.get()) {
                 return Err("pane id".into());
             }
-            if pane.tabs.is_empty() || pane.active >= pane.tabs.len() {
+            if pane.tabs.is_empty() || pane.tabs.len() > MAX_TABS || pane.active >= pane.tabs.len()
+            {
                 return Err("active tab".into());
             }
             for tab in &pane.tabs {
                 if tab.id.get() == 0 || !ids.insert(tab.id.get()) {
                     return Err("tab id".into());
                 }
-                if matches!(&tab.body, TabBody::Thread(id) if id.is_empty()) {
-                    return Err("empty thread".into());
+                if matches!(&tab.body, TabBody::Thread(id) if !thread_id::is_valid(id)) {
+                    return Err("invalid thread".into());
                 }
             }
             Ok(())
@@ -548,6 +606,30 @@ fn check_node(node: &Node, ids: &mut BTreeSet<u64>) -> Result<(), String> {
             }
             check_node(first, ids)?;
             check_node(second, ids)
+        }
+    }
+}
+
+fn renumber_node(
+    node: &mut Node,
+    old_focus: PaneId,
+    new_focus: &mut PaneId,
+    next: &mut impl FnMut() -> u64,
+) {
+    match node {
+        Node::Pane(pane) => {
+            let id = PaneId(next());
+            if pane.id == old_focus {
+                *new_focus = id;
+            }
+            pane.id = id;
+            for tab in &mut pane.tabs {
+                tab.id = TabId(next());
+            }
+        }
+        Node::Split { first, second, .. } => {
+            renumber_node(first, old_focus, new_focus, next);
+            renumber_node(second, old_focus, new_focus, next);
         }
     }
 }
@@ -857,10 +939,25 @@ mod tests {
             vec!["session-a".to_string(), "session-a".to_string()]
         );
 
-        let replaced = layout.new_draft(second).unwrap();
+        assert_eq!(layout.new_draft(second).unwrap(), other_draft);
         assert_eq!(layout.draft_id(first).unwrap(), draft);
-        assert_eq!(layout.draft_id(second).unwrap(), replaced);
-        assert_ne!(replaced, other_draft);
+        assert_ne!(layout.draft_id(second).unwrap(), other_draft);
+        layout.check().unwrap();
+    }
+
+    #[test]
+    fn replacing_or_closing_drafts_reports_the_retired_ids() {
+        let mut layout = Layout::fresh();
+        let first = layout.focused_window();
+        let pane = layout.focused_pane(first).unwrap();
+        let initial = layout.draft_id(first).unwrap();
+        assert_eq!(layout.new_draft(first).unwrap(), initial);
+        assert_ne!(layout.draft_id(first).unwrap(), initial);
+        let second = layout.new_window().unwrap();
+        let other = layout.focused_pane(second).unwrap();
+        let removed = layout.draft_id(second).unwrap();
+        assert_eq!(layout.close_pane(second, other).unwrap(), Some(removed));
+        assert_eq!(layout.close_pane(first, pane).unwrap(), None);
         layout.check().unwrap();
     }
 
@@ -932,12 +1029,44 @@ mod tests {
     }
 
     #[test]
-    fn restored_ids_cannot_overflow_during_an_edit() {
+    fn restored_layout_renumbers_exhausted_ids() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&Layout::fresh().to_json()).unwrap();
+        value["next_id"] = u64::MAX.into();
+        value["windows"][0]["id"] = (u64::MAX - 1).into();
+        value["focused_window"] = (u64::MAX - 1).into();
+        value["windows"][0]["root"]["id"] = u64::MAX.into();
+        value["windows"][0]["focused_pane"] = u64::MAX.into();
+        let mut restored = Layout::from_json(&value.to_string()).unwrap();
+        restored.check().unwrap();
+        assert!(restored.new_window().is_ok());
+        restored.check().unwrap();
+    }
+
+    #[test]
+    fn tab_limits_apply_to_open_move_and_restore() {
         let mut layout = Layout::fresh();
-        layout.next_id = u64::MAX - 1;
-        let mut restored = Layout::from_json(&layout.to_json()).unwrap();
-        assert!(restored.new_window().is_err());
-        assert_eq!(restored, layout);
+        let window = layout.focused_window();
+        let pane = layout.focused_pane(window).unwrap();
+        for i in 0..64 {
+            layout
+                .open_thread(window, pane, &format!("thread-{i}"))
+                .unwrap();
+        }
+        assert!(layout.open_thread(window, pane, "extra").is_err());
+        let other = layout.new_window().unwrap();
+        let source = layout.focused_pane(other).unwrap();
+        let tab = layout.open_thread(other, source, "kept").unwrap();
+        let before = layout.clone();
+        assert!(layout.move_tab(other, tab, window, pane).is_err());
+        assert_eq!(layout, before);
+
+        let mut value: serde_json::Value = serde_json::from_str(&layout.to_json()).unwrap();
+        value["windows"][0]["root"]["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":9000,"thread":"too-many"}));
+        assert!(Layout::from_json(&value.to_string()).is_err());
     }
 
     #[test]
@@ -1020,13 +1149,31 @@ mod tests {
 
     #[test]
     fn random_splits_and_closes_hold_the_tree_invariants() {
+        let tmp = store::tests::Tmp::new();
+        let path = tmp.file("seeded-layout.json");
         for seed in [1_u64, 0xA710_1A70, 0xDEAD_BEEF] {
             let mut rng = Rng::new(seed);
             let mut layout = Layout::fresh();
-            let mut opened = false;
+            let first = layout.focused_window();
+            for _ in 1..MAX_WINDOWS {
+                layout.new_window().unwrap();
+            }
+            assert_eq!(layout.new_window(), Err(LayoutError::WindowLimit));
+            let root = layout.focused_pane(first).unwrap();
+            for _ in 1..MAX_PANES {
+                let panes = layout.pane_order(first).unwrap();
+                let pane = panes[rng.below(panes.len())];
+                layout.split(first, pane, Axis::Horizontal, 0.5).unwrap();
+            }
+            assert_eq!(
+                layout.split(first, root, Axis::Vertical, 0.5),
+                Err(LayoutError::PaneLimit)
+            );
+            store::save(&path, &layout).unwrap();
+            assert_eq!(store::load(&path, |_| true).unwrap().layout, layout);
             for step in 0..400 {
                 let before = layout.clone();
-                let op = rng.below(6);
+                let op = rng.below(9);
                 let changed = match op {
                     0 => split_random(&mut layout, &mut rng),
                     1 => close_random(&mut layout, &mut rng, &before),
@@ -1039,7 +1186,25 @@ mod tests {
                         layout.focus_prev();
                         true
                     }
-                    _ => open_or_window(&mut layout, &mut rng, &mut opened),
+                    5 => open_or_window(&mut layout, &mut rng),
+                    6 => {
+                        let window = pick_window(&layout, &mut rng);
+                        let previous = layout.draft_id(window).unwrap();
+                        assert_eq!(layout.new_draft(window).unwrap(), previous);
+                        assert_ne!(layout.draft_id(window).unwrap(), previous);
+                        true
+                    }
+                    7 => {
+                        let gone = layout.blank_missing(|id| id != "beta");
+                        assert!(gone.iter().all(|id| id == "beta"));
+                        assert!(!layout.thread_ids().iter().any(|id| id == "beta"));
+                        !gone.is_empty()
+                    }
+                    _ => {
+                        store::save(&path, &layout).unwrap();
+                        layout = store::load(&path, |_| true).unwrap().layout;
+                        false
+                    }
                 };
                 if !changed {
                     assert_eq!(layout, before, "seed {seed:#x} step {step} op {op}");
@@ -1081,7 +1246,8 @@ mod tests {
         let count = order.len();
         let windows = layout.window_count();
         let draft = layout.draft_id(window).unwrap();
-        layout.close_pane(window, pane).unwrap();
+        let dropped = layout.close_pane(window, pane).unwrap();
+        assert_eq!(dropped, (count == 1 && windows > 1).then_some(draft));
         if count > 1 {
             let after = layout.pane_order(window).unwrap();
             assert_eq!(after.len(), count - 1);
@@ -1125,7 +1291,10 @@ mod tests {
             .into_iter()
             .map(|id| layout.draft_id(id).unwrap())
             .collect();
-        layout.move_tab(from, tab, to, dest).unwrap();
+        if let Err(error) = layout.move_tab(from, tab, to, dest) {
+            assert_eq!(error, LayoutError::TabLimit);
+            return false;
+        }
         let after: Vec<_> = layout
             .windows()
             .into_iter()
@@ -1135,7 +1304,7 @@ mod tests {
         true
     }
 
-    fn open_or_window(layout: &mut Layout, rng: &mut Rng, opened: &mut bool) -> bool {
+    fn open_or_window(layout: &mut Layout, rng: &mut Rng) -> bool {
         if rng.below(3) == 0 {
             return layout.new_window().is_ok();
         }
@@ -1143,10 +1312,11 @@ mod tests {
         let pane = layout.focused_pane(window).unwrap();
         let thread = ["alpha", "beta", "gamma"][rng.below(3)];
         let before = layout.draft_id(window).unwrap();
-        layout.open_thread(window, pane, thread).unwrap();
+        if let Err(error) = layout.open_thread(window, pane, thread) {
+            assert_eq!(error, LayoutError::TabLimit);
+            return false;
+        }
         assert_eq!(layout.draft_id(window).unwrap(), before);
-        *opened = true;
-        let _ = opened;
         true
     }
 

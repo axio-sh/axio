@@ -1,21 +1,21 @@
 //! `axio://` links as a reviewable intent.
 //!
 //! Parsing never sends a prompt and never reads the disk. A new-work link
-//! is a draft the person sends later. The `t3code` scheme is refused
-//! without being interpreted, so its own handler keeps it.
+//! is a draft the person sends later.
 //!
 //! ```text
 //! axio://thread/<id>
 //! axio://open?path=<absolute path>
-//! axio://new?prompt=<text>[&project=<absolute path>][&model=<name>]
+//! axio://new?prompt=<text>[&project=<absolute path>]
 //! ```
 //!
 //! On `new`, `path` is accepted as another name for `project`. Setting
 //! both is a duplicate. Scheme and host are ASCII case-insensitive.
-//! Hosts are not percent-decoded. Components are decoded once.
+//! Host spellings must be literal. Components are validated after one decode.
 
 mod percent;
 
+use crate::thread_id;
 use percent::{PercentError, percent_decode};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,27 +31,14 @@ pub const MAX_PROMPT_BYTES: usize = 4 * 1024;
 pub enum Intent {
     /// Open an existing thread. The id is one path segment.
     OpenThread { id: String },
-    /// Open a project at an absolute path.
+    /// Offer to open a project at an absolute path. The person confirms the
+    /// path before the UI opens it or queries its filesystem metadata.
     OpenProject { path: String },
-    /// Fill a draft. `sends` on this value is false.
+    /// Fill a draft for review.
     NewDraft {
         prompt: String,
         project: Option<String>,
-        model: Option<String>,
     },
-}
-
-impl Intent {
-    /// Whether applying this intent would send a prompt. It never does:
-    /// a new-work link only fills a draft.
-    #[must_use]
-    pub fn sends(&self) -> bool {
-        match self {
-            Intent::OpenThread { .. } | Intent::OpenProject { .. } | Intent::NewDraft { .. } => {
-                false
-            }
-        }
-    }
 }
 
 /// A link the UI can refuse, with a sentence to show.
@@ -74,8 +61,6 @@ impl std::error::Error for LinkError {}
 pub enum LinkErrorKind {
     /// The URL is over 8 KiB, or the prompt is over 4 KiB.
     Oversized,
-    /// `t3code://`. The rest of the URL was not read.
-    ForeignScheme,
     UnknownScheme,
     UnknownHost,
     UnknownParameter,
@@ -85,7 +70,7 @@ pub enum LinkErrorKind {
     NotAbsolute,
     /// A `..` segment after percent-decoding.
     ParentSegment,
-    /// NUL, another control character, or DEL.
+    /// A control, format character, or Unicode line or paragraph separator.
     ForbiddenCharacter,
     InvalidEncoding,
     InvalidUtf8,
@@ -104,27 +89,17 @@ pub fn parse(url: &str) -> Result<Intent, LinkError> {
             "This link is longer than 8 KiB.",
         ));
     }
-    reject_text(url)?;
-    if url.contains('#') {
-        return Err(error(LinkErrorKind::Malformed, "This link has a fragment."));
-    }
     let Some((scheme, rest)) = split_scheme(url) else {
-        return Err(error(
-            LinkErrorKind::UnknownScheme,
-            "This is not an axio link.",
-        ));
+        return Err(unknown_scheme());
     };
-    if scheme.eq_ignore_ascii_case("t3code") {
-        return Err(error(
-            LinkErrorKind::ForeignScheme,
-            "This link uses the t3code scheme. Open it with that handler.",
-        ));
-    }
     if !scheme.eq_ignore_ascii_case("axio") {
-        return Err(error(
-            LinkErrorKind::UnknownScheme,
-            "This is not an axio link.",
-        ));
+        return Err(unknown_scheme());
+    }
+    // Check line feeds again where the prompt can be distinguished from
+    // the rest of the URL.
+    reject_text(rest, true)?;
+    if rest.contains('#') {
+        return Err(error(LinkErrorKind::Malformed, "This link has a fragment."));
     }
     let (hier, query) = match rest.split_once('?') {
         Some((hier, query)) => (hier, Some(query)),
@@ -134,7 +109,8 @@ pub fn parse(url: &str) -> Result<Intent, LinkError> {
         Some((host, path)) => (host, path),
         None => (hier, ""),
     };
-    if host.contains('@') {
+    let decoded_host = decode_component(host, false)?;
+    if decoded_host.contains('@') {
         return Err(error(
             LinkErrorKind::Malformed,
             "This link has a user name.",
@@ -153,7 +129,10 @@ pub fn parse(url: &str) -> Result<Intent, LinkError> {
         "new" => parse_new(path, query),
         _ => Err(error(
             LinkErrorKind::UnknownHost,
-            format!("Axio does not open \"{host}\" links."),
+            format!(
+                "Axio does not open \"{}\" links.",
+                error_preview(&decoded_host.to_ascii_lowercase())
+            ),
         )),
     }
 }
@@ -164,7 +143,7 @@ fn parse_thread(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
     }
     // Decode the whole segment so `%2F` and `%2e%2e` are visible as path
     // characters before the id is accepted.
-    let id = decode_component(path)?;
+    let id = decode_component(path, false)?;
     if has_parent(&id) {
         return Err(parent());
     }
@@ -175,6 +154,12 @@ fn parse_thread(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
         return Err(error(
             LinkErrorKind::Malformed,
             "A thread link takes a single id.",
+        ));
+    }
+    if !thread_id::is_valid(&id) {
+        return Err(error(
+            LinkErrorKind::Malformed,
+            "A thread id must contain 1 to 128 letters, digits, hyphens, or underscores.",
         ));
     }
     if let Some(query) = query {
@@ -189,6 +174,7 @@ fn parse_thread(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
 
 fn parse_open(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
     if !path.is_empty() {
+        decode_component(path, false)?;
         return Err(error(
             LinkErrorKind::Malformed,
             "An open link takes its path as a parameter.",
@@ -204,12 +190,13 @@ fn parse_open(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
 
 fn parse_new(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
     if !path.is_empty() {
+        decode_component(path, false)?;
         return Err(error(
             LinkErrorKind::Malformed,
             "A new-work link takes its fields as parameters.",
         ));
     }
-    let mut map = query_map(query.unwrap_or(""), &["prompt", "project", "path", "model"])?;
+    let mut map = query_map(query.unwrap_or(""), &["prompt", "project", "path"])?;
     if map.contains_key("project") && map.contains_key("path") {
         return Err(error(
             LinkErrorKind::DuplicateParameter,
@@ -232,18 +219,7 @@ fn parse_new(path: &str, query: Option<&str>) -> Result<Intent, LinkError> {
     if let Some(project) = &project {
         check_path(project)?;
     }
-    let model = map.remove("model");
-    if model
-        .as_deref()
-        .is_some_and(|model| model.trim().is_empty())
-    {
-        return Err(error(LinkErrorKind::Empty, "The model is empty."));
-    }
-    Ok(Intent::NewDraft {
-        prompt,
-        project,
-        model,
-    })
+    Ok(Intent::NewDraft { prompt, project })
 }
 
 fn query_map(query: &str, allowed: &[&str]) -> Result<BTreeMap<String, String>, LinkError> {
@@ -264,12 +240,16 @@ fn query_map(query: &str, allowed: &[&str]) -> Result<BTreeMap<String, String>, 
                 "A parameter needs a value.",
             ));
         };
-        let key = decode_component(key)?;
-        let value = decode_component(value)?;
+        let key = decode_component(key, false)?;
+        let allow_lf = key == "prompt" && allowed.contains(&"prompt");
+        let value = decode_component(value, allow_lf)?;
         if !allowed.contains(&key.as_str()) {
             return Err(error(
                 LinkErrorKind::UnknownParameter,
-                format!("The parameter \"{key}\" is not part of this link."),
+                format!(
+                    "The parameter \"{}\" is not part of this link.",
+                    error_preview(&key)
+                ),
             ));
         }
         match map.entry(key) {
@@ -279,7 +259,10 @@ fn query_map(query: &str, allowed: &[&str]) -> Result<BTreeMap<String, String>, 
             std::collections::btree_map::Entry::Occupied(entry) => {
                 return Err(error(
                     LinkErrorKind::DuplicateParameter,
-                    format!("The parameter \"{}\" is repeated.", entry.key()),
+                    format!(
+                        "The parameter \"{}\" is repeated.",
+                        error_preview(entry.key())
+                    ),
                 ));
             }
         }
@@ -287,7 +270,7 @@ fn query_map(query: &str, allowed: &[&str]) -> Result<BTreeMap<String, String>, 
     Ok(map)
 }
 
-fn decode_component(text: &str) -> Result<String, LinkError> {
+fn decode_component(text: &str, allow_lf: bool) -> Result<String, LinkError> {
     let decoded = percent_decode(text).map_err(|err| match err {
         PercentError::Truncated | PercentError::BadHex => error(
             LinkErrorKind::InvalidEncoding,
@@ -297,7 +280,7 @@ fn decode_component(text: &str) -> Result<String, LinkError> {
             error(LinkErrorKind::InvalidUtf8, "This link is not valid text.")
         }
     })?;
-    reject_text(&decoded)?;
+    reject_text(&decoded, allow_lf)?;
     Ok(decoded)
 }
 
@@ -305,7 +288,7 @@ fn check_path(path: &str) -> Result<(), LinkError> {
     if has_parent(path) {
         return Err(parent());
     }
-    if path.is_empty() || !Path::new(path).is_absolute() {
+    if !is_absolute_project_path(Path::new(path)) {
         return Err(error(
             LinkErrorKind::NotAbsolute,
             "The path must be absolute.",
@@ -314,11 +297,66 @@ fn check_path(path: &str) -> Result<(), LinkError> {
     Ok(())
 }
 
-fn reject_text(text: &str) -> Result<(), LinkError> {
-    if text.chars().any(|c| c.is_control()) {
+fn is_absolute_project_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        ) {
+            return false;
+        }
+    }
+    path.is_absolute()
+}
+
+fn reject_text(text: &str, allow_lf: bool) -> Result<(), LinkError> {
+    if text
+        .chars()
+        .any(|ch| forbidden_character(ch) && !(allow_lf && ch == '\n'))
+    {
         return Err(forbidden());
     }
     Ok(())
+}
+
+fn error_preview(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| !forbidden_character(ch))
+        .take(64)
+        .collect()
+}
+
+fn forbidden_character(ch: char) -> bool {
+    // Cf, Zl, and Zp in the Unicode 17.0 DerivedGeneralCategory table.
+    // https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedGeneralCategory.txt
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00ad}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061c}'
+                | '\u{06dd}'
+                | '\u{070f}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08e2}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+        )
 }
 
 fn has_parent(path: &str) -> bool {
@@ -338,10 +376,14 @@ fn split_scheme(url: &str) -> Option<(&str, &str)> {
     Some((scheme, rest))
 }
 
+fn unknown_scheme() -> LinkError {
+    error(LinkErrorKind::UnknownScheme, "This is not an axio link.")
+}
+
 fn forbidden() -> LinkError {
     error(
         LinkErrorKind::ForbiddenCharacter,
-        "This link contains a control character.",
+        "This link contains a control or formatting character.",
     )
 }
 
@@ -408,16 +450,6 @@ mod tests {
                 message: "This link does not name an action.",
             },
             Case {
-                url: "t3code://new?prompt=hi&send=1",
-                kind: LinkErrorKind::ForeignScheme,
-                message: "This link uses the t3code scheme. Open it with that handler.",
-            },
-            Case {
-                url: "T3CODE://thread/../../etc",
-                kind: LinkErrorKind::ForeignScheme,
-                message: "This link uses the t3code scheme. Open it with that handler.",
-            },
-            Case {
                 url: "axio://run?command=rm",
                 kind: LinkErrorKind::UnknownHost,
                 message: "Axio does not open \"run\" links.",
@@ -465,27 +497,27 @@ mod tests {
             Case {
                 url: "axio://thread/abc%00def",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://thread/abc%0a",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://thread/abc%1f",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://thread/abc%7f",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://thread/abc\n",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://thread/%FF",
@@ -550,7 +582,7 @@ mod tests {
             Case {
                 url: "axio://open?path=/work/%00hidden",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://open?path=/work/demo&path=/other",
@@ -595,12 +627,12 @@ mod tests {
             Case {
                 url: "axio://new?prompt=hi%00there",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://new?prompt=hello%0d%0a",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://new?prompt=%E0%80%80",
@@ -616,11 +648,6 @@ mod tests {
                 url: "axio://new?prompt=a&pr%6fmpt=b",
                 kind: LinkErrorKind::DuplicateParameter,
                 message: "The parameter \"prompt\" is repeated.",
-            },
-            Case {
-                url: "axio://new?prompt=hi&model=a&model=b",
-                kind: LinkErrorKind::DuplicateParameter,
-                message: "The parameter \"model\" is repeated.",
             },
             Case {
                 url: "axio://new?prompt=hi&send=1",
@@ -648,14 +675,9 @@ mod tests {
                 message: "The parameters \"path\" and \"project\" both set a project.",
             },
             Case {
-                url: "axio://new?prompt=hi&model=",
-                kind: LinkErrorKind::Empty,
-                message: "The model is empty.",
-            },
-            Case {
                 url: "axio://new?prompt=hi&model=%00",
                 kind: LinkErrorKind::ForbiddenCharacter,
-                message: "This link contains a control character.",
+                message: "This link contains a control or formatting character.",
             },
             Case {
                 url: "axio://new?prompt=hi&&model=x",
@@ -689,6 +711,150 @@ mod tests {
         }
     }
 
+    #[test]
+    fn raw_and_encoded_invisible_characters_are_rejected() {
+        let cases = [
+            ('\u{00ad}', "%C2%AD"),
+            ('\u{061c}', "%D8%9C"),
+            ('\u{200b}', "%E2%80%8B"),
+            ('\u{2028}', "%E2%80%A8"),
+            ('\u{2029}', "%E2%80%A9"),
+            ('\u{202e}', "%E2%80%AE"),
+            ('\u{2060}', "%E2%81%A0"),
+            ('\u{2066}', "%E2%81%A6"),
+            ('\u{2069}', "%E2%81%A9"),
+            ('\u{feff}', "%EF%BB%BF"),
+            ('\u{1343f}', "%F0%93%90%BF"),
+        ];
+        for (raw, encoded) in cases {
+            for text in [raw.to_string(), encoded.to_owned()] {
+                for url in [
+                    format!("axio://ne{text}w?prompt=hi"),
+                    format!("axio://thread/123{text}-1"),
+                    format!("axio://open?path=/root/{text}"),
+                    format!("axio://new?prompt=hello{text}"),
+                    format!("axio://new?pro{text}mpt=hello"),
+                    format!("axio://new?prompt=hello&path=/root/{text}"),
+                ] {
+                    assert_eq!(
+                        parse(&url).unwrap_err().kind,
+                        LinkErrorKind::ForbiddenCharacter,
+                        "{url:?}"
+                    );
+                }
+                assert_eq!(
+                    parse(&format!("axio://new?prompt=%20{text}"))
+                        .unwrap_err()
+                        .kind,
+                    LinkErrorKind::ForbiddenCharacter
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_prompt_allows_line_feeds() {
+        for prompt in ["first\nsecond", "first%0Asecond"] {
+            assert_eq!(
+                parse(&format!("axio://new?prompt={prompt}")).unwrap(),
+                Intent::NewDraft {
+                    prompt: "first\nsecond".into(),
+                    project: None
+                }
+            );
+        }
+        for url in [
+            "axio://ne%0Aw?prompt=hi",
+            "axio://thread/12%0A34",
+            "axio://open?path=/a%0Ab",
+            "axio://new?pro%0Ampt=hi",
+            "axio://new?prompt=hi&path=/a\nb",
+            "axio://new?prompt=a%0Db",
+            "axio://new?prompt=a%09b",
+        ] {
+            assert_eq!(
+                parse(url).unwrap_err().kind,
+                LinkErrorKind::ForbiddenCharacter,
+                "{url:?}"
+            );
+        }
+        assert_eq!(
+            parse("axio://new?prompt=%20%0A%20").unwrap_err().kind,
+            LinkErrorKind::Empty
+        );
+    }
+
+    #[test]
+    fn ids_follow_the_session_stem_alphabet_and_length_limit() {
+        for id in ["1733970000123-42", "fixture_1", &"a".repeat(128)] {
+            assert_eq!(
+                parse(&format!("axio://thread/{id}")).unwrap(),
+                Intent::OpenThread { id: id.into() }
+            );
+        }
+        for id in ["space%20here", "caf%C3%A9", "%252e%252e", &"a".repeat(129)] {
+            assert_eq!(
+                parse(&format!("axio://thread/{id}")).unwrap_err().kind,
+                LinkErrorKind::Malformed,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_is_an_unknown_parameter() {
+        assert_eq!(
+            parse("axio://new?prompt=hi&model=demo").unwrap_err().kind,
+            LinkErrorKind::UnknownParameter
+        );
+    }
+
+    #[test]
+    fn unknown_schemes_share_one_error() {
+        for url in [
+            "other://new?prompt=hi",
+            "https://thread/id",
+            "other://open#fragment",
+        ] {
+            assert_eq!(parse(url).unwrap_err().kind, LinkErrorKind::UnknownScheme);
+        }
+    }
+
+    #[test]
+    fn untrusted_error_fields_are_bounded() {
+        let long = "a".repeat(100);
+        assert_eq!(error_preview("a\u{2060}\n\u{2029}b"), "ab");
+        for url in [
+            format!("axio://{long}"),
+            format!("axio://new?prompt=hi&{long}=x"),
+        ] {
+            let message = parse(&url).unwrap_err().message;
+            assert!(message.contains(&long[..64]), "{message}");
+            assert!(!message.contains(&long[..65]), "{message}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_project_paths_require_an_absolute_drive_letter() {
+        for path in [r"C:\work\demo", "z:/work/demo"] {
+            assert!(parse(&format!("axio://open?path={path}")).is_ok());
+        }
+        for path in [
+            r"\\server\share\repo",
+            r"\\?\C:\repo",
+            r"\\.\C:\repo",
+            r"\repo",
+            r"C:repo",
+        ] {
+            assert_eq!(
+                parse(&format!("axio://open?path={path}")).unwrap_err().kind,
+                LinkErrorKind::NotAbsolute,
+                "{path}"
+            );
+        }
+    }
+
     fn absolute(parts: &[&str]) -> String {
         if cfg!(windows) {
             let mut path = String::from(r"C:");
@@ -708,33 +874,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_link_is_a_draft_and_does_not_send() {
+    fn a_new_link_populates_a_draft() {
         let project = absolute(&["work", "demo"]);
-        let url = format!("axio://new?prompt=Ship%20it&project={project}&model=demo");
-        let intent = parse(&url).unwrap();
-        assert!(!intent.sends());
-        match intent {
+        let url = format!("axio://new?prompt=Review%20this&project={project}");
+        assert_eq!(
+            parse(&url).unwrap(),
             Intent::NewDraft {
-                prompt,
-                project: got,
-                model,
-            } => {
-                assert_eq!(prompt, "Ship it");
-                assert_eq!(got.as_deref(), Some(project.as_str()));
-                assert_eq!(model.as_deref(), Some("demo"));
+                prompt: "Review this".into(),
+                project: Some(project)
             }
-            other => panic!("expected a draft, got {other:?}"),
-        }
+        );
     }
 
     #[test]
-    fn opening_a_thread_or_project_does_not_send() {
+    fn opens_thread_or_project_intents() {
         let thread = parse("AXIO://ThReAd/Ab-1").unwrap();
-        assert!(!thread.sends());
         assert_eq!(thread, Intent::OpenThread { id: "Ab-1".into() });
         let project = absolute(&["work", "demo"]);
         let opened = parse(&format!("axio://open?path={project}")).unwrap();
-        assert!(!opened.sends());
         assert_eq!(opened, Intent::OpenProject { path: project });
     }
 
@@ -747,7 +904,6 @@ mod tests {
             Intent::NewDraft {
                 prompt: "Hi".into(),
                 project: Some(project),
-                model: None,
             }
         );
     }
@@ -759,7 +915,6 @@ mod tests {
             Intent::NewDraft {
                 prompt: "Ask @someone".into(),
                 project: None,
-                model: None,
             }
         );
     }
@@ -787,24 +942,19 @@ mod tests {
             Intent::NewDraft {
                 prompt: "a+b café".into(),
                 project: None,
-                model: None,
             }
         );
-        assert!(!intent.sends());
     }
 
     #[test]
     fn thread_id_is_decoded_once() {
-        let intent = parse("axio://thread/caf%C3%A9").unwrap();
-        assert_eq!(intent, Intent::OpenThread { id: "café".into() });
-        // `%252e%252e` is the characters `%2e%2e`, not a parent segment.
-        let literal = parse("axio://thread/%252e%252e").unwrap();
         assert_eq!(
-            literal,
+            parse("axio://thread/123%2D42").unwrap(),
             Intent::OpenThread {
-                id: "%2e%2e".into()
+                id: "123-42".into()
             }
         );
+        assert!(parse("axio://thread/123%252D42").is_err());
     }
 
     #[test]
@@ -816,7 +966,6 @@ mod tests {
             Intent::NewDraft {
                 prompt: ok,
                 project: None,
-                model: None,
             }
         );
         let over = "a".repeat(MAX_PROMPT_BYTES + 1);
@@ -824,11 +973,21 @@ mod tests {
         assert_eq!(err.kind, LinkErrorKind::Oversized);
         assert_eq!(err.message, "This prompt is longer than 4 KiB.");
 
-        let prefix = "axio://thread/";
-        let id = "a".repeat(MAX_URL_BYTES - prefix.len());
-        let url = format!("{prefix}{id}");
+        let prefix = "axio://new?prompt=x&project=";
+        let root = absolute(&["work", ""]);
+        let project = format!(
+            "{root}{}",
+            "a".repeat(MAX_URL_BYTES - prefix.len() - root.len())
+        );
+        let url = format!("{prefix}{project}");
         assert_eq!(url.len(), MAX_URL_BYTES);
-        assert_eq!(parse(&url).unwrap(), Intent::OpenThread { id });
+        assert_eq!(
+            parse(&url).unwrap(),
+            Intent::NewDraft {
+                prompt: "x".into(),
+                project: Some(project)
+            }
+        );
         let err = parse(&format!("{url}b")).unwrap_err();
         assert_eq!(err.kind, LinkErrorKind::Oversized);
         assert_eq!(err.message, "This link is longer than 8 KiB.");

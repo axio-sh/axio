@@ -20,6 +20,7 @@
 mod layout;
 #[allow(dead_code)]
 mod links;
+mod thread_id;
 
 pub mod bench;
 pub mod components;
