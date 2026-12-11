@@ -299,8 +299,10 @@ impl Highlighter {
         let mut out = String::new();
         if !self.started && !text.is_empty() {
             self.started = true;
-            if self.state == State::Block {
-                out.push_str(DIM);
+            match self.state {
+                State::Block => out.push_str(DIM),
+                State::Str(_) => out.push_str(self.theme.string),
+                _ => {}
             }
         }
         for c in text.chars() {
@@ -317,20 +319,25 @@ impl Highlighter {
         }
         self.word(&mut out);
         match self.state {
-            State::Str(_) | State::Escape(_) => out.push_str(NO_COLOR),
+            State::Str(_) | State::Escape(_) if self.started => out.push_str(NO_COLOR),
             State::Line => out.push_str(NO_DIM),
             State::Block if self.started => out.push_str(NO_DIM),
             _ => {}
         }
-        if self.state != State::Block {
-            self.state = State::Code;
-        }
+        // Block comments, Go raw strings and JavaScript templates go on to
+        // the next line; the colour is turned on again there.
+        self.state = match self.state {
+            State::Block => State::Block,
+            State::Str('`') | State::Escape('`') => State::Str('`'),
+            _ => State::Code,
+        };
         self.prev = ' ';
         self.started = false;
         out
     }
 
     fn step(&mut self, c: char, out: &mut String) {
+        let entering = self.state == State::Code;
         match self.state {
             State::Str(q) => {
                 out.push(c);
@@ -355,8 +362,8 @@ impl Highlighter {
             }
             State::Code => self.code(c, out),
         }
-        // `/*/` does not close the comment it opens.
-        self.prev = if self.state == State::Block && c == '*' && self.prev == '/' {
+        // The star that opens a comment does not also close it: `/*/`.
+        self.prev = if entering && self.state == State::Block {
             ' '
         } else {
             c
