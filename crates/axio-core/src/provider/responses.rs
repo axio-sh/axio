@@ -243,6 +243,68 @@ fn parse_stream<R: BufRead>(
 mod tests {
     use super::*;
 
+    /// A long history's request is not held while its reply is read, on
+    /// the first try or after a refused token.
+    #[test]
+    fn the_request_is_freed_before_the_reply_is_read() {
+        use crate::testserve::serve;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let http = |status: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let stream = [
+            json!({"type": "response.output_text.delta", "delta": "hi"}),
+            json!({"type": "response.output_item.done", "item": {"type": "message", "content": [{"type": "output_text", "text": "hi"}]}}),
+            json!({"type": "response.completed", "response": {"usage": {}}}),
+        ]
+        .iter()
+        .map(|e| format!("data: {e}\n\n"))
+        .collect::<String>();
+        let model = super::super::Model::parse("chatgpt/gpt-5.5");
+        let messages = [Message::user_text("x".repeat(4 << 20))];
+        let cancel = AtomicBool::new(false);
+        let req = Request {
+            model: &model,
+            system: "",
+            messages: &messages,
+            tools: &[],
+            effort: None,
+            fast: false,
+            web_search: false,
+            cancel: &cancel,
+        };
+        for refused in [false, true] {
+            let mut replies = vec![http("200 OK", &stream)];
+            if refused {
+                replies.insert(0, http("401 Unauthorized", "{}"));
+            }
+            let n = AtomicUsize::new(0);
+            let server = serve(move |_| replies[n.fetch_add(1, Ordering::Relaxed)].clone());
+            let before = crate::testalloc::live();
+            let mut held = None;
+            complete_at(
+                &server.base,
+                || Ok("t1".into()),
+                |_| Ok("t2".into()),
+                &req,
+                &mut |d| {
+                    if let Delta::Text(_) = d {
+                        held.get_or_insert(crate::testalloc::live() - before);
+                    }
+                },
+            )
+            .unwrap();
+            let held = held.expect("the reply's text was read");
+            assert!(
+                held < 1 << 20,
+                "{held} bytes held while reading the reply (refused first: {refused})"
+            );
+        }
+    }
+
     #[test]
     fn reads_reasoning_text_and_tool_calls_in_order() {
         let stream = r#"data: {"type":"response.output_item.added","item":{"type":"reasoning"}}

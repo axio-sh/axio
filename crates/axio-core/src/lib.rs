@@ -121,3 +121,7 @@ pub mod workspace;
 /// A loopback HTTP server the tests serve recorded replies from.
 #[cfg(test)]
 mod testserve;
+
+/// The tests' allocator, which counts what each thread holds.
+#[cfg(test)]
+mod testalloc;
