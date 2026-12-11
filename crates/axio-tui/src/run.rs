@@ -315,7 +315,8 @@ fn read_prompt(
     keys: &mut term::Keys,
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
-) -> Input {
+    raw: &term::RawMode,
+) -> Result<Input, String> {
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
         eprintln!("axio: {line}");
@@ -328,7 +329,7 @@ fn read_prompt(
     loop {
         let key = if watch {
             match keys.next_for(Duration::from_millis(200)) {
-                None => return Input::Exit,
+                None => return Ok(Input::Exit),
                 Some(None) => {
                     let (lines, pending) = agent.poll_mcp();
                     watch = pending;
@@ -346,7 +347,7 @@ fn read_prompt(
             }
         } else {
             let Some(key) = keys.next() else {
-                return Input::Exit;
+                return Ok(Input::Exit);
             };
             key
         };
@@ -360,16 +361,16 @@ fn read_prompt(
                 done.handle(term::Key::Paste(text.clone()));
                 println!("{}", done.layout(width).redraw(previous));
                 let _ = io::stdout().flush();
-                return Input::Line(text);
+                return Ok(Input::Line(text));
             }
             editor::Outcome::Exit => {
                 println!();
-                return Input::Exit;
+                return Ok(Input::Exit);
             }
             editor::Outcome::Interrupt => {
                 if last_interrupt.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     println!();
-                    return Input::Exit;
+                    return Ok(Input::Exit);
                 }
                 last_interrupt = Some(Instant::now());
                 print!("\r\x1b[J\x1b[2m(Ctrl-C again or Ctrl-D to exit)\x1b[0m\n");
@@ -381,9 +382,13 @@ fn read_prompt(
             editor::Outcome::CycleMode => {
                 editor.footer = cycle(agent);
             }
-            editor::Outcome::Redraw => {
+            editor::Outcome::Redraw | editor::Outcome::Compose => {
+                if outcome == editor::Outcome::Compose {
+                    crate::compose::edit_prompt(editor, raw, previous)?;
+                } else {
+                    print!("\x1b[2J\x1b[H");
+                }
                 width = term::width();
-                print!("\x1b[2J\x1b[H");
                 drawn = editor.layout(width);
                 print!("{}", drawn.redraw(0));
                 let _ = io::stdout().flush();
@@ -444,7 +449,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 30] = [
+const BUILTINS: [(&str, &str, &str, &str); 31] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
     ("compact", "", "summarize the conversation now", "Session"),
@@ -458,6 +463,12 @@ const BUILTINS: [(&str, &str, &str, &str); 30] = [
         "output",
         "",
         "show the last tool call's full result",
+        "Session",
+    ),
+    (
+        "copy",
+        "[N|code]",
+        "copy an assistant reply or code block",
         "Session",
     ),
     (
@@ -615,6 +626,7 @@ fn help(lib: &skills::Library) -> String {
     s.push_str(
         "\n  / opens the command menu · Tab completes · Up/Down history · Ctrl-R searches it",
     );
+    s.push_str("\n  Ctrl-G opens the prompt in your editor");
     s.push_str("\n  Enter sends · Alt-Enter or a trailing \\ adds a line · Esc stops a turn");
     s.push_str(
         "\n  !command runs in your shell without the model; the output goes with your next message",
@@ -645,7 +657,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd);
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
+    let raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
@@ -713,7 +725,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, &raw)? {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
@@ -757,6 +769,10 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 Ok(false) => eprintln!("{}", term.dim("nothing older to compact")),
                 Err(e) => eprintln!("axio: {}", term::clean(&e)),
             },
+            ("/copy", target) => eprintln!(
+                "{}",
+                term.dim(&crate::clipboard::copy(&agent.messages, target))
+            ),
             ("/output", _) => match &term.last_output {
                 Some((title, text)) => {
                     eprintln!("{}", term.dim(&format!("── {title}")));

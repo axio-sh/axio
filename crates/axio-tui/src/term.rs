@@ -4,7 +4,7 @@
 use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 #[cfg(not(any(
     all(
         target_os = "linux",
@@ -19,7 +19,8 @@ use std::io::{Read, Write};
     target_os = "macos",
     windows
 )))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::process::{Command, ExitStatus};
 #[cfg(not(any(
     all(
         target_os = "linux",
@@ -35,7 +36,8 @@ use std::process::{Command, Stdio};
     windows
 )))]
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -238,6 +240,8 @@ fn paste(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
 /// still notice Escape and Ctrl-C.
 pub struct Keys {
     rx: Receiver<Vec<u8>>,
+    request: Sender<()>,
+    requested: bool,
     pending: VecDeque<u8>,
     wake: Arc<Mutex<Option<InputWake>>>,
     /// Keys typed during a turn, replayed into the next prompt.
@@ -249,12 +253,17 @@ pub struct Keys {
 impl Keys {
     pub fn spawn() -> Keys {
         let (tx, rx) = channel();
+        let (request, requests) = channel();
         let wake = Arc::new(Mutex::new(None::<InputWake>));
         let reader_wake = wake.clone();
         std::thread::spawn(move || {
             let mut stdin = std::io::stdin();
             let mut buf = [0u8; 256];
-            while let Ok(n) = stdin.read(&mut buf) {
+            // Read only on request. By the time the prompt handles Ctrl-G,
+            // the reader has handed off its last read and won't take input
+            // from the editor child.
+            while requests.recv().is_ok() {
+                let Ok(n) = stdin.read(&mut buf) else { break };
                 // Publish the whole read before Escape can be interpreted.
                 if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
                     break;
@@ -270,6 +279,8 @@ impl Keys {
         });
         Keys {
             rx,
+            request,
+            requested: false,
             pending: VecDeque::new(),
             wake,
             typed_ahead: VecDeque::new(),
@@ -281,13 +292,22 @@ impl Keys {
         *self.wake.lock().unwrap() = wake;
     }
 
+    fn ask_reader(&mut self) {
+        if !self.requested {
+            let _ = self.request.send(());
+            self.requested = true;
+        }
+    }
+
     fn refill(&mut self, wait: Option<Duration>) -> Option<()> {
         if self.pending.is_empty() {
+            self.ask_reader();
             let bytes = match wait {
                 None => self.rx.recv().ok(),
                 Some(d) if d.is_zero() => self.rx.try_recv().ok(),
                 Some(d) => self.rx.recv_timeout(d).ok(),
             }?;
+            self.requested = false;
             self.pending = bytes.into();
         }
         Some(())
@@ -305,8 +325,12 @@ impl Keys {
             return Some(Some(k));
         }
         if self.pending.is_empty() {
+            self.ask_reader();
             match self.rx.recv_timeout(wait) {
-                Ok(bytes) => self.pending = bytes.into(),
+                Ok(bytes) => {
+                    self.requested = false;
+                    self.pending = bytes.into();
+                }
                 Err(RecvTimeoutError::Timeout) => return Some(None),
                 Err(RecvTimeoutError::Disconnected) => return None,
             }
@@ -349,6 +373,9 @@ impl Keys {
                         self.steered.push(line.trim().to_string());
                     }
                 }
+                // Once the turn polls again, a read may be in flight. Only
+                // Ctrl-G pressed at the prompt can hand stdin to the editor.
+                Some(Key::Ctrl('g')) => {}
                 Some(k) => self.typed_ahead.push_back(k),
                 None => return false,
             }
@@ -433,44 +460,72 @@ static SAVED: OnceLock<String> = OnceLock::new();
 /// as a key. Output processing stays on, so `\n` still returns the carriage.
 pub struct RawMode;
 
+#[cfg(windows)]
+use win as mode;
+
+static RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 impl RawMode {
-    #[cfg(windows)]
     pub fn enter() -> Option<RawMode> {
-        win::enter()?;
+        activate()?;
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
             previous(info);
         }));
-        print!("\x1b[?2004h\x1b[>1u");
-        let _ = std::io::stdout().flush();
         Some(RawMode)
     }
 
-    #[cfg(not(windows))]
-    pub fn enter() -> Option<RawMode> {
-        mode::enter()?;
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            restore();
-            previous(info);
-        }));
-        print!("\x1b[?2004h\x1b[>1u");
-        let _ = std::io::stdout().flush();
-        Some(RawMode)
+    pub fn with_cooked<T>(&self, action: impl FnOnce() -> T) -> Result<T, String> {
+        restore();
+        let result = action();
+        activate().ok_or("could not restore raw terminal mode after the editor")?;
+        Ok(result)
     }
+}
+
+fn activate() -> Option<()> {
+    mode::enter()?;
+    RAW_ACTIVE.store(true, Ordering::Relaxed);
+    print!("\x1b[?2004h\x1b[>1u");
+    let _ = io::stdout().flush();
+    Some(())
 }
 
 fn restore() {
-    // Pop the kitty keyboard flags pushed in `enter`. Terminals that never
-    // saw the push ignore the pop.
-    print!("\x1b[?2004l\x1b[<u");
-    let _ = std::io::stdout().flush();
-    #[cfg(windows)]
-    win::restore();
-    #[cfg(unix)]
-    mode::restore();
+    if RAW_ACTIVE.swap(false, Ordering::Relaxed) {
+        // Pop the kitty keyboard flags pushed in activate.
+        print!("\x1b[?2004l\x1b[<u");
+        let _ = io::stdout().flush();
+        mode::restore();
+    }
 }
+
+#[cfg(unix)]
+pub fn editor_status(command: &mut Command) -> io::Result<ExitStatus> {
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    extern "C" fn ignore(_: i32) {}
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    // The terminal sends these signals to the foreground process group.
+    // Caught handlers are reset on exec, so only axio ignores them.
+    let signals = [SIGINT, SIGQUIT];
+    // SAFETY: ignore has the signal handler ABI and does no work.
+    let old = signals.map(|sig| unsafe { signal(sig, ignore as *const () as usize) });
+    let result = command.status();
+    for (sig, handler) in signals.into_iter().zip(old) {
+        if handler != usize::MAX {
+            // SAFETY: signal returned this handler for the same signal.
+            unsafe { signal(sig, handler) };
+        }
+    }
+    result
+}
+
+#[cfg(windows)]
+pub use win::editor_status;
 
 /// The Windows console through kernel32, without a crate: virtual-terminal
 /// input and output (Windows 10 and later) make the console speak the same
@@ -526,6 +581,7 @@ mod win {
         fn GetConsoleOutputCP() -> u32;
         fn GetConsoleCP() -> u32;
         fn GetConsoleScreenBufferInfo(console: Handle, info: *mut BufferInfo) -> i32;
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
     }
 
     /// The modes and code pages before axio changed them.
@@ -545,8 +601,17 @@ mod win {
                 GetStdHandle(STD_INPUT_HANDLE),
                 GetStdHandle(STD_OUTPUT_HANDLE),
             );
-            let (in_mode, out_mode) = (mode(input)?, mode(output)?);
-            let _ = SAVED.set((in_mode, out_mode, GetConsoleCP(), GetConsoleOutputCP()));
+            let saved = match SAVED.get() {
+                Some(saved) => *saved,
+                None => (
+                    mode(input)?,
+                    mode(output)?,
+                    GetConsoleCP(),
+                    GetConsoleOutputCP(),
+                ),
+            };
+            let (in_mode, out_mode, ..) = saved;
+            let _ = SAVED.set(saved);
             let raw_in = (in_mode
                 & !(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT))
                 | ENABLE_VIRTUAL_TERMINAL_INPUT;
@@ -573,6 +638,17 @@ mod win {
                 SetConsoleOutputCP(out_cp);
             }
         }
+    }
+
+    pub fn editor_status(command: &mut super::Command) -> super::io::Result<super::ExitStatus> {
+        extern "system" fn ignore(event: u32) -> i32 {
+            i32::from(matches!(event, 0 | 1)) // Ctrl-C and Ctrl-Break
+        }
+        // SAFETY: ignore has the required ABI and remains valid until removed.
+        unsafe { SetConsoleCtrlHandler(ignore, 1) };
+        let result = command.status();
+        unsafe { SetConsoleCtrlHandler(ignore, 0) };
+        result
     }
 
     pub fn width() -> Option<usize> {
@@ -792,7 +868,7 @@ mod mode {
     static SAVED: OnceLock<Termios> = OnceLock::new();
 
     pub fn enter() -> Option<()> {
-        let original = get(0)?;
+        let original = SAVED.get().copied().or_else(|| get(0))?;
         let mut raw = original;
         apply_raw(&mut raw);
         if !set(0, &raw) {
@@ -865,11 +941,19 @@ mod mode {
     use super::{SAVED, stty};
 
     pub fn enter() -> Option<()> {
-        let saved = stty(&["-g"])?;
+        let saved = match SAVED.get() {
+            Some(saved) => {
+                stty(&[saved])?;
+                None
+            }
+            None => Some(stty(&["-g"])?),
+        };
         stty(&[
             "-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "1", "time", "0",
         ])?;
-        let _ = SAVED.set(saved);
+        if let Some(saved) = saved {
+            let _ = SAVED.set(saved);
+        }
         Some(())
     }
 
@@ -950,6 +1034,8 @@ mod tests {
         let (tx, rx) = channel();
         let keys = Keys {
             rx,
+            request: channel().0,
+            requested: false,
             pending: VecDeque::new(),
             wake: Arc::default(),
             typed_ahead: VecDeque::new(),

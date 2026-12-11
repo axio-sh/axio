@@ -19,6 +19,8 @@ use axio_core::{
     workspace,
 };
 
+mod clipboard;
+mod compose;
 mod editor;
 mod interactive;
 mod markdown;
