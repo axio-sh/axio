@@ -137,7 +137,11 @@ fn run_polled(
         return Err(format!("tool input was not valid JSON: {raw}"));
     }
     match name {
-        "Read" => read_disk(cwd, input, &mut || poll(None)),
+        "Read" => read_disk(
+            &resolve(cwd, str_arg(input, "file_path")?),
+            input,
+            &mut || poll(None),
+        ),
         "Write" | "Edit" => run_files(name, input, cwd, &mut Disk),
         "Bash" => bash(cwd, input, poll),
         other => Err(format!("unknown tool: {other}")),
@@ -148,6 +152,13 @@ fn run_polled(
 /// editor that axio serves over ACP.
 pub trait Files {
     fn read(&mut self, path: &Path) -> Result<Vec<u8>, String>;
+    /// Reads one page for the Read tool. Buffer providers already have the
+    /// contents in memory, while Disk streams from the file.
+    fn read_page(&mut self, path: &Path, input: &Value) -> Result<String, String> {
+        read_page(&mut Cursor::new(self.read(path)?), path, input, &mut || {
+            false
+        })
+    }
     /// Writes `text`, making missing folders.
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String>;
     fn exists(&mut self, path: &Path) -> bool {
@@ -160,6 +171,9 @@ pub struct Disk;
 impl Files for Disk {
     fn read(&mut self, path: &Path) -> Result<Vec<u8>, String> {
         std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    fn read_page(&mut self, path: &Path, input: &Value) -> Result<String, String> {
+        read_disk(path, input, &mut || false)
     }
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
         if let Some(dir) = path.parent() {
@@ -196,16 +210,15 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing string argument: {key}"))
 }
 
-fn read_disk(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<String, String> {
+fn read_disk(path: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<String, String> {
     if stop() {
         return Err(STOPPED.into());
     }
-    let path = resolve(cwd, str_arg(input, "file_path")?);
-    let file = crate::path::open_regular(&path)?;
-    if crate::context::image_type(&path).is_some() {
-        return image_result(&path, &file);
+    let file = crate::path::open_regular(path)?;
+    if crate::context::image_type(path).is_some() {
+        return image_result(path, &file);
     }
-    read_page(&mut BufReader::new(file), &path, input, stop)
+    read_page(&mut BufReader::new(file), path, input, stop)
 }
 
 fn read(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, String> {
@@ -213,12 +226,7 @@ fn read(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, Stri
     if crate::context::image_type(&path).is_some() {
         return image_result(&path, &crate::path::open_regular(&path)?);
     }
-    read_page(
-        &mut Cursor::new(files.read(&path)?),
-        &path,
-        input,
-        &mut || false,
-    )
+    files.read_page(&path, input)
 }
 
 fn image_result(path: &Path, file: &std::fs::File) -> Result<String, String> {
@@ -619,18 +627,18 @@ mod tests {
         let (send, result) = std::sync::mpsc::channel();
         let worker_dir = dir.clone();
         std::thread::spawn(move || {
-            let _ = send.send(run(
-                "Read",
-                &json!({"file_path": "note.txt"}),
-                &worker_dir,
-                &mut || false,
-            ));
+            let input = json!({"file_path": "note.txt"});
+            let direct = run("Read", &input, &worker_dir, &mut || false);
+            let adapter = run_files("Read", &input, &worker_dir, &mut Disk);
+            let _ = send.send([direct, adapter]);
         });
         let result = result.recv_timeout(Duration::from_secs(2));
         drop(writer);
         std::fs::remove_dir_all(dir).unwrap();
-        let error = result.expect("Read waited for FIFO input").unwrap_err();
-        assert!(error.contains("not a regular file"), "{error}");
+        for result in result.expect("Read waited for FIFO input") {
+            let error = result.unwrap_err();
+            assert!(error.contains("not a regular file"), "{error}");
+        }
     }
 
     #[test]
@@ -642,6 +650,7 @@ mod tests {
         let content = "line\n".repeat(MAX_LINES + 20_000);
         std::fs::write(&path, &content).unwrap();
         let result = run("Read", &input, &dir, &mut || false);
+        let disk_adapter = run_files("Read", &input, &dir, &mut Disk);
         let mut polls = 0;
         let cancelled = run("Read", &input, &dir, &mut || {
             polls += 1;
@@ -653,6 +662,7 @@ mod tests {
         drop(reader);
         std::fs::remove_dir_all(dir).unwrap();
         let result = result.unwrap();
+        assert_eq!(result, disk_adapter.unwrap());
         assert_eq!(result, streamed.unwrap());
         assert_eq!(cancelled.unwrap_err(), STOPPED);
         assert!(
