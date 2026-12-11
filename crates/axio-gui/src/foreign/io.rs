@@ -3,16 +3,21 @@
 use super::{Limits, Skipped};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub(crate) struct Loaded {
     pub lines: Vec<String>,
     pub skipped: Skipped,
     pub capped: bool,
+    /// The start of a line the byte cap cut off.
+    pub partial: Option<String>,
+    /// How many records were kept when the record cap stopped the read.
+    pub records: Option<usize>,
 }
 
-pub(crate) fn load(path: &Path, limits: Limits) -> Result<Loaded, String> {
-    let mut file = open_regular(path)?;
+/// Reads `path`, which must lie inside `root`, the folder the caller chose.
+pub(crate) fn load(root: &Path, path: &Path, limits: Limits) -> Result<Loaded, String> {
+    let mut file = open_under(root, path)?;
     let cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -26,11 +31,7 @@ pub(crate) fn load(path: &Path, limits: Limits) -> Result<Loaded, String> {
         };
         buf.extend_from_slice(&chunk[..read]);
     }
-    let extra = if buf.len() >= cap {
-        probe(&mut file)
-    } else {
-        false
-    };
+    let extra = buf.len() >= cap && probe(&mut file);
     Ok(split_lines(&buf, limits.max_records, extra))
 }
 
@@ -50,6 +51,8 @@ fn split_lines(buf: &[u8], max_records: usize, extra: bool) -> Loaded {
     let mut lines = Vec::new();
     let mut skipped = Skipped::default();
     let mut capped = extra;
+    let mut partial = None;
+    let mut records = None;
     let mut taken = 0usize;
     let mut start = 0usize;
     for (i, byte) in buf.iter().enumerate() {
@@ -58,10 +61,13 @@ fn split_lines(buf: &[u8], max_records: usize, extra: bool) -> Loaded {
         }
         if taken == max_records {
             capped = true;
+            records = Some(taken);
             return Loaded {
                 lines,
                 skipped,
                 capped,
+                partial,
+                records,
             };
         }
         if take_line(&buf[start..i], &mut lines, &mut skipped) {
@@ -72,19 +78,27 @@ fn split_lines(buf: &[u8], max_records: usize, extra: bool) -> Loaded {
     if start < buf.len() {
         if taken == max_records {
             capped = true;
+            records = Some(taken);
         } else if extra {
             skipped.truncated += 1;
             capped = true;
-        } else if take_line(&buf[start..], &mut lines, &mut skipped) {
+            partial = Some(String::from_utf8_lossy(&buf[start..]).into_owned());
+        } else {
             // A last line with no newline is still a whole record.
+            take_line(&buf[start..], &mut lines, &mut skipped);
         }
     } else if extra {
         capped = true;
+        if taken == max_records {
+            records = Some(taken);
+        }
     }
     Loaded {
         lines,
         skipped,
         capped,
+        partial,
+        records,
     }
 }
 
@@ -102,7 +116,83 @@ fn take_line(raw: &[u8], lines: &mut Vec<String>, skipped: &mut Skipped) -> bool
     true
 }
 
-pub(crate) fn open_regular(path: &Path) -> Result<File, String> {
+/// Opens a regular file inside `root` without following a link at any step.
+/// `root` itself must not be a link; the folders above it are the caller's
+/// choice (on macOS the temporary folder sits under one). Every component
+/// below `root` is checked before the open and again after it, and on Unix
+/// the opened file must be the one the path names, so a folder swapped for
+/// a link during the open is caught.
+pub(crate) fn open_under(root: &Path, path: &Path) -> Result<File, String> {
+    check_root(root)?;
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| format!("{}: outside {}", path.display(), root.display()))?;
+    check_below(root, rel, path)?;
+    let file = open_regular(path)?;
+    check_below(root, rel, path)?;
+    same_file(&file, path)?;
+    Ok(file)
+}
+
+pub(crate) fn check_root(root: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if linked(&meta) {
+        return Err(format!("{}: not following a link", root.display()));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{}: not a directory", root.display()));
+    }
+    Ok(())
+}
+
+/// Each folder between `root` and the file is a real folder, not a link.
+fn check_below(root: &Path, rel: &Path, path: &Path) -> Result<(), String> {
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            _ => return Err(format!("{}: outside {}", path.display(), root.display())),
+        }
+    }
+    let Some((_, folders)) = parts.split_last() else {
+        return Err(format!("{}: not a regular file", path.display()));
+    };
+    let mut at = root.to_path_buf();
+    for part in folders {
+        at.push(part);
+        let meta = std::fs::symlink_metadata(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        if linked(&meta) {
+            return Err(format!("{}: not following a link", at.display()));
+        }
+        if !meta.is_dir() {
+            return Err(format!("{}: not a directory", at.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_file(file: &File, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let named = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+        return Err(format!("{}: changed while opening", path.display()));
+    }
+    Ok(())
+}
+
+// Windows has no stable file identity in std; the reparse-point open and the
+// second component check stand in for it.
+#[cfg(not(unix))]
+fn same_file(_: &File, _: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn open_regular(path: &Path) -> Result<File, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if linked(&meta) {
         return Err(format!("{}: not following a link", path.display()));
@@ -167,7 +257,7 @@ fn reparse(_: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foreign::{Temp, link_file};
+    use crate::foreign::{Temp, link_dir, link_file};
 
     #[test]
     fn refuses_a_link_and_a_directory() {
@@ -186,12 +276,31 @@ mod tests {
     }
 
     #[test]
+    fn a_log_under_a_linked_folder_is_refused() {
+        let tmp = Temp::new();
+        tmp.file("real/sub/log.jsonl", "{}\n");
+        link_dir(&tmp.path.join("real/sub"), &tmp.path.join("real/linked"));
+        let root = tmp.path.join("real");
+        let err = open_under(&root, &root.join("linked/log.jsonl")).unwrap_err();
+        assert!(err.contains("not following a link"), "{err}");
+        assert!(open_under(&root, &root.join("sub/log.jsonl")).is_ok());
+        let err = open_under(&root, &root.join("sub/../sub/log.jsonl")).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        let err = open_under(&root.join("sub"), &root.join("linked/log.jsonl")).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        link_dir(&root, &tmp.path.join("root-link"));
+        let link_root = tmp.path.join("root-link");
+        let err = open_under(&link_root, &link_root.join("sub/log.jsonl")).unwrap_err();
+        assert!(err.contains("not following a link"), "{err}");
+    }
+
+    #[test]
     fn a_hard_link_is_the_file() {
         let tmp = Temp::new();
         let real = tmp.file("real.jsonl", "{\"a\":1}\n");
         let hard = tmp.path.join("hard.jsonl");
         std::fs::hard_link(&real, &hard).unwrap();
-        let loaded = load(&hard, Limits::default()).unwrap();
+        let loaded = load(&tmp.path, &hard, Limits::default()).unwrap();
         assert_eq!(loaded.lines, vec!["{\"a\":1}".to_string()]);
         assert!(!loaded.capped);
     }
@@ -202,6 +311,7 @@ mod tests {
         let body = "aaaa\nbbbbbbbb\ncccc\n";
         let path = tmp.file("cap.jsonl", body);
         let loaded = load(
+            &tmp.path,
             &path,
             Limits {
                 max_bytes: 7,
@@ -214,6 +324,7 @@ mod tests {
         assert!(loaded.capped);
 
         let loaded = load(
+            &tmp.path,
             &path,
             Limits {
                 max_bytes: 100,
@@ -235,7 +346,7 @@ mod tests {
         body.extend_from_slice(b"{\"ok\":true}\n");
         let path = tmp.path.join("bad.jsonl");
         std::fs::write(&path, body).unwrap();
-        let loaded = load(&path, Limits::default()).unwrap();
+        let loaded = load(&tmp.path, &path, Limits::default()).unwrap();
         assert_eq!(loaded.lines, vec!["{\"ok\":true}".to_string()]);
         assert_eq!(loaded.skipped.malformed, 1);
         assert!(!loaded.capped);

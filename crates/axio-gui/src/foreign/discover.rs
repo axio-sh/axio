@@ -9,30 +9,35 @@ use std::path::Path;
 pub(crate) const HEADER_BYTES: u64 = 16 * 1024;
 const HEADER_RECORDS: usize = 64;
 
+/// Sessions under `root`, which must be a real folder. Links are not
+/// followed at any depth, and a sub-agent's own log (Claude Code keeps them
+/// in `subagents/agent-*.jsonl`) is part of its parent, not a session.
 pub fn discover(root: &Path) -> Result<Vec<Candidate>, String> {
     discover_within(root, HEADER_BYTES)
 }
 
 pub(crate) fn discover_within(root: &Path, header_bytes: u64) -> Result<Vec<Candidate>, String> {
-    let meta = std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    if linked(&meta) {
-        return Err(format!("{}: not following a link", root.display()));
-    }
-    if !meta.is_dir() {
-        return Err(format!("{}: not a directory", root.display()));
-    }
+    io::check_root(root)?;
     let mut found = Vec::new();
-    walk(root, header_bytes, &mut found);
+    walk(root, root, header_bytes, &mut found);
     found.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
 }
 
-fn walk(dir: &Path, header_bytes: u64, found: &mut Vec<Candidate>) {
+fn walk(root: &Path, dir: &Path, header_bytes: u64, found: &mut Vec<Candidate>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        // The listing gives the type without following a link.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let path = entry.path();
+        // Checked again just before use, which also sees Windows reparse points.
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -40,15 +45,23 @@ fn walk(dir: &Path, header_bytes: u64, found: &mut Vec<Candidate>) {
             continue;
         }
         if meta.is_dir() {
-            walk(&path, header_bytes, found);
-            continue;
-        }
-        if meta.is_file() && is_jsonl(&path) {
-            if let Some(candidate) = candidate(&path, &meta, header_bytes) {
-                found.push(candidate);
-            }
+            walk(root, &path, header_bytes, found);
+        } else if meta.is_file()
+            && is_jsonl(&path)
+            && !is_subagent(&path)
+            && let Some(candidate) = candidate(root, &path, &meta, header_bytes)
+        {
+            found.push(candidate);
         }
     }
+}
+
+fn is_subagent(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let parent = path.parent().and_then(|parent| parent.file_name());
+    parent.is_some_and(|parent| parent == "subagents") && name.starts_with("agent-")
 }
 
 fn is_jsonl(path: &Path) -> bool {
@@ -57,42 +70,41 @@ fn is_jsonl(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
 }
 
-fn candidate(path: &Path, meta: &std::fs::Metadata, header_bytes: u64) -> Option<Candidate> {
-    let loaded = io::load(
-        path,
-        Limits {
-            max_bytes: header_bytes,
-            max_records: HEADER_RECORDS,
-        },
-    )
-    .ok()?;
-    let mut source = None;
-    let mut scratch = Transcript {
-        source: Source::ClaudeCode,
-        path: path.to_path_buf(),
-        title: None,
-        cwd: None,
-        model: None,
-        started: None,
-        messages: Vec::new(),
-        skipped: super::Skipped::default(),
-        unsupported: Vec::new(),
-        capped: false,
+fn candidate(
+    root: &Path,
+    path: &Path,
+    meta: &std::fs::Metadata,
+    header_bytes: u64,
+) -> Option<Candidate> {
+    let limits = Limits {
+        max_bytes: header_bytes,
+        max_records: HEADER_RECORDS,
     };
-    for line in loaded.lines {
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+    let loaded = io::load(root, path, limits).ok()?;
+    let mut source = None;
+    let mut scratch = Transcript::empty(Source::ClaudeCode, path);
+    for line in &loaded.lines {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if !value.is_object() {
-            continue;
-        }
         if source.is_none() {
-            source = classify(&value);
+            source = classify(json_str(&value, "type"));
         }
         match source {
             Some(Source::ClaudeCode) => super::claude::peek(&value, &mut scratch),
             Some(Source::Codex) => super::codex::peek(&value, &mut scratch),
             None => {}
+        }
+    }
+    // A first record longer than the header (Codex writes its instructions
+    // into `session_meta`) is still recognised from the part that was read.
+    if source.is_none()
+        && let Some(partial) = loaded.partial.as_deref()
+    {
+        source = classify(json_field(partial, "type").as_deref());
+        if source == Some(Source::Codex) {
+            scratch.cwd = scratch.cwd.or_else(|| json_field(partial, "cwd"));
+            scratch.started = scratch.started.or_else(|| json_field(partial, "timestamp"));
         }
     }
     Some(Candidate {
@@ -107,8 +119,12 @@ fn candidate(path: &Path, meta: &std::fs::Metadata, header_bytes: u64) -> Option
     })
 }
 
-fn classify(value: &Value) -> Option<Source> {
-    match value.get("type").and_then(Value::as_str)? {
+fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn classify(kind: Option<&str>) -> Option<Source> {
+    match kind? {
         "session_meta" | "event_msg" | "response_item" | "turn_context" | "compacted" => {
             Some(Source::Codex)
         }
@@ -122,6 +138,38 @@ fn classify(value: &Value) -> Option<Source> {
         | "attachment" => Some(Source::ClaudeCode),
         _ => None,
     }
+}
+
+/// The first complete string value of `key` in a JSON text that may be cut
+/// off. A key inside another string (where its quotes are escaped) is not a
+/// key, and a value the cut ended is not returned.
+fn json_field(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&needle) {
+        let at = from + found;
+        from = at + needle.len();
+        if text[..at].ends_with('\\') {
+            continue;
+        }
+        let Some(rest) = text[from..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let mut value = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(value),
+                '\\' => value.push(chars.next()?),
+                c => value.push(c),
+            }
+        }
+        return None;
+    }
+    None
 }
 
 #[cfg(test)]

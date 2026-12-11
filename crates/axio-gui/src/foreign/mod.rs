@@ -10,6 +10,9 @@ mod discover;
 mod export;
 mod io;
 
+#[cfg(test)]
+mod review;
+
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -59,7 +62,7 @@ pub struct Skipped {
     pub duplicate: u64,
 }
 
-/// A record type this reader does not turn into a message.
+/// A record or content type this reader does not turn into a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
     pub kind: String,
@@ -82,15 +85,28 @@ pub enum Message {
         timestamp: Option<String>,
     },
     Tool(ToolCall),
+    /// A result that arrived after other messages, kept where it arrived.
+    ToolResult(ToolResult),
 }
 
-/// A tool call and, once the log has it, the result.
+/// A tool call and, when nothing came between them, its result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub input: Value,
+    /// `None` while no result was logged, as for an interrupted call.
     pub output: Option<String>,
+    pub is_error: bool,
+    pub timestamp: Option<String>,
+}
+
+/// The result of the call with the same `id`, logged later in the session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolResult {
+    pub id: String,
+    pub name: String,
+    pub output: String,
     pub is_error: bool,
     pub timestamp: Option<String>,
 }
@@ -109,6 +125,17 @@ pub struct Transcript {
     pub unsupported: Vec<Unsupported>,
     /// The byte or record cap stopped the read before the file ended.
     pub capped: bool,
+    /// How many records were kept when the record cap stopped the read.
+    pub records: Option<usize>,
+    /// Messages from a side conversation (a Claude Code sub-agent), in order.
+    pub sidechains: Vec<Sidechain>,
+}
+
+/// Marks `messages[message]` as part of a side conversation, not the main one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sidechain {
+    pub message: usize,
+    pub agent: Option<String>,
 }
 
 /// A session found from its name, file metadata, and a short header.
@@ -124,66 +151,96 @@ pub struct Candidate {
     pub modified: Option<std::time::SystemTime>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+impl Transcript {
+    pub(crate) fn empty(source: Source, path: &Path) -> Self {
+        Self {
+            source,
+            path: path.to_path_buf(),
+            title: None,
+            cwd: None,
+            model: None,
+            started: None,
+            messages: Vec::new(),
+            skipped: Skipped::default(),
+            unsupported: Vec::new(),
+            capped: false,
+            records: None,
+            sidechains: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextKind {
     User,
     Assistant,
     Thinking,
 }
 
-impl TextKind {
-    fn tag(self) -> &'static str {
-        match self {
-            TextKind::User => "user",
-            TextKind::Assistant => "assistant",
-            TextKind::Thinking => "thinking",
-        }
-    }
+/// Which of Codex's two records of the same turn a text came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Projection {
+    /// A UI event (`event_msg`), or the only copy for Claude Code.
+    Event,
+    /// A model item (`response_item`).
+    Item,
 }
 
 pub(crate) struct Builder {
     pub transcript: Transcript,
     lines: HashSet<String>,
     ids: HashSet<String>,
-    event_text: HashSet<String>,
-    item_text: HashSet<String>,
-    tools: HashMap<String, usize>,
+    /// Texts of this turn not yet paired with their copy from the other
+    /// projection. A text pairs with exactly one copy; two candidates are
+    /// ambiguous, so neither is dropped.
+    events: Vec<(TextKind, String)>,
+    items: Vec<(TextKind, String)>,
+    /// Call id to the message that holds its result (or will).
+    calls: HashMap<String, usize>,
+    results: HashMap<String, usize>,
+    notes: HashMap<String, u64>,
+    /// The agent of the side conversation the current record belongs to.
+    side: Option<Option<String>>,
 }
 
 impl Builder {
-    pub(crate) fn new(source: Source, path: &Path, skipped: Skipped, capped: bool) -> Self {
+    pub(crate) fn new(source: Source, path: &Path, loaded: &io::Loaded) -> Self {
+        let mut transcript = Transcript::empty(source, path);
+        transcript.skipped = loaded.skipped;
+        transcript.capped = loaded.capped;
+        transcript.records = loaded.records;
         Self {
-            transcript: Transcript {
-                source,
-                path: path.to_path_buf(),
-                title: None,
-                cwd: None,
-                model: None,
-                started: None,
-                messages: Vec::new(),
-                skipped,
-                unsupported: Vec::new(),
-                capped,
-            },
+            transcript,
             lines: HashSet::new(),
             ids: HashSet::new(),
-            event_text: HashSet::new(),
-            item_text: HashSet::new(),
-            tools: HashMap::new(),
+            events: Vec::new(),
+            items: Vec::new(),
+            calls: HashMap::new(),
+            results: HashMap::new(),
+            notes: HashMap::new(),
+            side: None,
         }
     }
 
-    /// `false` when this exact line was already kept or counted.
+    /// A turn boundary. Texts never pair across turns.
+    pub(crate) fn next_turn(&mut self) {
+        self.events.clear();
+        self.items.clear();
+    }
+
+    /// `Some(agent)` while reading a side conversation.
+    pub(crate) fn set_side(&mut self, side: Option<Option<String>>) {
+        self.side = side;
+    }
+
+    /// `false` when this exact line was already read.
     pub(crate) fn observe_line(&mut self, line: &str) -> bool {
         self.lines.insert(line.to_string())
     }
 
     /// `false` when this identity (a Claude uuid, or a Codex ordinal) repeated.
     pub(crate) fn observe_id(&mut self, id: &str) -> bool {
-        if id.is_empty() {
-            return true;
-        }
-        self.ids.insert(id.to_string())
+        id.is_empty() || self.ids.insert(id.to_string())
     }
 
     pub(crate) fn duplicate(&mut self) {
@@ -195,25 +252,18 @@ impl Builder {
     }
 
     pub(crate) fn note(&mut self, kind: &str) {
-        let kind = note_kind(kind);
-        if let Some(found) = self
-            .transcript
-            .unsupported
-            .iter_mut()
-            .find(|note| note.kind == kind)
-        {
-            found.count += 1;
-            return;
-        }
-        self.transcript
-            .unsupported
-            .push(Unsupported { kind, count: 1 });
+        *self.notes.entry(note_kind(kind)).or_insert(0) += 1;
     }
 
-    /// `from_event` is the Codex UI event. The matching model item is a repeat.
+    pub(crate) fn notes_from(&mut self, kinds: Vec<String>) {
+        for kind in kinds {
+            self.note(&kind);
+        }
+    }
+
     pub(crate) fn add_text(
         &mut self,
-        from_event: bool,
+        from: Projection,
         kind: TextKind,
         text: &str,
         timestamp: Option<String>,
@@ -222,33 +272,34 @@ impl Builder {
         if text.is_empty() {
             return;
         }
-        let key = format!("{}\n{text}", kind.tag());
-        let repeated = if from_event {
-            self.item_text.contains(&key)
-        } else {
-            self.event_text.contains(&key)
+        let other = match from {
+            Projection::Event => &mut self.items,
+            Projection::Item => &mut self.events,
         };
-        if repeated {
+        let mut same = other
+            .iter()
+            .enumerate()
+            .filter(|(_, (seen, body))| *seen == kind && body == text)
+            .map(|(at, _)| at);
+        if let (Some(at), None) = (same.next(), same.next()) {
+            other.remove(at);
             self.duplicate();
             return;
         }
-        if from_event {
-            self.event_text.insert(key);
-        } else {
-            self.item_text.insert(key);
-        }
-        if kind == TextKind::User {
-            set_title(&mut self.transcript, text, false);
-        }
+        let mine = match from {
+            Projection::Event => &mut self.events,
+            Projection::Item => &mut self.items,
+        };
+        mine.push((kind, text.to_string()));
         let text = text.to_string();
-        let message = match kind {
+        self.push(match kind {
             TextKind::User => Message::User { text, timestamp },
             TextKind::Assistant => Message::Assistant { text, timestamp },
             TextKind::Thinking => Message::Thinking { text, timestamp },
-        };
-        self.transcript.messages.push(message);
+        });
     }
 
+    /// A second record of a known call (another projection of it) is a duplicate.
     pub(crate) fn begin_tool(
         &mut self,
         id: Option<String>,
@@ -256,83 +307,143 @@ impl Builder {
         input: Value,
         timestamp: Option<String>,
     ) {
-        let known = id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty() && self.tools.contains_key(id));
-        if known {
+        let id = id.unwrap_or_default();
+        if !id.is_empty() && self.calls.contains_key(&id) {
             self.duplicate();
             return;
         }
-        self.push_tool(id.unwrap_or_default(), name, input, None, false, timestamp);
-    }
-
-    pub(crate) fn finish_tool(
-        &mut self,
-        id: &str,
-        output: String,
-        is_error: bool,
-        name: Option<String>,
-        input: Option<Value>,
-        timestamp: Option<String>,
-    ) {
-        if !id.is_empty() && self.tools.contains_key(id) {
-            let idx = self.tools[id];
-            let already = matches!(
-                self.transcript.messages.get(idx),
-                Some(Message::Tool(call)) if call.output.is_some()
-            );
-            if already {
-                self.duplicate();
-                return;
-            }
-            if let Message::Tool(call) = &mut self.transcript.messages[idx] {
-                call.output = Some(output);
-                call.is_error = is_error;
-            }
-            return;
-        }
-        self.push_tool(
-            id.to_string(),
-            name.unwrap_or_else(|| "tool".into()),
-            input.unwrap_or(Value::Null),
-            Some(output),
-            is_error,
-            timestamp,
-        );
-    }
-
-    fn push_tool(
-        &mut self,
-        id: String,
-        name: String,
-        input: Value,
-        output: Option<String>,
-        is_error: bool,
-        timestamp: Option<String>,
-    ) {
         if !id.is_empty() {
-            self.tools
+            self.calls
                 .insert(id.clone(), self.transcript.messages.len());
         }
-        self.transcript.messages.push(Message::Tool(ToolCall {
+        self.push(Message::Tool(ToolCall {
+            id,
+            name,
+            input,
+            output: None,
+            is_error: false,
+            timestamp,
+        }));
+    }
+
+    /// Joins the call when nothing was logged after it; otherwise the result
+    /// stays where it was logged. Every completion of one call id merges into
+    /// one result, and a failure wins over a plain output whichever comes
+    /// first. `input` is the call as the completion records it, used when the
+    /// call itself was not logged.
+    pub(crate) fn finish_tool(&mut self, done: Done) {
+        let Done {
             id,
             name,
             input,
             output,
             is_error,
             timestamp,
+        } = done;
+        if let Some(&at) = self.results.get(&id).filter(|_| !id.is_empty()) {
+            self.merge(at, output, is_error);
+            return;
+        }
+        let call = self.calls.get(&id).copied().filter(|_| !id.is_empty());
+        let last = self.transcript.messages.len().checked_sub(1);
+        if let Some(at) = call
+            && Some(at) == last
+            && let Some(Message::Tool(call)) = self.transcript.messages.get_mut(at)
+        {
+            call.output = Some(output);
+            call.is_error = is_error;
+            self.results.insert(id, at);
+            return;
+        }
+        if !id.is_empty() {
+            self.results
+                .insert(id.clone(), self.transcript.messages.len());
+        }
+        if call.is_none()
+            && let Some(input) = input
+        {
+            if !id.is_empty() {
+                self.calls
+                    .insert(id.clone(), self.transcript.messages.len());
+            }
+            self.push(Message::Tool(ToolCall {
+                id,
+                name: name.unwrap_or_else(|| "tool".into()),
+                input,
+                output: Some(output),
+                is_error,
+                timestamp,
+            }));
+            return;
+        }
+        let name = name
+            .or_else(|| call.and_then(|at| self.tool_name(at)))
+            .unwrap_or_else(|| "tool".into());
+        self.push(Message::ToolResult(ToolResult {
+            id,
+            name,
+            output,
+            is_error,
+            timestamp,
         }));
     }
 
+    fn merge(&mut self, at: usize, output: String, is_error: bool) {
+        let (slot, failed) = match self.transcript.messages.get_mut(at) {
+            Some(Message::Tool(call)) => (call.output.get_or_insert_default(), &mut call.is_error),
+            Some(Message::ToolResult(result)) => (&mut result.output, &mut result.is_error),
+            _ => return,
+        };
+        if is_error && !*failed {
+            *slot = output;
+            *failed = true;
+        } else {
+            self.transcript.skipped.duplicate += 1;
+        }
+    }
+
+    fn tool_name(&self, at: usize) -> Option<String> {
+        match self.transcript.messages.get(at) {
+            Some(Message::Tool(call)) => Some(call.name.clone()),
+            _ => None,
+        }
+    }
+
+    fn push(&mut self, message: Message) {
+        if let Some(agent) = &self.side {
+            self.transcript.sidechains.push(Sidechain {
+                message: self.transcript.messages.len(),
+                agent: agent.clone(),
+            });
+        }
+        self.transcript.messages.push(message);
+    }
+
     pub(crate) fn finish(mut self) -> Transcript {
-        self.transcript
-            .unsupported
-            .sort_by(|a, b| a.kind.cmp(&b.kind));
+        let mut unsupported: Vec<_> = self
+            .notes
+            .into_iter()
+            .map(|(kind, count)| Unsupported { kind, count })
+            .collect();
+        unsupported.sort_by(|a, b| a.kind.cmp(&b.kind));
+        self.transcript.unsupported = unsupported;
         self.transcript
     }
 }
 
+/// A tool completion as a reader decoded it.
+pub(crate) struct Done {
+    pub id: String,
+    pub name: Option<String>,
+    pub input: Option<Value>,
+    pub output: String,
+    pub is_error: bool,
+    pub timestamp: Option<String>,
+}
+
 fn note_kind(raw: &str) -> String {
+    // A type name is clipped, so it is redacted first like every clipped field.
+    let raw = export::redact(raw);
     let kind: String = raw.chars().filter(|c| !c.is_control()).take(80).collect();
     if kind.is_empty() {
         "unknown".into()
@@ -341,18 +452,20 @@ fn note_kind(raw: &str) -> String {
     }
 }
 
+/// Redacts before the 80-character clip, so a cut never keeps a key's prefix.
 pub(crate) fn set_title(transcript: &mut Transcript, text: &str, replace: bool) {
     if !replace && transcript.title.is_some() {
         return;
     }
-    let title = clip_title(text);
+    let title = clip_title(&export::redact(text));
     if !title.is_empty() {
         transcript.title = Some(title);
     }
 }
 
 pub(crate) fn clip_title(text: &str) -> String {
-    let line = text.lines().next().unwrap_or("").trim();
+    let line = text.lines().find(|line| !line.trim().is_empty());
+    let line = line.unwrap_or("").trim();
     let mut chars = line.chars();
     let clipped: String = chars.by_ref().take(80).collect();
     if chars.next().is_some() {
@@ -360,6 +473,86 @@ pub(crate) fn clip_title(text: &str) -> String {
     } else {
         clipped
     }
+}
+
+/// Text and markers from content blocks, decoded by type at every level.
+/// Image, audio and file payloads become markers; their bytes are never
+/// copied. A type this reader does not know is counted in `notes`.
+pub(crate) fn render_content(value: &Value, notes: &mut Vec<String>) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| render_content(item, notes))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(_) => render_block(value, notes),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn render_block(block: &Value, notes: &mut Vec<String>) -> String {
+    let text = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or("");
+    match block.get("type").and_then(Value::as_str) {
+        Some("text" | "Text" | "input_text" | "output_text") => text("text").into(),
+        Some("thinking") => text("thinking").into(),
+        Some("image" | "input_image" | "output_image" | "image_url" | "local_image") => {
+            "[image]".into()
+        }
+        Some("audio" | "input_audio" | "file" | "input_file" | "document" | "attachment") => {
+            "[attachment]".into()
+        }
+        Some("tool_result") => block
+            .get("content")
+            .map(|inner| render_content(inner, notes))
+            .unwrap_or_default(),
+        Some(other) => {
+            notes.push(format!("content/{other}"));
+            ["content", "nested", "item"]
+                .iter()
+                .filter_map(|key| block.get(*key))
+                .filter(|inner| inner.is_array() || inner.is_object())
+                .map(|inner| render_content(inner, notes))
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        None => match block.get("text").and_then(Value::as_str) {
+            Some(text) => text.into(),
+            None => {
+                notes.push("content/unknown".into());
+                String::new()
+            }
+        },
+    }
+}
+
+/// A tool result in any of the shapes the logs use: plain text, content
+/// blocks, an MCP `CallToolResult`, or a `{"Ok": ..}` / `{"Err": ..}` wrapper.
+/// The flag is `true` for `Err` and for an MCP result marked `isError`.
+pub(crate) fn tool_output(value: &Value, notes: &mut Vec<String>) -> (String, bool) {
+    let Value::Object(map) = value else {
+        return (render_content(value, notes), false);
+    };
+    if let Some(err) = map.get("Err") {
+        return (tool_output(err, notes).0, true);
+    }
+    if let Some(ok) = map.get("Ok") {
+        return tool_output(ok, notes);
+    }
+    let flagged = ["isError", "is_error"]
+        .iter()
+        .any(|key| map.get(*key).and_then(Value::as_bool) == Some(true));
+    if let Some(content) = map.get("content") {
+        return (render_content(content, notes), flagged);
+    }
+    if map.contains_key("type") || map.contains_key("text") {
+        return (render_block(value, notes), flagged);
+    }
+    // A structured result with no content blocks is shown as its JSON.
+    (value.to_string(), flagged)
 }
 
 pub(crate) fn fill_started(slot: &mut Option<String>, value: &Value) {
@@ -391,44 +584,8 @@ pub(crate) fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-pub(crate) fn flatten(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(flatten)
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Object(map) => {
-            if let Some(err) = map.get("Err") {
-                return flatten(err);
-            }
-            if let Some(ok) = map.get("Ok") {
-                return flatten(ok);
-            }
-            if let Some(text) = map.get("text").and_then(Value::as_str) {
-                return text.to_string();
-            }
-            if let Some(content) = map.get("content") {
-                return flatten(content);
-            }
-            value.to_string()
-        }
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
-
-pub(crate) fn tool_output(value: &Value) -> (String, bool) {
-    if let Some(err) = value.get("Err") {
-        return (flatten(err), true);
-    }
-    if let Some(ok) = value.get("Ok") {
-        return (flatten(ok), false);
-    }
-    (flatten(value), false)
-}
+#[cfg(test)]
+pub(crate) use support::{Temp, link_dir, link_file};
 
 #[cfg(test)]
 mod support {
@@ -480,6 +637,3 @@ mod support {
         std::os::windows::fs::symlink_dir(target, link).unwrap();
     }
 }
-
-#[cfg(test)]
-pub(crate) use support::{Temp, link_dir, link_file};

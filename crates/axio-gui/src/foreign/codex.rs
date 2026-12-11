@@ -1,19 +1,22 @@
 //! Codex session logs are JSONL rollout files: each line has `type`,
-//! `timestamp`, and `payload`. The shapes this reader accepts were checked
-//! against Codex `24f95b8ce11b` (`session_meta`, `turn_context`, `event_msg`,
-//! `response_item`). The same turn is often stored twice, once as an event
-//! and once as a model item; the second copy is a duplicate.
+//! `timestamp`, `payload` and, in paginated rollouts, an `ordinal` that is
+//! unique in the file. The shapes this reader accepts were checked against
+//! Codex `eddf6d5` (`session_meta`, `turn_context`, `event_msg`,
+//! `response_item`, and `item_completed` events). One turn is often stored
+//! twice, once as UI events and once as model items; within a turn each text
+//! pairs with one copy from the other side, and that copy is a duplicate.
 
 use super::{
-    Builder, Limits, Source, TextKind, Transcript, fill_started, json_str, set_title, timestamp,
-    tool_output,
+    Builder, Done, Limits, Projection, Source, TextKind, Transcript, fill_started, json_str,
+    render_content, set_title, timestamp, tool_output,
 };
 use serde_json::{Map, Value};
 use std::path::Path;
 
-pub fn read(path: &Path, limits: Limits) -> Result<Transcript, String> {
-    let loaded = super::io::load(path, limits)?;
-    let mut builder = Builder::new(Source::Codex, path, loaded.skipped, loaded.capped);
+/// Reads `path`, a rollout inside `root`, the folder the caller chose.
+pub fn read(root: &Path, path: &Path, limits: Limits) -> Result<Transcript, String> {
+    let loaded = super::io::load(root, path, limits)?;
+    let mut builder = Builder::new(Source::Codex, path, &loaded);
     for line in loaded.lines {
         if !builder.observe_line(&line) {
             builder.duplicate();
@@ -27,15 +30,16 @@ pub fn read(path: &Path, limits: Limits) -> Result<Transcript, String> {
             builder.malformed();
             continue;
         }
-        if let Some(key) = ordinal_key(&value) {
-            if !builder.observe_id(&key) {
-                builder.duplicate();
-                continue;
-            }
+        if let Some(ordinal) = ordinal(&value)
+            && !builder.observe_id(&ordinal)
+        {
+            builder.duplicate();
+            continue;
         }
         peek(&value, &mut builder.transcript);
         match json_str(&value, "type") {
-            Some("session_meta" | "turn_context") => {}
+            Some("turn_context") => builder.next_turn(),
+            Some("session_meta") => {}
             Some("event_msg") => take_event(&mut builder, &value),
             Some("response_item") => take_item(&mut builder, &value),
             Some(kind) => builder.note(kind),
@@ -47,51 +51,49 @@ pub fn read(path: &Path, limits: Limits) -> Result<Transcript, String> {
 
 pub(crate) fn peek(value: &Value, transcript: &mut Transcript) {
     fill_started(&mut transcript.started, value);
-    let payload = value.get("payload");
-    if transcript.cwd.is_none() {
-        if let Some(cwd) = payload.and_then(|payload| json_str(payload, "cwd")) {
-            transcript.cwd = Some(cwd.to_string());
-        }
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    if transcript.cwd.is_none()
+        && let Some(cwd) = json_str(payload, "cwd")
+    {
+        transcript.cwd = Some(cwd.to_string());
     }
     match json_str(value, "type") {
         Some("turn_context") => {
-            if transcript.model.is_none() {
-                if let Some(model) = payload.and_then(|payload| json_str(payload, "model")) {
-                    transcript.model = Some(model.to_string());
-                }
+            if transcript.model.is_none()
+                && let Some(model) = json_str(payload, "model")
+            {
+                transcript.model = Some(model.to_string());
             }
         }
         Some("event_msg") => {
-            if payload.and_then(|payload| json_str(payload, "type")) == Some("user_message") {
-                if let Some(text) = payload.and_then(|payload| json_str(payload, "message")) {
-                    set_title(transcript, text, false);
-                }
+            if json_str(payload, "type") == Some("user_message")
+                && let Some(text) = json_str(payload, "message")
+            {
+                set_title(transcript, text, false);
             }
         }
         Some("response_item") => {
-            let user = payload.and_then(|payload| json_str(payload, "type")) == Some("message")
-                && payload.and_then(|payload| json_str(payload, "role")) == Some("user");
-            if user {
-                let text = payload
-                    .and_then(|payload| payload.get("content"))
-                    .map(content_text)
-                    .unwrap_or_default();
-                set_title(transcript, &text, false);
+            if json_str(payload, "type") == Some("message")
+                && json_str(payload, "role") == Some("user")
+                && let Some(content) = payload.get("content")
+            {
+                set_title(transcript, &render_content(content, &mut Vec::new()), false);
             }
         }
         _ => {}
     }
 }
 
-fn ordinal_key(value: &Value) -> Option<String> {
-    let ordinal = value.get("ordinal")?;
-    let stamp = json_str(value, "timestamp").unwrap_or("");
-    let number = ordinal
-        .as_u64()
-        .map(|n| n.to_string())
-        .or_else(|| ordinal.as_str().map(str::to_string))
-        .filter(|n| !n.is_empty())?;
-    Some(format!("{stamp}#{number}"))
+/// A paginated rollout numbers every record once, so the ordinal alone is
+/// the record's identity. Legacy rollouts have none.
+fn ordinal(value: &Value) -> Option<String> {
+    match value.get("ordinal")? {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
 }
 
 fn take_event(builder: &mut Builder, value: &Value) {
@@ -101,20 +103,38 @@ fn take_event(builder: &mut Builder, value: &Value) {
         return;
     };
     match json_str(payload, "type").unwrap_or("") {
+        "task_started" | "turn_started" | "task_complete" | "turn_complete" => {
+            builder.next_turn();
+        }
         "user_message" => {
-            if let Some(text) = json_str(payload, "message") {
-                builder.add_text(true, TextKind::User, text, stamp);
+            let mut parts = vec![json_str(payload, "message").unwrap_or("").to_string()];
+            let listed = |key: &str| {
+                payload
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            };
+            for _ in 0..listed("images") + listed("local_images") {
+                parts.push("[image]".into());
             }
+            for _ in 0..listed("file_ids") {
+                parts.push("[attachment]".into());
+            }
+            let text = parts
+                .iter()
+                .filter(|part| !part.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            builder.add_text(Projection::Event, TextKind::User, &text, stamp);
         }
         "agent_message" => {
-            if let Some(text) = json_str(payload, "message") {
-                builder.add_text(true, TextKind::Assistant, text, stamp);
-            }
+            let text = json_str(payload, "message").unwrap_or("");
+            builder.add_text(Projection::Event, TextKind::Assistant, text, stamp);
         }
         "agent_reasoning" | "agent_reasoning_raw_content" => {
-            if let Some(text) = json_str(payload, "text") {
-                builder.add_text(true, TextKind::Thinking, text, stamp);
-            }
+            let text = json_str(payload, "text").unwrap_or("");
+            builder.add_text(Projection::Event, TextKind::Thinking, text, stamp);
         }
         "exec_command_begin" => {
             builder.begin_tool(
@@ -125,32 +145,141 @@ fn take_event(builder: &mut Builder, value: &Value) {
             );
         }
         "exec_command_end" => {
-            let id = call_id(payload).unwrap_or_default();
-            let output = json_str(payload, "aggregated_output")
-                .unwrap_or("")
-                .to_string();
-            builder.finish_tool(
-                &id,
-                output,
-                exec_failed(payload),
-                Some("shell".into()),
-                Some(command_input(payload)),
-                stamp,
-            );
+            let output = json_str(payload, "aggregated_output").unwrap_or("");
+            builder.finish_tool(Done {
+                id: call_id(payload).unwrap_or_default(),
+                name: Some("shell".into()),
+                input: Some(command_input(payload)),
+                output: output.to_string(),
+                is_error: exec_failed(payload),
+                timestamp: stamp,
+            });
         }
         "mcp_tool_call_begin" => {
             let (name, input) = mcp_call(payload);
             builder.begin_tool(call_id(payload), name, input, stamp);
         }
         "mcp_tool_call_end" => {
-            let id = call_id(payload).unwrap_or_default();
             let (name, input) = mcp_call(payload);
-            let result = payload.get("result").cloned().unwrap_or(Value::Null);
-            let (output, failed) = tool_output(&result);
-            builder.finish_tool(&id, output, failed, Some(name), Some(input), stamp);
+            let Some(result) = payload.get("result") else {
+                builder.malformed();
+                return;
+            };
+            let mut notes = Vec::new();
+            let (output, is_error) = tool_output(result, &mut notes);
+            builder.notes_from(notes);
+            builder.finish_tool(Done {
+                id: call_id(payload).unwrap_or_default(),
+                name: Some(name),
+                input: Some(input),
+                output,
+                is_error,
+                timestamp: stamp,
+            });
         }
-        "" => builder.note("event_msg"),
+        "item_completed" => take_completed(builder, payload, stamp),
+        "" => builder.malformed(),
         other => builder.note(&format!("event_msg/{other}")),
+    }
+}
+
+/// Paginated rollouts store the UI side of a turn as completed items.
+fn take_completed(builder: &mut Builder, payload: &Value, stamp: Option<String>) {
+    let Some(item) = payload.get("item").filter(|item| item.is_object()) else {
+        builder.malformed();
+        return;
+    };
+    let status = json_str(item, "status").unwrap_or("");
+    match json_str(item, "type").unwrap_or("") {
+        "UserMessage" | "AgentMessage" => {
+            let kind = if json_str(item, "type") == Some("UserMessage") {
+                TextKind::User
+            } else {
+                TextKind::Assistant
+            };
+            let mut notes = Vec::new();
+            let text = item
+                .get("content")
+                .map(|content| render_content(content, &mut notes))
+                .unwrap_or_default();
+            builder.notes_from(notes);
+            builder.add_text(Projection::Event, kind, &text, stamp);
+        }
+        "Reasoning" => {
+            let lines = |key: &str| {
+                item.get(key)
+                    .and_then(Value::as_array)
+                    .map(|lines| {
+                        lines
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            };
+            let mut text = lines("summary_text");
+            if text.trim().is_empty() {
+                text = lines("raw_content");
+            }
+            builder.add_text(Projection::Event, TextKind::Thinking, &text, stamp);
+        }
+        "CommandExecution" => {
+            let input = command_input(item);
+            if status == "in_progress" {
+                builder.begin_tool(call_id(item), "shell".into(), input, stamp);
+                return;
+            }
+            let output = json_str(item, "aggregated_output").unwrap_or("");
+            builder.finish_tool(Done {
+                id: call_id(item).unwrap_or_default(),
+                name: Some("shell".into()),
+                input: Some(input),
+                output: output.to_string(),
+                is_error: matches!(status, "failed" | "declined") || exec_failed(item),
+                timestamp: stamp,
+            });
+        }
+        "McpToolCall" => {
+            let server = json_str(item, "server").unwrap_or("mcp");
+            let tool = json_str(item, "tool").unwrap_or("tool");
+            let name = format!("{server}/{tool}");
+            let input = item
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            if status == "inProgress" {
+                builder.begin_tool(call_id(item), name, input, stamp);
+                return;
+            }
+            let mut notes = Vec::new();
+            let (mut output, mut is_error) = item
+                .get("result")
+                .filter(|result| !result.is_null())
+                .map(|result| tool_output(result, &mut notes))
+                .unwrap_or_default();
+            builder.notes_from(notes);
+            if let Some(message) = item
+                .get("error")
+                .and_then(|error| json_str(error, "message"))
+            {
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                output.push_str(message);
+                is_error = true;
+            }
+            builder.finish_tool(Done {
+                id: call_id(item).unwrap_or_default(),
+                name: Some(name),
+                input: Some(input),
+                output,
+                is_error: is_error || status == "failed",
+                timestamp: stamp,
+            });
+        }
+        "" => builder.malformed(),
+        other => builder.note(&format!("item_completed/{other}")),
     }
 }
 
@@ -164,9 +293,7 @@ fn take_item(builder: &mut Builder, value: &Value) {
         "message" => take_model_message(builder, payload, stamp),
         "reasoning" => {
             let text = reasoning_text(payload);
-            if !text.is_empty() {
-                builder.add_text(false, TextKind::Thinking, &text, stamp);
-            }
+            builder.add_text(Projection::Item, TextKind::Thinking, &text, stamp);
         }
         "function_call" => {
             let name = json_str(payload, "name").unwrap_or("tool");
@@ -177,7 +304,6 @@ fn take_item(builder: &mut Builder, value: &Value) {
                 stamp,
             );
         }
-        "function_call_output" => finish_output(builder, payload, stamp),
         "custom_tool_call" => {
             let name = json_str(payload, "name").unwrap_or("tool");
             builder.begin_tool(
@@ -187,49 +313,56 @@ fn take_item(builder: &mut Builder, value: &Value) {
                 stamp,
             );
         }
-        "custom_tool_call_output" => finish_output(builder, payload, stamp),
+        "function_call_output" | "custom_tool_call_output" => {
+            finish_output(builder, payload, stamp)
+        }
         "local_shell_call" => {
             let input = payload.get("action").cloned().unwrap_or(Value::Null);
             builder.begin_tool(call_id(payload), "shell".into(), input, stamp);
         }
-        "" => builder.note("response_item"),
+        "" => builder.malformed(),
         other => builder.note(&format!("response_item/{other}")),
     }
 }
 
 fn take_model_message(builder: &mut Builder, payload: &Value, stamp: Option<String>) {
-    let text = payload.get("content").map(content_text).unwrap_or_default();
-    if text.trim().is_empty() {
-        return;
-    }
-    match json_str(payload, "role") {
-        Some("user") => builder.add_text(false, TextKind::User, &text, stamp),
-        Some("assistant") => builder.add_text(false, TextKind::Assistant, &text, stamp),
-        Some(role) => builder.note(&format!("response_item/{role}")),
-        None => builder.note("response_item/message"),
-    }
+    let kind = match json_str(payload, "role") {
+        Some("user") => TextKind::User,
+        Some("assistant") => TextKind::Assistant,
+        Some(role) => {
+            builder.note(&format!("response_item/{role}"));
+            return;
+        }
+        None => {
+            builder.malformed();
+            return;
+        }
+    };
+    let mut notes = Vec::new();
+    let text = payload
+        .get("content")
+        .map(|content| render_content(content, &mut notes))
+        .unwrap_or_default();
+    builder.notes_from(notes);
+    builder.add_text(Projection::Item, kind, &text, stamp);
 }
 
 fn finish_output(builder: &mut Builder, payload: &Value, stamp: Option<String>) {
-    let Some(output) = payload.get("output") else {
+    let (Some(id), Some(output)) = (call_id(payload), payload.get("output")) else {
+        builder.malformed();
         return;
     };
-    let id = call_id(payload).unwrap_or_default();
-    let (text, failed) = tool_output(output);
-    let name = json_str(payload, "name").map(str::to_string);
-    builder.finish_tool(&id, text, failed, name, None, stamp);
-}
-
-fn content_text(content: &Value) -> String {
-    let Some(items) = content.as_array() else {
-        return content.as_str().unwrap_or("").to_string();
-    };
-    items
-        .iter()
-        .filter_map(|item| item.get("text").and_then(Value::as_str))
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut notes = Vec::new();
+    let (output, is_error) = tool_output(output, &mut notes);
+    builder.notes_from(notes);
+    builder.finish_tool(Done {
+        id,
+        name: json_str(payload, "name").map(str::to_string),
+        input: None,
+        output,
+        is_error,
+        timestamp: stamp,
+    });
 }
 
 fn reasoning_text(payload: &Value) -> String {
@@ -246,8 +379,7 @@ fn join_text(value: Option<&Value>) -> String {
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
-                .filter(|text| !text.is_empty())
+                .filter_map(|item| json_str(item, "text"))
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -422,7 +554,7 @@ mod tests {
         ];
         values.push(token);
         let path = tmp.file("rollout-test.jsonl", &body(&values));
-        let transcript = read(&path, Limits::default()).unwrap();
+        let transcript = read(&tmp.path, &path, Limits::default()).unwrap();
         assert_eq!(transcript.source, Source::Codex);
         assert_eq!(transcript.title.as_deref(), Some("Ship it"));
         assert_eq!(transcript.cwd.as_deref(), Some("/repo"));
@@ -544,7 +676,7 @@ mod tests {
                 json!("not-an-object"),
             ]),
         );
-        let transcript = read(&path, Limits::default()).unwrap();
+        let transcript = read(&tmp.path, &path, Limits::default()).unwrap();
         assert_eq!(transcript.messages.len(), 3);
         match &transcript.messages[0] {
             Message::Tool(call) => {
@@ -599,7 +731,7 @@ mod tests {
                 }
             })]),
         );
-        let transcript = read(&path, Limits::default()).unwrap();
+        let transcript = read(&tmp.path, &path, Limits::default()).unwrap();
         match &transcript.messages[0] {
             Message::Tool(call) => {
                 assert!(call.is_error);
@@ -609,7 +741,7 @@ mod tests {
         }
         let link = tmp.path.join("link.jsonl");
         link_file(&path, &link);
-        let err = read(&link, Limits::default()).unwrap_err();
+        let err = read(&tmp.path, &link, Limits::default()).unwrap_err();
         assert!(err.contains("not following a link"), "{err}");
     }
 }
