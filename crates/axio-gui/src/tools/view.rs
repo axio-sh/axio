@@ -1,3 +1,4 @@
+use super::model::{PREVIEW_LINES, preview_lines};
 use super::{ToolCard, ToolKind, ToolRow, ToolStatus};
 use crate::components::{self, Tone};
 use crate::theme::Theme;
@@ -11,7 +12,11 @@ use gpui::{
 pub struct ToolCardView {
     card: ToolCard,
     focus: FocusHandle,
+    input_focus: FocusHandle,
     output_focus: FocusHandle,
+    input: Option<String>,
+    input_lines: usize,
+    compact: bool,
     expanded: bool,
     all_output: bool,
 }
@@ -21,7 +26,11 @@ impl ToolCardView {
         Self {
             card,
             focus: cx.focus_handle().tab_stop(true),
+            input_focus: cx.focus_handle().tab_stop(true),
             output_focus: cx.focus_handle().tab_stop(true),
+            input: None,
+            input_lines: PREVIEW_LINES,
+            compact: false,
             expanded: false,
             all_output: false,
         }
@@ -31,13 +40,48 @@ impl ToolCardView {
         if self.card.id != card.id {
             self.expanded = false;
             self.all_output = false;
+            self.input_lines = PREVIEW_LINES;
         }
+        self.input = None;
         self.card = card;
         cx.notify();
     }
 
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.compact = compact;
+        cx.notify();
+    }
+
     fn body(&self, theme: &Theme, cx: &Context<Self>) -> Div {
-        let mut body = card_body(theme).child(code(theme, "Input", &self.card.input_preview()));
+        let input = self.input.as_deref().unwrap_or_default();
+        let (input, remaining) = preview_lines(input, self.input_lines);
+        let mut body = card_body(theme).child(code(theme, "Input", input));
+        if remaining > 0 || self.input_lines > PREVIEW_LINES {
+            let label = if remaining > 0 {
+                "Show more input"
+            } else {
+                "Show fewer input lines"
+            };
+            let accent = theme.colors.accent;
+            body = body.child(
+                components::button(
+                    theme,
+                    "tool-input-toggle",
+                    label,
+                    cx.listener(move |this, _, _, cx| {
+                        if remaining > 0 {
+                            this.input_lines += remaining.min(PREVIEW_LINES);
+                        } else {
+                            this.input_lines = PREVIEW_LINES;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .track_focus(&self.input_focus)
+                .aria_keyshortcuts("Enter Space")
+                .focus_visible(move |style| style.border_color(accent)),
+            );
+        }
         if let Some(result) = &self.card.result {
             let (preview, more) = result.preview();
             let output = if self.all_output {
@@ -87,14 +131,21 @@ impl ToolCardView {
 
 impl Render for ToolCardView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.expanded && self.input.is_none() {
+            self.input = Some(self.card.display_input());
+        }
         let theme = Theme::get(cx);
         let status = self.card.status;
         let header = disclosure(
             theme,
             self.card.accessible_label(),
             self.expanded,
+            self.compact,
             &self.focus,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, event, window, cx| {
+                if this.expanded && matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+                    this.focus.focus(window, cx);
+                }
                 this.expanded = !this.expanded;
                 cx.notify();
             }),
@@ -148,6 +199,7 @@ pub struct ToolRowView {
     summary: Option<String>,
     cards: Vec<Entity<ToolCardView>>,
     focus: FocusHandle,
+    compact: bool,
     expanded: bool,
 }
 
@@ -161,8 +213,17 @@ impl ToolRowView {
                 .map(|card| cx.new(|cx| ToolCardView::new(card, cx)))
                 .collect(),
             focus: cx.focus_handle().tab_stop(true),
+            compact: false,
             expanded: false,
         }
+    }
+
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.compact = compact;
+        for card in &self.cards {
+            card.update(cx, |card, cx| card.set_compact(compact, cx));
+        }
+        cx.notify();
     }
 }
 
@@ -176,8 +237,12 @@ impl Render for ToolRowView {
             theme,
             format!("{summary}, done"),
             self.expanded,
+            self.compact,
             &self.focus,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, event, window, cx| {
+                if this.expanded && matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+                    this.focus.focus(window, cx);
+                }
                 this.expanded = !this.expanded;
                 cx.notify();
             }),
@@ -209,19 +274,21 @@ fn disclosure(
     theme: &Theme,
     label: impl Into<SharedString>,
     expanded: bool,
+    compact: bool,
     focus: &FocusHandle,
     activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let (hover, accent) = (theme.colors.hover, theme.colors.accent);
     div()
         .id("tool-disclosure")
+        .debug_selector(|| "tool-disclosure".into())
         .role(Role::Button)
         .aria_label(label)
         .aria_expanded(expanded)
         .aria_keyshortcuts("Enter Space")
         .track_focus(focus)
         .w_full()
-        .h(rems(1.75))
+        .h(rems(if compact { 1.625 } else { 1.875 }))
         .px(theme.space.sm)
         .rounded(theme.space.radius)
         .border_2()

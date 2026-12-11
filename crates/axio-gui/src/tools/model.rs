@@ -1,10 +1,11 @@
 use axio_core::message::{Block, Message};
 use axio_core::session::Entry;
-use axio_core::{text, tools::STOPPED};
+use axio_core::{compact, text, tools::STOPPED};
 use serde_json::Value;
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{borrow::Cow, collections::HashMap, path::Path, time::Duration};
 
-const PREVIEW_LINES: usize = 8;
+pub(super) const PREVIEW_LINES: usize = 8;
+const MAX_LINE_CHARS: usize = 2_000;
 const INTERRUPTED: &str = "interrupted before the tool ran";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +63,16 @@ impl ToolOutput {
 
     /// The first eight lines and how many more the card can reveal.
     pub fn preview(&self) -> (&str, usize) {
-        let Some((cut, _)) = self.text.match_indices('\n').nth(PREVIEW_LINES - 1) else {
-            return (&self.text, 0);
-        };
-        (&self.text[..cut], self.text[cut + 1..].split('\n').count())
+        preview_lines(&self.text, PREVIEW_LINES)
     }
+}
+
+pub(super) fn preview_lines(text: &str, limit: usize) -> (&str, usize) {
+    let mut breaks = text.match_indices('\n');
+    let Some((cut, _)) = breaks.nth(limit - 1) else {
+        return (text, 0);
+    };
+    (&text[..cut], breaks.count() + 1)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +86,6 @@ pub struct ToolCard {
     pub result: Option<ToolOutput>,
     pub change: Option<FileChange>,
     input: Value,
-    accessible_target: String,
 }
 
 impl ToolCard {
@@ -99,22 +104,23 @@ impl ToolCard {
             _ if name.starts_with("mcp__") => ToolKind::Mcp,
             _ => ToolKind::Other,
         };
-        let (title, detail) = text::tool_title(name, input, cwd);
         let arg = |key: &str| input[key].as_str();
-        let full_target = match kind {
-            ToolKind::Bash => arg("command"),
-            ToolKind::Read | ToolKind::Write | ToolKind::Edit => arg("file_path"),
-            ToolKind::Agent => arg("description").or_else(|| arg("prompt")),
-            ToolKind::Other => ["file_path", "command", "path", "query", "url"]
-                .iter()
-                .find_map(|key| arg(key)),
-            _ => None,
-        };
+        let (title, detail) = text::tool_title(name, input, cwd);
         let (title, target) = match kind {
             ToolKind::Mcp => ("MCP".into(), title),
-            ToolKind::Agent | ToolKind::Other if detail.is_empty() => {
-                (title, full_target.unwrap_or("").into())
-            }
+            ToolKind::Bash => (
+                title,
+                text::without_cd(arg("command").unwrap_or(""), cwd).into(),
+            ),
+            ToolKind::Agent if detail.is_empty() => (title, arg("prompt").unwrap_or("").into()),
+            ToolKind::Other if detail.is_empty() => (
+                title,
+                ["file_path", "command", "path", "query", "url"]
+                    .iter()
+                    .find_map(|key| arg(key))
+                    .unwrap_or("")
+                    .into(),
+            ),
             _ => (title, detail),
         };
         let change = match kind {
@@ -129,44 +135,28 @@ impl ToolCard {
             _ => None,
         };
         let target = text::clean(&target);
-        let accessible_target = match kind {
-            ToolKind::Bash => full_target.map_or_else(|| target.clone(), text::clean),
-            ToolKind::Read | ToolKind::Write | ToolKind::Edit => {
-                // Keep the short relative spelling unless the path was clipped.
-                if target.starts_with("…/") {
-                    full_target.map_or_else(|| target.clone(), text::clean)
-                } else {
-                    target.clone()
-                }
-            }
-            _ => target.clone(),
-        };
         Some(Self {
             id: id.clone(),
             kind,
-            title: text::clip(&text::clean(&title), 48),
-            target: text::clip(&target, 90),
+            title: clip_line(text::clean(&title).lines().next().unwrap_or(""), 48).into_owned(),
+            target: header_target(target.trim_end()),
             status: ToolStatus::Running,
             duration: None,
             result: None,
             change,
             input: input.clone(),
-            accessible_target,
         })
     }
 
     /// Applies the result of this call. Session messages carry no call timing.
     pub fn finish(&mut self, output: &str, is_error: bool, duration: Option<Duration>) {
         let text = text::clean(output);
-        let text = text.strip_suffix('\n').unwrap_or(&text);
-        self.status = if is_error {
-            failure_status(text)
-        } else {
-            ToolStatus::Done
-        };
-        self.duration = duration;
-        let exit_code = if self.kind == ToolKind::Bash && self.status == ToolStatus::Failed {
-            text.lines().next_back().and_then(|line| {
+        let text = text.trim_end();
+        let result_text = text
+            .split_once("\n\n[PostToolUse hook]")
+            .map_or(text, |(result, _)| result);
+        let exit_code = if self.kind == ToolKind::Bash && is_error {
+            result_text.trim_end().lines().next_back().and_then(|line| {
                 line.strip_prefix("[exit code ")?
                     .strip_suffix(']')?
                     .parse()
@@ -175,33 +165,57 @@ impl ToolCard {
         } else {
             None
         };
+        self.status = if is_error {
+            if exit_code.is_some() {
+                ToolStatus::Failed
+            } else {
+                failure_status(result_text)
+            }
+        } else {
+            ToolStatus::Done
+        };
+        self.duration = duration;
         let summary = text
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
-            .map_or_else(|| "No output".into(), |line| text::clip(line, 90));
+            .map_or_else(
+                || "No output".into(),
+                |line| clip_line(line, 90).into_owned(),
+            );
         self.result = Some(ToolOutput {
-            text: text.into(),
+            text: clip_lines(text),
             summary,
             exit_code,
         });
     }
 
-    pub(super) fn input_preview(&self) -> String {
-        serde_json::to_string_pretty(&text::clean_value(&self.input))
-            .expect("a JSON value serializes as JSON")
+    pub(super) fn display_input(&self) -> String {
+        let render_value = |value: &Value| match value {
+            Value::String(value) => text::clean(value),
+            value => serde_json::to_string_pretty(&text::clean_value(value))
+                .expect("a JSON value serializes as JSON"),
+        };
+        let input = if let Some(fields) = self.input.as_object().filter(|fields| !fields.is_empty())
+        {
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    format!("{}\n{}", text::clean(key), render_value(value).trim_end())
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            render_value(&self.input)
+        };
+        clip_lines(input.trim_end())
     }
 
     pub fn accessible_label(&self) -> String {
-        let target = self
-            .accessible_target
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut label = if target.is_empty() {
+        let mut label = if self.target.is_empty() {
             format!("{}, {}", self.title, self.status.label())
         } else {
-            format!("{} {target}, {}", self.title, self.status.label())
+            format!("{} {}, {}", self.title, self.target, self.status.label())
         };
         if let Some(duration) = self.duration_label() {
             label.push_str(&format!(", {duration}"));
@@ -209,8 +223,9 @@ impl ToolCard {
         if let Some(result) = &self.result {
             if let Some(code) = result.exit_code {
                 label.push_str(&format!(", exit {code}"));
+            } else {
+                label.push_str(&format!(", {}", result.summary));
             }
-            label.push_str(&format!(", {}", result.summary));
         }
         label
     }
@@ -226,15 +241,61 @@ impl ToolCard {
     }
 }
 
+fn header_target(target: &str) -> String {
+    let mut lines = target.lines();
+    let first = lines.next().unwrap_or("");
+    let more = lines.count();
+    if more == 0 {
+        return clip_line(first, 90).into_owned();
+    }
+    let suffix = format!(" (+{more} {})", if more == 1 { "line" } else { "lines" });
+    format!("{}{suffix}", clip_line(first, 90 - suffix.len()))
+}
+
+fn clip_lines(text: &str) -> String {
+    text.lines()
+        .map(|line| clip_line(line, MAX_LINE_CHARS))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn clip_line(line: &str, limit: usize) -> Cow<'_, str> {
+    if line.len() <= limit {
+        return Cow::Borrowed(line);
+    }
+    let mut chars = line.char_indices();
+    let Some((mut end, next)) = chars.nth(limit - 1) else {
+        return Cow::Borrowed(line);
+    };
+    if chars.next().is_none() {
+        return Cow::Borrowed(line);
+    }
+    if combining(next) {
+        // Drop the whole trailing cluster when its mark cannot fit.
+        for (index, ch) in line[..end].char_indices().rev() {
+            end = index;
+            if !combining(ch) {
+                break;
+            }
+        }
+    }
+    Cow::Owned(format!("{}…", &line[..end]))
+}
+
+fn combining(ch: char) -> bool {
+    matches!(ch, '\u{0300}'..='\u{036f}' | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
 fn failure_status(output: &str) -> ToolStatus {
     let first = output.lines().next().unwrap_or("");
-    if first == INTERRUPTED
-        || first == "not run: the user stopped the turn"
-        || first.starts_with("not run: a hook ended the turn (")
-        || output.ends_with(STOPPED)
+    if matches!(
+        first,
+        INTERRUPTED | "not run: the user stopped the turn" | "not run: the turn limit was reached"
+    ) || first.starts_with("not run: a hook ended the turn (")
         || output
-            .split_once("\n\n")
-            .is_some_and(|(result, _)| result.ends_with(STOPPED))
+            .split("\n\n")
+            .any(|part| part.trim_end().ends_with(STOPPED))
     {
         ToolStatus::Cancelled
     } else if first == "the user declined this call"
@@ -296,17 +357,31 @@ impl ToolRow {
 /// Projects tool rows at their original call positions. A result counts
 /// only for a call in the preceding assistant message, as in session replay.
 /// The transcript can emit a row at each `at` and skip the original tool blocks.
-pub fn tool_rows(entries: &[Entry], cwd: &Path) -> Vec<ToolRow> {
+/// In a live turn, unanswered calls in the last assistant batch stay running.
+pub fn tool_rows(entries: &[Entry], cwd: &Path, live: bool) -> Vec<ToolRow> {
     let mut rows: Vec<ToolRow> = Vec::new();
     let mut read_run = false;
+    let active_batch = live
+        .then(|| {
+            entries
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Said(Message::Assistant { .. })))
+        })
+        .flatten();
     for (entry_index, entry) in entries.iter().enumerate() {
         let Entry::Said(message) = entry else {
             read_run = false;
             continue;
         };
-        let content = match message {
-            Message::Assistant { content } | Message::User { content } => content,
+        let (content, mine) = match message {
+            Message::Assistant { content } => (content, false),
+            Message::User { content } => (content, true),
         };
+        // The core attaches tool images after the results in the same message.
+        let tool_images = mine
+            && content
+                .iter()
+                .any(|block| matches!(block, Block::ToolResult { .. }));
         let mut results = match entries.get(entry_index + 1) {
             Some(Entry::Said(Message::User { content }))
                 if matches!(message, Message::Assistant { .. }) =>
@@ -331,10 +406,11 @@ pub fn tool_rows(entries: &[Entry], cwd: &Path) -> Vec<ToolRow> {
                     let Some(mut card) = ToolCard::from_call(block, cwd) else {
                         continue;
                     };
-                    let (output, is_error) = results
-                        .remove(card.id.as_str())
-                        .unwrap_or((INTERRUPTED, true));
-                    card.finish(output, is_error, None);
+                    if let Some((output, is_error)) = results.remove(card.id.as_str()) {
+                        card.finish(output, is_error, None);
+                    } else if Some(entry_index) != active_batch {
+                        card.finish(INTERRUPTED, true, None);
+                    }
                     let joins = matches!(card.kind, ToolKind::Read | ToolKind::Search)
                         && card.status == ToolStatus::Done;
                     if read_run && joins {
@@ -350,8 +426,13 @@ pub fn tool_rows(entries: &[Entry], cwd: &Path) -> Vec<ToolRow> {
                     }
                     read_run = joins;
                 }
-                Block::Text { text } if !text.trim().is_empty() => read_run = false,
-                Block::Opaque { .. } | Block::Image { .. } => read_run = false,
+                Block::Text { text } if text == compact::INTERRUPTED => read_run = false,
+                Block::Text { text }
+                    if !text.trim().is_empty() && !(mine && text.starts_with('[')) =>
+                {
+                    read_run = false
+                }
+                Block::Image { .. } if !tool_images => read_run = false,
                 _ => {}
             }
         }

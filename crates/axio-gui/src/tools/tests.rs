@@ -1,5 +1,8 @@
 use super::*;
-use axio_core::{message::Block, session::Entry};
+use axio_core::{
+    message::{Block, Message},
+    session::Entry,
+};
 use serde_json::json;
 use std::{path::Path, time::Duration};
 
@@ -12,7 +15,7 @@ pub(super) fn recorded(name: &str) -> Vec<Entry> {
 
 #[test]
 fn a_recorded_call_and_result_make_one_row() {
-    let rows = tool_rows(&recorded("small.jsonl"), Path::new("/work"));
+    let rows = tool_rows(&recorded("small.jsonl"), Path::new("/work"), false);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].at, (1, 1));
     let bash = &rows[0].cards()[0];
@@ -40,7 +43,7 @@ fn a_recorded_call_and_result_make_one_row() {
 
 #[test]
 fn recorded_read_groups_stop_at_failure_text_and_mutation() {
-    let rows = tool_rows(&recorded("tool-cards.jsonl"), Path::new("/work"));
+    let rows = tool_rows(&recorded("tool-cards.jsonl"), Path::new("/work"), false);
     assert_eq!(rows[0].at, (1, 0));
     assert_eq!(
         rows[0].read_summary().as_deref(),
@@ -54,7 +57,7 @@ fn recorded_read_groups_stop_at_failure_text_and_mutation() {
     assert_eq!(grouped, ["one", "two", "three"]);
     assert_eq!(
         rows[0].cards()[0].result.as_ref().unwrap().output(),
-        "fn main() {}"
+        "[image, 1 KB: shown to you after the tool results]"
     );
     assert_eq!(rows[1].cards()[0].status, ToolStatus::Failed);
     for (index, id) in [(1, "four"), (2, "five"), (3, "six"), (4, "seven")] {
@@ -65,7 +68,7 @@ fn recorded_read_groups_stop_at_failure_text_and_mutation() {
 
 #[test]
 fn recorded_cards_keep_request_text_and_distinguish_outcomes() {
-    let rows = tool_rows(&recorded("tool-cards.jsonl"), Path::new("/work"));
+    let rows = tool_rows(&recorded("tool-cards.jsonl"), Path::new("/work"), false);
     let cards: Vec<_> = rows.iter().flat_map(ToolRow::cards).collect();
     let write = cards.iter().find(|card| card.id == "seven").unwrap();
     assert_eq!(write.kind, ToolKind::Write);
@@ -114,10 +117,187 @@ fn a_live_call_can_finish_with_measured_duration() {
     assert_eq!(card.status, ToolStatus::Running);
     assert!(card.result.is_none());
     assert!(card.target.chars().count() < 100);
-    assert!(card.accessible_label().contains("echo end"));
+    assert!(card.target.ends_with("… (+1 line)"));
+    assert!(card.accessible_label().contains(&card.target));
+    assert!(!card.accessible_label().contains("echo end"));
     let duration = Duration::from_millis(280);
     card.finish("", false, Some(duration));
     assert_eq!(card.status, ToolStatus::Done);
     assert_eq!(card.duration, Some(duration));
     assert_eq!(card.result.as_ref().unwrap().summary, "No output");
+}
+
+#[test]
+fn only_the_latest_assistant_batch_can_keep_unanswered_calls_running() {
+    let mut entries = recorded("tool-cards.jsonl");
+    let orphan = Entry::Said(Message::Assistant {
+        content: vec![Block::ToolCall {
+            id: "old".into(),
+            name: "Read".into(),
+            input: json!({"file_path": "old.txt"}),
+        }],
+    });
+    entries.insert(0, orphan);
+    let Entry::Said(Message::Assistant { content }) = entries.last_mut().unwrap() else {
+        panic!("last assistant batch")
+    };
+    content.push(Block::ToolCall {
+        id: "answered".into(),
+        name: "Read".into(),
+        input: json!({"file_path":"example.txt"}),
+    });
+    entries.push(Entry::Said(Message::User {
+        content: vec![Block::ToolResult {
+            id: "answered".into(),
+            output: "example".into(),
+            is_error: false,
+        }],
+    }));
+    for live in [false, true] {
+        let rows = tool_rows(&entries, Path::new("/work"), live);
+        assert_eq!(rows[0].cards()[0].status, ToolStatus::Cancelled);
+        let tail = &rows[rows.len() - 2..];
+        assert_eq!(tail[0].cards()[0].id, "fourteen");
+        assert_eq!(
+            tail[0].cards()[0].status,
+            if live {
+                ToolStatus::Running
+            } else {
+                ToolStatus::Cancelled
+            }
+        );
+        assert_eq!(tail[0].cards()[0].result.is_none(), live);
+        assert_eq!(tail[1].cards()[0].status, ToolStatus::Done);
+    }
+}
+
+#[test]
+fn core_refusals_and_interruptions_have_distinct_statuses() {
+    use ToolStatus::{Cancelled, Denied, Failed};
+    // crates/axio-core/src/permissions.rs:852,863: deny rule and plan mode.
+    // crates/axio-core/src/agent.rs:523-533,592,1672,1688: absent prompt, refusal and hook overrides.
+    // crates/axio-core/src/scope.rs:126-158: scoped work refuses a path or search.
+    // crates/axio-core/src/agent.rs:1225,1273,1275,1353-1354,1662,1797: skipped or cancelled.
+    // crates/axio-core/src/subagent.rs:348,358 and mcp.rs:1162: stopped children and MCP.
+    // crates/axio-core/src/tool_types.rs:33, tools.rs:435 and agent.rs:1717-1724: stop and hook notes.
+    // crates/axio-core/src/session.rs:158: repaired interrupted request.
+    let cases = [
+        ("denied by the rule Bash(cargo)", Denied),
+        (
+            "plan mode: files and commands are read-only; propose a plan instead, and the user will switch modes to carry it out",
+            Denied,
+        ),
+        (
+            "not run: Edit needs permission and there is no one to ask; the user can allow it with --permission-mode acceptEdits or bypassPermissions, or an allow rule in settings",
+            Denied,
+        ),
+        (
+            "not run: Bash needs permission and there is no one to ask; the user can allow it with --permission-mode bypassPermissions, or an allow rule such as \"Bash(cargo)\" in settings",
+            Denied,
+        ),
+        ("the user declined this call", Denied),
+        ("the user declined this call (approval required)", Denied),
+        ("blocked by a hook: read-only day", Denied),
+        (
+            "Refused by axio work's scope: source.txt: outside --read and --write.",
+            Denied,
+        ),
+        (
+            "Refused by axio work's scope: source.txt: outside --write.",
+            Denied,
+        ),
+        (
+            "Refused by axio work's scope: source.txt: cannot tell where this path leads.",
+            Denied,
+        ),
+        (
+            "Refused by axio work's scope: source.txt: the file has other hard links, which may lead outside --write.",
+            Denied,
+        ),
+        (
+            "Refused by axio work's scope: src: searches outside --read and --write.",
+            Denied,
+        ),
+        ("not run: the turn limit was reached", Cancelled),
+        ("not run: the user stopped the turn", Cancelled),
+        ("not run: a hook ended the turn (read-only day)", Cancelled),
+        ("[stopped by the user]", Cancelled),
+        ("not run: [stopped by the user]", Cancelled),
+        ("not finished: [stopped by the user]", Cancelled),
+        (
+            "step one\n\nstep two\n[stopped by the user]\n\n[PostToolUse hook] log retained",
+            Cancelled,
+        ),
+        ("interrupted before the tool ran", Cancelled),
+        ("not run: there is no tool here", Failed),
+        ("Permission denied (os error 13)", Failed),
+    ];
+    let mut failures = Vec::new();
+    for (output, expected) in cases {
+        let mut card = call("Bash", json!({"command": "cargo test"}));
+        card.finish(output, true, None);
+        if card.status != expected {
+            failures.push((output, card.status, expected));
+        }
+        card.finish(output, false, None);
+        assert_eq!(card.status, ToolStatus::Done, "{output}");
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn call(name: &str, input: serde_json::Value) -> ToolCard {
+    ToolCard::from_call(
+        &Block::ToolCall {
+            id: "sample".into(),
+            name: name.into(),
+            input,
+        },
+        Path::new("/work"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_100k_character_output_line_is_clipped_without_splitting_a_combining_mark() {
+    let mut card = call("Bash", json!({"command": "echo result"}));
+    let long = format!("{}e\u{301}{}", "x".repeat(1998), "y".repeat(98000));
+    card.finish(&format!("{long}\nlast\n\n "), false, None);
+    let result = card.result.as_ref().unwrap();
+    let (preview, more) = result.preview();
+    assert_eq!(more, 0);
+    let (first, last) = preview.split_once('\n').unwrap();
+    assert_eq!(first, format!("{}…", "x".repeat(1998)));
+    assert_eq!(last, "last");
+    assert_eq!(result.output(), preview);
+
+    card.finish("retained\n\n  \n", false, None);
+    assert_eq!(card.result.as_ref().unwrap().output(), "retained");
+}
+
+#[test]
+fn a_20k_line_write_keeps_its_lines_and_original_diff_text() {
+    let content: String = (1..=20_000).map(|n| format!("write line {n}\n")).collect();
+    let card = call(
+        "Write",
+        json!({"file_path": "sample.txt", "content": content}),
+    );
+    let input = card.display_input();
+    let (visible, remaining) = super::model::preview_lines(&input, 8);
+    assert_eq!(visible.lines().count(), 8);
+    assert_eq!(remaining, 19_995);
+    assert!(!visible.contains("write line 20000"));
+    assert!(input.lines().any(|line| line == "write line 20000"));
+    assert_eq!(card.change.as_ref().unwrap().after, content);
+}
+
+#[test]
+fn a_shell_exit_code_before_hook_notes_appears_once_in_the_label() {
+    let mut card = call("Bash", json!({"command":"false"}));
+    card.finish(
+        "\n[exit code 7]\n\n[PostToolUse hook] recorded by the hook\n\n[exit code 99]",
+        true,
+        None,
+    );
+    assert_eq!(card.result.as_ref().unwrap().exit_code, Some(7));
+    assert_eq!(card.accessible_label(), "Bash false, failed, exit 7");
 }
