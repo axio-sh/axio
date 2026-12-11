@@ -64,16 +64,32 @@ pub fn text(
 }
 
 /// The front end for `cwd`, in colour on each stream that is a terminal
-/// unless `NO_COLOR` is set, with code coloured as `theme` names.
+/// unless `NO_COLOR` is set or the terminal takes none, with code coloured
+/// as `theme` names.
 fn term_for(cwd: &Path, theme: Option<&str>) -> ui::Term {
-    let no_color = std::env::var_os("NO_COLOR").is_some();
+    let allowed = color_allowed(
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").ok().as_deref(),
+    );
     let mut term = ui::Term::new(
         cwd,
-        io::stderr().is_terminal() && !no_color,
-        io::stdout().is_terminal() && !no_color,
+        io::stderr().is_terminal() && allowed,
+        io::stdout().is_terminal() && allowed,
     );
     term.set_theme(theme);
     term
+}
+
+/// Whether colour may be used: not under `NO_COLOR`, nor `TERM=dumb`. An
+/// unset or empty `TERM` means an unknown terminal on Unix, but is how
+/// Windows consoles run.
+fn color_allowed(no_color: bool, term: Option<&str>) -> bool {
+    !no_color
+        && match term {
+            Some("dumb") => false,
+            None | Some("") => cfg!(windows),
+            Some(_) => true,
+        }
 }
 
 #[cfg(test)]
