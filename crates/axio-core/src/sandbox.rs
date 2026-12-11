@@ -231,19 +231,40 @@ pub fn bash_program() -> PathBuf {
 }
 
 /// The command Bash runs: sandboxed when the module is on.
-pub fn bash(script: &str) -> Command {
-    match active() {
-        Some(s) => s.command(script),
+pub fn bash(script: &str, cwd: &Path) -> Result<Command, String> {
+    crate::permissions::check_dispatch_bash(script, cwd)?;
+    Ok(match active() {
+        Some(s) => {
+            let dispatch = crate::context::home().join("dispatch");
+            if dispatch.is_dir() {
+                let mut sandbox = s.clone();
+                sandbox.protected.push(real(&dispatch));
+                sandbox.command(script)
+            } else {
+                s.command(script)
+            }
+        }
         None => {
             let mut c = Command::new(bash_program());
             c.args(["-c", script]);
             c
         }
-    }
+    })
+}
+
+pub(crate) fn dispatch_protected(path: &Path) -> bool {
+    let root = crate::context::home().join("dispatch");
+    path.starts_with(&root)
+        || resolve(path)
+            .zip(resolve(&root))
+            .is_some_and(|(path, root)| path.starts_with(root))
 }
 
 /// Refuses a Write or Edit outside the writable folders.
 pub fn check_write(path: &Path) -> Result<(), String> {
+    if dispatch_protected(path) {
+        return Err(crate::permissions::DISPATCH_DENIED.into());
+    }
     match active() {
         Some(s) if !s.allows_write(path) => Err(format!(
             "{} is outside the sandbox's writable folders ({})",
@@ -267,6 +288,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("src")).unwrap();
         real(&d)
+    }
+
+    #[test]
+    fn tool_write_boundary_refuses_dispatch_path() {
+        let path = crate::context::home().join("dispatch").join("jobs.json");
+        assert!(check_write(&path).is_err());
     }
 
     #[test]

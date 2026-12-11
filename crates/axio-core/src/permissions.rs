@@ -527,7 +527,7 @@ fn program(words: &[Word]) -> Option<Part> {
 /// Why a command cannot be checked against Bash deny rules, if it cannot:
 /// it must be plain shell (see `plain`), and every program in it known.
 fn unclear(command: &str) -> Option<&'static str> {
-    match plain(command) {
+    match plain(command, &mut |_| {}) {
         Err(why) => Some(why),
         Ok(commands) => commands
             .iter()
@@ -544,7 +544,7 @@ fn unclear(command: &str) -> Option<&'static str> {
 /// words (`>`, `>>`, `<`, `2>`, `&>`, `2>&1`); and `#` comments. Everything
 /// else (here-documents, backslashes, `!`, brackets, `$(…)`, `$((…))`,
 /// other expansions) is outside it.
-fn plain(command: &str) -> Result<Vec<Vec<Word>>, &'static str> {
+fn plain(command: &str, inspect: &mut dyn FnMut(&Word)) -> Result<Vec<Vec<Word>>, &'static str> {
     const OUTSIDE: &str = "uses shell syntax axio does not check";
     let mut commands: Vec<Vec<Word>> = vec![Vec::new()];
     let mut word = Word {
@@ -555,7 +555,7 @@ fn plain(command: &str) -> Result<Vec<Vec<Word>>, &'static str> {
     let mut in_word = false;
     let mut operand = false;
     let mut it = command.chars().peekable();
-    let end_word =
+    let mut end_word =
         |commands: &mut Vec<Vec<Word>>, word: &mut Word, in_word: &mut bool, operand: &mut bool| {
             if *in_word {
                 let w = std::mem::replace(
@@ -566,6 +566,7 @@ fn plain(command: &str) -> Result<Vec<Vec<Word>>, &'static str> {
                         split: false,
                     },
                 );
+                inspect(&w);
                 if !std::mem::take(operand) {
                     commands.last_mut().expect("never empty").push(w);
                 }
@@ -848,6 +849,17 @@ pub struct Permissions {
 
 impl Permissions {
     pub fn decide(&self, tool: &str, input: &Value, cwd: &Path) -> Verdict {
+        let protected = match tool {
+            "Write" | "Edit" => input["file_path"].as_str().is_some_and(|p| {
+                crate::sandbox::dispatch_protected(&normalize(p, cwd))
+                    || crate::sandbox::dispatch_protected(&cwd.join(p))
+            }),
+            "Bash" => check_dispatch_bash(input["command"].as_str().unwrap_or(""), cwd).is_err(),
+            _ => false,
+        };
+        if protected {
+            return Verdict::Deny(DISPATCH_DENIED.into());
+        }
         if let Some(r) = self.deny.iter().find(|r| denies(r, tool, input, cwd)) {
             return Verdict::Deny(format!("denied by the rule {r}"));
         }
@@ -1001,6 +1013,20 @@ impl Permissions {
     }
 }
 
+pub(crate) const DISPATCH_DENIED: &str = "Axio dispatch state is protected from tool writes";
+
+pub(crate) fn check_dispatch_bash(command: &str, cwd: &Path) -> Result<(), &'static str> {
+    let mut denied = false;
+    // Use the same literal words and redirections as the Bash deny checker.
+    // A general shell command needs the full profile's sandbox.
+    let _ = plain(command, &mut |word| {
+        denied |= !word.dynamic
+            && !word.text.is_empty()
+            && crate::sandbox::dispatch_protected(&cwd.join(&word.text));
+    });
+    if denied { Err(DISPATCH_DENIED) } else { Ok(()) }
+}
+
 /// A deny rule refuses a command if it covers any part of it.
 fn denies(rule: &Rule, tool: &str, input: &Value, cwd: &Path) -> bool {
     if tool == "Bash"
@@ -1080,6 +1106,40 @@ mod tests {
 
     fn bash(c: &str) -> Value {
         json!({"command": c})
+    }
+
+    #[test]
+    fn built_in_dispatch_deny_holds_in_bypass_mode() {
+        let home = crate::context::home();
+        let cwd = std::env::current_dir().unwrap();
+        let protected = std::path::absolute(home.join("dispatch/jobs.json")).unwrap();
+        let policy = Permissions {
+            mode: Mode::Bypass,
+            ..Permissions::default()
+        };
+        for tool in ["Write", "Edit"] {
+            assert!(matches!(
+                policy.decide(tool, &json!({"file_path": protected}), &cwd),
+                Verdict::Deny(_)
+            ));
+        }
+        let command = format!("printf fixture > '{}'", protected.display());
+        assert!(matches!(
+            policy.decide("Bash", &bash(&command), &cwd),
+            Verdict::Deny(_)
+        ));
+        assert_eq!(
+            policy.decide(
+                "Write",
+                &json!({"file_path": home.join("notes.json")}),
+                &cwd
+            ),
+            Verdict::Allow
+        );
+        assert_eq!(
+            policy.decide("Bash", &bash("printf fixture"), &cwd),
+            Verdict::Allow
+        );
     }
 
     #[test]
