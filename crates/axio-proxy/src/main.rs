@@ -36,9 +36,10 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     if rest.first().is_some_and(|a| a == "gui") {
-        handoff(&argv0, &pieces.gui, &rest[1..])?;
+        // Do not substitute argv[0]'s file name: that name is the tui piece.
+        handoff(&argv0, &pieces.gui, &rest[1..], false)?;
     } else {
-        handoff(&argv0, &pieces.tui, &rest)?;
+        handoff(&argv0, &pieces.tui, &rest, true)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -83,9 +84,9 @@ fn load(path: &Path) -> Result<Pieces, String> {
 /// On Windows the piece's file name is what the child sees as argv[0], so a
 /// copy named `axio-full.exe` beside the canonical piece carries the profile.
 /// On Unix `arg0` does that and the canonical piece is exec'd.
-fn program(argv0: &OsStr, piece: &Path) -> PathBuf {
+fn program(argv0: &OsStr, piece: &Path, by_name: bool) -> PathBuf {
     #[cfg(windows)]
-    {
+    if by_name {
         let name = Path::new(argv0).file_name().unwrap_or(argv0);
         if let Some(dir) = piece.parent() {
             let named = dir.join(name);
@@ -94,12 +95,12 @@ fn program(argv0: &OsStr, piece: &Path) -> PathBuf {
             }
         }
     }
-    let _ = argv0;
+    let _ = (argv0, by_name);
     piece.to_path_buf()
 }
 
-fn handoff(argv0: &OsStr, piece: &Path, args: &[OsString]) -> Result<(), String> {
-    let program = program(argv0, piece);
+fn handoff(argv0: &OsStr, piece: &Path, args: &[OsString], by_name: bool) -> Result<(), String> {
+    let program = program(argv0, piece, by_name);
     let mut cmd = Command::new(&program);
     cmd.args(args);
     #[cfg(unix)]
