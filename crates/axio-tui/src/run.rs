@@ -181,7 +181,13 @@ fn footer(agent: &Agent, items: &[&str]) -> String {
 
 /// The line after a turn, with the chosen items; those not measured this
 /// turn are left out.
-fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
+fn turn_line(
+    term: &ui::Term,
+    agent: &Agent,
+    items: &[&str],
+    stopped: bool,
+    files: usize,
+) -> String {
     let t = &term.turn;
     let speed = agent.turn_speed();
     let parts: Vec<String> = items
@@ -203,24 +209,14 @@ fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
             "time" => Some(format!("{:.1}s", term.turn_started.elapsed().as_secs_f64())),
             "speed" => speed.rate().map(|r| format!("{r:.0} tok/s")),
             "first" => speed.first_token().map(|f| format!("first token {f:.1}s")),
+            "files" if files > 0 => {
+                let s = if files == 1 { "" } else { "s" };
+                Some(format!("{files} file{s}"))
+            }
+            "stopped" if stopped => Some("stopped".into()),
             _ => None,
         })
         .collect();
-    parts.join(" · ")
-}
-
-/// One line when a turn ends or is stopped: time, output tokens, files written.
-pub fn turn_summary(stopped: bool, secs: f64, tokens_out: u64, files: usize) -> String {
-    let mut parts = Vec::new();
-    if stopped {
-        parts.push("stopped".to_string());
-    }
-    parts.push(format!("{secs:.1}s"));
-    parts.push(format!("{} out", ui::tokens(tokens_out)));
-    if files > 0 {
-        let s = if files == 1 { "" } else { "s" };
-        parts.push(format!("{files} file{s}"));
-    }
     parts.join(" · ")
 }
 
@@ -942,17 +938,12 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                         false
                     }
                 };
-                let summary = turn_summary(
-                    stopped,
-                    term.turn_started.elapsed().as_secs_f64(),
-                    term.turn.output,
-                    agent.changed_files().len(),
-                );
-                eprintln!("{}", term.dim(&summary));
                 let line = turn_line(
                     &term,
                     &agent,
                     &panels::shown(&status_line.after_turn, &panels::AFTER_TURN),
+                    stopped,
+                    agent.changed_file_count(),
                 );
                 if !line.is_empty() {
                     eprintln!("{}", term.dim(&line));
@@ -989,17 +980,22 @@ mod tests {
 
     #[test]
     fn a_finished_turn_summarises_time_tokens_and_files() {
-        assert_eq!(
-            turn_summary(false, 3.2, 840, 2),
-            format!("3.2s · {} out · 2 files", ui::tokens(840))
+        let tmp = std::env::temp_dir();
+        let a = Agent::new(
+            Model::parse("anthropic/claude-opus-5-5"),
+            tmp.clone(),
+            String::new(),
         );
+        let term = ui::Term::new(&tmp, false, false);
+        assert_eq!(turn_line(&term, &a, &["files"], false, 2), "2 files");
+        assert_eq!(turn_line(&term, &a, &["files"], false, 1), "1 file");
+        assert_eq!(turn_line(&term, &a, &["files"], false, 0), "");
+        assert_eq!(turn_line(&term, &a, &["stopped"], true, 0), "stopped");
+        assert_eq!(turn_line(&term, &a, &["stopped"], false, 3), "");
         assert_eq!(
-            turn_summary(true, 1.0, 0, 0),
-            format!("stopped · 1.0s · {} out", ui::tokens(0))
-        );
-        assert_eq!(
-            turn_summary(false, 0.4, 12, 1),
-            format!("0.4s · {} out · 1 file", ui::tokens(12))
+            turn_line(&term, &a, &["output"], true, 2),
+            "0 out",
+            "a chosen list is not given files or stopped"
         );
     }
 
@@ -1041,14 +1037,14 @@ mod tests {
         a.set_mode(permissions::Mode::Default);
         assert_eq!(footer(&a, &[]), "", "no items, no line");
         let term = ui::Term::new(&tmp, false, false);
-        let line = turn_line(&term, &a, &["output", "time"]);
+        let line = turn_line(&term, &a, &["output", "time"], false, 0);
         assert!(
             line.starts_with("0 out · ") && line.ends_with('s'),
             "{line}"
         );
         assert!(!line.contains("context"));
         assert_eq!(
-            turn_line(&term, &a, &["speed", "first"]),
+            turn_line(&term, &a, &["speed", "first"], false, 0),
             "",
             "nothing measured yet"
         );

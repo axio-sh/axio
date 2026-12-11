@@ -746,6 +746,11 @@ impl Agent {
         self.changed.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// How many files the latest turn wrote or edited, without copying them.
+    pub fn changed_file_count(&self) -> usize {
+        self.changed.lock().map(|c| c.len()).unwrap_or(0)
+    }
+
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
     /// A rough size of the next request, for when no reply has measured it:
     /// the history plus the system prompt and tool definitions.

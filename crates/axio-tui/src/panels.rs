@@ -410,13 +410,15 @@ pub const UNDER_PROMPT: [(&str, &str); 3] = [
 ];
 
 /// What the line after each turn can show, in order.
-pub const AFTER_TURN: [(&str, &str); 6] = [
+pub const AFTER_TURN: [(&str, &str); 8] = [
     ("context", "context used of the window"),
     ("output", "output tokens this turn"),
     ("cache", "share of the prompt read from cache"),
     ("time", "how long the turn took"),
     ("speed", "output tokens a second"),
     ("first", "wait for the first token"),
+    ("files", "files this turn wrote or edited"),
+    ("stopped", "shown when the turn was stopped"),
 ];
 
 /// The items switched on, in display order: all of them unless the

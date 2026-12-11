@@ -183,9 +183,6 @@ def main():
         # --no-session keeps generated session IDs out of the capture.
         output = output.replace(str(work), "<WORK>")
         output = re.sub(r"(?<= out · )\d+\.\ds(?: · \d+ tok/s)?", "<TIME>", output)
-        # The turn summary leads with its own elapsed time: "1.2s · 40 out · 2 files".
-        output = re.sub(r"(?<=\x1b\[2m)\d+\.\ds(?= · )", "<TIME>", output)
-        output = re.sub(r"(stopped · )\d+\.\ds", r"\1<TIME>", output)
         output = re.sub(r"(?<=first token )\d+\.\ds", "<TIME>", output)
         output = re.sub(r"(\d+ turns? · \d+ out · )\d+s(?=\x1b\[0m)", r"\g<1><TIME>", output)
 
