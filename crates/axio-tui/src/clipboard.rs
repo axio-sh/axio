@@ -1,25 +1,27 @@
 use axio_core::crypto::base64;
 use axio_core::message::Message;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
 #[cold]
 pub fn copy(messages: &[Message], target: &str) -> String {
-    let mut out = io::stdout().lock();
-    if !out.is_terminal() || std::env::var_os("TERM").is_some_and(|term| term == "dumb") {
+    if !io::stdout().is_terminal() || std::env::var_os("TERM").is_some_and(|term| term == "dumb") {
         return "terminal does not support OSC 52".into();
     }
     let text = match selection(messages, target) {
         Ok(text) => text,
         Err(note) => return note.into(),
     };
-    let (osc, count, truncated) = encode(&text, std::env::var_os("TMUX").is_some());
-    if out
-        .write_all(osc.as_bytes())
-        .and_then(|()| out.flush())
-        .is_err()
-    {
+    // Three bytes become four base64 characters. Keep the encoded payload
+    // under 100 KB and keep the final UTF-8 character whole.
+    let end = text.floor_char_boundary(75_000);
+    let copied = &text[..end];
+    let encoded = base64(copied.as_bytes());
+    let osc = osc_parts(&encoded, std::env::var_os("TMUX").is_some());
+    if crate::term::write_stdout(&osc).is_err() {
         return "clipboard write failed".into();
     }
+    let count = copied.chars().count();
+    let truncated = end < text.len();
     let suffix = if truncated {
         " (truncated to fit OSC 52)"
     } else {
@@ -40,10 +42,10 @@ fn selection(messages: &[Message], target: &str) -> Result<String, &'static str>
             .ok_or("usage: /copy [N|code]")?
     };
     for message in messages.iter().rev() {
-        if !matches!(message, Message::Assistant { .. }) {
+        let Some(reply) = crate::ui::assistant_text(message) else {
             continue;
-        }
-        let reply = crate::term::clean(&message.text());
+        };
+        let reply = crate::term::clean(&reply);
         if code {
             if let Some(block) = last_fence(&reply) {
                 return Ok(block.into());
@@ -62,6 +64,7 @@ fn selection(messages: &[Message], target: &str) -> Result<String, &'static str>
     })
 }
 
+#[cold]
 fn last_fence(text: &str) -> Option<&str> {
     let mut open = None;
     let mut last = None;
@@ -69,23 +72,30 @@ fn last_fence(text: &str) -> Option<&str> {
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
-        let fence = line.trim_start_matches(' ');
-        if line.len() - fence.len() > 3 {
+        let bytes = line.as_bytes();
+        let mut indent = 0;
+        while bytes.get(indent) == Some(&b' ') && indent < 4 {
+            indent += 1;
+        }
+        let fence = &bytes[indent..];
+        if indent == 4 {
             continue;
         }
-        let Some(marker @ (b'`' | b'~')) = fence.bytes().next() else {
+        let Some(marker @ (b'`' | b'~')) = fence.first().copied() else {
             continue;
         };
-        let width = fence.bytes().take_while(|&b| b == marker).count();
+        let width = fence.iter().take_while(|&&b| b == marker).count();
         match open {
             Some((body, kind, min))
-                if marker == kind && width >= min && fence[width..].trim().is_empty() =>
+                if marker == kind
+                    && width >= min
+                    && fence[width..].iter().all(u8::is_ascii_whitespace) =>
             {
                 let block = &text[body..start];
                 last = Some(block.strip_suffix('\n').unwrap_or(block));
                 open = None;
             }
-            None if width >= 3 && (marker == b'~' || !fence[width..].contains('`')) => {
+            None if width >= 3 && (marker == b'~' || !fence[width..].contains(&b'`')) => {
                 open = Some((offset, marker, width));
             }
             _ => {}
@@ -94,19 +104,12 @@ fn last_fence(text: &str) -> Option<&str> {
     last
 }
 
-fn encode(text: &str, tmux: bool) -> (String, usize, bool) {
-    // Three bytes become four base64 characters. Back up to a whole UTF-8
-    // character to keep the encoded payload at or below 100 KB.
-    let end = text.floor_char_boundary(75_000);
-    let copied = &text[..end];
-    let encoded = base64(copied.as_bytes());
-    let (prefix, suffix) = if tmux {
-        ("\x1bPtmux;\x1b\x1b]52;c;", "\x07\x1b\\")
+fn osc_parts(encoded: &str, tmux: bool) -> [&str; 3] {
+    if tmux {
+        ["\x1bPtmux;\x1b\x1b]52;c;", encoded, "\x07\x1b\\"]
     } else {
-        ("\x1b]52;c;", "\x07")
-    };
-    let osc = format!("{prefix}{encoded}{suffix}");
-    (osc, copied.chars().count(), end < text.len())
+        ["\x1b]52;c;", encoded, "\x07"]
+    }
 }
 
 #[cfg(test)]
@@ -143,9 +146,7 @@ mod tests {
 
     #[test]
     fn emits_a_plain_osc_with_the_encoded_payload() {
-        assert_eq!(
-            encode("é\n", false),
-            ("\x1b]52;c;w6kK\x07".into(), 2, false)
-        );
+        let encoded = base64("é\n".as_bytes());
+        assert_eq!(osc_parts(&encoded, false).concat(), "\x1b]52;c;w6kK\x07");
     }
 }

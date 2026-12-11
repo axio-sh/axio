@@ -304,6 +304,7 @@ fn save_history(entry: &str) {
 enum Input {
     Line(String),
     Exit,
+    Error(&'static str),
 }
 
 /// Edits one prompt until Enter. Ctrl-C twice on an empty line, or Ctrl-D,
@@ -316,7 +317,7 @@ fn read_prompt(
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
     raw: &term::RawMode,
-) -> Result<Input, String> {
+) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
         eprintln!("axio: {line}");
@@ -329,7 +330,7 @@ fn read_prompt(
     loop {
         let key = if watch {
             match keys.next_for(Duration::from_millis(200)) {
-                None => return Ok(Input::Exit),
+                None => return Input::Exit,
                 Some(None) => {
                     let (lines, pending) = agent.poll_mcp();
                     watch = pending;
@@ -347,7 +348,7 @@ fn read_prompt(
             }
         } else {
             let Some(key) = keys.next() else {
-                return Ok(Input::Exit);
+                return Input::Exit;
             };
             key
         };
@@ -361,16 +362,16 @@ fn read_prompt(
                 done.handle(term::Key::Paste(text.clone()));
                 println!("{}", done.layout(width).redraw(previous));
                 let _ = io::stdout().flush();
-                return Ok(Input::Line(text));
+                return Input::Line(text);
             }
             editor::Outcome::Exit => {
                 println!();
-                return Ok(Input::Exit);
+                return Input::Exit;
             }
             editor::Outcome::Interrupt => {
                 if last_interrupt.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     println!();
-                    return Ok(Input::Exit);
+                    return Input::Exit;
                 }
                 last_interrupt = Some(Instant::now());
                 print!("\r\x1b[J\x1b[2m(Ctrl-C again or Ctrl-D to exit)\x1b[0m\n");
@@ -385,7 +386,9 @@ fn read_prompt(
             editor::Outcome::Compose if !keys.can_compose() => {}
             editor::Outcome::Redraw | editor::Outcome::Compose => {
                 if outcome == editor::Outcome::Compose {
-                    crate::compose::edit_prompt(editor, raw, previous)?;
+                    if let Err(error) = crate::compose::edit_prompt(editor, raw, previous) {
+                        return Input::Error(error);
+                    }
                 } else {
                     print!("\x1b[2J\x1b[H");
                 }
@@ -434,7 +437,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     }
     match &result {
         Ok(_) => {}
-        Err(e) if e.ends_with(tools::STOPPED) => eprintln!("{}", term.dim("stopped")),
+        Err(e) if e.ends_with(tools::STOPPED) => term.dim_line("stopped"),
         Err(e) => {
             let last = e.lines().last().unwrap_or_default();
             let status = last.trim_start_matches('[').trim_end_matches(']');
@@ -678,15 +681,12 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         0 => String::new(),
         n => format!("resumed {n} message{} · ", if n == 1 { "" } else { "s" }),
     };
-    eprintln!(
-        "{}",
-        term.dim(&format!("{resumed}Esc stops a turn · /help · Ctrl-D exits"))
-    );
+    term.dim_line(&format!("{resumed}Esc stops a turn · /help · Ctrl-D exits"));
     let recap = ui::recap(&agent.messages);
     if !recap.is_empty() {
         eprintln!();
         for line in recap {
-            eprintln!("{}", term.dim(&line));
+            term.dim_line(&line);
         }
     }
     // `!` commands run since the last message, for the model with the next.
@@ -701,15 +701,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     // to yet: offer every way to sign in, a subscription included, before
     // the first prompt. Leaving the list still gets a prompt.
     if auth::missing_key(&agent.model.provider) {
-        eprintln!(
-            "{}",
-            term.dim(&format!("not signed in to {} yet", agent.model.provider))
-        );
+        term.dim_line(&format!("not signed in to {} yet", agent.model.provider));
         interactive::login(&mut agent, &mut term, &mut models, "");
         if auth::missing_key(&agent.model.provider) {
-            eprintln!(
-                "{}",
-                term.dim("still not signed in: /login signs in, and /model picks another provider's model")
+            term.dim_line(
+                "still not signed in: /login signs in, and /model picks another provider's model",
             );
         }
     }
@@ -726,12 +722,13 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, &raw)? {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, &raw) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
                 }
                 Input::Exit => break,
+                Input::Error(error) => return Err(error.into()),
             }
         }
         let input = std::mem::take(&mut prompt);
@@ -763,36 +760,33 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 if agent.session.is_some() {
                     agent.session = Some(session::Session::create(&sessions, &cwd)?);
                 }
-                eprintln!("{}", term.dim("new session"));
+                term.dim_line("new session");
             }
             ("/compact", _) => match agent.compact("manual", &mut term) {
                 Ok(true) => {}
-                Ok(false) => eprintln!("{}", term.dim("nothing older to compact")),
+                Ok(false) => term.dim_line("nothing older to compact"),
                 Err(e) => eprintln!("axio: {}", term::clean(&e)),
             },
-            ("/copy", target) => eprintln!(
-                "{}",
-                term.dim(&crate::clipboard::copy(&agent.messages, target))
-            ),
+            ("/copy", target) => term.dim_line(&crate::clipboard::copy(&agent.messages, target)),
             ("/output", _) => match &term.last_output {
                 Some((title, text)) => {
-                    eprintln!("{}", term.dim(&format!("── {title}")));
+                    term.dim_line(&format!("── {title}"));
                     println!("{}", text.trim_end());
                 }
-                None => eprintln!("{}", term.dim("no tool has run yet")),
+                None => term.dim_line("no tool has run yet"),
             },
             ("/undo", _) => match agent.undo() {
                 Ok(done) => {
                     for (path, restored) in done {
                         let what = if restored { "restored" } else { "removed" };
                         let path = ui::short_path(&path.display().to_string(), &cwd);
-                        eprintln!("{}", term.dim(&format!("{what} {path}")));
+                        term.dim_line(&format!("{what} {path}"));
                     }
                 }
-                Err(e) => eprintln!("{}", term.dim(&e)),
+                Err(e) => term.dim_line(&e),
             },
-            ("/fast", _) => eprintln!("{}", term.dim(&toggle_fast(&mut agent))),
-            ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
+            ("/fast", _) => term.dim_line(&toggle_fast(&mut agent)),
+            ("/ultra", _) => term.dim_line(&toggle_ultra(&mut agent)),
             ("/mcp", _) => {
                 agent.join_mcp(&mut term);
                 let failed = agent.mcp().failed.clone();
@@ -896,10 +890,10 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     eprintln!("  {l}");
                 }
             }
-            ("/effort", level) => eprintln!("{}", term.dim(&set_effort(&mut agent, level))),
+            ("/effort", level) => term.dim_line(&set_effort(&mut agent, level)),
             ("/model", m) => {
                 agent.model = Model::parse(m);
-                eprintln!("{}", term.dim(&format!("model: {}", agent.model)));
+                term.dim_line(&format!("model: {}", agent.model));
             }
             ("/session", _) => match &agent.session {
                 Some(s) => eprintln!("{}", s.path.display()),
@@ -948,7 +942,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     &panels::shown(&status_line.after_turn, &panels::AFTER_TURN),
                 );
                 if !line.is_empty() {
-                    eprintln!("{}", term.dim(&line));
+                    term.dim_line(&line);
                 }
                 let left = term.take_queued();
                 if !left.is_empty() {

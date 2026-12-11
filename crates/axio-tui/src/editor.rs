@@ -124,6 +124,7 @@ impl Editor {
     }
 
     /// Puts text in the prompt to edit, as if typed.
+    #[inline(never)]
     pub fn prefill(&mut self, text: &str) {
         self.browsing = None;
         self.set(text);

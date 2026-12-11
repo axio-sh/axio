@@ -1,72 +1,72 @@
 use crate::{editor::Editor, term};
-use axio_core::crypto::{base64url, random};
+use axio_core::private;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::iter::Peekable;
 use std::path::PathBuf;
 use std::process::Command;
+use std::str::Bytes;
 
 #[cold]
-pub fn edit_prompt(editor: &mut Editor, raw: &term::RawMode, row: usize) -> Result<(), String> {
+pub fn edit_prompt(
+    editor: &mut Editor,
+    raw: &term::RawMode,
+    row: usize,
+) -> Result<(), &'static str> {
     print!("\r");
     if row > 0 {
         print!("\x1b[{row}A");
     }
     print!("\x1b[J");
     let _ = io::stdout().flush();
-    let edited = match Draft::new(&editor.text()) {
-        Ok(mut draft) => raw.with_cooked(|| draft.edit())?,
-        Err(e) => Err(e),
+
+    let (mut command, draft) = match prepare(&editor.text()) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            eprintln!("axio: {error}");
+            return Ok(());
+        }
     };
-    match edited {
-        Ok(text) => editor.prefill(&text),
-        Err(e) => eprintln!("axio: editor: {}", term::clean(&e.to_string())),
+    if let Some(error) = raw.run_editor(&mut command)? {
+        eprintln!("axio: {error}");
+    } else if let Ok(text) = fs::read_to_string(&draft.0) {
+        editor.prefill(&term::clean(text.trim_start_matches('\u{feff}')));
+    } else {
+        eprintln!("axio: could not read the editor draft");
     }
     Ok(())
 }
 
-struct Draft {
-    path: PathBuf,
-    command: Command,
-}
-
-impl Draft {
-    fn new(text: &str) -> io::Result<Self> {
-        let visual = std::env::var("VISUAL").ok();
-        let editor = std::env::var("EDITOR").ok();
-        let mut command = editor_command(visual.as_deref(), editor.as_deref())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let name = base64url(&random(12).map_err(io::Error::other)?);
-        let path = std::env::temp_dir().join(format!("axio-draft-{name}.md"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        command.arg(&path);
-        let mut file = options.open(&path)?;
-        let draft = Self { path, command };
-        let written = file.write_all(text.as_bytes());
-        drop(file);
-        written?;
-        Ok(draft)
-    }
-
-    fn edit(&mut self) -> io::Result<String> {
-        let status = term::editor_status(&mut self.command)?;
-        if !status.success() {
-            return Err(io::Error::other("editor exited unsuccessfully"));
-        }
-        let text = fs::read_to_string(&self.path)?;
-        Ok(term::clean(text.trim_start_matches('\u{feff}')))
-    }
-}
+struct Draft(PathBuf);
 
 impl Drop for Draft {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(&self.0);
     }
+}
+
+fn prepare(text: &str) -> Result<(Command, Draft), &'static str> {
+    let visual = std::env::var("VISUAL").ok();
+    let editor = std::env::var("EDITOR").ok();
+    let mut command = editor_command(visual.as_deref(), editor.as_deref())?;
+    let path = private::temporary_path("axio-draft", ".md")
+        .map_err(|_| "could not name the editor draft")?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    command.arg(&path);
+    let mut file = options
+        .open(&path)
+        .map_err(|_| "could not create the editor draft")?;
+    let draft = Draft(path);
+    let written = file.write_all(text.as_bytes());
+    drop(file);
+    written.map_err(|_| "could not write the editor draft")?;
+    Ok((command, draft))
 }
 
 fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Result<Command, &'static str> {
@@ -75,9 +75,8 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Result<Command,
         .filter(|s| !s.trim().is_empty())
         .or(editor.filter(|s| !s.trim().is_empty()))
         .unwrap_or(default);
-    let mut words = words(command)?.into_iter();
-    let program = words
-        .next()
+    let mut words = command.bytes().peekable();
+    let program = next_arg(&mut words)?
         .filter(|s| !s.is_empty())
         .ok_or("editor command has no program")?;
     #[cfg(windows)]
@@ -94,66 +93,65 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Result<Command,
         }
     };
     let mut command = Command::new(program);
-    command.args(words);
+    while let Some(word) = next_arg(&mut words)? {
+        command.arg(word);
+    }
     Ok(command)
 }
 
 /// Shell quoting and escaping, without expanding variables or metacharacters.
-fn words(command: &str) -> Result<Vec<String>, &'static str> {
-    let mut args = Vec::new();
-    let mut chars = command.chars().peekable();
-    let mut quote = None;
-    let mut word = String::new();
+fn next_arg(bytes: &mut Peekable<Bytes<'_>>) -> Result<Option<String>, &'static str> {
+    let mut quote = 0;
+    let mut word = Vec::new();
     let mut started = false;
-    while let Some(ch) = chars.next() {
-        match ch {
-            ch if quote == Some(ch) => quote = None,
-            '\'' | '"' if quote.is_none() => {
-                quote = Some(ch);
-                started = true;
+    while let Some(mut byte) = bytes.next() {
+        if quote == 0 && byte.is_ascii_whitespace() {
+            if started {
+                break;
             }
-            ch if ch.is_ascii_whitespace() && quote.is_none() => {
-                if started {
-                    args.push(std::mem::take(&mut word));
-                    started = false;
+            continue;
+        }
+        if quote != 0 && quote == byte {
+            quote = 0;
+            continue;
+        }
+        if quote == 0 && matches!(byte, b'\'' | b'"') {
+            quote = byte;
+            started = true;
+            continue;
+        }
+        if byte == b'\\' && quote != b'\'' {
+            if let Some(&next) = bytes.peek() {
+                if next == b'\n' {
+                    bytes.next();
+                    continue;
                 }
-            }
-            '\\' if quote != Some('\'') => {
-                match (quote, chars.peek().copied()) {
-                    (_, Some('\n')) => {
-                        chars.next();
-                        continue;
-                    }
-                    (Some('"'), Some('"' | '$' | '`')) => {}
-                    (Some('"'), Some('\\')) if !cfg!(windows) => {}
-                    (None, Some(c))
-                        if !cfg!(windows) || c.is_ascii_whitespace() || matches!(c, '"' | '\'') => {
-                    }
-                    (None, None) if !cfg!(windows) => {
-                        return Err("unterminated escape in editor command");
-                    }
-                    _ => {
-                        started = true;
-                        word.push(ch);
-                        continue;
-                    }
+                let escape = if quote == 0 {
+                    !cfg!(windows) || next.is_ascii_whitespace() || matches!(next, b'\'' | b'"')
+                } else {
+                    matches!(next, b'"' | b'$' | b'`') || (!cfg!(windows) && next == b'\\')
+                };
+                if escape {
+                    bytes.next();
+                    byte = next;
                 }
-                started = true;
-                word.extend(chars.next());
-            }
-            _ => {
-                started = true;
-                word.push(ch);
+            } else if !cfg!(windows) && quote == 0 {
+                return Err("unterminated escape in editor command");
             }
         }
+        started = true;
+        word.push(byte);
     }
-    if quote.is_some() {
+    if quote != 0 {
         return Err("unterminated quote in editor command");
     }
-    if started {
-        args.push(word);
+    if !started {
+        return Ok(None);
     }
-    Ok(args)
+    // Quoting only removes ASCII bytes, preserving UTF-8.
+    String::from_utf8(word)
+        .map(Some)
+        .map_err(|_| "invalid UTF-8 in editor command")
 }
 
 #[cfg(test)]
@@ -162,15 +160,18 @@ mod tests {
 
     #[test]
     fn editor_precedence_and_quoted_arguments() {
-        let cmd =
-            editor_command(Some(r#"code --wait 'two words' "" $(literal)"#), Some("vi")).unwrap();
+        let cmd = editor_command(
+            Some(r#"code --wait 'two words' "" $(literal) "café""#),
+            Some("vi"),
+        )
+        .unwrap();
         assert_eq!(
             cmd.get_program(),
             if cfg!(windows) { "code.exe" } else { "code" }
         );
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
-            ["--wait", "two words", "", "$(literal)"]
+            ["--wait", "two words", "", "$(literal)", "café"]
         );
         assert_eq!(
             editor_command(Some(" "), Some("vim"))
