@@ -143,16 +143,33 @@ pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
 /// what a line means. `said` is filled only when `keep_said`.
 fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = BufReader::new(file);
     let mut messages = Vec::new();
     // Each entry with the history's length once it was in, which is what a
     // rewind counts in.
     let mut said: Vec<(usize, Entry)> = Vec::new();
     // Entries before this predate the last compaction; no rewind reaches them.
     let mut floor = 0;
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|e| e.to_string())?;
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue; // a line cut short by a crash
+    loop {
+        let mut buf = Vec::new();
+        let n = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+        // A header that is not UTF-8 used to fail the whole load. Repair the
+        // bytes and, if they are still not a record, skip the line. Later
+        // records stay.
+        let line = String::from_utf8_lossy(&buf);
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue; // a line cut short by a crash, or a header that will not parse
         };
         match v["type"].as_str() {
             Some("message") => {
@@ -507,6 +524,20 @@ fn replace_file(tmp: &Path, dest: &Path) -> Result<(), String> {
 /// Listing a session never reads more than this much of its file.
 const LIST_BYTES: usize = 64 * 1024;
 
+/// A listed title or first prompt. Cut on a character boundary.
+const SUMMARY_CAP: usize = 1024;
+
+fn cap_summary(text: &str) -> String {
+    if text.len() <= SUMMARY_CAP {
+        return text.to_string();
+    }
+    let mut end = SUMMARY_CAP;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 /// Title, directory and first prompt from the start of the file. Reading
 /// stops at the first user prompt, and never past [`LIST_BYTES`].
 fn preview(path: &Path) -> Option<Summary> {
@@ -533,7 +564,8 @@ fn preview(path: &Path) -> Option<Summary> {
             title = v["title"]
                 .as_str()
                 .map(sanitize_title)
-                .filter(|t| !t.is_empty());
+                .filter(|t| !t.is_empty())
+                .map(|t| cap_summary(&t));
             cwd = v["cwd"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -542,7 +574,7 @@ fn preview(path: &Path) -> Option<Summary> {
         }
         note_value(&v, &mut messages, &mut last_user);
         if let Some(text) = user_text_of(&v) {
-            first_prompt = text;
+            first_prompt = cap_summary(&text);
             break;
         }
     }
@@ -1050,6 +1082,43 @@ mod tests {
                 .iter()
                 .any(|m| m.text().contains("after the bound"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_huge_first_prompt_is_capped_in_the_summary() {
+        let dir = scratch("cap");
+        let prompt: String = "你".repeat(800);
+        assert!(prompt.len() > SUMMARY_CAP);
+        let mut s = Session::create(&dir, Path::new("/w")).unwrap();
+        s.set_title(&prompt).unwrap();
+        s.append(&Message::user_text(&prompt)).unwrap();
+        drop(s);
+        let listed = recent(&dir, 10);
+        assert_eq!(listed.len(), 1);
+        for text in [&listed[0].first_prompt, listed[0].title.as_deref().unwrap()] {
+            assert!(text.len() <= SUMMARY_CAP, "{}", text.len());
+            assert!(prompt.starts_with(text));
+            assert_ne!(text, &prompt);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_header_that_is_not_utf8_keeps_the_records_after_it() {
+        let dir = scratch("bad-header");
+        let path = dir.join("bad.jsonl");
+        let mut bytes = b"\xff not a header\n".to_vec();
+        bytes.extend_from_slice(
+            b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n",
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let loaded = load(&path).expect("records after a bad header still load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text(), "kept");
+        let listed = recent(&dir, 10);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].first_prompt, "kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
