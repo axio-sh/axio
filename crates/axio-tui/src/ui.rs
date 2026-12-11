@@ -86,6 +86,11 @@ impl Term {
         }
     }
 
+    /// Colours code blocks as the `theme` setting names.
+    pub fn set_theme(&mut self, name: Option<&str>) {
+        self.md.theme = crate::highlight::theme(name);
+    }
+
     pub fn paint(&self, code: &str, s: &str) -> String {
         paint(self.color, code, s)
     }

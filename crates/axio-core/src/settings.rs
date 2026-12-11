@@ -18,6 +18,8 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
+    /// Colours for code blocks in the terminal: `dark`, `light` or `none`.
+    pub theme: Option<String>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -121,6 +123,7 @@ impl Settings {
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
+            theme: over.theme.or(self.theme),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions
@@ -331,15 +334,19 @@ mod tests {
         let root = tmp("proj");
         std::fs::write(
             home.join("settings.json"),
-            r#"{"model": "anthropic/a", "effort": "high", "unknownKey": 1}"#,
+            r#"{"model": "anthropic/a", "effort": "high", "theme": "light", "unknownKey": 1}"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join(".axio")).unwrap();
-        std::fs::write(root.join(".axio/settings.json"), r#"{"model": "openai/b"}"#).unwrap();
+        std::fs::write(
+            root.join(".axio/settings.json"),
+            r#"{"model": "openai/b", "theme": "none"}"#,
+        )
+        .unwrap();
         let s = Settings::load(&home, Some(&root)).unwrap();
         assert_eq!(
-            (s.model.as_deref(), s.effort.as_deref()),
-            (Some("openai/b"), Some("high"))
+            (s.model.as_deref(), s.effort.as_deref(), s.theme.as_deref()),
+            (Some("openai/b"), Some("high"), Some("none"))
         );
         let s = Settings::load(&home, None).unwrap();
         assert_eq!(s.model.as_deref(), Some("anthropic/a"));

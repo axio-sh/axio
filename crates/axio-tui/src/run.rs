@@ -636,6 +636,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         project,
         profile,
         mut status_line,
+        theme,
         servers,
         mcp_failed: _,
         role_list,
@@ -643,7 +644,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         source,
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
-    let mut term = crate::term_for(&cwd);
+    let mut term = crate::term_for(&cwd, theme.as_deref());
 
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
@@ -846,6 +847,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 // Status line changes apply at once.
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
+                    term.set_theme(c.theme.as_deref());
                 }
             }
             ("/rewind", _) => {

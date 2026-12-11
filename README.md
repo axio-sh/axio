@@ -618,6 +618,12 @@ Commands:
   applies at once), or in settings.json, where an empty list hides the line:
   `"statusLine": {"underPrompt": ["model", "context", "cost"], "afterTurn":
   ["context", "output", "cache", "time", "speed", "first"]}`.
+- Code blocks in Rust, Python, JavaScript or TypeScript, Go, shell, JSON,
+  TOML, YAML and C show keywords, strings, comments and numbers in your
+  terminal's own 16 colours, so its palette decides the look. `"theme"` in
+  settings.json, or `/settings` → "Code colours", picks `dark` (the
+  default), `light` or `none` (code in one colour). `NO_COLOR`, or output
+  that is not a terminal, prints the markdown as written.
 - `/context` shows what fills the context window: a bar, then the system
   prompt, AGENTS.md, skills list, MCP guidance, built-in tools, the Agent
   tool, each MCP server's tools and the messages, with the free space and

@@ -1,6 +1,9 @@
 //! Renders the model's markdown for the terminal as it streams, word by
 //! word: headings, emphasis, inline code, fenced code blocks, bullets,
-//! quotes, rules and links.
+//! quotes, rules and links. Code in a known language is highlighted
+//! (`highlight.rs`).
+
+use crate::highlight::{Highlighter, Theme};
 
 const BOLD: &str = "\x1b[1m";
 const NO_BOLD: &str = "\x1b[22m";
@@ -17,6 +20,8 @@ pub struct Markdown {
     /// Set once the current line's prefix is printed: what closes it.
     open: Option<&'static str>,
     in_code: bool,
+    /// The open code block's lexer, when its language is highlighted.
+    code: Option<Highlighter>,
     /// Without colour: whether the last text printed left a line open.
     mid_line: bool,
     /// Rows of a table being read; it prints aligned once it ends.
@@ -24,6 +29,8 @@ pub struct Markdown {
     /// Terminal columns, so a table too wide for them prints as written.
     pub width: usize,
     pub color: bool,
+    /// Colours for code; none prints code in one colour.
+    pub theme: Option<Theme>,
 }
 
 impl Markdown {
@@ -75,6 +82,7 @@ impl Markdown {
         self.pending.clear();
         self.open = None;
         self.in_code = false;
+        self.code = None;
         self.table.clear();
         self.mid_line = false;
     }
@@ -86,7 +94,10 @@ impl Markdown {
         }
         let mut out = self.end_table();
         out += &match self.open.take() {
-            Some(close) if self.in_code => format!("{rest}{close}"),
+            Some(close) if self.in_code => match &mut self.code {
+                Some(h) => h.feed(rest) + &h.end_line(),
+                None => format!("{rest}{close}"),
+            },
             Some(close) => format!("{}{close}", inline_in(rest, base(close))),
             None => self.line(rest),
         };
@@ -184,7 +195,10 @@ impl Markdown {
                 if trimmed.is_empty() || "```".starts_with(trimmed) || trimmed.starts_with("```") {
                     return out;
                 }
-                out = format!("{DIM}│{NO_BOLD} {CODE}");
+                out = format!("{DIM}│{NO_BOLD} ");
+                if self.code.is_none() {
+                    out.push_str(CODE);
+                }
                 self.open = Some(NO_COLOR);
             } else {
                 if !first_word_done || trimmed.starts_with(['`', '|']) {
@@ -198,7 +212,11 @@ impl Markdown {
             }
         }
         if self.in_code {
-            out.push_str(&std::mem::take(&mut self.pending));
+            let text = std::mem::take(&mut self.pending);
+            match &mut self.code {
+                Some(h) => out.push_str(&h.feed(&text)),
+                None => out.push_str(&text),
+            }
             return out;
         }
         let safe = self
@@ -220,13 +238,21 @@ impl Markdown {
         if trimmed.starts_with("```") {
             self.in_code = !self.in_code;
             let lang = trimmed.trim_start_matches('`').trim();
+            self.code = if self.in_code {
+                Highlighter::new(lang, self.theme)
+            } else {
+                None
+            };
             return match (self.in_code, lang.is_empty()) {
                 (true, false) => format!("{DIM}  {lang}{NO_BOLD}"),
                 _ => String::new(),
             };
         }
         if self.in_code {
-            return format!("{DIM}│{NO_BOLD} {CODE}{line}{NO_COLOR}");
+            return match &mut self.code {
+                Some(h) => format!("{DIM}│{NO_BOLD} {}{}", h.feed(line), h.end_line()),
+                None => format!("{DIM}│{NO_BOLD} {CODE}{line}{NO_COLOR}"),
+            };
         }
         let indent = &line[..line.len() - trimmed.len()];
         if matches!(trimmed, "---" | "***" | "___") {
@@ -538,6 +564,42 @@ mod tests {
         assert_eq!(md.push("la\n``"), format!("la{NO_COLOR}\n"));
         assert_eq!(md.push("`\ndone"), "\n");
         assert_eq!(md.flush(), "done\n");
+    }
+
+    #[test]
+    fn code_in_a_known_language_is_highlighted_as_it_streams() {
+        let mut md = Markdown::new(true);
+        md.theme = crate::highlight::theme(None);
+        let bar = format!("{DIM}│{NO_BOLD} ");
+        assert_eq!(
+            md.push("```rust\nlet n = 4"),
+            format!("{DIM}  rust{NO_BOLD}\n{bar}\x1b[35mlet{NO_COLOR} n = ")
+        );
+        assert_eq!(
+            md.push("2; // \"x\"\n"),
+            format!("\x1b[33m42{NO_COLOR}; {DIM}// \"x\"{NO_BOLD}\n")
+        );
+        assert_eq!(
+            md.push("```\n```text\nlet\n```\n"),
+            format!("\n{DIM}  text{NO_BOLD}\n{bar}{CODE}let{NO_COLOR}\n\n"),
+            "an unknown language keeps one colour"
+        );
+        md.theme = crate::highlight::theme(Some("none"));
+        assert_eq!(
+            md.push("```rust\nlet\n```\n"),
+            format!("{DIM}  rust{NO_BOLD}\n{bar}{CODE}let{NO_COLOR}\n\n"),
+            "theme none keeps one colour"
+        );
+    }
+
+    #[test]
+    fn no_highlighting_without_color() {
+        let mut md = Markdown::new(false);
+        md.theme = crate::highlight::theme(None);
+        assert_eq!(
+            md.push("```rust\nlet x = 1;\n```\n"),
+            "```rust\nlet x = 1;\n```\n"
+        );
     }
 
     #[test]

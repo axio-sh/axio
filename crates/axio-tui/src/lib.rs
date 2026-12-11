@@ -20,6 +20,7 @@ use axio_core::{
 };
 
 mod editor;
+mod highlight;
 mod interactive;
 mod markdown;
 mod menu;
@@ -50,9 +51,10 @@ pub fn text(
     agent: &mut Agent,
     source: &str,
     cwd: &Path,
+    theme: Option<&str>,
     prompt: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
-    let mut term = term_for(cwd);
+    let mut term = term_for(cwd, theme);
     agent.start(source, &mut term)?;
     let prompt = prompt()?;
     let result = agent.prompt(&prompt, &mut term);
@@ -62,12 +64,14 @@ pub fn text(
 }
 
 /// The front end for `cwd`, in colour on each stream that is a terminal
-/// unless `NO_COLOR` is set.
-fn term_for(cwd: &Path) -> ui::Term {
+/// unless `NO_COLOR` is set, with code coloured as `theme` names.
+fn term_for(cwd: &Path, theme: Option<&str>) -> ui::Term {
     let no_color = std::env::var_os("NO_COLOR").is_some();
-    ui::Term::new(
+    let mut term = ui::Term::new(
         cwd,
         io::stderr().is_terminal() && !no_color,
         io::stdout().is_terminal() && !no_color,
-    )
+    );
+    term.set_theme(theme);
+    term
 }
