@@ -1,0 +1,96 @@
+name: development release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    # The owner sets AXIO_DEV_RELEASES to 'on' after reviewing the first manual release.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.AXIO_DEV_RELEASES == 'on')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      built: ${{ steps.metadata.outputs.built }}
+      notes: ${{ steps.metadata.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare version and notes
+        id: metadata
+        shell: bash
+        run: |
+          version=$(sh scripts/dev-version.sh)
+          built=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          {
+            printf 'version=%s\nbuilt=%s\n' "$version" "$built"
+            echo 'notes<<AXIO_RELEASE_NOTES'
+            sh scripts/dev-version.sh --notes
+            echo 'AXIO_RELEASE_NOTES'
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build-binaries.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source: main
+      built: ${{ needs.prepare.outputs.built }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    # One publish at a time; a newer waiting run replaces an older one.
+    concurrency:
+      group: axio-development-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: axio-*
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NOTES: ${{ needs.prepare.outputs.notes }}
+        run: |
+          tag="v${VERSION%%+*}"
+          # A rerun can reach this step after the release was already published.
+          published=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease,targetCommitish \
+            --jq 'select(.isPrerelease and (.isDraft | not)) | .targetCommitish' 2>/dev/null || :)
+          if [ "$published" = "$GITHUB_SHA" ]; then
+            exit 0
+          fi
+          (cd dist && sha256sum axio-* > SHA256SUMS && cat SHA256SUMS)
+          printf '%s\n' "$NOTES" > notes.md
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "axio $VERSION" --notes-file notes.md \
+            --prerelease --latest=false
+      - name: Keep the ten newest development releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expired=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -r '[.[][] | select(.prerelease and (.draft | not) and
+              (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?-dev\\.[0-9]+$")))] |
+              sort_by(.published_at, .id) | reverse | .[10:][] | .tag_name')
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            fi
+          done <<< "$expired"

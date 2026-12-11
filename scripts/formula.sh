@@ -4,6 +4,9 @@
 set -eu
 v=${1:?usage: sh scripts/formula.sh X.Y.Z}
 v=${v#v}
+case "$v" in
+  *-dev*) echo "Homebrew does not install a development build (v$v)" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 url=https://github.com/axio-sh/axio/releases/download/v$v
 sums=$(curl -fsSL "$url/SHA256SUMS")
