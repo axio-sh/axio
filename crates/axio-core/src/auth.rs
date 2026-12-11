@@ -229,33 +229,46 @@ pub fn save(path: &Path, provider: &str, field: &str, value: &str) -> Result<(),
     })
 }
 
-/// `provider`'s API key: its environment names in order ([`key_names`]),
-/// then the key `/login` saved for it.
+/// `provider`'s API key: each of its environment names in order
+/// ([`key_names`]), then the key `/login` saved for it.
 pub fn api_key(provider: &str) -> Option<String> {
-    api_key_under(|env| get(env, provider, "apiKey"), provider)
+    api_key_under(
+        |env| std::env::var(env).ok().filter(|v| !v.is_empty()),
+        || {
+            let all = read(path()?);
+            all.get(provider)?["apiKey"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        },
+        provider,
+    )
 }
 
-/// [`api_key`] with each environment name looked up through `read`.
+/// [`api_key`] with the environment read through `env` and the saved key
+/// through `saved`, which is asked only when no environment name is set.
 pub(crate) fn api_key_under(
-    read: impl Fn(&str) -> Option<String>,
+    env: impl Fn(&str) -> Option<String>,
+    saved: impl FnOnce() -> Option<String>,
     provider: &str,
 ) -> Option<String> {
-    key_names(provider).into_iter().find_map(|env| read(&env))
+    key_names(provider)
+        .into_iter()
+        .find_map(|name| env(&name))
+        .or_else(saved)
 }
 
 /// The environment names `provider`'s API key may have: axio's own
-/// `<NAME>_API_KEY` first, then the name the service's own tools read,
-/// where that is another one. A key set for Ollama or OpenCode itself signs
-/// axio in too.
+/// `<NAME>_API_KEY` first, then the name OpenCode's own tools read. Ollama's
+/// `OLLAMA_API_KEY` is left out on purpose: it is often set for a local or
+/// private Ollama, and reading it would send that key to ollama.com.
 pub fn key_names(provider: &str) -> Vec<String> {
     let mut names = vec![format!(
         "{}_API_KEY",
         provider.to_uppercase().replace('-', "_")
     )];
-    match provider {
-        crate::provider::OLLAMA_CLOUD => names.push("OLLAMA_API_KEY".into()),
-        crate::provider::opencode::PROVIDER => names.push("OPENCODE_API_KEY".into()),
-        _ => {}
+    if provider == crate::provider::opencode::PROVIDER {
+        names.push("OPENCODE_API_KEY".into());
     }
     names
 }
@@ -375,10 +388,7 @@ mod tests {
 
     #[test]
     fn a_service_key_is_found_under_axios_name_or_its_own() {
-        assert_eq!(
-            key_names("ollama-cloud"),
-            ["OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"]
-        );
+        assert_eq!(key_names("ollama-cloud"), ["OLLAMA_CLOUD_API_KEY"]);
         assert_eq!(
             key_names("opencode-go"),
             ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"]
@@ -388,25 +398,36 @@ mod tests {
             let names = names.to_vec();
             move |env: &str| names.contains(&env).then(|| format!("from {env}"))
         };
+        let saved = || Some("saved".to_string());
         assert_eq!(
-            api_key_under(set(&["OLLAMA_API_KEY"]), "ollama-cloud").as_deref(),
-            Some("from OLLAMA_API_KEY")
+            // A local Ollama's key never signs axio in to Ollama Cloud.
+            api_key_under(set(&["OLLAMA_API_KEY"]), || None, "ollama-cloud"),
+            None
+        );
+        assert_eq!(
+            api_key_under(set(&["OPENCODE_API_KEY"]), saved, "opencode-go").as_deref(),
+            Some("from OPENCODE_API_KEY"),
+            "every environment name comes before the saved key"
         );
         assert_eq!(
             // Axio's own name is the more specific one, so it wins.
             api_key_under(
-                set(&["OLLAMA_API_KEY", "OLLAMA_CLOUD_API_KEY"]),
-                "ollama-cloud"
+                set(&["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"]),
+                saved,
+                "opencode-go"
             )
             .as_deref(),
-            Some("from OLLAMA_CLOUD_API_KEY")
+            Some("from OPENCODE_GO_API_KEY")
         );
         assert_eq!(
-            api_key_under(set(&["OLLAMA_API_KEY"]), "opencode-go"),
+            api_key_under(set(&[]), saved, "opencode-go").as_deref(),
+            Some("saved")
+        );
+        assert_eq!(
+            api_key_under(set(&["OPENCODE_API_KEY"]), || None, "ollama-cloud"),
             None,
             "one service's key never serves another"
         );
-        assert_eq!(api_key_under(set(&[]), "opencode-go"), None);
     }
 
     #[test]

@@ -4,6 +4,35 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
+/// Removes every variable that could sign axio in or point it at a real
+/// service, so a developer's shell never leaks into these tests and no
+/// child sends a real key anywhere. Tests add their own after this.
+fn clean(cmd: &mut Command) -> &mut Command {
+    for name in [
+        "AXIO_MODEL",
+        "AXIO_EFFORT",
+        "AXIO_PERMISSION_MODE",
+        "AXIO_PROFILE",
+        "AXIO_DEPTH",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
+        "OLLAMA_API_KEY",
+        "OLLAMA_CLOUD_API_KEY",
+        "OLLAMA_CLOUD_BASE_URL",
+        "OPENCODE_API_KEY",
+        "OPENCODE_GO_API_KEY",
+        "OPENCODE_GO_BASE_URL",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 #[test]
 fn options_come_before_a_session_and_start_nothing() {
     let home = std::env::temp_dir().join(format!("axio-acp-options-{}", std::process::id()));
@@ -27,21 +56,10 @@ fn options_come_before_a_session_and_start_nothing() {
     )
     .unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
+    let mut child = clean(&mut Command::new(env!("CARGO_BIN_EXE_axio")))
         .arg("acp")
         .current_dir(&project)
         .env("AXIO_HOME", &home)
-        .env_remove("AXIO_MODEL")
-        .env_remove("AXIO_EFFORT")
-        .env_remove("AXIO_PERMISSION_MODE")
-        .env_remove("AXIO_PROFILE")
-        .env_remove("AXIO_DEPTH")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("OPENROUTER_API_KEY")
-        .env_remove("OLLAMA_CLOUD_API_KEY")
-        .env_remove("OPENCODE_GO_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -92,7 +110,7 @@ fn options_come_before_a_session_and_start_nothing() {
     assert!(!mark.exists(), "an MCP server was started");
 
     let relative = {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_axio"))
+        let mut c = clean(&mut Command::new(env!("CARGO_BIN_EXE_axio")))
             .arg("acp")
             .env("AXIO_HOME", &home)
             .stdin(Stdio::piped())
@@ -122,20 +140,11 @@ fn options_come_before_a_session_and_start_nothing() {
 /// One `_axio/options` answer from an `axio acp` with `home` as its home
 /// and `env` added to its environment.
 fn options_of(home: &std::path::Path, project: &std::path::Path, env: &[(&str, &str)]) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
+    let mut child = clean(&mut Command::new(env!("CARGO_BIN_EXE_axio")))
         .arg("acp")
         .current_dir(project)
         .env("AXIO_HOME", home)
-        .env_remove("AXIO_MODEL")
         .envs(env.iter().copied())
-        .env_remove("AXIO_PROFILE")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
-        .env_remove("ANTHROPIC_BASE_URL")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("OPENROUTER_API_KEY")
-        .env_remove("OLLAMA_CLOUD_API_KEY")
-        .env_remove("OPENCODE_GO_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -207,8 +216,9 @@ fn a_key_in_the_services_own_name_counts_as_signed_in() {
     let _ = std::fs::remove_dir_all(&home);
     let project = home.join("project");
     std::fs::create_dir_all(&project).unwrap();
-    // Ollama's and OpenCode's own tools read these names, so a key set for
-    // them signs axio in too. The addresses have nothing listening, so
+    // OpenCode's own tools read OPENCODE_API_KEY, so a key set for them signs
+    // axio in too. OLLAMA_API_KEY is often a local Ollama's, so it does not
+    // sign axio in to Ollama Cloud. The addresses have nothing listening, so
     // listing models fails at once without leaving the machine.
     let r = options_of(
         &home,
@@ -222,7 +232,7 @@ fn a_key_in_the_services_own_name_counts_as_signed_in() {
     );
     assert_eq!(
         r["result"]["_meta"]["axio"]["signedIn"],
-        json!(["ollama-cloud", "opencode-go"]),
+        json!(["opencode-go"]),
         "{r:#}"
     );
     std::fs::remove_dir_all(home).unwrap();

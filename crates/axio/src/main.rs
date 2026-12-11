@@ -78,9 +78,9 @@ Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, 
 /hooks, /plugins, /session, /help, /quit, plus your own
 
 Credentials come from the environment (ANTHROPIC_API_KEY or
-ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_CLOUD_API_KEY
-or OLLAMA_API_KEY, OPENCODE_GO_API_KEY or OPENCODE_API_KEY, <NAME>_BASE_URL
-and <NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
+ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_CLOUD_API_KEY,
+OPENCODE_GO_API_KEY or OPENCODE_API_KEY, <NAME>_BASE_URL and <NAME>_API_KEY
+for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
 
 #[derive(Default)]
@@ -2246,12 +2246,13 @@ mod tests {
         assert!(USAGE.contains("openrouter/<vendor>/<id>"));
         for key in [
             "OLLAMA_CLOUD_API_KEY",
-            "OLLAMA_API_KEY",
             "OPENCODE_GO_API_KEY",
             "OPENCODE_API_KEY",
         ] {
             assert!(USAGE.contains(key), "the help does not name {key}");
         }
+        // A local Ollama's key is not Ollama Cloud's.
+        assert!(!USAGE.contains("OLLAMA_API_KEY"));
     }
 
     #[test]

@@ -81,7 +81,7 @@ read-only sub-agents are held to read-only by permission rules instead.
   Several can be signed in at once, and `/model` switches between them in the
   middle of a conversation, tool calls included.
 - **Subscriptions**: Ollama Cloud (`ollama-cloud/<model>`, key
-  `OLLAMA_CLOUD_API_KEY` or `OLLAMA_API_KEY`) and OpenCode Go
+  `OLLAMA_CLOUD_API_KEY`; a local Ollama's `OLLAMA_API_KEY` is not used) and OpenCode Go
   (`opencode-go/<model>`, key `OPENCODE_GO_API_KEY` or `OPENCODE_API_KEY`).
   `/login` saves either key, `/model` lists the models the account may use
   from the service, and `OLLAMA_CLOUD_BASE_URL` or `OPENCODE_GO_BASE_URL`
