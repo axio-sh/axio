@@ -115,7 +115,8 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name();
-        if path.is_dir() {
+        // As ripgrep without -L: a symlinked folder may lead out of the search.
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
             if !SKIP.iter().any(|s| name == *s) {
                 walk(&path, root, out);
             }

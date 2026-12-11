@@ -1038,7 +1038,14 @@ impl Agent {
         }
         let mut content = vec![Block::Text { text: text.into() }];
         content.extend(attached);
-        for (block, note) in crate::context::mentions(text, &self.cwd) {
+        // A scoped worker's brief holds file contents, and an @path read
+        // here would skip the scope.
+        let mentions = if self.scope.is_some() {
+            Vec::new()
+        } else {
+            crate::context::mentions(text, &self.cwd)
+        };
+        for (block, note) in mentions {
             ui.event(Event::Notice(&note));
             content.push(block);
         }
