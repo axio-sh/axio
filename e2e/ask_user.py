@@ -51,11 +51,12 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, HOME=HOME, AXIO_HOME=os.path.join(HOME, "axio"),
                AXIO_MODEL="stub/test", STUB_BASE_URL=f"http://127.0.0.1:{server.server_port}",
-               NO_COLOR="1", TERM="xterm", AXIO_PERMISSION_MODE="default")
+               NO_COLOR="1", TERM="xterm", COLUMNS="100", AXIO_PERMISSION_MODE="default")
     for case, expected in [
         ("single", '["Text"]'),
         ("multiple", '["JSON","Text"]'),
         ("custom", "YAML"),
+        ("custom-cancel", "user declined"),
         ("cancel", "user declined"),
     ]:
         pid, fd = pty.fork()
@@ -87,9 +88,9 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
                 press(b"\r", "[x] JSON")
                 press(b"\x1b[B\r", "[x] Text")
                 press(b"Done\r", "Recorded answer.")
-            elif case == "custom":
+            elif case.startswith("custom"):
                 press(b"Other\r", "Your answer")
-                press(b"YAML\r", "Recorded answer.")
+                press(b"YAML\r" if case == "custom" else b"\x1b", "Recorded answer.")
             elif case == "cancel":
                 press(b"\x1b", "Recorded answer.")
             else:
