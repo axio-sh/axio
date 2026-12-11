@@ -60,6 +60,16 @@ pub struct ServerConfig {
     pub sse: bool,
 }
 
+impl ServerConfig {
+    pub fn transport(&self) -> &'static str {
+        match (&self.url, self.sse) {
+            (Some(_), true) => "sse",
+            (Some(_), false) => "http",
+            (None, _) => "stdio",
+        }
+    }
+}
+
 /// `${VAR}` from the environment, so tokens stay out of config files.
 fn expand_env(text: &str) -> String {
     let mut out = String::new();
@@ -82,12 +92,11 @@ fn expand_env(text: &str) -> String {
     out
 }
 
-/// Servers from `{"mcpServers": {...}}` documents. Entries axio cannot run
-/// yet (HTTP and SSE transports) or that are disabled are reported, not
-/// started.
+/// Enabled and disabled servers from `{"mcpServers": {...}}` documents.
 #[derive(Debug, Default)]
 pub struct Config {
     pub servers: Vec<ServerConfig>,
+    pub disabled: Vec<ServerConfig>,
     pub skipped: Vec<String>,
 }
 
@@ -108,9 +117,6 @@ impl Config {
             return;
         };
         for (name, s) in servers {
-            if s["disabled"] == true || s["enabled"] == false {
-                continue;
-            }
             let kind = s["type"].as_str().unwrap_or(if s.get("url").is_some() {
                 "http"
             } else {
@@ -140,14 +146,24 @@ impl Config {
                     .push(format!("{}: {name}: it has no command", source.display()));
                 continue;
             }
-            if self.servers.iter().any(|x| &x.name == name) {
+            if self
+                .servers
+                .iter()
+                .chain(&self.disabled)
+                .any(|x| &x.name == name)
+            {
                 self.skipped.push(format!(
                     "{}: {name}: a server with this name is already configured",
                     source.display()
                 ));
                 continue;
             }
-            self.servers.push(ServerConfig {
+            let servers = if s["disabled"] == true || s["enabled"] == false {
+                &mut self.disabled
+            } else {
+                &mut self.servers
+            };
+            servers.push(ServerConfig {
                 name: name.clone(),
                 command: expand(command, root),
                 args: s["args"]
@@ -191,6 +207,49 @@ impl Config {
     }
 }
 
+pub enum ConfigEdit {
+    Add(Value),
+    Remove,
+    Enabled(bool),
+}
+
+/// Changes only the named entry, preserving config fields Axio does not use.
+pub fn edit_config(path: &Path, name: &str, edit: ConfigEdit) -> Result<(), String> {
+    let _held = crate::auth::hold(path)?;
+    let mut doc = crate::auth::read_whole(path)?;
+    let servers = doc
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("mcpServers must be an object")?;
+    match edit {
+        ConfigEdit::Add(entry) => {
+            if servers.contains_key(name) {
+                return Err("an MCP server with that name is already configured".into());
+            }
+            servers.insert(name.into(), entry);
+        }
+        ConfigEdit::Remove => {
+            servers.remove(name).ok_or("no MCP server with that name")?;
+        }
+        ConfigEdit::Enabled(enabled) => {
+            let server = servers
+                .get_mut(name)
+                .and_then(Value::as_object_mut)
+                .ok_or("no MCP server object with that name")?;
+            if enabled {
+                server.remove("disabled");
+                if server.get("enabled") == Some(&Value::Bool(false)) {
+                    server.insert("enabled".into(), Value::Bool(true));
+                }
+            } else {
+                server.insert("disabled".into(), Value::Bool(true));
+            }
+        }
+    }
+    crate::auth::write(path, &doc)
+}
+
 type Pending = Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>>;
 
 struct StdioConn {
@@ -218,7 +277,13 @@ impl StdioConn {
     fn spawn(cfg: &ServerConfig, cwd: &Path) -> Result<StdioConn, String> {
         let mut child = Command::new(&cfg.command)
             .args(&cfg.args)
-            .envs(cfg.env.iter().map(|(k, v)| (k, v)))
+            .envs(cfg.env.iter().filter_map(|(key, value)| {
+                if let Some(name) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+                    std::env::var_os(name).map(|v| (key, v))
+                } else {
+                    Some((key, value.into()))
+                }
+            }))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -731,6 +796,15 @@ struct Server {
 }
 
 impl Server {
+    fn new(config: ServerConfig) -> Self {
+        Self {
+            config,
+            conn: None,
+            tools: Vec::new(),
+            instructions: None,
+        }
+    }
+
     fn connect(&mut self, cwd: &Path) -> Result<Vec<Value>, String> {
         let name = self.config.name.clone();
         self.handshake(cwd)
@@ -789,6 +863,7 @@ pub struct Mcp {
     /// Servers that failed to start, with the reason.
     pub failed: Vec<String>,
     cwd: PathBuf,
+    reserved: Vec<(String, String, String)>,
 }
 
 fn tool_name(server: &str, tool: &str, taken: &[String]) -> String {
@@ -826,12 +901,7 @@ impl Mcp {
                 .iter()
                 .map(|c| {
                     s.spawn(move || {
-                        let mut server = Server {
-                            config: c.clone(),
-                            conn: None,
-                            tools: Vec::new(),
-                            instructions: None,
-                        };
+                        let mut server = Server::new(c.clone());
                         let r = server.connect(cwd);
                         (server, r)
                     })
@@ -844,6 +914,32 @@ impl Mcp {
             absorb(&mut mcp, server, result);
         }
         mcp
+    }
+
+    pub(crate) fn set_enabled(&mut self, config: &ServerConfig, enabled: bool) {
+        let name = &config.name;
+        self.failed
+            .retain(|line| !line.starts_with(&format!("{name}: ")));
+        if enabled {
+            let mut server = Server::new(config.clone());
+            let tools = server.connect(&self.cwd);
+            absorb(self, server, tools);
+        } else if let Some(index) = self.servers.iter_mut().position(|server| {
+            server
+                .get_mut()
+                .is_ok_and(|server| &server.config.name == name)
+        }) {
+            if let Ok(server) = self.servers.remove(index).into_inner() {
+                self.specs
+                    .retain(|spec| !server.tools.iter().any(|(tool, _)| tool == &spec.name));
+                // A suspended tool's name must not change owners while it is off.
+                for (tool, original) in server.tools {
+                    if !self.reserved.iter().any(|(_, _, old)| old == &tool) {
+                        self.reserved.push((name.clone(), original, tool));
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn rooted(cwd: &Path) -> Mcp {
@@ -866,8 +962,22 @@ fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>)
         let Some(original) = t["name"].as_str() else {
             continue;
         };
-        let taken: Vec<String> = mcp.specs.iter().map(|s| s.name.clone()).collect();
-        let name = tool_name(&server.config.name, original, &taken);
+        let prior = mcp.reserved.iter().find(|(server_name, raw, name)| {
+            server_name == &server.config.name
+                && raw == original
+                && !mcp.specs.iter().any(|spec| &spec.name == name)
+        });
+        let name = if let Some((_, _, name)) = prior {
+            name.clone()
+        } else {
+            let taken: Vec<String> = mcp
+                .specs
+                .iter()
+                .map(|s| s.name.clone())
+                .chain(mcp.reserved.iter().map(|(_, _, name)| name.clone()))
+                .collect();
+            tool_name(&server.config.name, original, &taken)
+        };
         let mut schema = t["inputSchema"].clone();
         if !schema.is_object() {
             schema = json!({"type": "object", "properties": {}});
@@ -906,12 +1016,7 @@ impl Connecting {
             let cfg = cfg.clone();
             std::thread::spawn(move || {
                 let name = cfg.name.clone();
-                let mut server = Server {
-                    config: cfg,
-                    conn: None,
-                    tools: Vec::new(),
-                    instructions: None,
-                };
+                let mut server = Server::new(cfg);
                 let started = match server.connect(&cwd) {
                     Ok(tools) => Started::Up(Box::new((server, tools))),
                     Err(e) => Started::Down { name, why: e },
@@ -925,6 +1030,10 @@ impl Connecting {
 
     pub(crate) fn pending(&self) -> bool {
         !self.left.is_empty()
+    }
+
+    pub(crate) fn cancel(&mut self, name: &str) {
+        self.left.retain(|pending| pending != name);
     }
 
     /// Takes servers that have finished. `cap` is how long to wait for the
@@ -979,7 +1088,10 @@ impl Connecting {
             Started::Up(up) => up.0.config.name.clone(),
             Started::Down { name, .. } => name.clone(),
         };
-        self.left.retain(|n| n != &name);
+        if !self.left.contains(&name) {
+            return;
+        }
+        self.cancel(&name);
         match started {
             Started::Up(up) => {
                 let (server, tools) = *up;

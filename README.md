@@ -514,6 +514,12 @@ axio starts MCP servers listed in `~/.axio/agent/mcp.json`, in plugins'
 {"mcpServers": {"github": {"command": "github-mcp", "args": ["stdio"], "env": {"TOKEN": "…"}}}}
 ```
 
+Use `axio mcp add <name> --env TOKEN -- <command> [args...]` to store the
+command and arguments as separate values. Repeat `--env NAME` to save environment
+variable references. `axio mcp remove|enable|disable <name>` edits the same user
+file. Add `--project` to edit the project's `.mcp.json` or use
+`axio mcp list --project` to inspect that file.
+
 Remote servers use streamable HTTP (`"type": "http"`, or just a `url`) or the
 older HTTP+SSE transport (`"type": "sse"`), with `headers` and sign-ins
 (`axio mcp login <name>`) working the same for both.
@@ -637,8 +643,8 @@ Commands:
   the way tool output is, so it sees what you saw. These are your commands,
   so the `sandbox` module does not apply to them.
 - `/mcp` lists MCP servers with their state (tools and transport, signed in,
-  needs sign-in, or why one is not connected); choosing one shows its tools,
-  and HTTP servers can be signed in to or out of from there.
+  disabled, needs sign-in, or disconnected). Choose a server to show its tools,
+  enable or disable it for the current session, or manage its HTTP sign-in.
 - `/skills` lists skills and commands, the ones you can run first; Enter runs
   one, or shows where a model-only skill lives. `/agents` lists sub-agent
   roles and shows one in full. `/hooks` lists hooks by event with their

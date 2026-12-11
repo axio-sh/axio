@@ -43,7 +43,7 @@ fn status_lines(
     profile: &profile::Profile,
     project: Option<&std::path::Path>,
     term: &ui::Term,
-    servers: &[mcp::ServerConfig],
+    servers: usize,
     failed: &[String],
 ) -> Vec<String> {
     let fast = match (agent.model.fast_mode(), agent.fast) {
@@ -59,7 +59,7 @@ fn status_lines(
     let modules = agent.modules.names().join(", ");
     let running = agent.mcp().servers().len();
     let needs = failed.iter().filter(|f| f.contains(mcp::SIGN_IN)).count();
-    let mcp = match (servers.len(), needs) {
+    let mcp = match (servers, needs) {
         (0, _) => "none configured".to_string(),
         (n, 0) => format!("{running} of {n} running"),
         (n, k) => format!("{running} of {n} running, {k} need sign-in (/mcp)"),
@@ -516,7 +516,7 @@ const BUILTINS: [(&str, &str, &str, &str); 30] = [
     (
         "mcp",
         "",
-        "MCP servers: status, tools, sign-in",
+        "MCP servers: status, tools, session controls, sign-in",
         "Extensions",
     ),
     (
@@ -636,7 +636,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         project,
         profile,
         mut status_line,
-        servers,
+        mut servers,
         mcp_failed: _,
         role_list,
         resumed,
@@ -778,8 +778,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
             ("/mcp", _) => {
                 agent.join_mcp(&mut term);
-                let failed = agent.mcp().failed.clone();
-                interactive::mcp(&agent, &mut term, &servers.servers, &failed);
+                interactive::mcp(&mut agent, &mut term, &mut servers);
             }
             ("/skills", _) => {
                 if let Some(run) = interactive::skills(&mut term, &library) {
@@ -873,7 +872,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     &profile,
                     project.as_deref(),
                     &term,
-                    &servers.servers,
+                    servers.servers.len() + servers.disabled.len(),
                     &failed,
                 ) {
                     eprintln!("  {l}");
@@ -974,11 +973,11 @@ mod tests {
         let profile = profile::load(&tmp, "standard").unwrap();
         let mut term = ui::Term::new(&tmp, false, false);
         term.turns = 1;
-        let lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let lines = status_lines(&a, &profile, None, &term, 0, &[]);
         let run = lines.iter().find(|l| l.starts_with("this run")).unwrap();
         assert!(run.contains("1 turn ·"), "{run}");
         term.turns = 2;
-        let lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let lines = status_lines(&a, &profile, None, &term, 0, &[]);
         assert!(lines.iter().any(|l| l.contains("2 turns ·")));
     }
 
@@ -1028,7 +1027,7 @@ mod tests {
         let _ = std::fs::remove_file(&log);
         let entry = r#"{"time":"2026-12-11T06:24:09Z","version":"0.13.1","launch":"tui","what":"refresh","status":400,"error":"invalid_grant"}"#;
         std::fs::write(&log, entry).unwrap();
-        let lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let lines = status_lines(&a, &profile, None, &term, 0, &[]);
         let sign_in = lines.iter().find(|l| l.starts_with("sign-in")).unwrap();
         assert!(
             sign_in.contains(
@@ -1044,7 +1043,7 @@ mod tests {
             "error_description": "fixture-description"
         });
         std::fs::write(&log, legacy.to_string()).unwrap();
-        let legacy_lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let legacy_lines = status_lines(&a, &profile, None, &term, 0, &[]);
         std::fs::write(&log, entry).unwrap();
         // Other models never show it, and without a log nothing is added.
         let other = Agent::new(
@@ -1053,13 +1052,13 @@ mod tests {
             String::new(),
         );
         assert!(
-            status_lines(&other, &profile, None, &term, &[], &[])
+            status_lines(&other, &profile, None, &term, 0, &[])
                 .iter()
                 .all(|l| !l.starts_with("sign-in"))
         );
         let _ = std::fs::remove_file(&log);
         assert!(
-            status_lines(&a, &profile, None, &term, &[], &[])
+            status_lines(&a, &profile, None, &term, 0, &[])
                 .iter()
                 .all(|l| !l.starts_with("sign-in")),
             "no log, no line"
