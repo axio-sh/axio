@@ -932,4 +932,34 @@ mod tests {
             assert_eq!(host.said, ["pick of 1"]);
         }
     }
+
+    #[test]
+    fn an_interactive_open_leaves_instructions_and_skills_for_after_the_frame() {
+        let d = Dir::new("defer-frame");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        d.write("work/AGENTS.md", "MARKER-INSTRUCTION-xyz\n");
+        d.write(
+            "home/skills/demo/SKILL.md",
+            "---\nname: demo\ndescription: Demo skill.\n---\nFollow it.\n",
+        );
+        let options = Options {
+            interactive: true,
+            no_session: true,
+            profile: Some("minimal".into()),
+            ..Options::default()
+        };
+        let Opened::Ready(p) = prepare(&home, &work, &options, &mut Script::default()).unwrap()
+        else {
+            panic!("ready");
+        };
+        assert!(
+            !p.agent.system.contains("MARKER-INSTRUCTION-xyz"),
+            "project instructions wait until after the first frame"
+        );
+        assert!(
+            p.library.skills.is_empty(),
+            "skills wait until after the first frame"
+        );
+    }
 }
