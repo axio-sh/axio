@@ -114,8 +114,9 @@ main once a main build is installed; until then the pull request build keeps
 running, and `--status` says so. Offline, the current build runs.
 
 ax-dev records the commit it was built from. When main has changed
-`crates/axio-dev` or the workspace's Cargo files since, `--update` builds
-ax-dev at main's head from its trusted clone, as it builds axio, and renames
+`crates/axio-dev`, a crate it uses by path such as `crates/axio-core`, or
+the workspace's build files since, `--update` builds ax-dev at main's head
+from its trusted clone, as it builds axio, and renames
 the new binary over the old one (on Windows the running one is moved aside
 first). An ax-dev built from local changes or from a commit that is not on
 main is left alone, with a notice and the install command that replaces it.

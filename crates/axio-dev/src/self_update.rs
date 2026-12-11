@@ -35,15 +35,14 @@ pub fn manual_command() -> &'static str {
     }
 }
 
-/// What ax-dev is built from, relative to the workspace root.
-const INPUTS: &[&str] = &[
-    "crates/axio-dev",
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    "rust-toolchain",
-    ".cargo",
-];
+/// What ax-dev is built from, relative to the workspace root, as `build.rs`
+/// found it in the manifests (`inputs.rs`) and checked it for `+modified`.
+pub fn inputs() -> Vec<String> {
+    env!("AX_DEV_INPUTS")
+        .split(';')
+        .map(str::to_string)
+        .collect()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -81,8 +80,9 @@ pub fn plan_local(repo: &Path, built: &str, main: &str) -> Result<Plan, String> 
             ));
         }
     }
+    let inputs = inputs();
     let mut args = vec!["diff", "--name-only", built, main, "--"];
-    args.extend(INPUTS);
+    args.extend(inputs.iter().map(String::as_str));
     if git::ok(repo, &args)?.is_empty() {
         Ok(Plan::Current)
     } else {
@@ -322,6 +322,39 @@ mod tests {
             plan_local(&repo, &missing, &lock).unwrap(),
             Plan::Skip(_)
         ));
+    }
+
+    #[test]
+    fn a_change_to_any_input_of_the_binary_rebuilds_ax_dev() {
+        let root = temp("inputs");
+        let repo = root.0.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let mut last = commit(&repo, "crates/axio-dev/src/main.rs");
+        for input in [
+            "crates/axio-core/src/auth.rs",
+            "crates/axio-dev/build.rs",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+        ] {
+            let next = commit(&repo, input);
+            assert_eq!(
+                plan_local(&repo, &last, &next).unwrap(),
+                Plan::Rebuild,
+                "{input}"
+            );
+            last = next;
+        }
+        for other in ["crates/axio-tui/src/run.rs", "bench/run.py", "README.md"] {
+            let next = commit(&repo, other);
+            assert_eq!(
+                plan_local(&repo, &last, &next).unwrap(),
+                Plan::Current,
+                "{other}"
+            );
+            last = next;
+        }
     }
 
     #[test]

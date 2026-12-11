@@ -7,6 +7,8 @@ pub mod download;
 pub mod git;
 pub mod github;
 pub mod hash;
+#[cfg(test)]
+mod inputs;
 pub mod keys;
 pub mod merge;
 pub mod paths;
