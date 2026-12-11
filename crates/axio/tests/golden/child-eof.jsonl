@@ -1,0 +1,5 @@
+{"model":"golden/fixture","session":"<AXIO_HOME>/<SESSION>.jsonl","tools":["mcp__fixture__echo"],"type":"start"}
+{"detail":"","name":"mcp__fixture__echo","type":"tool"}
+{"id":1,"input":{"text":"wait"},"name":"mcp__fixture__echo","type":"mcp_call"}
+{"ok":false,"type":"tool_end"}
+{"message":"aborted","session":"<AXIO_HOME>/<SESSION>.jsonl","spend":{"onPlan":false,"unpricedTokens":24,"usd":0.0},"type":"error","usage":{"cacheRead":0,"cacheWrite":0,"input":20,"output":4}}

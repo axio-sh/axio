@@ -2,9 +2,10 @@ use crate::compact;
 use crate::hooks::{self, Event as Hook, Hooks, Permission};
 use crate::mcp::Mcp;
 use crate::message::{Block, Message};
-use crate::provider::{self, Delta, Model, Reply, Request, Stop, Usage};
+use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tools::{self, Modules, ToolSpec};
+use axio_core::front_end::{Event, FrontEnd, Permission as PermissionQuestion};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,67 +67,6 @@ fn held_section(held: &[ToolSpec]) -> String {
         "These MCP tools are not loaded yet. Call {LOAD_TOOLS} with the names you need, then call them in your next reply:\n{}",
         lines.join("\n")
     )
-}
-
-pub trait Ui {
-    fn delta(&mut self, d: Delta);
-    fn tool_start(&mut self, name: &str, input: &Value);
-    fn tool_end(&mut self, result: &Result<String, String>);
-    fn stopped(&mut self, stop: &Stop);
-    fn usage(&mut self, u: Usage);
-    /// Whether the user asked to stop the running turn; polled often.
-    fn interrupted(&mut self) -> bool {
-        false
-    }
-    fn notice(&mut self, _text: &str) {}
-    /// The agent is waiting on the model; `label` says for what.
-    fn waiting(&mut self, _label: &str) {}
-    /// Messages the user sent while the turn ran, for the model now.
-    fn steered(&mut self) -> Vec<String> {
-        Vec::new()
-    }
-    /// A yes/no question for the user; without a terminal the answer is no.
-    fn ask(&mut self, _question: &str) -> bool {
-        false
-    }
-    /// Runs a tool someone else owns (a sub-agent's MCP tools, run by the
-    /// main agent); `None` when it is not one.
-    #[allow(clippy::type_complexity)]
-    fn remote_tool(
-        &mut self,
-        _name: &str,
-        _input: &Value,
-    ) -> Option<(Result<String, String>, Vec<Block>)> {
-        None
-    }
-    /// The call the next `permission` question is about, for an interface
-    /// that shows what a yes would do before it is given.
-    fn asking(&mut self, _name: &str, _input: &Value) {}
-    /// Asks whether a tool may run: `options` to choose from, `None` for
-    /// Esc. Without a terminal there is no one to ask.
-    fn permission(&mut self, _question: &str, _options: &[String]) -> Option<usize> {
-        None
-    }
-    /// Whether `permission` can reach a person.
-    fn can_ask(&self) -> bool {
-        false
-    }
-    /// The Agent call just started by `tool_start` will run as a sub-agent;
-    /// `call` names it in `agent_step` and `agent_done`.
-    fn agent_planned(&mut self, _call: &str, _label: &str) {}
-    /// Sub-agents are running: one line on what they are doing.
-    fn agents_running(&mut self, _line: &str) {}
-    /// The sub-agent for `call` started a tool; `title` says which and on what.
-    fn agent_step(&mut self, _call: &str, _title: &str) {}
-    /// A sub-agent finished; `summary` is its tool calls and time.
-    fn agent_done(
-        &mut self,
-        _call: &str,
-        _label: &str,
-        _result: &Result<String, String>,
-        _summary: &str,
-    ) {
-    }
 }
 
 /// Sent with the last tool results a turn limit allows.
@@ -255,7 +195,7 @@ fn search_refused(err: &str) -> bool {
     err.starts_with("400") && (said.contains("web search") || said.contains("web_search"))
 }
 
-enum Event {
+enum WorkerEvent {
     Text(String),
     Thinking,
     ThinkingText(String),
@@ -449,7 +389,7 @@ impl Agent {
     }
 
     /// The permission check after hooks: `Some(reason)` refuses the call.
-    fn check_permission(&self, name: &str, input: &Value, ui: &mut dyn Ui) -> Option<String> {
+    fn check_permission(&self, name: &str, input: &Value, ui: &mut dyn FrontEnd) -> Option<String> {
         use crate::permissions::{Rule, Verdict};
         let p = self.permissions();
         let (question, rule) = match p.decide(name, input, &self.cwd) {
@@ -457,7 +397,7 @@ impl Agent {
             Verdict::Deny(why) => return Some(why),
             Verdict::Ask { question, rule } => (question, rule),
         };
-        if !ui.can_ask() {
+        if !ui.can_ask_permission() {
             // Only ways out that would allow this call in the current mode.
             let rule = match &rule {
                 Some(r) => format!("an allow rule such as \"{r}\" in settings"),
@@ -500,24 +440,28 @@ impl Agent {
                 p.allow.push(r);
             }
         };
-        ui.asking(name, input);
+        ui.event(Event::PermissionPreview { name, input });
         match ui
-            .permission(&question, &options)
+            .permission(PermissionQuestion {
+                prompt: &question,
+                options: &options,
+                tool: Some((name, input)),
+            })
             .and_then(|i| acts.get(i).cloned())
         {
             Some(Act::Once) => None,
             Some(Act::AcceptEdits) => {
                 self.set_mode(crate::permissions::Mode::AcceptEdits);
-                ui.notice(
+                ui.event(Event::Notice(
                     "accepting edits for the rest of this session (Shift+Tab changes the mode)",
-                );
+                ));
                 None
             }
             Some(Act::Project(r)) => {
                 if let Some((home, root)) = &self.rules_home
                     && let Err(e) = crate::permissions::save_project_rule(home, root, &r)
                 {
-                    ui.notice(&format!("could not save the rule: {e}"));
+                    ui.event(Event::Notice(&format!("could not save the rule: {e}")));
                 }
                 add(r);
                 None
@@ -543,9 +487,13 @@ impl Agent {
     }
 
     /// Adds what a sub-agent spent.
-    pub fn add_spend(&self, other: crate::cost::Spend) {
-        if let Ok(mut s) = self.spend.lock() {
+    fn add_spend(&self, other: crate::cost::Spend, ui: &mut dyn FrontEnd) {
+        let spend = self.spend.lock().ok().map(|mut s| {
             s.merge(other);
+            *s
+        });
+        if let Some(spend) = spend {
+            ui.event(Event::Cost(spend));
         }
     }
 
@@ -627,7 +575,7 @@ impl Agent {
 
     /// Answers `prompt` from a fetched page on the fast model, so the page
     /// itself stays out of the conversation.
-    fn digest(&self, page: &str, prompt: &str, ui: &mut dyn Ui) -> Result<String, String> {
+    fn digest(&self, page: &str, prompt: &str, ui: &mut dyn FrontEnd) -> Result<String, String> {
         let model = self.side_model("fast");
         let text: String = page.chars().take(DIGEST_MAX_CHARS).collect();
         let ask = format!("<page>\n{text}\n</page>\n\nQuestion: {prompt}");
@@ -700,7 +648,7 @@ impl Agent {
         tools: Vec<ToolSpec>,
         stream: bool,
         side: Option<&Model>,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> Result<Reply, String> {
         let mut attempt = 0;
         loop {
@@ -718,8 +666,12 @@ impl Agent {
                 Ok(reply) => {
                     let fast =
                         side.is_none() && self.fast && !self.fast_refused.load(Ordering::Relaxed);
-                    if let Ok(mut s) = self.spend.lock() {
+                    let spend = self.spend.lock().ok().map(|mut s| {
                         s.add(side.unwrap_or(&self.model), fast, &reply.usage);
+                        *s
+                    });
+                    if let Some(spend) = spend {
+                        ui.event(Event::Cost(spend));
                     }
                     return Ok(reply);
                 }
@@ -734,19 +686,17 @@ impl Agent {
                 && err.contains("fast mode")
             {
                 self.fast_refused.store(true, Ordering::Relaxed);
-                ui.notice(&format!(
+                ui.event(Event::Notice(&format!(
                     "fast mode is rate limited for {} (or not enabled for this account); using standard speed for the rest of this session",
                     self.model
-                ));
+                )));
                 continue;
             }
             // An account or a model without web search refuses the whole
             // request, and answers the same one without the tool.
             if side.is_none() && stream && self.web_search() && search_refused(&err) {
                 self.search_refused.store(true, Ordering::Relaxed);
-                ui.notice(
-                    "the provider refused web search; going on without it for the rest of this session",
-                );
+                ui.event(Event::Notice("the provider refused web search; going on without it for the rest of this session"));
                 continue;
             }
             let reason = provider::retry_reason(&err).filter(|_| !shown);
@@ -758,12 +708,12 @@ impl Agent {
             };
             let wait = provider::retry_wait(&err, attempt, self.retry_unit);
             attempt += 1;
-            ui.notice(&format!(
+            ui.event(Event::Notice(&format!(
                 "{reason}; retrying in {}s ({attempt} of {})",
                 wait.as_secs().max(1),
                 self.max_retries
-            ));
-            ui.waiting(&format!("{reason}; waiting to retry"));
+            )));
+            ui.event(Event::Waiting(&format!("{reason}; waiting to retry")));
             let until = std::time::Instant::now() + wait;
             while std::time::Instant::now() < until {
                 if ui.interrupted() {
@@ -784,14 +734,14 @@ impl Agent {
         tools: Vec<ToolSpec>,
         stream: bool,
         side: Option<&Model>,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
         shown: &mut bool,
     ) -> Result<Reply, String> {
-        ui.waiting(match (stream, system) {
+        ui.event(Event::Waiting(match (stream, system) {
             (true, _) => "thinking",
             (false, DIGEST_SYSTEM) => "reading the page",
             (false, _) => "summarizing the conversation",
-        });
+        }));
         let cancel = Arc::new(AtomicBool::new(false));
         let started = std::time::Instant::now();
         let (tx, rx) = mpsc::channel();
@@ -825,16 +775,18 @@ impl Agent {
             let result = complete(&req, &mut |d| {
                 first.get_or_insert_with(std::time::Instant::now);
                 let _ = deltas.send(match d {
-                    Delta::Text(t) => Event::Text(t.to_string()),
-                    Delta::Thinking => Event::Thinking,
-                    Delta::ThinkingText(t) => Event::ThinkingText(t.to_string()),
-                    Delta::ToolCall(n) => Event::ToolCall(n.to_string()),
-                    Delta::ToolInput(p) => Event::ToolInput(p.to_string()),
-                    Delta::Search(q) => Event::Search(q.to_string()),
-                    Delta::Found(r) => Event::Found(r.map(str::to_string).map_err(str::to_string)),
+                    Delta::Text(t) => WorkerEvent::Text(t.to_string()),
+                    Delta::Thinking => WorkerEvent::Thinking,
+                    Delta::ThinkingText(t) => WorkerEvent::ThinkingText(t.to_string()),
+                    Delta::ToolCall(n) => WorkerEvent::ToolCall(n.to_string()),
+                    Delta::ToolInput(p) => WorkerEvent::ToolInput(p.to_string()),
+                    Delta::Search(q) => WorkerEvent::Search(q.to_string()),
+                    Delta::Found(r) => {
+                        WorkerEvent::Found(r.map(str::to_string).map_err(str::to_string))
+                    }
                 });
             });
-            let _ = tx.send(Event::Done(result, first));
+            let _ = tx.send(WorkerEvent::Done(result, first));
         });
         // A search shown as started, whose end has not come.
         let mut searching = false;
@@ -843,14 +795,14 @@ impl Agent {
             if ui.interrupted() {
                 cancel.store(true, Ordering::Relaxed);
                 if searching {
-                    ui.tool_end(&unfinished);
+                    ui.event(Event::ToolEnd(&unfinished));
                 }
                 return Err(ABORTED.into());
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(Event::Done(result, first)) => {
+                Ok(WorkerEvent::Done(result, first)) => {
                     if searching {
-                        ui.tool_end(&unfinished);
+                        ui.event(Event::ToolEnd(&unfinished));
                     }
                     if let (Ok(reply), Some(first), None) = (&result, first, side) {
                         let secs = first.elapsed().as_secs_f64();
@@ -864,24 +816,27 @@ impl Agent {
                     return result;
                 }
                 Ok(_) if !stream => {}
-                Ok(Event::Text(t)) => {
+                Ok(WorkerEvent::Text(t)) => {
                     *shown = true;
-                    ui.delta(Delta::Text(&t));
+                    ui.event(Event::Text(&t));
                 }
-                Ok(Event::Thinking) => ui.delta(Delta::Thinking),
-                Ok(Event::ThinkingText(t)) => ui.delta(Delta::ThinkingText(&t)),
-                Ok(Event::ToolCall(n)) => ui.delta(Delta::ToolCall(&n)),
-                Ok(Event::ToolInput(p)) => ui.delta(Delta::ToolInput(&p)),
+                Ok(WorkerEvent::Thinking) => ui.event(Event::Thinking),
+                Ok(WorkerEvent::ThinkingText(t)) => ui.event(Event::ThinkingText(&t)),
+                Ok(WorkerEvent::ToolCall(n)) => ui.event(Event::ToolCallDelta(&n)),
+                Ok(WorkerEvent::ToolInput(p)) => ui.event(Event::ToolInputDelta(&p)),
                 // A search shows as a tool call, though the provider ran
                 // it. It is billed, so its reply is not asked for twice.
-                Ok(Event::Search(query)) => {
+                Ok(WorkerEvent::Search(query)) => {
                     *shown = true;
                     searching = true;
-                    ui.tool_start(tools::WEB_SEARCH, &json!({ "query": query }));
+                    ui.event(Event::ToolStart {
+                        name: tools::WEB_SEARCH,
+                        input: &json!({ "query": query }),
+                    });
                 }
-                Ok(Event::Found(result)) => {
+                Ok(WorkerEvent::Found(result)) => {
                     searching = false;
-                    ui.tool_end(&result);
+                    ui.event(Event::ToolEnd(&result));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -898,7 +853,7 @@ impl Agent {
         event: Hook,
         tool: Option<&str>,
         fields: Value,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> hooks::Outcome {
         if !self.hooks.has(event) {
             return hooks::Outcome::default();
@@ -919,14 +874,14 @@ impl Agent {
         input.insert("permission_mode".into(), json!("default"));
         let outcome = self.hooks.run(event, tool, input);
         for m in &outcome.messages {
-            ui.notice(m);
+            ui.event(Event::Notice(m));
         }
         outcome
     }
 
     /// SessionStart: `source` is "startup" or "resume". Context the hooks
     /// return opens the conversation.
-    pub fn start(&mut self, source: &str, ui: &mut dyn Ui) -> Result<(), String> {
+    pub fn start(&mut self, source: &str, ui: &mut dyn FrontEnd) -> Result<(), String> {
         let o = self.hook(Hook::SessionStart, None, json!({"source": source}), ui);
         for c in o.context {
             // Labelled so it is never mistaken for something the user typed.
@@ -937,13 +892,13 @@ impl Agent {
         Ok(())
     }
 
-    pub fn end(&self, reason: &str, ui: &mut dyn Ui) {
+    pub fn end(&self, reason: &str, ui: &mut dyn FrontEnd) {
         self.hook(Hook::SessionEnd, None, json!({"reason": reason}), ui);
     }
 
     /// Replaces the history with recent requests and a summary. Returns
     /// whether there was anything to compact. `trigger` is "manual" or "auto".
-    pub fn compact(&mut self, trigger: &str, ui: &mut dyn Ui) -> Result<bool, String> {
+    pub fn compact(&mut self, trigger: &str, ui: &mut dyn FrontEnd) -> Result<bool, String> {
         if !compact::worthwhile(&self.messages) {
             return Ok(false);
         }
@@ -954,10 +909,12 @@ impl Agent {
             ui,
         );
         if let Some(reason) = pre.block.or(pre.stop) {
-            ui.notice(&format!("compaction skipped by a hook: {reason}"));
+            ui.event(Event::Notice(&format!(
+                "compaction skipped by a hook: {reason}"
+            )));
             return Ok(false);
         }
-        ui.notice("compacting the conversation…");
+        ui.event(Event::Notice("compacting the conversation…"));
         let mut instruction = compact::INSTRUCTION.to_string();
         for c in pre.context {
             instruction.push_str("\n\n");
@@ -998,11 +955,11 @@ impl Agent {
             s.compaction(&summary)?;
         }
         let after = self.estimated_context();
-        ui.notice(&format!(
+        ui.event(Event::Notice(&format!(
             "compacted: {} → about {} tokens",
             crate::ui::tokens(before),
             crate::ui::tokens(after)
-        ));
+        )));
         // An estimate until the next reply reports the real size.
         self.context = after;
         Ok(true)
@@ -1011,7 +968,7 @@ impl Agent {
     /// Runs one user prompt to completion: model replies and tool calls repeat
     /// until the model answers without calling a tool. A stopped turn returns
     /// `Err(ABORTED)` and leaves a history the provider still accepts.
-    pub fn prompt(&mut self, text: &str, ui: &mut dyn Ui) -> Result<(), String> {
+    pub fn prompt(&mut self, text: &str, ui: &mut dyn FrontEnd) -> Result<(), String> {
         self.prompt_with(text, Vec::new(), ui)
     }
 
@@ -1020,17 +977,32 @@ impl Agent {
         &mut self,
         text: &str,
         attached: Vec<Block>,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
+    ) -> Result<(), String> {
+        let result = self.run_prompt(text, attached, ui);
+        if let Err(error) = &result {
+            ui.event(Event::TurnError(error));
+        }
+        result
+    }
+
+    fn run_prompt(
+        &mut self,
+        text: &str,
+        attached: Vec<Block>,
+        ui: &mut dyn FrontEnd,
     ) -> Result<(), String> {
         let submit = self.hook(Hook::UserPromptSubmit, None, json!({"prompt": text}), ui);
         if let Some(reason) = submit.block.or(submit.stop) {
-            ui.notice(&format!("prompt blocked by a hook: {reason}"));
+            ui.event(Event::Notice(&format!(
+                "prompt blocked by a hook: {reason}"
+            )));
             return Ok(());
         }
         if self.context >= self.compact_at() {
             match self.compact("auto", ui) {
                 Err(e) if e == ABORTED => return Err(e),
-                Err(e) => ui.notice(&format!("compaction failed: {e}")),
+                Err(e) => ui.event(Event::Notice(&format!("compaction failed: {e}"))),
                 Ok(_) => {}
             }
         }
@@ -1043,7 +1015,7 @@ impl Agent {
         let mut content = vec![Block::Text { text: text.into() }];
         content.extend(attached);
         for (block, note) in crate::context::mentions(text, &self.cwd) {
-            ui.notice(&note);
+            ui.event(Event::Notice(&note));
             content.push(block);
         }
         content.extend(submit.context.into_iter().map(|text| Block::Text { text }));
@@ -1062,7 +1034,7 @@ impl Agent {
         result
     }
 
-    fn run_turn(&mut self, ui: &mut dyn Ui) -> Result<(), String> {
+    fn run_turn(&mut self, ui: &mut dyn FrontEnd) -> Result<(), String> {
         let mut continuations = 0;
         let mut rounds = 0;
         let mut pauses = 0;
@@ -1073,7 +1045,7 @@ impl Agent {
             let resumed = std::mem::take(&mut resuming);
             if self.modules.background && !resumed {
                 for note in crate::background::finished() {
-                    ui.notice(&note);
+                    ui.event(Event::Notice(&note));
                     self.push(Message::user_text(note))?;
                 }
             }
@@ -1087,7 +1059,7 @@ impl Agent {
             )?;
             let (msg, stop, usage) = reply.into_message();
             self.context = usage.context();
-            ui.usage(usage);
+            ui.event(Event::Usage(usage));
             let calls: Vec<(String, String, Value)> = msg
                 .tool_calls()
                 .into_iter()
@@ -1124,14 +1096,16 @@ impl Agent {
                     && continuations < MAX_STOP_CONTINUATIONS
                 {
                     continuations += 1;
-                    ui.notice(&format!("a Stop hook asked for more work: {reason}"));
+                    ui.event(Event::Notice(&format!(
+                        "a Stop hook asked for more work: {reason}"
+                    )));
                     self.push(Message::user_text(format!("[Stop hook] {reason}")))?;
                     continue;
                 }
                 if let Some(reason) = o.stop {
-                    ui.notice(&format!("stopped by a hook: {reason}"));
+                    ui.event(Event::Notice(&format!("stopped by a hook: {reason}")));
                 }
-                ui.stopped(&stop);
+                ui.event(Event::Stopped(&stop));
                 return Ok(());
             }
             let mut results = Vec::new();
@@ -1260,7 +1234,7 @@ impl Agent {
             // Only a turn that goes on takes them; one that is stopping
             // leaves them for whoever sent them.
             let steered = if !stopped && hook_stop.is_none() {
-                ui.steered()
+                ui.take_steered()
             } else {
                 Vec::new()
             };
@@ -1274,8 +1248,8 @@ impl Agent {
                 return Err(ABORTED.into());
             }
             if let Some(reason) = hook_stop {
-                ui.notice(&format!("stopped by a hook: {reason}"));
-                ui.stopped(&Stop::EndTurn);
+                ui.event(Event::Notice(&format!("stopped by a hook: {reason}")));
+                ui.event(Event::Stopped(&Stop::EndTurn));
                 return Ok(());
             }
         }
@@ -1479,11 +1453,11 @@ impl Agent {
         id: &str,
         plan: &crate::subagent::Planned,
         mut done: crate::subagent::Finished,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> Result<String, String> {
         let mut rounds = 0;
         loop {
-            self.add_spend(done.spend);
+            self.add_spend(done.spend, ui);
             let Some(session) = done.session.clone() else {
                 return done.result;
             };
@@ -1505,10 +1479,10 @@ impl Agent {
                 return done.result;
             };
             rounds += 1;
-            ui.notice(&format!(
+            ui.event(Event::Notice(&format!(
                 "a SubagentStop hook sent {} back to work: {reason}",
                 plan.label
-            ));
+            )));
             let mut again = plan.clone();
             again.spec.resume = Some(session);
             again.spec.history = None;
@@ -1529,7 +1503,7 @@ impl Agent {
         id: &str,
         name: &str,
         mut input: Value,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> Result<(Value, Option<String>, Vec<String>), (Result<String, String>, Option<String>, Value)>
     {
         let fields = json!({"tool_name": name, "tool_input": input, "tool_use_id": id});
@@ -1561,7 +1535,7 @@ impl Agent {
                     .or(input["file_path"].as_str())
                     .or(input["description"].as_str())
                     .unwrap_or("");
-                (!ui.ask(&format!("Allow {name} {summary}{why}?")))
+                (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
                     .then(|| format!("the user declined this call{why}"))
             }
         };
@@ -1577,7 +1551,7 @@ impl Agent {
         input: &Value,
         mut result: Result<String, String>,
         mut extra: Vec<String>,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> (Result<String, String>, Option<String>) {
         let (text, is_error) = match &result {
             Ok(t) => (t.clone(), false),
@@ -1613,7 +1587,7 @@ impl Agent {
         id: &str,
         name: &str,
         input: Value,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> (Result<String, String>, Option<String>, Value) {
         let (input, refusal, context) = match self.pre_tool(id, name, input, ui) {
             Ok(x) => x,
@@ -1622,13 +1596,19 @@ impl Agent {
         let result = match refusal {
             Some(r) => {
                 // Show refused calls too, so the user sees what was asked.
-                ui.tool_start(name, &input);
+                ui.event(Event::ToolStart {
+                    name,
+                    input: &input,
+                });
                 let r = Err(r);
-                ui.tool_end(&r);
+                ui.event(Event::ToolEnd(&r));
                 r
             }
             None => {
-                ui.tool_start(name, &input);
+                ui.event(Event::ToolStart {
+                    name,
+                    input: &input,
+                });
                 if matches!(name, "Write" | "Edit") && !self.mcp.owns(name) {
                     self.remember_original(&input);
                 }
@@ -1640,9 +1620,23 @@ impl Agent {
                     self.keep_images(images);
                     r
                 } else {
-                    tools::run_with(self.modules, name, &input, &self.cwd, &mut || {
-                        ui.interrupted()
-                    })
+                    // The command still tracks its line in tools until that module moves.
+                    let mut last_line = None;
+                    let result =
+                        tools::run_with(self.modules, name, &input, &self.cwd, &mut || {
+                            if name == "Bash" {
+                                let line = tools::latest_output_line();
+                                if line != last_line {
+                                    ui.event(Event::CommandLine(line.as_deref()));
+                                    last_line = line;
+                                }
+                            }
+                            ui.interrupted()
+                        });
+                    if last_line.is_some() {
+                        ui.event(Event::CommandLine(None));
+                    }
+                    result
                 };
                 let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
                 let r = match (name, r, prompt) {
@@ -1655,7 +1649,7 @@ impl Agent {
                     },
                     (_, r, _) => r,
                 };
-                ui.tool_end(&r);
+                ui.event(Event::ToolEnd(&r));
                 r
             }
         };
@@ -1671,7 +1665,7 @@ impl Agent {
         id: &str,
         input: Value,
         host: &crate::subagent::Host,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> Result<
         (Value, Vec<String>, crate::subagent::Planned),
         (Result<String, String>, Option<String>),
@@ -1699,14 +1693,20 @@ impl Agent {
             Some(r) => Err(r),
             None => host.prepare(&input, &parent),
         };
-        ui.tool_start("Agent", &input);
+        ui.event(Event::ToolStart {
+            name: "Agent",
+            input: &input,
+        });
         match planned {
             Ok(mut plan) => {
                 plan.call = id.to_string();
-                ui.agent_planned(id, &plan.label);
+                ui.event(Event::SubagentPlanned {
+                    call: id,
+                    label: &plan.label,
+                });
                 // Sub-agents ask first exactly as the main agent does.
                 plan.spec.permissions = Some(crate::child::perm_spec(&self.permissions()));
-                plan.spec.can_ask = ui.can_ask();
+                plan.spec.can_ask = ui.can_ask_permission();
                 let granted: Vec<String> = plan.spec.mcp.iter().map(|t| t.name.clone()).collect();
                 if !granted.is_empty()
                     && let Some(section) = self.mcp.prompt_section(Some(&granted))
@@ -1723,7 +1723,7 @@ impl Agent {
             }
             Err(e) => {
                 let r = Err(e);
-                ui.tool_end(&r);
+                ui.event(Event::ToolEnd(&r));
                 Err(self.post_tool(id, "Agent", &input, r, context, ui))
             }
         }
@@ -1733,6 +1733,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Usage;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -1741,12 +1742,8 @@ mod tests {
     #[test]
     fn refusals_without_a_person_suggest_what_would_allow_the_call() {
         struct Nobody;
-        impl Ui for Nobody {
-            fn delta(&mut self, _: Delta) {}
-            fn tool_start(&mut self, _: &str, _: &Value) {}
-            fn tool_end(&mut self, _: &Result<String, String>) {}
-            fn stopped(&mut self, _: &Stop) {}
-            fn usage(&mut self, _: Usage) {}
+        impl FrontEnd for Nobody {
+            fn event(&mut self, _: Event<'_>) {}
         }
         use crate::permissions::{Mode, Permissions};
         let mut a = Agent::new(
@@ -1783,11 +1780,18 @@ mod tests {
         /// Answers to permission questions, in order; `None` is Esc.
         choices: Vec<Option<usize>>,
     }
-    impl Ui for Log {
-        fn can_ask(&self) -> bool {
+    impl FrontEnd for Log {
+        fn can_ask_permission(&self) -> bool {
             true
         }
-        fn permission(&mut self, question: &str, options: &[String]) -> Option<usize> {
+        fn permission(
+            &mut self,
+            PermissionQuestion {
+                prompt: question,
+                options,
+                ..
+            }: PermissionQuestion<'_>,
+        ) -> Option<usize> {
             self.events
                 .push(format!("permission {question} [{}]", options.join(" | ")));
             if self.choices.is_empty() {
@@ -1796,32 +1800,134 @@ mod tests {
                 self.choices.remove(0)
             }
         }
-        fn delta(&mut self, d: Delta) {
-            if let Delta::Text(t) = d {
-                self.events.push(format!("text {t}"));
-            }
+        fn event(&mut self, event: Event<'_>) {
+            let step = match event {
+                Event::Text(text) => format!("text {text}"),
+                Event::ToolStart { name, .. } => format!("tool {name}"),
+                Event::ToolEnd(result) => format!("ok {}", result.is_ok()),
+                Event::Stopped(stop) => format!("stop {stop:?}"),
+                Event::Notice(text) => text.to_string(),
+                _ => return,
+            };
+            self.events.push(step);
         }
-        fn tool_start(&mut self, name: &str, _: &Value) {
-            self.events.push(format!("tool {name}"));
-        }
-        fn tool_end(&mut self, r: &Result<String, String>) {
-            self.events.push(format!("ok {}", r.is_ok()));
-        }
-        fn stopped(&mut self, s: &Stop) {
-            self.events.push(format!("stop {s:?}"));
-        }
-        fn usage(&mut self, _: Usage) {}
         fn interrupted(&mut self) -> bool {
             self.polls += 1;
             self.stop_after_polls.is_some_and(|n| self.polls > n)
         }
-        fn notice(&mut self, text: &str) {
-            self.events.push(text.to_string());
-        }
-        fn ask(&mut self, q: &str) -> bool {
+        fn confirm(&mut self, q: &str) -> bool {
             self.events.push(format!("ask {q}"));
             self.answer
         }
+    }
+
+    #[test]
+    fn streamed_deltas_precede_a_cancelled_search_completion() {
+        #[derive(Default)]
+        struct Trace(Vec<String>, bool);
+        impl FrontEnd for Trace {
+            fn event(&mut self, event: Event<'_>) {
+                let step = match event {
+                    Event::Waiting(label) => format!("waiting {label}"),
+                    Event::Text(text) => format!("text {text:?}"),
+                    Event::Thinking => "thinking".into(),
+                    Event::ThinkingText(text) => format!("thought {text:?}"),
+                    Event::ToolCallDelta(name) => format!("call {name}"),
+                    Event::ToolInputDelta(part) => format!("input {part:?}"),
+                    Event::ToolStart { name, input } => {
+                        self.1 = true;
+                        format!("start {name} {input}")
+                    }
+                    Event::ToolEnd(result) => format!("end {result:?}"),
+                    Event::Stopped(_) => panic!("cancelled search must return early"),
+                    Event::Usage(_) | Event::Cost(_) => panic!("cancelled reply has no usage"),
+                    Event::TurnError(error) => format!("error {error}"),
+                    _ => return,
+                };
+                self.0.push(step);
+            }
+            fn interrupted(&mut self) -> bool {
+                self.1
+            }
+        }
+
+        let mut agent = agent(|_, on| {
+            on(Delta::Thinking);
+            on(Delta::ThinkingText("first thought"));
+            on(Delta::Text("A "));
+            on(Delta::Text("λ"));
+            on(Delta::ToolCall("Read"));
+            on(Delta::ToolInput("{"));
+            on(Delta::ToolInput("}"));
+            on(Delta::Search("fixture"));
+            reply(Vec::new(), Stop::EndTurn, 1)
+        });
+        let mut ui = Trace::default();
+        assert_eq!(agent.prompt("look", &mut ui).unwrap_err(), ABORTED);
+        assert_eq!(
+            ui.0,
+            [
+                "waiting thinking",
+                "thinking",
+                r#"thought "first thought""#,
+                r#"text "A ""#,
+                r#"text "λ""#,
+                "call Read",
+                r#"input "{""#,
+                r#"input "}""#,
+                r#"start WebSearch {"query":"fixture"}"#,
+                r#"end Err("the search did not finish")"#,
+                &format!("error {ABORTED}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_progress_clears_before_the_interrupted_tool_result() {
+        #[derive(Default)]
+        struct Progress {
+            events: Vec<&'static str>,
+            stop: bool,
+        }
+
+        impl FrontEnd for Progress {
+            fn event(&mut self, event: Event<'_>) {
+                let step = match event {
+                    Event::Cost(spend) => {
+                        assert_eq!(spend.unpriced_tokens, 1);
+                        "cost"
+                    }
+                    Event::Usage(usage) => {
+                        assert_eq!(usage.context(), 1);
+                        "usage"
+                    }
+                    Event::ToolStart { name: "Bash", .. } => "start",
+                    Event::CommandLine(Some(line)) => {
+                        assert_eq!(line, "working");
+                        self.stop = true;
+                        "line"
+                    }
+                    Event::CommandLine(None) => "clear",
+                    Event::ToolEnd(Err(error)) if error.ends_with(tools::STOPPED) => "end",
+                    Event::TurnError(ABORTED) => "error",
+                    _ => return,
+                };
+                self.events.push(step);
+            }
+
+            fn interrupted(&mut self) -> bool {
+                self.stop
+            }
+        }
+
+        let mut agent = bash_then_echo(r"printf '\033[31m working \033[0m\r\n'; sleep 5");
+        agent.set_mode(crate::permissions::Mode::Bypass);
+        let mut progress = Progress::default();
+        assert_eq!(agent.prompt("go", &mut progress).unwrap_err(), ABORTED);
+        assert_eq!(
+            progress.events,
+            ["cost", "usage", "start", "line", "clear", "end", "error"]
+        );
     }
 
     /// A path as it goes into a bash command: Git Bash on Windows reads a
@@ -2035,15 +2141,13 @@ mod tests {
     #[test]
     fn messages_sent_mid_turn_reach_the_model_with_the_results() {
         struct Steer(Vec<String>, Log);
-        impl Ui for Steer {
-            fn tool_start(&mut self, n: &str, i: &Value) {
-                self.1.tool_start(n, i)
+        impl FrontEnd for Steer {
+            fn event(&mut self, event: Event<'_>) {
+                if matches!(event, Event::ToolStart { .. }) {
+                    self.1.event(event);
+                }
             }
-            fn delta(&mut self, _: Delta) {}
-            fn tool_end(&mut self, _: &Result<String, String>) {}
-            fn stopped(&mut self, _: &Stop) {}
-            fn usage(&mut self, _: Usage) {}
-            fn steered(&mut self) -> Vec<String> {
+            fn take_steered(&mut self) -> Vec<String> {
                 std::mem::take(&mut self.0)
             }
         }
@@ -2066,18 +2170,16 @@ mod tests {
     fn a_message_sent_mid_turn_is_not_taken_by_a_turn_that_is_stopping() {
         // Stopped while its tool runs, with a message waiting.
         struct Stopping(Vec<String>, bool);
-        impl Ui for Stopping {
-            fn tool_start(&mut self, _: &str, _: &Value) {
-                self.1 = true;
+        impl FrontEnd for Stopping {
+            fn event(&mut self, event: Event<'_>) {
+                if matches!(event, Event::ToolStart { .. }) {
+                    self.1 = true;
+                }
             }
-            fn delta(&mut self, _: Delta) {}
-            fn tool_end(&mut self, _: &Result<String, String>) {}
-            fn stopped(&mut self, _: &Stop) {}
-            fn usage(&mut self, _: Usage) {}
             fn interrupted(&mut self) -> bool {
                 self.1
             }
-            fn steered(&mut self) -> Vec<String> {
+            fn take_steered(&mut self) -> Vec<String> {
                 std::mem::take(&mut self.0)
             }
         }
