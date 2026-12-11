@@ -1,3 +1,4 @@
+use crate::changes::{Base, Hash, Refusal, TurnFile};
 use crate::compact;
 use crate::front_end::{Event, FrontEnd, Permission as PermissionQuestion};
 use crate::hooks::{self, Event as Hook, Hooks, Permission};
@@ -7,7 +8,7 @@ use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -69,12 +70,28 @@ fn held_section(held: &[ToolSpec]) -> String {
     )
 }
 
+/// The text of a prompt the user typed, or `None` for any other message:
+/// notes axio adds (hooks, interruptions, summaries) are bracketed or
+/// tagged, and the user's text is not.
+pub(crate) fn prompt_text(m: &Message) -> Option<&str> {
+    let Message::User { content } = m else {
+        return None;
+    };
+    if content
+        .iter()
+        .any(|b| matches!(b, Block::ToolResult { .. }))
+    {
+        return None;
+    }
+    let text = content.iter().find_map(|b| match b {
+        Block::Text { text } => Some(text.as_str()),
+        _ => None,
+    })?;
+    (!text.starts_with('[') && !text.starts_with('<')).then_some(text)
+}
+
 /// Sent with the last tool results a turn limit allows.
 pub const TURN_LIMIT_NOTE: &str = "[axio] You have reached your turn limit. Do not call any more tools; reply now with your final answer from what you have found.";
-
-/// A file a turn changed: the index of the user message whose turn it
-/// was, the path, and its bytes before (`None`: the turn created it).
-type FileChange = (usize, PathBuf, Option<Vec<u8>>);
 
 /// How fast the model answers: output tokens over the time from the first
 /// streamed token to the end of each reply, and the wait for that token.
@@ -157,9 +174,6 @@ pub struct Agent {
     pub fast_refused: AtomicBool,
     /// The provider refused web search in this session.
     search_refused: AtomicBool,
-    /// Files the latest turn wrote or edited, with what they held before
-    /// (`None`: the turn created them), for /undo.
-    changed: std::sync::Mutex<Vec<(PathBuf, Option<Vec<u8>>)>>,
     /// When tools may run without asking.
     permissions: std::sync::Mutex<crate::permissions::Permissions>,
     /// Where "always in this project" saves rules: the user's axio home and
@@ -170,11 +184,9 @@ pub struct Agent {
     session_speed: std::sync::Mutex<Speed>,
     /// What this session's model calls, and its sub-agents', have cost.
     spend: std::sync::Mutex<crate::cost::Spend>,
-    /// Every file Write and Edit changed, with the index of the user
-    /// message whose turn changed it and what it held before, for /rewind.
-    file_log: std::sync::Mutex<Vec<FileChange>>,
-    /// The index of the user message the running turn answers.
-    turn_at: std::sync::atomic::AtomicUsize,
+    /// Each change Write and Edit made, by call, for /undo, /rewind and
+    /// review; the session file keeps them too.
+    pub(crate) changes: std::sync::Mutex<crate::changes::Log>,
     /// Images MCP tools returned in this round, sent after the results.
     tool_images: std::sync::Mutex<Vec<Block>>,
     mcp: Arc<Mcp>,
@@ -244,10 +256,8 @@ impl Agent {
             fast: false,
             fast_refused: AtomicBool::new(false),
             search_refused: AtomicBool::new(false),
-            changed: Default::default(),
             tool_images: Default::default(),
-            file_log: Default::default(),
-            turn_at: Default::default(),
+            changes: Default::default(),
             spend: Default::default(),
             turn_speed: Default::default(),
             session_speed: Default::default(),
@@ -644,8 +654,8 @@ impl Agent {
         self.subagents = Some(Arc::new(host));
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_complete(
+    /// Replaces the model call: front ends' tests script turns with it.
+    pub fn set_complete(
         &mut self,
         f: impl Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, String> + Send + Sync + 'static,
     ) {
@@ -743,7 +753,23 @@ impl Agent {
     /// The files the latest turn wrote or edited, with what they held
     /// before (`None`: the turn created them).
     pub fn changed_files(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
-        self.changed.lock().map(|c| c.clone()).unwrap_or_default()
+        (self.log().latest().into_iter())
+            .filter_map(|g| Some((g.bytes().ok()?.map(<[u8]>::to_vec), g.path)))
+            .map(|(b, p)| (p, b))
+            .collect()
+    }
+
+    fn log(&self) -> std::sync::MutexGuard<'_, crate::changes::Log> {
+        self.changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes the records made since the last call to the session file.
+    fn save_changes(&mut self) -> Result<(), String> {
+        let lines = self.log().unsaved(self.session.is_some());
+        match &mut self.session {
+            Some(s) => lines.iter().try_for_each(|l| s.write_line(l)),
+            None => Ok(()),
+        }
     }
 
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
@@ -1087,9 +1113,7 @@ impl Agent {
         let before = self.context.max(self.estimated_context());
         compact::apply(&mut self.messages, &summary);
         // Message indexes change; file changes before this point stay.
-        if let Ok(mut log) = self.file_log.lock() {
-            log.clear();
-        }
+        self.log().compact();
         if let Some(s) = &mut self.session {
             s.compaction(&summary)?;
         }
@@ -1145,9 +1169,6 @@ impl Agent {
                 Ok(_) => {}
             }
         }
-        if let Ok(mut changed) = self.changed.lock() {
-            changed.clear();
-        }
         if let Ok(mut s) = self.turn_speed.lock() {
             *s = Speed::default();
         }
@@ -1171,8 +1192,7 @@ impl Agent {
             });
         }
         self.push(Message::User { content })?;
-        self.turn_at
-            .store(self.messages.len() - 1, Ordering::Relaxed);
+        self.log().prompt(self.messages.len() - 1);
         let result = self.run_turn(ui);
         if matches!(&result, Err(e) if e == ABORTED) {
             self.push(Message::user_text(compact::INTERRUPTED))?;
@@ -1392,6 +1412,7 @@ impl Agent {
                     text: format!("[The user wrote this while you were working:]\n{text}"),
                 });
             }
+            self.save_changes()?;
             self.push(Message::User { content: results })?;
             if stopped {
                 return Err(ABORTED.into());
@@ -1404,62 +1425,20 @@ impl Agent {
         }
     }
 
-    /// One tool call with its PreToolUse and PostToolUse hooks. Returns the
-    /// result and, when a hook ended the turn, its reason.
-    /// Keeps a file's contents from before this turn first changed it.
-    fn remember_original(&self, input: &Value) {
-        let Some(path) = input["file_path"]
-            .as_str()
-            .map(|p| tools::resolve(&self.cwd, p))
-        else {
-            return;
-        };
-        let at = self.turn_at.load(Ordering::Relaxed);
-        if let Ok(mut log) = self.file_log.lock()
-            && !log.iter().any(|(i, p, _)| *i == at && *p == path)
-        {
-            log.push((at, path.clone(), std::fs::read(&path).ok()));
-        }
-        if let Ok(mut changed) = self.changed.lock()
-            && !changed.iter().any(|(p, _)| *p == path)
-        {
-            let before = std::fs::read(&path).ok();
-            changed.push((path, before));
-        }
-    }
-
-    /// Puts back the files the latest turn wrote or edited, and tells the
-    /// model. Returns what was restored (`true`) or removed (`false`).
     /// The user's own prompts in the conversation, oldest first, with the
     /// index of the message each is in.
     pub fn prompts(&self) -> Vec<(usize, String)> {
-        self.messages
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| match m {
-                Message::User { content }
-                    if !content
-                        .iter()
-                        .any(|b| matches!(b, Block::ToolResult { .. })) =>
-                {
-                    let text = content.iter().find_map(|b| match b {
-                        Block::Text { text } => Some(text.clone()),
-                        _ => None,
-                    })?;
-                    // Notes axio adds (hooks, interruptions, summaries) are
-                    // bracketed or tagged; the user's text is not.
-                    (!text.starts_with('[') && !text.starts_with('<')).then_some((i, text))
-                }
-                _ => None,
-            })
+        (self.messages.iter().enumerate())
+            .filter_map(|(i, m)| Some((i, prompt_text(m)?.to_string())))
             .collect()
     }
 
     /// Goes back to just before message `at`, which must be one of
     /// `prompts`: the conversation is cut there (and the session records
     /// it), and with `files` every file Write and Edit changed since is put
-    /// back. Returns the prompt, to edit and send again, and what was
-    /// restored (`true`) or removed (`false`).
+    /// back. A file that changed since its turn refuses the whole rewind,
+    /// before anything is cut or written. Returns the prompt, to edit and
+    /// send again, and what was restored (`true`) or removed (`false`).
     #[allow(clippy::type_complexity)]
     pub fn rewind(
         &mut self,
@@ -1477,50 +1456,31 @@ impl Agent {
             .unwrap_or(&text)
             .to_string();
         let mut restored = Vec::new();
-        let later: Vec<FileChange> = {
-            let mut log = self.file_log.lock().map_err(|e| e.to_string())?;
-            let (mut later, mut kept): (Vec<_>, Vec<_>) =
-                log.drain(..).partition(|(i, ..)| *i >= at);
-            if !files {
-                // The files stay as the cut turns left them: those changes
-                // now count as made just before `at`, so a deeper rewind
-                // can still put them back.
-                for e in &mut later {
-                    e.0 = at;
-                }
-                kept.append(&mut later);
-            }
-            *log = kept;
-            later
-        };
         if files {
-            // The first record of each file since `at` holds what it was then.
-            let mut seen: Vec<PathBuf> = Vec::new();
-            for (_, path, before) in later {
-                if seen.contains(&path) {
-                    continue;
+            let groups = self.log().since(at);
+            // Every file is checked before any is written; a retry after a
+            // failed write finds the ones already put back done.
+            for write in [false, true] {
+                let refused: Vec<String> = (groups.iter())
+                    .filter_map(|g| {
+                        let put = g
+                            .bytes()
+                            .and_then(|b| self.put(&g.path, g.expected, b, write));
+                        Some(format!("{} {}", g.path.display(), put.err()?))
+                    })
+                    .collect();
+                if !refused.is_empty() {
+                    return Err(format!("not rewound: {}", refused.join("; ")));
                 }
-                seen.push(path.clone());
-                let result = match &before {
-                    Some(bytes) => std::fs::write(&path, bytes),
-                    None => std::fs::remove_file(&path).or_else(|e| {
-                        if e.kind() == std::io::ErrorKind::NotFound {
-                            Ok(())
-                        } else {
-                            Err(e)
-                        }
-                    }),
-                };
-                result.map_err(|e| format!("{}: {e}", path.display()))?;
-                restored.push((path, before.is_some()));
+            }
+            for g in groups {
+                restored.push((g.path, g.before != Base::Absent));
             }
         }
+        self.log().rewind(at, files);
         self.messages.truncate(at);
         if let Some(s) = &mut self.session {
-            s.rewind(at)?;
-        }
-        if let Ok(mut changed) = self.changed.lock() {
-            changed.clear();
+            s.rewind(at, files)?;
         }
         self.context = self.estimated_context();
         Ok((text, restored))
@@ -1528,41 +1488,134 @@ impl Agent {
 
     /// Files Write and Edit changed since message `at`.
     pub fn files_changed_since(&self, at: usize) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        if let Ok(log) = self.file_log.lock() {
-            for (i, p, _) in log.iter() {
-                if *i >= at && !paths.contains(p) {
-                    paths.push(p.clone());
-                }
-            }
-        }
-        paths
+        self.log().since(at).into_iter().map(|g| g.path).collect()
     }
 
-    pub fn undo(&mut self) -> Result<Vec<(PathBuf, bool)>, String> {
-        let changed = std::mem::take(&mut *self.changed.lock().map_err(|e| e.to_string())?);
-        if changed.is_empty() {
-            return Err("nothing to undo: the last turn wrote or edited no files".into());
+    /// The files turn `at` (an index from `prompts`) changed, one row each,
+    /// for a front end's review: Write and Edit calls, not commands.
+    pub fn turn_changes(&self, at: usize) -> Vec<TurnFile> {
+        self.log().turn(at).into_iter().map(|g| g.file()).collect()
+    }
+
+    /// What `path` held before turn `at`, and what it holds now, for a
+    /// front end to diff (`None`: absent).
+    #[allow(clippy::type_complexity)]
+    pub fn turn_file(
+        &self,
+        at: usize,
+        path: &Path,
+    ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Refusal> {
+        let g = self.log().turn(at).into_iter().find(|g| g.path == path);
+        let before = match g.map(|g| g.before) {
+            Some(Base::Absent) => None,
+            Some(Base::Kept(_, b)) => Some(b.to_vec()),
+            _ => return Err(Refusal::NotKept),
+        };
+        Ok((before, std::fs::read(path).ok()))
+    }
+
+    /// The one write path for a review: puts `bytes` in `path` (`None`
+    /// removes it) for turn `of`, only while the file still hashes to
+    /// `expected`, its `TurnFile::expected`. Already holding `bytes` is not
+    /// an error. A write is recorded, so a rewind past it still puts back
+    /// what it replaced. Returns the file's new hash.
+    pub fn put_file(
+        &mut self,
+        of: usize,
+        path: &Path,
+        expected: Option<Hash>,
+        bytes: Option<&[u8]>,
+    ) -> Result<Option<Hash>, Refusal> {
+        self.write_back(of, path, expected, bytes)?;
+        Ok(bytes.map(crate::crypto::sha256))
+    }
+
+    /// `put_file`, saying whether it wrote.
+    fn write_back(
+        &mut self,
+        of: usize,
+        path: &Path,
+        expected: Option<Hash>,
+        bytes: Option<&[u8]>,
+    ) -> Result<bool, Refusal> {
+        if self
+            .log()
+            .turn(of)
+            .iter()
+            .any(|g| g.path == path && g.remote)
+        {
+            return Err(Refusal::Remote);
         }
-        // Try every file; keep the ones that failed so /undo can be retried.
-        let (mut done, mut failed, mut errors) = (Vec::new(), Vec::new(), Vec::new());
-        for (path, before) in changed.into_iter().rev() {
-            let result = match &before {
-                Some(bytes) => std::fs::write(&path, bytes),
-                None => std::fs::remove_file(&path).or_else(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        Ok(())
-                    } else {
-                        Err(e)
-                    }
-                }),
-            };
-            match result {
-                Ok(()) => done.push((path, before.is_some())),
-                Err(e) => {
-                    errors.push(format!("{}: {e}", path.display()));
-                    failed.push((path, before));
-                }
+        let Some(old) = self.put(path, expected, bytes, true)? else {
+            return Ok(false);
+        };
+        let at = self.messages.len().saturating_sub(1);
+        self.log().review(of, at, path, old, bytes);
+        self.save_changes().map_err(Refusal::Io)?;
+        Ok(true)
+    }
+
+    /// `changes::replace`, for a path inside the folders this session may
+    /// write: the working folder, and the sandbox's and `axio work`'s
+    /// limits within it.
+    fn put(
+        &self,
+        path: &Path,
+        expected: Option<Hash>,
+        bytes: Option<&[u8]>,
+        write: bool,
+    ) -> Result<Option<Option<Vec<u8>>>, Refusal> {
+        let real = crate::sandbox::resolve;
+        let inside =
+            matches!((real(path), real(&self.cwd)), (Some(p), Some(cwd)) if p.starts_with(&cwd));
+        let scoped = self.scope.as_ref().is_none_or(|s| {
+            let input = json!({"file_path": path.display().to_string()});
+            s.refuse("Write", &input, &self.cwd).is_none()
+        });
+        if !inside || !scoped || crate::sandbox::check_write(path).is_err() {
+            return Err(Refusal::OutsideRoots);
+        }
+        crate::changes::replace(path, expected, bytes, write)
+    }
+
+    /// Continues the session in `path`: its history, its file changes, and
+    /// new lines appended to it.
+    pub fn resume(&mut self, path: PathBuf) -> Result<(), String> {
+        let (messages, log) = crate::session::load_all(&path)?;
+        self.session = Some(Session::open(path)?);
+        self.messages = messages;
+        *self.log() = log;
+        Ok(())
+    }
+
+    /// Puts back the files the latest turn wrote or edited, or only `only`,
+    /// and tells the model. A file that changed since the turn is refused
+    /// and named. Returns what was restored (`true`) or removed (`false`);
+    /// after a failure, /undo again does the rest.
+    pub fn undo(&mut self, only: Option<&Path>) -> Result<Vec<(PathBuf, bool)>, String> {
+        let (at, mut groups) = {
+            let log = self.log();
+            (log.at, log.latest())
+        };
+        groups.retain(|g| only.is_none_or(|p| g.path == p));
+        if groups.is_empty() {
+            return Err(match only {
+                Some(p) => format!(
+                    "nothing to undo: the last turn did not write or edit {}",
+                    p.display()
+                ),
+                None => "nothing to undo: the last turn wrote or edited no files".into(),
+            });
+        }
+        let (mut done, mut errors) = (Vec::new(), Vec::new());
+        for g in groups.iter().rev() {
+            match g
+                .bytes()
+                .and_then(|b| self.write_back(at, &g.path, g.expected, b))
+            {
+                Ok(true) => done.push((g.path.clone(), g.before != Base::Absent)),
+                Ok(false) => {}
+                Err(e) => errors.push(format!("{} {e}", g.path.display())),
             }
         }
         if !done.is_empty() {
@@ -1580,18 +1633,17 @@ impl Agent {
             note.push(']');
             self.push(Message::user_text(note))?;
         }
-        if !failed.is_empty() {
-            failed.reverse();
-            if let Ok(mut changed) = self.changed.lock() {
-                *changed = failed;
+        match (done.len(), errors.is_empty()) {
+            (0, true) => {
+                Err("nothing to undo: the last turn's files are already as they were".into())
             }
-            return Err(format!(
-                "restored {} file(s); could not put back: {} (run /undo again once fixed)",
-                done.len(),
+            (_, true) => Ok(done),
+            (0, false) => Err(format!("{}; not undone", errors.join("; "))),
+            (n, false) => Err(format!(
+                "restored {n} file(s); could not put back: {} (run /undo again once fixed)",
                 errors.join("; ")
-            ));
+            )),
         }
-        Ok(done)
     }
 
     /// SubagentStop: a hook that blocks sends the sub-agent back to work in
@@ -1763,11 +1815,16 @@ impl Agent {
                     name,
                     input: &input,
                 });
-                if matches!(name, "Write" | "Edit") && !self.mcp.owns(name) {
-                    self.remember_original(&input);
-                }
+                // What the file held, to record the call's change after it.
+                let touched = (matches!(name, "Write" | "Edit") && !self.mcp.owns(name))
+                    .then(|| input["file_path"].as_str())
+                    .flatten()
+                    .map(|p| tools::resolve(&self.cwd, p))
+                    .map(|p| (std::fs::read(&p).ok(), p));
+                let mut remote = false;
                 let r = if let Some((r, images)) = ui.remote_tool(name, &input) {
                     self.keep_images(images);
+                    remote = true;
                     r
                 } else if self.mcp.owns(name) {
                     let (r, images) = self.mcp.call(name, &input, &mut || ui.interrupted());
@@ -1791,6 +1848,11 @@ impl Agent {
                     }
                     result
                 };
+                if let Some((old, path)) = touched
+                    && (!remote || r.is_ok())
+                {
+                    self.log().record(id, path, old, remote);
+                }
                 let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
                 let r = match (name, r, prompt) {
                     ("WebFetch", Ok(page), Some(prompt)) => match self.digest(&page, prompt, ui) {
@@ -2537,7 +2599,7 @@ mod tests {
         });
         agent.prompt("go", &mut Log::default()).unwrap();
         std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let err = agent.undo().unwrap_err();
+        let err = agent.undo(None).unwrap_err();
         assert!(err.contains("b.txt") && err.contains("restored 1"), "{err}");
         assert_eq!(
             std::fs::read_to_string(&a).unwrap(),
@@ -2546,7 +2608,7 @@ mod tests {
         );
         std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
-            agent.undo().unwrap(),
+            agent.undo(None).unwrap(),
             [(b.clone(), true)],
             "retry does the rest"
         );
@@ -2600,7 +2662,7 @@ mod tests {
         agent.cwd = dir.clone();
         agent.prompt("go", &mut Log::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "three\n");
-        let done = agent.undo().unwrap();
+        let done = agent.undo(None).unwrap();
         assert_eq!(done, [(b.clone(), false), (a.clone(), true)]);
         assert_eq!(
             std::fs::read_to_string(&a).unwrap(),
@@ -2616,7 +2678,7 @@ mod tests {
                 .text()
                 .contains("undid the file changes")
         );
-        assert!(agent.undo().is_err(), "only once");
+        assert!(agent.undo(None).is_err(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

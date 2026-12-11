@@ -450,8 +450,8 @@ const BUILTINS: [(&str, &str, &str, &str); 30] = [
     ("compact", "", "summarize the conversation now", "Session"),
     (
         "undo",
-        "",
-        "put back the files the last turn wrote or edited",
+        "[path]",
+        "put back the files the last turn wrote or edited, or one",
         "Session",
     ),
     (
@@ -764,16 +764,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 }
                 None => eprintln!("{}", term.dim("no tool has run yet")),
             },
-            ("/undo", _) => match agent.undo() {
-                Ok(done) => {
-                    for (path, restored) in done {
-                        let what = if restored { "restored" } else { "removed" };
-                        let path = ui::short_path(&path.display().to_string(), &cwd);
-                        eprintln!("{}", term.dim(&format!("{what} {path}")));
-                    }
+            ("/undo", path) => {
+                for line in undo(&mut agent, path, &cwd) {
+                    eprintln!("{}", term.dim(&line));
                 }
-                Err(e) => eprintln!("{}", term.dim(&e)),
-            },
+            }
             ("/fast", _) => eprintln!("{}", term.dim(&toggle_fast(&mut agent))),
             ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
             ("/mcp", _) => {
@@ -951,9 +946,84 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     Ok(())
 }
 
+/// `/undo [path]`: what was put back, or why not.
+fn undo(agent: &mut Agent, path: &str, cwd: &std::path::Path) -> Vec<String> {
+    let only = (!path.is_empty()).then(|| tools::resolve(cwd, path));
+    match agent.undo(only.as_deref()) {
+        Ok(done) => done
+            .into_iter()
+            .map(|(path, restored)| {
+                let what = if restored { "restored" } else { "removed" };
+                format!(
+                    "{what} {}",
+                    ui::short_path(&path.display().to_string(), cwd)
+                )
+            })
+            .collect(),
+        Err(e) => vec![e],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `/undo src/a.rs` puts back that file alone, and refuses it once the
+    /// user has changed it since the turn.
+    #[test]
+    fn undo_with_a_path_puts_back_that_file() {
+        use axio_core::message::{Block, Message};
+        use axio_core::provider::{Reply, Stop, Usage};
+        let dir = std::env::temp_dir().join(format!("axio-tui-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let (a, b) = (dir.join("src/a.rs"), dir.join("b.rs"));
+        std::fs::write(&a, "a1\n").unwrap();
+        std::fs::write(&b, "b1\n").unwrap();
+        let mut agent = Agent::new(Model::parse("claude-test"), dir.clone(), String::new());
+        agent.set_complete(|req, _| {
+            let done = matches!(req.messages.last(), Some(Message::User { content })
+                if content.iter().any(|b| matches!(b, Block::ToolResult { .. })));
+            let content = if done {
+                vec![Block::Text { text: "ok".into() }]
+            } else {
+                ["src/a.rs", "b.rs"]
+                    .iter()
+                    .map(|p| Block::ToolCall {
+                        id: format!("w{p}"),
+                        name: "Write".into(),
+                        input: serde_json::json!({"file_path": p, "content": "new\n"}),
+                    })
+                    .collect()
+            };
+            Ok(Reply {
+                content,
+                stop: if done { Stop::EndTurn } else { Stop::ToolUse },
+                usage: Usage::default(),
+            })
+        });
+        struct Quiet;
+        impl FrontEnd for Quiet {
+            fn event(&mut self, _: Event<'_>) {}
+        }
+        agent.prompt("change both", &mut Quiet).unwrap();
+        assert_eq!(undo(&mut agent, "src/a.rs", &dir), ["restored src/a.rs"]);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1\n");
+        assert_eq!(
+            std::fs::read_to_string(&b).unwrap(),
+            "new\n",
+            "not asked for"
+        );
+        std::fs::write(&b, "new\nmine\n").unwrap();
+        let refused = undo(&mut agent, "b.rs", &dir);
+        assert_eq!(refused.len(), 1);
+        assert!(
+            refused[0].ends_with("b.rs changed since the turn; not undone"),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "new\nmine\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn dev_builds_tag_the_header() {

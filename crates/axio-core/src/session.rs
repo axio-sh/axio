@@ -1,3 +1,4 @@
+use crate::changes::Log;
 use crate::compact;
 use crate::message::{Block, Message};
 use serde_json::{Value, json};
@@ -47,16 +48,21 @@ impl Session {
         self.write_line(&json!({"type": "message", "message": m}))
     }
 
-    /// The conversation goes back to its first `keep` messages.
-    pub fn rewind(&mut self, keep: usize) -> Result<(), String> {
-        self.write_line(&json!({"type": "rewind", "keep": keep}))
+    /// The conversation goes back to its first `keep` messages, and with
+    /// `files` the files changed since were put back.
+    pub fn rewind(&mut self, keep: usize, files: bool) -> Result<(), String> {
+        let mut line = json!({"type": "rewind", "keep": keep});
+        if files {
+            line["files"] = true.into();
+        }
+        self.write_line(&line)
     }
 
     pub fn compaction(&mut self, summary: &str) -> Result<(), String> {
         self.write_line(&json!({"type": "compaction", "summary": summary}))
     }
 
-    fn write_line(&mut self, v: &Value) -> Result<(), String> {
+    pub(crate) fn write_line(&mut self, v: &Value) -> Result<(), String> {
         writeln!(self.file, "{v}").map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }
@@ -72,19 +78,32 @@ pub enum Entry {
 /// session applied, and a tool call left without a result by an interrupted
 /// run is closed wherever it sits, so the provider accepts the history.
 pub fn load(path: &Path) -> Result<Vec<Message>, String> {
-    Ok(replay(path, false)?.0)
+    Ok(replay(path, false, None)?.0)
+}
+
+/// `load`, with the file changes the session recorded.
+pub fn load_all(path: &Path) -> Result<(Vec<Message>, Log), String> {
+    let mut log = Log::default();
+    let messages = replay(path, false, Some(&mut log))?.0;
+    log.loaded();
+    Ok((messages, log))
 }
 
 /// Everything said in a session, in order: what came before a compaction is
 /// kept and the compaction marked, and what a rewind took back is left out.
 /// `load` gives the history the model continues from instead.
 pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
-    Ok(replay(path, true)?.1)
+    Ok(replay(path, true, None)?.1)
 }
 
 /// Reads a transcript once for both views, so they cannot disagree about
-/// what a line means. `said` is filled only when `keep_said`.
-fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
+/// what a line means. `said` is filled only when `keep_said`, and `log`
+/// takes the file changes, through the calls the live agent made.
+fn replay(
+    path: &Path,
+    keep_said: bool,
+    mut log: Option<&mut Log>,
+) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut messages = Vec::new();
     // Each entry with the history's length once it was in, which is what a
@@ -101,11 +120,15 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
             Some("message") => {
                 if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
                     close_open_calls(&mut messages, Some(&m));
+                    let prompt = crate::agent::prompt_text(&m).is_some();
                     if keep_said {
                         compact::append(&mut messages, m.clone());
                         said.push((messages.len(), Entry::Said(m)));
                     } else {
                         compact::append(&mut messages, m);
+                    }
+                    if let (Some(log), true) = (log.as_deref_mut(), prompt) {
+                        log.prompt(messages.len() - 1);
                     }
                 }
             }
@@ -113,6 +136,9 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
                 if let Some(summary) = v["summary"].as_str() {
                     close_open_calls(&mut messages, None);
                     compact::apply(&mut messages, summary);
+                    if let Some(log) = log.as_deref_mut() {
+                        log.compact();
+                    }
                     if keep_said {
                         said.push((messages.len(), Entry::Compacted(summary.into())));
                         floor = said.len();
@@ -122,11 +148,19 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
             Some("rewind") => {
                 if let Some(keep) = v["keep"].as_u64() {
                     messages.truncate(keep as usize);
+                    if let Some(log) = log.as_deref_mut() {
+                        log.rewind(keep as usize, v["files"] == true);
+                    }
                     let cut = said[floor..]
                         .iter()
                         .position(|(len, _)| *len > keep as usize)
                         .map_or(said.len(), |i| floor + i);
                     said.truncate(cut);
+                }
+            }
+            Some("change") => {
+                if let Some(log) = log.as_deref_mut() {
+                    log.load(&v);
                 }
             }
             _ => {}
@@ -330,7 +364,7 @@ mod tests {
         ] {
             s.append(&m).unwrap();
         }
-        s.rewind(2).unwrap();
+        s.rewind(2, false).unwrap();
         s.append(&M::user_text("three")).unwrap();
         let loaded = load(&s.path).unwrap();
         assert_eq!(loaded.len(), 3);

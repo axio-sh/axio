@@ -218,6 +218,10 @@ read-only sub-agents are held to read-only by permission rules instead.
   directory unless `-s` names one, and `-o <file>` writes it to a file.
   A call's input and output are left out, because they hold whatever the
   tool saw, secrets included; `--full` adds them.
+  Each Write and Edit adds a `change` line: the file's SHA-256 before and
+  after, and what it held before the turn, up to 1 MiB a file and 32 MiB a
+  session (past that, only the hash), so `/undo` and `/rewind` work after
+  `-c`. Export leaves these lines out.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on
@@ -599,6 +603,7 @@ Commands:
   session; choosing one cuts the conversation back to just before it and
   puts it in the prompt to edit and send again. When files were written or
   edited since, it offers to put them back too (commands are not undone).
+  A file that changed since its turn is named and nothing is rewound.
   Resuming the session keeps the rewind.
 - `/history` picks any prompt you typed before, in any session, into the
   prompt to edit.
@@ -644,7 +649,8 @@ Commands:
   roles and shows one in full. `/hooks` lists hooks by event with their
   source, `/plugins` what each plugin provides, and `/status` the model,
   profile, project, session, context and servers at a glance.
-- `/new`, `/undo` (put back the files the last turn wrote or edited),
+- `/new`, `/undo [path]` (put back the files the last turn wrote or edited,
+  or one of them; a file changed since the turn is refused and named),
   `/output` (the last tool call's full result), `/compact`, `/profile`,
   `/session`, `/help`, `/quit`, plus plugin commands and skills.
 
