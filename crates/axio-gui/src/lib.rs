@@ -17,6 +17,8 @@
 
 pub mod bench;
 pub mod components;
+#[allow(dead_code)]
+mod organize;
 pub mod theme;
 pub mod transcript;
 mod window;
