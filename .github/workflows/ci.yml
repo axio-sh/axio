@@ -117,9 +117,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: |
-          s=$(date +%s); python3 -c pass; echo "python3 -c pass: $(( $(date +%s) - s ))s"
-          python3 e2e/probe_macos.py target/release/axio
-          s=$(date +%s); python3 e2e/probe_stdin_wait.py target/release/axio "$RUNNER_TEMP/probe-stdin"; echo "stdin_wait: $(( $(date +%s) - s ))s"
+          cat /etc/hosts; scutil --dns | head -20 || true
+          for i in 1 2 3; do python3 -c "import socket,time;t=time.time();r=socket.gethostbyaddr('127.0.0.1');print(f'gethostbyaddr {time.time()-t:.2f}s',r)"; done
+          for i in 1 2 3; do python3 -c "import socket,time;t=time.time();r=socket.getfqdn('127.0.0.1');print(f'getfqdn {time.time()-t:.2f}s',r)"; done
+          for i in 1 2 3; do python3 -c "import http.server,time;t=time.time();s=http.server.ThreadingHTTPServer(('127.0.0.1',0),http.server.BaseHTTPRequestHandler);print(f'server {time.time()-t:.2f}s',s.server_name)"; done
+          for i in 1 2 3; do python3 -c "import socket,time;t=time.time();r=socket.getaddrinfo('localhost',80);print(f'getaddrinfo localhost {time.time()-t:.2f}s')"; done
+          for i in 1 2; do s=$(date +%s); python3 e2e/probe_stdin_wait.py target/release/axio "$RUNNER_TEMP/probe-stdin-$i" 2>&1 | grep -E "line (4|12)\]|line 12$|line 4$"; echo "stdin_wait run $i: $(( $(date +%s) - s ))s"; done
           exit 1
       - run: python3 e2e/golden_tui.py
       - run: sh e2e/all.sh target/release/axio
