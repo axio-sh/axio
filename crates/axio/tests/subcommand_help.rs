@@ -19,6 +19,7 @@ const COMMANDS: &[&[&str]] = &[
     &["update"],
     &["update", "--check"],
     &["app"],
+    &["gui"],
     &["export"],
     &["export", "-s", "x"],
     &["export", "-o", "out.md"],

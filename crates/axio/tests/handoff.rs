@@ -144,6 +144,17 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).to_string()
 }
 
+/// `current_exe` keeps a symlink (`/var` on macOS); `canonicalize` does not.
+/// Either spelling is the same file.
+fn mentions(stdout: &str, path: &Path) -> bool {
+    if stdout.contains(&path.display().to_string()) {
+        return true;
+    }
+    fs::canonicalize(path)
+        .ok()
+        .is_some_and(|p| stdout.contains(&p.display().to_string()))
+}
+
 #[test]
 fn found_next_to_the_executable() {
     let fx = Fixture::new("beside");
@@ -160,15 +171,12 @@ fn found_next_to_the_executable() {
         assert!(stdout.contains("stub-ran"), "{command}: {stdout}");
         assert!(stdout.contains("arg:--version"), "{command}: {stdout}");
         // Beside the executable wins over the same name on PATH.
-        // `current_exe` is canonical (`/var` is `/private/var` on macOS).
-        let beside_exe = fs::canonicalize(&beside).unwrap();
-        let path_exe = fs::canonicalize(&on_path).unwrap();
         assert!(
-            stdout.contains(&beside_exe.display().to_string()),
-            "{command}: argv0 should be {beside_exe:?}, not {path_exe:?}\n{stdout}"
+            mentions(&stdout, &beside),
+            "{command}: argv0 should be {beside:?}, not {on_path:?}\n{stdout}"
         );
         assert!(
-            !stdout.contains(&path_exe.display().to_string()),
+            !mentions(&stdout, &on_path),
             "{command}: used the PATH copy\n{stdout}"
         );
     }
@@ -183,8 +191,7 @@ fn found_on_path() {
     assert!(out.status.success(), "{}\n{stdout}", text(&out.stderr));
     assert!(stdout.contains("stub-ran"), "{stdout}");
     assert!(stdout.contains("arg:--version"), "{stdout}");
-    let on_path = fs::canonicalize(&on_path).unwrap();
-    assert!(stdout.contains(&on_path.display().to_string()), "{stdout}");
+    assert!(mentions(&stdout, &on_path), "{stdout}");
 }
 
 #[test]
@@ -218,13 +225,13 @@ fn the_exit_code_passes_through() {
 fn a_pieces_json_command_hands_off() {
     let fx = Fixture::new("pieces");
     fx.pieces(r#"{"pieces":[{"name":"dictation","commands":["dictate"]}]}"#);
-    let piece = fs::canonicalize(&fx.place(&fx.root.join("path"), "axio-dictation")).unwrap();
+    let piece = fx.place(&fx.root.join("path"), "axio-dictation");
     let out = fx.run(&["dictate", "--ping"], &fx.root.join("path"), &[]);
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{}\n{stdout}", text(&out.stderr));
     assert!(stdout.contains("stub-ran"), "{stdout}");
     assert!(stdout.contains("arg:--ping"), "{stdout}");
-    assert!(stdout.contains(&piece.display().to_string()), "{stdout}");
+    assert!(mentions(&stdout, &piece), "{stdout}");
 }
 
 #[test]
