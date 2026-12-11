@@ -66,6 +66,79 @@ stay in `~/.axio/agent` (or `AXIO_HOME`), and the uninstaller says so.
 Delete that folder to erase them. A project's own `.axio/` folder stays
 with the project.
 
+## Try work in progress
+
+`ax-dev` runs axio from source, or from a dev build published for main or
+one pull request, without replacing the `axio` you have installed. Its
+settings, sessions and sign-ins stay in their own folder.
+
+```sh
+# macOS and Linux, beside the release
+curl -fsSL https://axio.sh/install | sh -s -- --dev
+```
+
+```powershell
+# Windows
+powershell -File scripts/get.ps1 -Dev
+# or, the same shape as uninstall:
+$env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null
+```
+
+`--dev` builds ax-dev from the main branch with `cargo install --locked`.
+
+```sh
+ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
+ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")
+ax-dev --status   # the build that is running, and where its settings live
+ax-dev --update   # build the current head of the chosen source
+ax-dev --help
+```
+
+Latest main is the newest `-dev` prerelease when one is published for this
+platform (a prerelease whose tag contains `-dev`, never GitHub's "latest").
+ax-dev checks that file against the release's `SHA256SUMS` before it runs
+it. One pull request is its Actions artifact from `pr-build.yml`, and only
+when `gh` is installed and signed in; otherwise, and for several pull
+requests combined, ax-dev builds locally. Picking a pull request approves
+that exact commit. On launch, at most once an hour, ax-dev checks whether
+the chosen source moved. Main may update in the background (the checksummed
+`-dev` prerelease, or a local build when none is published). A pull request
+with new commits only prints a notice, for example `ax-dev: #173 has new
+commits (abc1234); run ax-dev --update to build them`. `--update` is what
+builds that new commit. A pull request that merged or closed falls back to
+main once a main build is installed; until then the pull request build keeps
+running, and `--status` says so. Offline, the current build runs.
+
+The first run can copy API keys from the release: `apiKey` and `baseUrl`
+only. Refresh tokens, access tokens, and ChatGPT and MCP sign-ins are not
+copied, so sign in once inside the dev build for those. Dev settings live in `~/.local/share/axio-dev/home` (on
+Windows, `%LOCALAPPDATA%\axio-dev\home`).
+
+A binary ax-dev downloads is not quarantined by the download itself: only
+browsers and some other apps set `com.apple.quarantine`. ax-dev does not
+strip attributes. It checks the SHA-256 of a dev prerelease (or, for a pull
+request, that the Actions run's full commit is the one that was picked),
+marks the file executable, and if
+`com.apple.quarantine` is set anyway it stops. Clear it yourself, then run
+ax-dev again:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/share/axio-dev/bin/<id>/axio
+```
+
+To remove ax-dev and leave the release:
+
+```sh
+curl -fsSL https://axio.sh/install | sh -s -- --dev --uninstall
+```
+
+```powershell
+$env:AXIO_DEV = '1'; $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex
+```
+
+That removes the `ax-dev` binary only. Delete the cache folder to erase dev
+builds and settings.
+
 Runs on macOS, Linux and Windows 11. On Windows it needs
 [Git for Windows](https://gitforwindows.org) for `Bash` and hooks
 (`AXIO_BASH` points at another bash). Windows has no `sandbox` module;

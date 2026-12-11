@@ -154,14 +154,49 @@ pub fn mentions(prompt: &str, cwd: &Path) -> Vec<(Block, String)> {
 }
 
 /// The directory holding axio's settings, sessions and global AGENTS.md.
+///
+/// `AXIO_HOME`, when set, is that directory. Unset, it is `<home>/.axio/agent`
+/// (`HOME`, or `USERPROFILE` on Windows).
 pub fn home() -> PathBuf {
-    if let Some(dir) = std::env::var_os("AXIO_HOME") {
+    agent_dir(
+        std::env::var_os("AXIO_HOME").as_deref(),
+        user_home().as_deref(),
+    )
+}
+
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// `override_dir` is `AXIO_HOME`. Unset, the directory is `<user_home>/.axio/agent`.
+pub fn agent_dir(override_dir: Option<&std::ffi::OsStr>, user_home: Option<&Path>) -> PathBuf {
+    if let Some(dir) = override_dir {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .unwrap_or_else(|| ".".into());
-    Path::new(&home).join(".axio").join("agent")
+    user_home
+        .unwrap_or(Path::new("."))
+        .join(".axio")
+        .join("agent")
+}
+
+/// Folders that hold axio itself, so they never mark a project: the parent of
+/// the agent directory, and `<user home>/.axio`.
+pub fn config_dirs(agent: &Path, user_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(parent) = agent.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Some(user) = user_home {
+        dirs.push(user.join(".axio"));
+    }
+    dirs
+}
+
+/// [`config_dirs`] for the process's environment.
+pub fn own_dirs() -> Vec<PathBuf> {
+    config_dirs(&home(), user_home().as_deref())
 }
 
 /// Global AGENTS.md first, then each directory from the filesystem root down
@@ -422,5 +457,29 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_768), (2026, 11, 11));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    }
+
+    #[test]
+    fn axio_home_replaces_the_agent_directory_and_unset_keeps_it() {
+        let user = Path::new("/Users/ada");
+        assert_eq!(
+            agent_dir(None, Some(user)),
+            user.join(".axio").join("agent"),
+            "unset AXIO_HOME is today's ~/.axio/agent"
+        );
+        assert_eq!(
+            agent_dir(Some(std::ffi::OsStr::new("/cache/home")), Some(user)),
+            PathBuf::from("/cache/home")
+        );
+        let agent = agent_dir(None, Some(user));
+        assert_eq!(
+            config_dirs(&agent, Some(user)),
+            [user.join(".axio"), user.join(".axio")]
+        );
+        let custom = agent_dir(Some(std::ffi::OsStr::new("/cache/home")), Some(user));
+        assert_eq!(
+            config_dirs(&custom, Some(user)),
+            [PathBuf::from("/cache"), user.join(".axio")]
+        );
     }
 }

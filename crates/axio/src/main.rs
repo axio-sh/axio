@@ -80,6 +80,14 @@ ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
 <NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
 
+/// The interactive header's name. A dev build adds a short `dev` tag.
+fn program_title(dev: Option<&str>) -> &'static str {
+    match dev {
+        Some(sha) if !sha.is_empty() => "axio dev",
+        _ => "axio",
+    }
+}
+
 #[derive(Default)]
 struct Args {
     print: bool,
@@ -1184,7 +1192,7 @@ fn run() -> Result<ExitCode, String> {
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
-        term.paint("\x1b[1m", "axio"),
+        term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
         term.dim(&format!(
             "{} · {} · {}",
             model_line(&agent),
@@ -1493,6 +1501,14 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_builds_tag_the_header() {
+        assert_eq!(program_title(None), "axio");
+        assert_eq!(program_title(Some("")), "axio");
+        assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
+        assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
 
     #[test]
     fn version_line_distinguishes_release_main_and_pr_builds() {
