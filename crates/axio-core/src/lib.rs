@@ -15,6 +15,8 @@ pub mod auth;
 pub mod background;
 /// Sign in with ChatGPT: the token, its refresh and the model list.
 pub mod chatgpt;
+/// The task spec a sub-agent's process reads on stdin.
+pub mod child;
 /// Compaction of a conversation into the user's recent requests and a summary.
 pub mod compact;
 /// The context axio gives the model: the project, its files and its rules.
@@ -44,6 +46,9 @@ pub mod output;
 pub mod path;
 /// The plan tool: the short task list the model keeps.
 pub mod plan;
+/// Plugin management: installing, updating and removing plugins. The
+/// `axio plugin` command is the binary's.
+pub mod plugin_cli;
 /// Plugin folders and the plugins in them.
 pub mod plugins;
 /// Files only this user can read: transcripts, history and tool output.
@@ -54,6 +59,8 @@ pub mod process;
 pub mod profile;
 /// Model names and lists, requests to the providers, and their streams.
 pub mod provider;
+/// Sub-agent roles: the markdown files that describe them.
+pub mod roles;
 /// The sandbox: where commands may write and which network they may reach.
 pub mod sandbox;
 /// The search module: the Grep and Glob tools.
@@ -62,6 +69,8 @@ pub mod search;
 pub mod session;
 /// Settings files, project trust and the profiles they point at.
 pub mod settings;
+/// Skills and slash commands, and the small frontmatter reader.
+pub mod skills;
 /// Reading server-sent events.
 pub mod sse;
 /// Text from outside axio, made safe to print.
