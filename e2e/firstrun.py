@@ -44,7 +44,7 @@ def run(home):
 # Signing in with a key.
 fd, state, until, seen = run(HOME)
 ok('says no one is signed in', until('not signed in'))
-ok('offers every way to sign in', until('Sign in to') and seen('OpenRouter'))
+ok('offers every way to sign in', seen('Sign in to') and seen('OpenRouter'))
 ok('a subscription is one of them', b'ChatGPT subscription' in state['out'])
 os.write(fd, b'\r')
 ok('asks for the key', until('API key for Anthropic'))
