@@ -123,31 +123,26 @@ ACTION=unlabeled LABEL=$reviewed guard fail "removing the label fails, after a p
 fresh; echo $reviewed > "$state/labels"; run 1 a success; run 2 b cancelled
 ACTION=edited guard fail "a stale label after a cancelled synchronize"
 
-fresh; run 1 b success
-ACTION=ready_for_review guard pass "ready for review after a pass at this head"
-fresh; run 1 b success
-ACTION=edited guard pass "an edit after a pass at this head"
-fresh; run 1 b success
-ACTION=labeled LABEL=ci:macos guard pass "another label after a pass at this head"
+# Only adding the label at the current head passes. No other event inherits
+# an earlier pass, so cancelling a run can only remove a pass, never make one.
+# Daybreak P1 on #310: the unlabeled run that revoked the pass was cancelled
+# by an edit, and the edit found the older pass.
 fresh; run 1 b success; run 2 b cancelled
-ACTION=edited guard pass "a cancelled run after the pass is ignored"
-
-fresh; run 1 a success
-ACTION=edited guard fail "a pass at an earlier head does not count"
-fresh; run 1 b success; run 2 b failure
-ACTION=edited guard fail "a later failure at this head (unlabel or base change) wins over an earlier pass"
-fresh; run 99 b success
-ACTION=edited guard fail "the current run does not count"
-fresh; run 1 b success
-HEAD=a ACTION=edited guard fail "the PR moved since the event"
+ACTION=edited guard fail "an edit after a pass and a cancelled revocation"
+fresh; echo $reviewed > "$state/labels"; run 1 b success
+ACTION=ready_for_review guard fail "ready for review after a valid label (re-label to pass)"
+fresh; echo $reviewed > "$state/labels"; run 1 b success
+ACTION=edited guard fail "an edit after a valid label"
+fresh; echo $reviewed > "$state/labels"; run 1 b success
+ACTION=reopened guard fail "reopening after a valid label"
+fresh; echo $reviewed > "$state/labels"; run 1 b success
+ACTION=labeled LABEL=ci:macos guard fail "another label after a valid label"
 
 # Things a pull request can create that must not count.
 fresh; echo '{"total_count": 1, "check_runs": [{"name": "workflow-guard", "conclusion": "success", "head_sha": "b"}]}' > "$state/checks.json"
 ACTION=ready_for_review guard fail "a check run named workflow-guard"
 fresh; run 1 b success pull_request
 ACTION=ready_for_review guard fail "a workflow-guard run from a pull_request event"
-fresh; run 1 b success pull_request_target .github/workflows/other.yml
-ACTION=ready_for_review guard fail "a run of another workflow named workflow-guard"
 
 [ "$failures" -eq 0 ] || { echo "$failures case(s) failed"; exit 1; }
 echo "all cases pass"
