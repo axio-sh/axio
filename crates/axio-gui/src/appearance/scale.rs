@@ -106,11 +106,11 @@ impl TextScale {
         }
     }
 
-    /// WCAG large text: 18px and up, or 14px and up when bold.
-    /// `base_px` is the size at 100%.
+    /// WCAG large text, in CSS pixels: 18 pt is 24 px, and 14 pt bold is
+    /// 14 × 4/3 px (about 18.67). `base_px` is the size at 100%.
     pub fn makes_large(self, base_px: f32, bold: bool) -> bool {
         let px = base_px * self.rem();
-        px >= 18.0 || (bold && px >= 14.0)
+        px >= 24.0 || (bold && px >= 14.0 * 4.0 / 3.0)
     }
 }
 
@@ -161,13 +161,18 @@ mod tests {
     }
 
     #[test]
-    fn large_text_starts_at_eighteen_pixels_or_bold_fourteen() {
+    fn large_text_is_24px_or_bold_14pt() {
         let standard = TextScale::standard();
+        let bold = 14.0 * 4.0 / 3.0;
         assert!(!standard.makes_large(14.0, false));
-        assert!(standard.makes_large(14.0, true));
+        assert!(!standard.makes_large(14.0, true));
+        assert!(standard.makes_large(24.0, false));
+        assert!(standard.makes_large(bold, true));
+        assert!(!standard.makes_large(bold - 0.05, true));
         assert!(!TextScale::minimum().makes_large(16.0, false));
         assert!(!TextScale::from_rem(1.25).makes_large(14.0, false));
-        assert!(TextScale::maximum().makes_large(14.0, false));
+        assert!(!TextScale::maximum().makes_large(14.0, false));
+        assert!(!TextScale::maximum().makes_large(14.0, true));
     }
 
     #[test]

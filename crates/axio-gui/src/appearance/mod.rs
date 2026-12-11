@@ -1,8 +1,8 @@
 //! Appearance model: theme files, contrast, density and text size.
 //!
-//! Callers pass file bytes in. Nothing here reads the disk, watches a
-//! path, or opens a window. [`to_theme`] is the only function that
-//! speaks GPUI, and nothing in this module runs at startup.
+//! Use [`read_capped`] to read a theme from an open stream. This module
+//! leaves opening and watching paths to the caller. [`to_theme`] converts
+//! the resulting palette and scales to a GPUI theme.
 
 mod color;
 mod contrast;
@@ -12,13 +12,15 @@ mod scale;
 
 // Re-exported for the settings screen. Nothing in the app calls them yet.
 #[allow(unused_imports)]
-pub use color::{Mode, Palette, Rgba, Token};
+pub use color::{Palette, Rgba, Token};
 #[allow(unused_imports)]
 pub use contrast::{
     LARGE, Outcome, PairResult, TEXT, UI, check, contrast_ratio, fix_palette, nudge,
 };
 #[allow(unused_imports)]
-pub use file::{FileMode, MAX_THEME_BYTES, Notice, ThemeFile, Unknown, fix, import, load};
+pub use file::{
+    FileMode, MAX_THEME_BYTES, Notice, ThemeFile, Unknown, fix, import, load, read_capped,
+};
 #[allow(unused_imports)]
 pub use reload::{Change, Reloaded, reload};
 #[allow(unused_imports)]
@@ -31,16 +33,12 @@ pub use scale::{Density, TextScale, Zoom, clamp_density_rem, row_rem};
 /// only: density is rows and gaps, and the gutter is a column width.
 /// This is the only function in this module that names a GPUI type.
 pub fn to_theme(
-    mode: Mode,
+    mode: crate::theme::Mode,
     palette: &Palette,
     density: Density,
     text: TextScale,
 ) -> crate::theme::Theme {
-    let theme_mode = match mode {
-        Mode::Light => crate::theme::Mode::Light,
-        Mode::Dark => crate::theme::Mode::Dark,
-    };
-    let mut theme = crate::theme::Theme::new(theme_mode);
+    let mut theme = crate::theme::Theme::new(mode);
     let color = |token: Token| -> gpui::Hsla {
         let rgba = palette.get(token);
         let hex = u32::from(rgba.r) << 24
@@ -81,19 +79,19 @@ mod tests {
 
     #[test]
     fn default_scale_matches_the_builtin_theme() {
-        for (mode, theme_mode, palette) in [
-            (Mode::Light, ThemeMode::Light, Palette::light()),
-            (Mode::Dark, ThemeMode::Dark, Palette::dark()),
+        for (mode, palette) in [
+            (ThemeMode::Light, Palette::light()),
+            (ThemeMode::Dark, Palette::dark()),
         ] {
             let got = to_theme(mode, &palette, Density::Default, TextScale::standard());
-            assert_eq!(got, Theme::new(theme_mode));
+            assert_eq!(got, Theme::new(mode));
         }
     }
 
     #[test]
     fn density_scales_gaps_and_text_scale_scales_type() {
         let theme = to_theme(
-            Mode::Dark,
+            ThemeMode::Dark,
             &Palette::dark(),
             Density::Compact,
             TextScale::from_rem(1.30),
@@ -122,7 +120,7 @@ mod tests {
             builtin.space.gutter.as_f32() * scale,
         );
         let unscaled = to_theme(
-            Mode::Dark,
+            ThemeMode::Dark,
             &Palette::dark(),
             Density::Default,
             TextScale::standard(),

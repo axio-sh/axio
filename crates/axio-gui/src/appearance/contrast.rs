@@ -1,22 +1,19 @@
-//! WCAG 2.x contrast for the pairs the design note names.
+//! WCAG 2.x contrast for the tokens in `theme.rs`.
 //!
 //! Relative luminance matches the check in `theme.rs`. A translucent
-//! foreground is composited over the background it actually sits on.
-//! A translucent background is composited over the palette's background
-//! first (over black, when the background token itself is translucent).
+//! foreground is composited over the background it sits on. A translucent
+//! background is composited over that pair's own underlay: hover over
+//! raised, surface and raised over the window background, and the window
+//! background over black.
 //!
-//! Body text needs 4.5:1. Large text and non-text UI need 3:1.
-//! Decorative borders and disabled text are listed and do not fail.
-//! Tokens the design names that `theme.rs` does not have yet are listed
-//! as absent, not as failures.
-//!
-//! Muted on hover is under 4.5:1 in both built-in themes. That is
-//! recorded here; `theme.rs` is left unchanged.
+//! Body text needs 4.5:1. Large text is 3:1, at 18 pt (24 px) or 14 pt
+//! bold. Both built-in themes report muted text on hover below 4.5:1.
 
 use super::color::{Palette, Rgba, Token, composite_over, flatten, hsl, with_lightness};
 
-/// Body text, and large text (18px, or 14px bold).
+/// Body text. Large text uses [`LARGE`].
 pub const TEXT: f32 = 4.5;
+/// 18 pt (24 px), or 14 pt bold (about 18.67 px).
 pub const LARGE: f32 = 3.0;
 /// Non-text that identifies a control or a state.
 pub const UI: f32 = 3.0;
@@ -26,65 +23,102 @@ pub fn text_bar(large: bool) -> f32 {
     if large { LARGE } else { TEXT }
 }
 
-/// Design note, section 5.1, in that note's order.
-/// `None` is exempt (decorative, or disabled and shown only for reference).
-const PAIRS: &[(&str, &str, Option<f32>)] = &[
-    ("text", "background", Some(TEXT)),
-    ("text", "surface", Some(TEXT)),
-    ("text", "raised", Some(TEXT)),
-    ("text", "sunken", Some(TEXT)),
-    ("text_secondary", "background", Some(TEXT)),
-    ("text_secondary", "surface", Some(TEXT)),
-    ("text_secondary", "raised", Some(TEXT)),
-    ("text_secondary", "sunken", Some(TEXT)),
-    ("muted", "background", Some(TEXT)),
-    ("muted", "surface", Some(TEXT)),
-    ("muted", "raised", Some(TEXT)),
-    ("muted", "sunken", Some(TEXT)),
-    ("muted", "hover", Some(TEXT)),
-    ("muted", "active", Some(TEXT)),
-    ("accent", "background", Some(TEXT)),
-    ("link", "background", Some(TEXT)),
-    ("warning_text", "background", Some(TEXT)),
-    ("error", "background", Some(TEXT)),
-    ("success_text", "background", Some(TEXT)),
-    ("thinking", "background", Some(TEXT)),
-    ("info_text", "background", Some(TEXT)),
-    ("warning_text", "ask_tint", Some(TEXT)),
-    ("text", "composer_glass", Some(TEXT)),
-    ("muted", "composer_glass", Some(TEXT)),
-    ("warning", "background", Some(UI)),
-    ("danger", "background", Some(UI)),
-    ("success", "background", Some(UI)),
-    ("idle", "background", Some(UI)),
-    ("focus_ring", "background", Some(UI)),
-    ("border_strong", "background", Some(UI)),
-    ("border", "background", None),
-    ("border_subtle", "background", None),
-    ("on_primary", "text", Some(TEXT)),
-    ("disabled", "background", None),
+struct Pair {
+    foreground: Token,
+    background: Token,
+    /// Layers beneath the background, ordered from the window towards the foreground.
+    underlay: &'static [Token],
+    needs: Option<f32>,
+}
+
+/// Text pairs checked by `theme.rs`, plus accent and error on the window,
+/// muted text on hover and the decorative border.
+const PAIRS: &[Pair] = &[
+    Pair {
+        foreground: Token::Text,
+        background: Token::Background,
+        underlay: &[],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Text,
+        background: Token::Surface,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Text,
+        background: Token::Raised,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Muted,
+        background: Token::Background,
+        underlay: &[],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Muted,
+        background: Token::Surface,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Muted,
+        background: Token::Raised,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Muted,
+        background: Token::Hover,
+        underlay: &[Token::Background, Token::Raised],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Accent,
+        background: Token::Background,
+        underlay: &[],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Error,
+        background: Token::Background,
+        underlay: &[],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Error,
+        background: Token::Surface,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Error,
+        background: Token::Raised,
+        underlay: &[Token::Background],
+        needs: Some(TEXT),
+    },
+    Pair {
+        foreground: Token::Border,
+        background: Token::Background,
+        underlay: &[],
+        needs: None,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
-    Pass {
-        ratio: f32,
-    },
-    Fail {
-        ratio: f32,
-    },
-    /// One of the two names is not a token in `theme.rs` yet.
-    Absent,
-    /// Listed, and not required to pass. `ratio` is set when both tokens exist.
-    Exempt {
-        ratio: Option<f32>,
-    },
+    Pass { ratio: f32 },
+    Fail { ratio: f32 },
+    Exempt { ratio: f32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PairResult {
-    pub foreground: &'static str,
-    pub background: &'static str,
+    pub foreground: Token,
+    pub background: Token,
     pub needs: Option<f32>,
     pub outcome: Outcome,
 }
@@ -118,64 +152,49 @@ pub fn contrast_ratio(foreground: Rgba, background: Rgba) -> f32 {
     )
 }
 
-/// Where a pair's background is actually drawn.
-fn shown_background(palette: &Palette, name: &str, color: Rgba) -> Rgba {
+fn shown_background(palette: &Palette, pair: &Pair) -> Rgba {
+    let color = palette.get(pair.background);
     if color.a == 255 {
         return color;
     }
-    let canvas = if name == "background" {
-        Rgba::BLACK
-    } else {
-        palette.get(Token::Background)
-    };
-    flatten(color, canvas)
+    let underlay = pair.underlay.iter().fold(Rgba::BLACK, |behind, &token| {
+        composite_over(palette.get(token), behind)
+    });
+    composite_over(color, underlay)
 }
 
-fn measure(palette: &Palette, foreground: Rgba, background_name: &str, background: Rgba) -> f32 {
-    contrast_ratio(
-        foreground,
-        shown_background(palette, background_name, background),
-    )
-}
-
-/// Every named pair, in the design note's order.
+/// Every pair of tokens this checker covers.
 pub fn check(palette: &Palette) -> Vec<PairResult> {
     PAIRS
         .iter()
-        .copied()
-        .map(|(foreground, background, needs)| PairResult {
-            foreground,
-            background,
-            needs,
-            outcome: outcome(palette, foreground, background, needs),
+        .map(|pair| {
+            let ratio = contrast_ratio(
+                palette.get(pair.foreground),
+                shown_background(palette, pair),
+            );
+            PairResult {
+                foreground: pair.foreground,
+                background: pair.background,
+                needs: pair.needs,
+                outcome: match pair.needs {
+                    Some(needs) if ratio >= needs => Outcome::Pass { ratio },
+                    Some(_) => Outcome::Fail { ratio },
+                    None => Outcome::Exempt { ratio },
+                },
+            }
         })
         .collect()
 }
 
-fn outcome(palette: &Palette, foreground: &str, background: &str, needs: Option<f32>) -> Outcome {
-    let fg = Token::parse(foreground).map(|token| palette.get(token));
-    let bg = Token::parse(background).map(|token| palette.get(token));
-    let (Some(fg), Some(bg)) = (fg, bg) else {
-        return Outcome::Absent;
-    };
-    let ratio = measure(palette, fg, background, bg);
-    match needs {
-        None => Outcome::Exempt { ratio: Some(ratio) },
-        Some(needs) if ratio >= needs => Outcome::Pass { ratio },
-        Some(_) => Outcome::Fail { ratio },
-    }
-}
-
-/// Move lightness, keeping hue, saturation and alpha, until the pair
+/// Move lightness, keeping hue, saturation and alpha, until every target
 /// passes. The result is the smaller change of the two directions.
-/// `None` when neither black nor white in that hue can pass (a
-/// transparent colour cannot).
+/// `None` when neither direction can pass them all.
 pub fn nudge(foreground: Rgba, background: Rgba, minimum: f32) -> Option<Rgba> {
     nudge_targets(foreground, &[(background, minimum)])
 }
 
 fn nudge_targets(foreground: Rgba, targets: &[(Rgba, f32)]) -> Option<Rgba> {
-    if targets.is_empty() || passes(foreground, targets) {
+    if targets.iter().all(|&target| passes(foreground, target)) {
         return Some(foreground);
     }
     let toward_white = seek(foreground, targets, 1.0);
@@ -196,63 +215,52 @@ fn nudge_targets(foreground: Rgba, targets: &[(Rgba, f32)]) -> Option<Rgba> {
     }
 }
 
-fn passes(color: Rgba, targets: &[(Rgba, f32)]) -> bool {
-    targets
-        .iter()
-        .all(|(background, minimum)| contrast_ratio(color, *background) >= *minimum)
+fn passes(color: Rgba, (background, minimum): (Rgba, f32)) -> bool {
+    contrast_ratio(color, background) >= minimum
 }
 
 /// Closest lightness to the original, toward `end` (0 or 1), that passes.
 fn seek(foreground: Rgba, targets: &[(Rgba, f32)], end: f32) -> Option<Rgba> {
     let end_color = with_lightness(foreground, end);
-    if !passes(end_color, targets) {
-        return None;
-    }
-    let mut near = hsl(foreground).2;
-    let mut far = end;
-    for _ in 0..24 {
-        let mid = (near + far) / 2.0;
-        if passes(with_lightness(foreground, mid), targets) {
-            far = mid;
-        } else {
-            near = mid;
+    let mut lightness = hsl(foreground).2;
+    let mut color = foreground;
+    // A failing pair has at most one passing interval in this direction.
+    // Jump to its first passing shade, then check the other pairs there.
+    while let Some(&target) = targets.iter().find(|&&target| !passes(color, target)) {
+        if !passes(end_color, target) {
+            return None;
         }
+        let mut near = lightness;
+        let mut far = end;
+        loop {
+            let mid = (near + far) / 2.0;
+            if mid == near || mid == far {
+                break;
+            }
+            if passes(with_lightness(foreground, mid), target) {
+                far = mid;
+            } else {
+                near = mid;
+            }
+        }
+        lightness = far;
+        color = with_lightness(foreground, lightness);
     }
-    let color = with_lightness(foreground, far);
-    if passes(color, targets) {
-        Some(color)
-    } else if passes(end_color, targets) {
-        Some(end_color)
-    } else {
-        None
-    }
+    Some(color)
 }
 
-/// Nudge each failing foreground. Backgrounds stay put. A token that
-/// cannot be made to pass is left as it was.
+/// Nudge each foreground to satisfy all of its required pairs. When it
+/// already passes, or no shade can satisfy the pairs, keep its colour.
 pub fn fix_palette(palette: Palette) -> Palette {
-    let mut groups: [Vec<(Rgba, f32)>; Token::COUNT] = std::array::from_fn(|_| Vec::new());
-    for row in check(&palette) {
-        let Outcome::Fail { .. } = row.outcome else {
-            continue;
-        };
-        let (Some(foreground), Some(background), Some(needs)) = (
-            Token::parse(row.foreground),
-            Token::parse(row.background),
-            row.needs,
-        ) else {
-            continue;
-        };
-        let shown = shown_background(&palette, row.background, palette.get(background));
-        groups[foreground.index()].push((shown, needs));
+    let mut targets: [Vec<(Rgba, f32)>; Token::COUNT] = std::array::from_fn(|_| Vec::new());
+    for pair in PAIRS {
+        if let Some(needs) = pair.needs {
+            targets[pair.foreground.index()].push((shown_background(&palette, pair), needs));
+        }
     }
     let mut fixed = palette;
     for token in Token::ALL {
-        let targets = &groups[token.index()];
-        if targets.is_empty() {
-            continue;
-        }
-        if let Some(color) = nudge_targets(palette.get(token), targets) {
+        if let Some(color) = nudge_targets(palette.get(token), &targets[token.index()]) {
             fixed.set(token, color);
         }
     }
@@ -263,63 +271,115 @@ pub fn fix_palette(palette: Palette) -> Palette {
 mod tests {
     use super::*;
 
-    fn row<'a>(rows: &'a [PairResult], foreground: &str, background: &str) -> &'a PairResult {
+    fn row(rows: &[PairResult], foreground: Token, background: Token) -> PairResult {
         rows.iter()
+            .copied()
             .find(|row| row.foreground == foreground && row.background == background)
-            .unwrap_or_else(|| panic!("missing {foreground} on {background}"))
+            .unwrap_or_else(|| panic!("missing {foreground:?} on {background:?}"))
     }
 
-    #[test]
-    fn named_pairs_cover_the_design_note() {
-        assert_eq!(PAIRS.len(), 34);
-        for palette in [Palette::light(), Palette::dark()] {
-            let rows = check(&palette);
-            assert_eq!(rows.len(), 34);
-            let mut pass = 0;
-            let mut fail = Vec::new();
-            let mut absent = 0;
-            let mut exempt = 0;
-            for row in &rows {
-                match row.outcome {
-                    Outcome::Pass { .. } => pass += 1,
-                    Outcome::Fail { .. } => fail.push((row.foreground, row.background)),
-                    Outcome::Absent => absent += 1,
-                    Outcome::Exempt { .. } => exempt += 1,
-                }
-            }
-            // Eight required pairs pass. Muted on hover does not, in either
-            // mode. Twenty-four names are not tokens yet. Border is decorative.
-            assert_eq!(pass, 8, "{fail:?}");
-            assert_eq!(fail, vec![("muted", "hover")]);
-            assert_eq!(absent, 24);
-            assert_eq!(exempt, 1);
+    fn ratio_of(row: PairResult) -> f32 {
+        match row.outcome {
+            Outcome::Pass { ratio } | Outcome::Fail { ratio } | Outcome::Exempt { ratio } => ratio,
         }
     }
 
     #[test]
-    fn muted_on_hover_fails_body_text_and_passes_large_text() {
+    fn builtin_pairs_fail_only_muted_on_hover() {
+        assert_eq!(PAIRS.len(), 12);
         for palette in [Palette::light(), Palette::dark()] {
             let rows = check(&palette);
-            let muted = row(&rows, "muted", "hover");
+            let fail: Vec<_> = rows
+                .iter()
+                .filter(|row| matches!(row.outcome, Outcome::Fail { .. }))
+                .map(|row| (row.foreground, row.background))
+                .collect();
+            assert_eq!(fail, vec![(Token::Muted, Token::Hover)]);
+            assert!(matches!(
+                row(&rows, Token::Border, Token::Background).outcome,
+                Outcome::Exempt { .. }
+            ));
+            let muted = row(&rows, Token::Muted, Token::Hover);
             let Outcome::Fail { ratio } = muted.outcome else {
                 panic!("muted on hover should fail at 4.5");
             };
             assert!(ratio < text_bar(false), "{ratio}");
             assert!(ratio >= text_bar(true), "{ratio}");
-            assert!(matches!(
-                row(&rows, "focus_ring", "background").outcome,
-                Outcome::Absent
-            ));
-            assert_eq!(row(&rows, "focus_ring", "background").needs, Some(UI));
-            assert_eq!(row(&rows, "disabled", "background").needs, None);
-            let Outcome::Exempt {
-                ratio: Some(border),
-            } = row(&rows, "border", "background").outcome
-            else {
-                panic!("border is decorative and present");
-            };
-            assert!(border < UI, "{border}");
         }
+    }
+
+    #[test]
+    fn builtin_ratios_match_within_a_hundredth() {
+        // Measured from the colours in theme.rs.
+        let light = [
+            (Token::Text, Token::Background, 16.34),
+            (Token::Text, Token::Surface, 17.07),
+            (Token::Text, Token::Raised, 14.96),
+            (Token::Muted, Token::Background, 5.21),
+            (Token::Muted, Token::Surface, 5.44),
+            (Token::Muted, Token::Raised, 4.77),
+            (Token::Muted, Token::Hover, 4.35),
+            (Token::Accent, Token::Background, 5.43),
+            (Token::Error, Token::Background, 5.23),
+            (Token::Error, Token::Surface, 5.46),
+            (Token::Error, Token::Raised, 4.78),
+            (Token::Border, Token::Background, 1.27),
+        ];
+        let dark = [
+            (Token::Text, Token::Background, 15.29),
+            (Token::Text, Token::Surface, 14.09),
+            (Token::Text, Token::Raised, 12.14),
+            (Token::Muted, Token::Background, 6.48),
+            (Token::Muted, Token::Surface, 5.97),
+            (Token::Muted, Token::Raised, 5.14),
+            (Token::Muted, Token::Hover, 4.40),
+            (Token::Accent, Token::Background, 7.91),
+            (Token::Error, Token::Background, 7.82),
+            (Token::Error, Token::Surface, 7.20),
+            (Token::Error, Token::Raised, 6.21),
+            (Token::Border, Token::Background, 1.45),
+        ];
+        for (palette, expect) in [(Palette::light(), &light[..]), (Palette::dark(), &dark[..])] {
+            let rows = check(&palette);
+            for (foreground, background, want) in expect {
+                let got = ratio_of(row(&rows, *foreground, *background));
+                assert!(
+                    (got - want).abs() <= 0.01,
+                    "{foreground:?} on {background:?}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn translucent_hover_is_measured_over_raised() {
+        let mut palette = Palette::light();
+        let veil = Rgba::parse("#00000080").unwrap();
+        palette.set(Token::Hover, veil);
+        let over_raised = flatten(veil, palette.get(Token::Raised));
+        let over_background = flatten(veil, palette.get(Token::Background));
+        assert_ne!(over_raised, over_background);
+        let rows = check(&palette);
+        let got = ratio_of(row(&rows, Token::Muted, Token::Hover));
+        let expect = contrast_ratio(palette.get(Token::Muted), over_raised);
+        assert!((got - expect).abs() < 0.01, "{got} {expect}");
+    }
+
+    #[test]
+    fn translucent_hover_and_raised_composite_over_the_window() {
+        let mut palette = Palette::light();
+        let translucent_black = Rgba::parse("#00000080").unwrap();
+        palette.set(Token::Background, Rgba::rgb(0xffffff));
+        palette.set(Token::Raised, translucent_black);
+        palette.set(Token::Hover, translucent_black);
+        palette.set(Token::Muted, Rgba::rgb(0xffffff));
+        let rows = check(&palette);
+
+        // Two 50%-opaque black layers reduce white first to 127, then to 63.
+        let hover = ratio_of(row(&rows, Token::Muted, Token::Hover));
+        let raised = ratio_of(row(&rows, Token::Muted, Token::Raised));
+        assert!((hover - 10.53).abs() <= 0.01, "{hover}");
+        assert!((raised - 4.00).abs() <= 0.01, "{raised}");
     }
 
     #[test]
@@ -376,6 +436,18 @@ mod tests {
     }
 
     #[test]
+    fn nudge_keeps_the_hue_of_a_chromatic_colour() {
+        let original = Rgba::parse("#123456").unwrap();
+        let background = Rgba::rgb(0x102030);
+        assert!(contrast_ratio(original, background) < TEXT);
+        let fixed = nudge(original, background, TEXT).unwrap();
+        let (before, _, _) = hsl(original);
+        let (after, _, _) = hsl(fixed);
+        let delta = (before - after).abs();
+        assert!(delta.min(1.0 - delta) < 0.02, "{before} {after}");
+    }
+
+    #[test]
     fn fix_nudges_builtin_muted_and_nothing_else() {
         for palette in [Palette::light(), Palette::dark()] {
             let fixed = fix_palette(palette);
@@ -396,8 +468,36 @@ mod tests {
             assert!(before.r.abs_diff(after.r) <= 4);
             assert!(before.g.abs_diff(after.g) <= 4);
             assert!(before.b.abs_diff(after.b) <= 4);
-            let hover = palette.get(Token::Hover);
-            assert_eq!(nudge(before, hover, TEXT), Some(after));
+        }
+    }
+
+    #[test]
+    fn fix_finds_a_middle_lightness_that_passes_opposite_backgrounds() {
+        let mut palette = Palette::dark();
+        for background in [Token::Background, Token::Surface, Token::Raised] {
+            palette.set(background, Rgba::BLACK);
+        }
+        palette.set(Token::Hover, Rgba::rgb(0xffffff));
+        palette.set(Token::Muted, Rgba::rgb(0x999999));
+        let fixed = fix_palette(palette);
+        assert_eq!(fixed.get(Token::Muted), Rgba::rgb(0x767676));
+        assert!(check(&fixed).iter().all(|row| {
+            row.foreground != Token::Muted || matches!(row.outcome, Outcome::Pass { .. })
+        }));
+    }
+
+    #[test]
+    fn fix_leaves_muted_when_hover_cannot_share_a_lightness() {
+        let mut palette = Palette::dark();
+        palette.set(Token::Hover, Rgba::rgb(0xc0c0c0));
+        let fixed = fix_palette(palette);
+        assert_eq!(fixed.get(Token::Muted), palette.get(Token::Muted));
+        let rows = check(&fixed);
+        for background in [Token::Background, Token::Surface] {
+            match row(&rows, Token::Muted, background).outcome {
+                Outcome::Pass { ratio } => assert!(ratio >= TEXT, "{background:?} {ratio}"),
+                outcome => panic!("{background:?} {outcome:?}"),
+            }
         }
     }
 }

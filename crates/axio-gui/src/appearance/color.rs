@@ -189,13 +189,6 @@ pub fn from_hsl(h: f32, s: f32, l: f32, a: u8) -> Rgba {
     }
 }
 
-/// Light or dark. Independent of the GPUI window appearance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Light,
-    Dark,
-}
-
 /// A field of [`crate::theme::Colors`], in the same order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -368,7 +361,7 @@ mod tests {
             assert_eq!(token.index(), index);
             assert_eq!(Token::parse(token.name()), Some(token));
         }
-        assert_eq!(Token::parse("sunken"), None);
+        assert_eq!(Token::parse("vendor_tint"), None);
         assert_ne!(Palette::light(), Palette::dark());
     }
 

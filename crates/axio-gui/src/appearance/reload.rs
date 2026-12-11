@@ -1,11 +1,13 @@
 //! What changed when a theme file is read again.
 //!
-//! The new file is laid over the previous palettes. Tokens it does not
-//! mention stay as they were. An invalid file falls back to the built-in
-//! theme, and the change list says why. This does not watch the disk.
+//! A file means the same theme every time: it is imported onto the
+//! built-in colours, then compared with the previous theme. An invalid
+//! file leaves the previous theme in place and reports only the
+//! rejection. This does not watch the disk.
 
-use super::color::{Mode, Rgba, Token};
+use super::color::{Rgba, Token};
 use super::file::{self, FileMode, ThemeFile};
+use crate::theme::Mode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -32,15 +34,18 @@ pub struct Reloaded {
     pub changes: Vec<Change>,
 }
 
-/// `bytes` against `previous`. The change list is the rejection, if any,
-/// then the name, then the mode, then each colour that differs, light
-/// tokens first in token order.
+/// `bytes` against `previous`. A valid file is [`file::import`], then
+/// the difference from `previous`. An invalid file returns `previous`
+/// unchanged and a single rejection.
 pub fn reload(bytes: &[u8], previous: &ThemeFile) -> Reloaded {
-    let theme = file::load(bytes, previous.light, previous.dark);
-    let mut changes = Vec::new();
+    let theme = file::import(bytes);
     if let Some(error) = &theme.error {
-        changes.push(Change::Rejected(error.clone()));
+        return Reloaded {
+            theme: previous.clone(),
+            changes: vec![Change::Rejected(error.clone())],
+        };
     }
+    let mut changes = Vec::new();
     if theme.name != previous.name {
         changes.push(Change::Name {
             from: previous.name.clone(),
@@ -73,7 +78,7 @@ pub fn reload(bytes: &[u8], previous: &ThemeFile) -> Reloaded {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appearance::color::Rgba;
+    use crate::appearance::color::Palette;
 
     fn spot() -> ThemeFile {
         let theme = file::import(
@@ -98,56 +103,32 @@ mod tests {
     }
 
     #[test]
-    fn an_overlay_keeps_tokens_the_new_file_does_not_mention() {
+    fn deleting_a_colour_reloads_the_builtin_and_records_the_change() {
         let previous = spot();
-        let reloaded = reload(
-            br##"{"name":"Spot","modes":"light","colors":{"light":{"accent":"#000000"}}}"##,
-            &previous,
-        );
+        let bytes = br#"{"name":"Spot","modes":"both"}"#;
+        let reloaded = reload(bytes, &previous);
+        let builtin_text = Palette::light().get(Token::Text);
+        assert_eq!(reloaded.theme, file::import(bytes));
+        assert_eq!(reloaded.theme.light.get(Token::Text), builtin_text);
         assert_eq!(
             reloaded.changes,
-            vec![
-                Change::Modes {
-                    from: FileMode::Both,
-                    to: FileMode::Light,
-                },
-                Change::Color {
-                    mode: Mode::Light,
-                    token: Token::Accent,
-                    from: previous.light.get(Token::Accent),
-                    to: Rgba::BLACK,
-                },
-            ]
+            vec![Change::Color {
+                mode: Mode::Light,
+                token: Token::Text,
+                from: Rgba::parse("#123456").unwrap(),
+                to: builtin_text,
+            }]
         );
-        assert_eq!(
-            reloaded.theme.light.get(Token::Text),
-            Rgba::parse("#123456").unwrap()
-        );
-        assert_eq!(reloaded.theme.dark, previous.dark);
     }
 
     #[test]
-    fn an_invalid_file_returns_to_the_builtin_theme() {
+    fn a_truncated_file_keeps_the_working_theme() {
         let previous = spot();
-        let reloaded = reload(b"[]", &previous);
-        let error = reloaded.theme.error.clone().expect("rejected");
-        assert!(error.contains("JSON object"), "{error}");
-        assert_eq!(
-            reloaded.theme.light,
-            crate::appearance::color::Palette::light()
-        );
-        assert!(reloaded.changes.contains(&Change::Rejected(error)));
-        assert!(reloaded.changes.iter().any(|change| matches!(
-            change,
-            Change::Color {
-                mode: Mode::Light,
-                token: Token::Text,
-                ..
-            }
-        )));
-
-        let builtin = ThemeFile::builtin();
-        let again = reload(b"{", &builtin);
-        assert!(matches!(again.changes.as_slice(), [Change::Rejected(_)]));
+        let reloaded = reload(br#"{"name":"Spot""#, &previous);
+        assert_eq!(reloaded.theme, previous);
+        assert!(matches!(
+            reloaded.changes.as_slice(),
+            [Change::Rejected(error)] if error.contains("not valid JSON")
+        ));
     }
 }

@@ -1,17 +1,24 @@
 //! A theme file: a name, light, dark or both, and token colours.
 //!
-//! The file is JSON, at most 64 KiB, and the size is checked before any
-//! parse. A missing token keeps the base palette (the built-in theme on
-//! import, the previous theme on reload). A key this crate does not know
-//! is kept and reported; it does not reject the file. A malformed file
-//! becomes the built-in theme and carries the error, and does not panic.
+//! [`read_capped`] is how a stream becomes bytes: it takes at most 64 KiB
+//! plus one byte, and a longer stream is rejected before those bytes are
+//! parsed. [`import`] does the same length check for a buffer that is
+//! already in memory. A missing token keeps the built-in colour. A key
+//! this crate does not know is kept and reported; it does not reject the
+//! file. A known token on a side `modes` does not include is ignored.
 //!
-//! Contrast failures are warnings on a theme that loaded. They are not
-//! a reason to fall back.
+//! A number `serde_json` cannot represent, such as `1e999`, rejects the
+//! whole file. This crate does not enable `arbitrary_precision`.
+//!
+//! A malformed file becomes the built-in theme and carries the error, and
+//! does not panic. Contrast failures are warnings on the sides the file
+//! covers. They are not a reason to fall back.
 
-use super::color::{Mode, Palette, Rgba, Token};
+use super::color::{Palette, Rgba, Token};
 use super::contrast::{self, Outcome};
+use crate::theme::Mode;
 use serde_json::Value;
+use std::io::Read;
 
 /// 64 KiB. Longer files are rejected before parsing.
 pub const MAX_THEME_BYTES: usize = 64 * 1024;
@@ -34,13 +41,12 @@ pub struct Unknown {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    Unknown {
-        path: String,
-    },
+    /// A known token on a side `modes` does not use.
+    Ignored { path: String, reason: String },
     Contrast {
         mode: Mode,
-        foreground: &'static str,
-        background: &'static str,
+        foreground: Token,
+        background: Token,
         ratio: f32,
         needs: f32,
     },
@@ -57,6 +63,9 @@ pub struct ThemeFile {
     pub notices: Vec<Notice>,
     pub error: Option<String>,
     pub unknown: Vec<Unknown>,
+    /// Applied file overrides, light then dark. A token without an override
+    /// is `None`. The values describe the import even after a contrast fix.
+    pub overrides: [[Option<Rgba>; Token::COUNT]; 2],
 }
 
 impl ThemeFile {
@@ -69,6 +78,7 @@ impl ThemeFile {
             notices: Vec::new(),
             error: None,
             unknown: Vec::new(),
+            overrides: [[None; Token::COUNT]; 2],
         }
     }
 
@@ -78,6 +88,20 @@ impl ThemeFile {
             Mode::Dark => self.dark,
         }
     }
+}
+
+/// Read a theme from a stream. At most 64 KiB + 1 byte is taken; anything
+/// longer is rejected here, before parsing.
+pub fn read_capped(reader: impl Read) -> Result<Vec<u8>, String> {
+    let mut limited = reader.take(MAX_THEME_BYTES as u64 + 1);
+    let mut buf = Vec::new();
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("theme file could not be read: {error}"))?;
+    if buf.len() > MAX_THEME_BYTES {
+        return Err("theme file is over the 64 KiB limit".into());
+    }
+    Ok(buf)
 }
 
 /// Read a theme file onto the built-in palettes.
@@ -116,8 +140,10 @@ pub fn load(bytes: &[u8], light: Palette, dark: Palette) -> ThemeFile {
     let name = match name {
         None => return reject("theme file needs a name".into()),
         Some(value) => match value.as_str() {
-            Some(text) if !text.trim().is_empty() => text.trim().to_string(),
-            Some(_) => return reject("theme file needs a name".into()),
+            Some(text) => match clean_name(text) {
+                Ok(name) => name,
+                Err(message) => return reject(message),
+            },
             None => return reject("theme file name must be a string".into()),
         },
     };
@@ -131,39 +157,53 @@ pub fn load(bytes: &[u8], light: Palette, dark: Palette) -> ThemeFile {
         None => return reject("theme file needs light, dark or both".into()),
     };
 
-    let mut light = light;
-    let mut dark = dark;
-    if let Some(colors) = colors {
-        let Some(colors) = colors.as_object() else {
-            return reject("theme file colors must be an object".into());
-        };
-        if let Err(message) = apply_colors(colors, modes, &mut light, &mut dark, &mut unknown) {
-            return reject(message);
-        }
-    }
-
-    unknown.sort_by(|left, right| left.path.cmp(&right.path));
     let mut theme = ThemeFile {
         name,
         modes,
         light,
         dark,
-        notices: unknown
-            .iter()
-            .map(|item| Notice::Unknown {
-                path: item.path.clone(),
-            })
-            .collect(),
+        notices: Vec::new(),
         error: None,
         unknown,
+        overrides: [[None; Token::COUNT]; 2],
     };
+    if let Some(colors) = colors {
+        let Some(colors) = colors.as_object() else {
+            return reject("theme file colors must be an object".into());
+        };
+        if let Err(message) = apply_colors(colors, &mut theme) {
+            return reject(message);
+        }
+    }
+    theme
+        .unknown
+        .sort_by(|left, right| left.path.cmp(&right.path));
     theme
         .notices
-        .extend(contrast_notices(Mode::Light, &theme.light));
+        .extend(contrast_for(modes, &theme.light, &theme.dark));
     theme
-        .notices
-        .extend(contrast_notices(Mode::Dark, &theme.dark));
-    theme
+}
+
+fn clean_name(raw: &str) -> Result<String, String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi(*c))
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return Err("theme file needs a name".into());
+    }
+    if cleaned.chars().count() > 64 {
+        return Err("theme file name is longer than 64 characters".into());
+    }
+    Ok(cleaned.to_string())
+}
+
+fn is_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn reject(message: String) -> ThemeFile {
@@ -181,52 +221,42 @@ fn kept(path: &str, value: &Value) -> Unknown {
 
 fn apply_colors(
     colors: &serde_json::Map<String, Value>,
-    modes: FileMode,
-    light: &mut Palette,
-    dark: &mut Palette,
-    unknown: &mut Vec<Unknown>,
+    theme: &mut ThemeFile,
 ) -> Result<(), String> {
     for (key, value) in colors {
-        match key.as_str() {
-            "light" => apply_side(
-                value,
-                "colors.light",
-                modes != FileMode::Dark,
-                light,
-                unknown,
-            )?,
-            "dark" => apply_side(
-                value,
-                "colors.dark",
-                modes != FileMode::Light,
-                dark,
-                unknown,
-            )?,
-            _ => unknown.push(kept(&format!("colors.{key}"), value)),
-        }
-    }
-    Ok(())
-}
-
-fn apply_side(
-    value: &Value,
-    path: &str,
-    apply: bool,
-    palette: &mut Palette,
-    unknown: &mut Vec<Unknown>,
-) -> Result<(), String> {
-    let Some(map) = value.as_object() else {
-        return Err(format!("theme file {path} must be an object"));
-    };
-    for (key, value) in map {
-        let full = format!("{path}.{key}");
-        if !apply {
-            unknown.push(kept(&full, value));
-            continue;
-        }
-        match Token::parse(key) {
-            Some(token) => palette.set(token, color_at(&full, value)?),
-            None => unknown.push(kept(&full, value)),
+        let (palette, overrides, unused) = match key.as_str() {
+            "light" => (
+                &mut theme.light,
+                &mut theme.overrides[0],
+                (theme.modes == FileMode::Dark).then_some("modes only includes dark"),
+            ),
+            "dark" => (
+                &mut theme.dark,
+                &mut theme.overrides[1],
+                (theme.modes == FileMode::Light).then_some("modes only includes light"),
+            ),
+            _ => {
+                theme.unknown.push(kept(&format!("colors.{key}"), value));
+                continue;
+            }
+        };
+        let Some(tokens) = value.as_object() else {
+            return Err(format!("theme file colors.{key} must be an object"));
+        };
+        for (name, value) in tokens {
+            let path = format!("colors.{key}.{name}");
+            match (Token::parse(name), unused) {
+                (Some(_), Some(reason)) => theme.notices.push(Notice::Ignored {
+                    path,
+                    reason: reason.into(),
+                }),
+                (Some(token), None) => {
+                    let color = color_at(&path, value)?;
+                    palette.set(token, color);
+                    overrides[token.index()] = Some(color);
+                }
+                (None, _) => theme.unknown.push(kept(&path, value)),
+            }
         }
     }
     Ok(())
@@ -245,13 +275,13 @@ fn color_at(path: &str, value: &Value) -> Result<Rgba, String> {
 pub fn contrast_notices(mode: Mode, palette: &Palette) -> Vec<Notice> {
     contrast::check(palette)
         .into_iter()
-        .filter_map(|row| match row.outcome {
-            Outcome::Fail { ratio } => Some(Notice::Contrast {
+        .filter_map(|row| match (row.outcome, row.needs) {
+            (Outcome::Fail { ratio }, Some(needs)) => Some(Notice::Contrast {
                 mode,
                 foreground: row.foreground,
                 background: row.background,
                 ratio,
-                needs: row.needs.unwrap_or(contrast::TEXT),
+                needs,
             }),
             _ => None,
         })
@@ -270,11 +300,19 @@ pub fn fix(theme: &ThemeFile) -> ThemeFile {
         .retain(|notice| !matches!(notice, Notice::Contrast { .. }));
     fixed
         .notices
-        .extend(contrast_notices(Mode::Light, &fixed.light));
+        .extend(contrast_for(fixed.modes, &fixed.light, &fixed.dark));
     fixed
-        .notices
-        .extend(contrast_notices(Mode::Dark, &fixed.dark));
-    fixed
+}
+
+fn contrast_for(modes: FileMode, light: &Palette, dark: &Palette) -> Vec<Notice> {
+    let mut notices = Vec::new();
+    if modes != FileMode::Dark {
+        notices.extend(contrast_notices(Mode::Light, light));
+    }
+    if modes != FileMode::Light {
+        notices.extend(contrast_notices(Mode::Dark, dark));
+    }
+    notices
 }
 
 #[cfg(test)]
@@ -287,7 +325,7 @@ mod tests {
         theme
     }
 
-    fn contrast_pairs(theme: &ThemeFile) -> Vec<(Mode, &str, &str)> {
+    fn contrast_pairs(theme: &ThemeFile) -> Vec<(Mode, Token, Token)> {
         theme
             .notices
             .iter()
@@ -298,7 +336,7 @@ mod tests {
                     background,
                     ..
                 } => Some((*mode, *foreground, *background)),
-                Notice::Unknown { .. } => None,
+                Notice::Ignored { .. } => None,
             })
             .collect()
     }
@@ -318,12 +356,18 @@ mod tests {
             Palette::light().get(Token::Background)
         );
         assert_eq!(theme.dark, Palette::dark());
+        assert_eq!(
+            theme.overrides[0][Token::Text.index()],
+            Some(Rgba::parse("#123456").unwrap())
+        );
+        assert!(theme.overrides[0][Token::Background.index()].is_none());
+        assert!(theme.overrides[1].iter().all(Option::is_none));
     }
 
     #[test]
     fn unknown_keys_are_kept_and_a_bad_colour_rejects_the_whole_file() {
         let theme = must(
-            r##"{"name":"Spot","modes":"both","vendor":true,"colors":{"light":{"sunken":"#123456"}}}"##,
+            r##"{"name":"Spot","modes":"both","vendor":true,"colors":{"light":{"vendor_tint":"#123456"}}}"##,
         );
         assert_eq!(
             theme
@@ -331,7 +375,7 @@ mod tests {
                 .iter()
                 .map(|item| item.path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["colors.light.sunken", "vendor"]
+            vec!["colors.light.vendor_tint", "vendor"]
         );
         assert_eq!(theme.unknown[0].json, "\"#123456\"");
         assert_eq!(theme.unknown[1].json, "true");
@@ -339,10 +383,6 @@ mod tests {
             theme.light.get(Token::Text),
             Palette::light().get(Token::Text)
         );
-        assert!(theme.notices.iter().any(|notice| matches!(
-            notice,
-            Notice::Unknown { path } if path == "vendor"
-        )));
 
         let theme = import(
             br##"{"name":"Bad","modes":"both","vendor":1,"colors":{"light":{"text":"#123456","accent":"blue"}}}"##,
@@ -361,13 +401,14 @@ mod tests {
             must(r##"{"name":"Wash","modes":"light","colors":{"light":{"text":"#ffffff"}}}"##);
         assert!(theme.error.is_none());
         let pairs = contrast_pairs(&theme);
-        assert!(pairs.contains(&(Mode::Light, "text", "background")));
-        assert!(pairs.contains(&(Mode::Light, "muted", "hover")));
-        assert!(pairs.contains(&(Mode::Dark, "muted", "hover")));
+        assert!(pairs.contains(&(Mode::Light, Token::Text, Token::Background)));
+        assert!(pairs.contains(&(Mode::Light, Token::Muted, Token::Hover)));
+        assert!(pairs.iter().all(|pair| pair.0 == Mode::Light));
 
         let fixed = fix(&theme);
         assert!(fixed.error.is_none());
         assert!(contrast_pairs(&fixed).is_empty());
+        assert_eq!(fixed.overrides, theme.overrides);
         assert_ne!(fixed.light.get(Token::Text), Rgba::rgb(0xffffff));
         assert_eq!(
             fixed.light.get(Token::Background),
@@ -383,8 +424,8 @@ mod tests {
         assert_eq!(
             contrast_pairs(&theme),
             vec![
-                (Mode::Light, "muted", "hover"),
-                (Mode::Dark, "muted", "hover"),
+                (Mode::Light, Token::Muted, Token::Hover),
+                (Mode::Dark, Token::Muted, Token::Hover),
             ]
         );
     }
@@ -446,19 +487,23 @@ mod tests {
     }
 
     #[test]
-    fn unused_side_is_kept_and_a_custom_base_survives_untouched_tokens() {
+    fn known_tokens_on_an_unused_side_are_ignored() {
         let theme = must(
-            r##"{"name":"Day","modes":"light","colors":{"dark":{"text":"#123456"},"light":{"accent":"#000000"}}}"##,
+            r##"{"name":"Day","modes":"light","colors":{"dark":{"text":"unused","vendor":"kept"},"light":{"accent":"#000000"}}}"##,
         );
         assert_eq!(theme.dark, Palette::dark());
         assert_eq!(theme.light.get(Token::Accent), Rgba::BLACK);
-        assert!(
-            theme
-                .unknown
-                .iter()
-                .any(|item| item.path == "colors.dark.text")
-        );
+        assert!(theme.notices.iter().any(|notice| matches!(
+            notice,
+            Notice::Ignored { path, reason } if path == "colors.dark.text" && reason.contains("light")
+        )));
+        assert_eq!(theme.unknown.len(), 1);
+        assert_eq!(theme.unknown[0].path, "colors.dark.vendor");
+        assert!(theme.overrides[1].iter().all(Option::is_none));
+    }
 
+    #[test]
+    fn a_custom_base_survives_untouched_tokens() {
         let mut base = Palette::light();
         base.set(Token::Accent, Rgba::parse("#123456").unwrap());
         let theme = load(
@@ -475,5 +520,45 @@ mod tests {
         let rejected = load(b"nope", base, base);
         assert!(rejected.error.is_some());
         assert_eq!(rejected.light, Palette::light());
+    }
+
+    #[test]
+    fn a_stream_stops_at_the_size_cap() {
+        let bytes = vec![b'x'; MAX_THEME_BYTES + 2];
+        let mut reader = std::io::Cursor::new(&bytes);
+        let error = read_capped(&mut reader).expect_err("over the cap");
+        assert!(error.contains("64 KiB"), "{error}");
+        assert_eq!(reader.position(), MAX_THEME_BYTES as u64 + 1);
+        assert_eq!(
+            read_capped(&bytes[..MAX_THEME_BYTES]).unwrap(),
+            bytes[..MAX_THEME_BYTES]
+        );
+    }
+
+    #[test]
+    fn deep_arrays_and_out_of_range_numbers_are_errors() {
+        let brackets = vec![b'['; 10_000];
+        assert!(brackets.len() < MAX_THEME_BYTES);
+        assert!(import(&brackets).error.is_some());
+        let huge = br#"{"name":"N","modes":"both","huge":1e999}"#;
+        let error = import(huge).error.expect("out of range");
+        assert!(error.contains("not valid JSON"), "{error}");
+    }
+
+    #[test]
+    fn names_drop_control_and_bidi_and_stop_at_64() {
+        let theme = must(r#"{"name":" Sp\u0000o\u061c\u200e\u200ft\u202a\u2069 ","modes":"both"}"#);
+        assert_eq!(theme.name, "Spot");
+        let valid = "é".repeat(64);
+        let boundary = format!(r#"{{"name":"{valid}","modes":"both"}}"#);
+        assert_eq!(must(&boundary).name, valid);
+        let long = format!(r#"{{"name":"{valid}é","modes":"both"}}"#);
+        let error = import(long.as_bytes()).error.expect("long name");
+        assert!(error.contains("64"), "{error}");
+        assert!(
+            import(br#"{"name":"\u0000\u200e","modes":"both"}"#)
+                .error
+                .is_some()
+        );
     }
 }
