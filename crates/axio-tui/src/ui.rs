@@ -155,6 +155,9 @@ impl Term {
         let Some(run) = self.reads.take() else {
             return;
         };
+        // The next spinner may already be on this row. Clear it first so the
+        // held lines are not written onto it.
+        self.unspin();
         let summary = read_group_line(run.files, run.searches);
         if summary.is_empty() {
             for line in run.shown {
@@ -682,6 +685,7 @@ impl FrontEnd for Term {
                 }
             }
             Event::Thinking => {
+                self.flush_reads();
                 self.spin("thinking");
                 self.thought.clear();
             }
@@ -690,8 +694,12 @@ impl FrontEnd for Term {
                 self.tick(false);
             }
             Event::ToolCallDelta(name) => {
+                let name = term::clean(name);
+                if note_read(&name, 0, 0).is_none() {
+                    self.flush_reads();
+                }
                 self.settle();
-                let w = Writing::new(&term::clean(name));
+                let w = Writing::new(&name);
                 self.spin(&w.label(&self.cwd));
                 self.writing = Some(w);
             }
