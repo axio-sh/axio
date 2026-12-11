@@ -47,7 +47,6 @@ pointer = c.c_void_p
 handle_ptr = c.POINTER(w.HANDLE)
 create_console = api('CreatePseudoConsole', w.LONG, Coord, w.HANDLE, w.HANDLE, w.DWORD, handle_ptr)
 close_console = api('ClosePseudoConsole', None, w.HANDLE)
-resize_console = api('ResizePseudoConsole', w.LONG, w.HANDLE, Coord)
 initialize = api('InitializeProcThreadAttributeList', w.BOOL, pointer, w.DWORD, w.DWORD, c.POINTER(c.c_size_t))
 update = api('UpdateProcThreadAttribute', w.BOOL, pointer, w.DWORD, c.c_size_t, pointer, c.c_size_t, pointer, pointer)
 delete = api('DeleteProcThreadAttributeList', None, pointer)
@@ -169,9 +168,6 @@ class Terminal:
         code = w.DWORD()
         check(get_exit_code(self.process, c.byref(code)))
         return code.value
-
-    def resize(self, columns, rows=30):
-        check_hresult(resize_console(self.console, Coord(columns, rows)))
 
     def close(self):
         atexit.unregister(self.close)

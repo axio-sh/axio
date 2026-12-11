@@ -49,9 +49,6 @@ else:
                 self.status = os.waitstatus_to_exitcode(status)
             return self.status
 
-        def resize(self, columns, rows=30):
-            fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
-
         def close(self):
             atexit.unregister(self.close)
             try:
