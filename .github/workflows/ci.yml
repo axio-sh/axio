@@ -1,9 +1,26 @@
 name: ci
 
+# Docs- and config-only changes skip CI: nothing here builds from them.
 on:
   pull_request:
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "cliff.toml"
+      - "LICENSE*"
+      - "NOTICE*"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/pull_request_template.md"
   push:
     branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "cliff.toml"
+      - "LICENSE*"
+      - "NOTICE*"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/pull_request_template.md"
 
 permissions:
   contents: read
