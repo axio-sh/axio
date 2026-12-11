@@ -394,8 +394,43 @@ fn main() -> ExitCode {
     }
 }
 
+/// `axio <command> --help`: the command's usage, for commands that would
+/// otherwise act on the flag or ignore it.
+fn command_help(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "import" => {
+            "Usage: axio import\n\nOffers the hooks, plugins and MCP servers found in other harnesses and uses\nthe ones you accept."
+        }
+        "agent" => {
+            "Usage: axio agent [--attached]\n\nA sub-agent's process, started by a parent axio: reads a JSON task spec on\nstdin and writes JSON lines on stdout."
+        }
+        "acp" => {
+            "Usage: axio acp [--profile <name>] [--trust]\n\nServes the Agent Client Protocol on stdin and stdout."
+        }
+        "update" => update::USAGE,
+        "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
+        "export" => export::USAGE,
+        "profile" => {
+            "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
+        }
+        "auth" => auth::USAGE,
+        "plugin" => plugin_cli::USAGE,
+        "agents" => "Usage: axio agents\n\nLists the sub-agent roles.",
+        "mcp" => "Usage: axio mcp list | login <name> | logout <name>",
+        _ => return None,
+    })
+}
+
 fn run() -> Result<ExitCode, String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
+    // Before anything touches the axio home, starts a program or reads stdin.
+    if let [command, rest @ ..] = all.as_slice()
+        && rest.iter().any(|a| a == "-h" || a == "--help")
+        && let Some(help) = command_help(command)
+    {
+        println!("{help}");
+        return Ok(ExitCode::SUCCESS);
+    }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
         let accepted = workspace::imports(&home, true, true, &mut setup::Console)?;
