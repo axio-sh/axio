@@ -160,7 +160,9 @@ pub fn replace_exe(new: &Path, exe: &Path) -> Result<(), String> {
         drop(file);
         std::fs::set_permissions(&tmp, meta.permissions())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        // The mode is metadata the data flush above did not cover.
+        // The mode is metadata the data flush above did not cover. Windows
+        // has no mode to flush, and flushing there needs a writable handle.
+        #[cfg(unix)]
         std::fs::File::open(&tmp)
             .and_then(|file| file.sync_all())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
