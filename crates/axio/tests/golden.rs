@@ -1,0 +1,348 @@
+//! Record with GOLDEN_UPDATE=1 and AXIO_GOLDEN_BIN=/absolute/path/to/axio.
+//! Without GOLDEN_UPDATE, compare against the checked-in pre-split snapshots.
+
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const LIMIT: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_millis(5);
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "axio-golden-{}-{}",
+            std::process::id(),
+            now.as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let mut temp = Self(path);
+        // getcwd resolves symlinks such as /var on macOS.
+        if cfg!(unix) {
+            temp.0 = temp.0.canonicalize().unwrap();
+        }
+        // Axio reads instructions from cwd's ancestors even with --no-project-config.
+        for parent in temp.0.ancestors().skip(1) {
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                assert!(
+                    !parent.join(name).is_file(),
+                    "use a temp directory outside project instructions: {}",
+                    parent.join(name).display()
+                );
+            }
+        }
+        temp
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove golden test directory");
+    }
+}
+
+fn request(stream: &mut TcpStream) -> String {
+    // BSD can inherit nonblocking mode from the listening socket.
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    stream.set_write_timeout(Some(LIMIT)).unwrap();
+    let mut input = BufReader::new(stream);
+    let mut line = String::new();
+    input.read_line(&mut line).unwrap();
+    assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
+    let mut length = None;
+    loop {
+        line.clear();
+        assert!(
+            input.read_line(&mut line).unwrap() > 0,
+            "short HTTP request"
+        );
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut body = vec![0; length.expect("Content-Length on model request")];
+    input.read_exact(&mut body).unwrap();
+    String::from_utf8(body).unwrap()
+}
+
+fn serve(listener: TcpListener, replies: &[String], exited: Receiver<()>) -> String {
+    let mut requests = String::new();
+    let mut count = 0;
+    loop {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if !matches!(exited.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                    break;
+                }
+                std::thread::sleep(POLL);
+                continue;
+            }
+            Err(e) => panic!("accept model request: {e}"),
+        };
+        writeln!(requests, "=== request {} ===", count + 1).unwrap();
+        requests.push_str(&request(&mut stream));
+        requests.push('\n');
+        let body = replies.get(count).expect("unexpected extra model request");
+        count += 1;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+    assert_eq!(count, replies.len(), "model request count");
+    requests
+}
+
+fn json_string_contents(value: &str) -> String {
+    let quoted = serde_json::to_string(value).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
+}
+
+fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
+    let mut text = text.to_owned();
+    // Only the two absolute fixture paths (including Windows drive/path separators)
+    // and the system prompt's UTC calendar date vary across runs. The tools use
+    // relative filenames. --no-session keeps generated session IDs out of both runs.
+    for (path, marker) in [(home, "<AXIO_HOME>"), (work, "<WORK>")] {
+        let native = path.to_str().unwrap();
+        let escaped = json_string_contents(native);
+        if cfg!(windows) {
+            // Paths appear in system text, cwd, and tool results. Both native and
+            // slash-separated output are possible on Windows (Git Bash/ripgrep).
+            for prefix in [format!("{escaped}\\\\"), format!("{escaped}/")] {
+                text = text.replace(&prefix, &format!("{marker}/"));
+            }
+            let forward = native.replace('\\', "/");
+            text = text.replace(&forward, marker);
+        }
+        text = text.replace(&escaped, marker);
+    }
+    let date_field = "\\nDate: ";
+    let mut start = 0;
+    while let Some(offset) = text[start..].find(date_field) {
+        let date = start + offset + date_field.len();
+        start = date;
+        let Some(value) = text.as_bytes().get(date..date + 10) else {
+            break;
+        };
+        if value.iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        }) && text[date + 10..].starts_with("\\nWorking directory: ")
+        {
+            text.replace_range(date..date + 10, "<DATE>");
+        }
+    }
+    text
+}
+
+fn snapshot(name: &str, actual: &str, update: bool) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name);
+    if update {
+        fs::write(path, actual).unwrap();
+        return;
+    }
+    let expected = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read golden snapshot {}: {e}", path.display()))
+        .replace("\r\n", "\n");
+    if expected == actual {
+        return;
+    }
+    let line = expected
+        .split_inclusive('\n')
+        .zip(actual.split_inclusive('\n'))
+        .take_while(|(before, after)| before == after)
+        .count();
+    let excerpt = |s: &str| {
+        s.split_inclusive('\n')
+            .skip(line.saturating_sub(2))
+            .take(6)
+            .collect::<String>()
+    };
+    panic!(
+        "{name} differs at line {}\n--- expected\n{}\n+++ actual\n{}",
+        line + 1,
+        excerpt(&expected),
+        excerpt(actual)
+    );
+}
+
+#[cfg(windows)]
+fn windows_git_root() -> PathBuf {
+    // The Windows tool runs real Git for Windows Bash. Its grep.exe also makes
+    // the Grep fallback work when ripgrep is absent from the runner.
+    let output = Command::new("git").arg("--exec-path").output().unwrap();
+    assert!(output.status.success(), "git --exec-path failed");
+    PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+        .ancestors()
+        .find(|p| p.join("usr/bin/grep.exe").is_file() && p.join("bin/bash.exe").is_file())
+        .expect("Git for Windows Bash and grep")
+        .to_owned()
+}
+
+#[test]
+fn golden_cli_session() {
+    let fixture: Value = serde_json::from_str(include_str!("golden/session.json")).unwrap();
+    let temp = Temp::new();
+    let root = &temp.0;
+    let home = root.join("axio-home");
+    let work = root.join("work");
+    for path in [
+        "axio-home/profiles",
+        "work",
+        "home",
+        "tmp",
+        "config",
+        "cache",
+        "data",
+        "state",
+    ] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    fs::write(
+        home.join("AGENTS.md"),
+        fixture["instructions"].as_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        home.join("profiles/golden.json"),
+        fixture["profile"].to_string(),
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let deadline = Instant::now() + LIMIT;
+    let replies: Vec<String> = fixture["replies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reply| {
+            let mut body = String::new();
+            for event in reply.as_array().unwrap() {
+                writeln!(body, "data: {event}\n").unwrap();
+            }
+            body.push_str("data: [DONE]\n\n");
+            body
+        })
+        .collect();
+    let (running, exited) = mpsc::channel();
+    let server = std::thread::spawn(move || serve(listener, &replies, exited));
+
+    let bin =
+        std::env::var_os("AXIO_GOLDEN_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_axio").into());
+    let mut axio = Command::new(bin);
+    axio.current_dir(&work)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TEMP", root.join("tmp"))
+        .env("TMP", root.join("tmp"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("AXIO_HOME", &home)
+        .env("GOLDEN_BASE_URL", format!("http://127.0.0.1:{port}/v1"))
+        .env("GOLDEN_API_KEY", "local-test-key")
+        .env("LC_ALL", "C")
+        .args([
+            "--no-session",
+            "--no-project-config",
+            "--profile",
+            "golden",
+            "-m",
+            "golden/fixture",
+            "--permission-mode",
+            "bypassPermissions",
+            "-p",
+            "--output-format",
+            "stream-json",
+            fixture["prompt"].as_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(root.join("stdout")).unwrap())
+        .stderr(fs::File::create(root.join("stderr")).unwrap());
+    #[cfg(windows)]
+    {
+        let git = windows_git_root();
+        let tools = git.join("usr/bin");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(tools.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        axio.env("PATH", path)
+            .env("AXIO_BASH", git.join("bin/bash.exe"));
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                axio.env(name, value);
+            }
+        }
+    }
+
+    let mut child = axio.spawn().expect("launch axio");
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "axio timed out: {}",
+                fs::read_to_string(root.join("stderr")).unwrap()
+            );
+        }
+        std::thread::sleep(POLL);
+    };
+    drop(running);
+    let stderr = fs::read_to_string(root.join("stderr")).unwrap();
+    let stdout = fs::read_to_string(root.join("stdout")).unwrap();
+    assert!(
+        status.success() && stderr.is_empty(),
+        "axio {status}\n{stderr}\n{stdout}"
+    );
+
+    let requests = normalize_json(&server.join().expect("model server"), &home, &work);
+    let stdout = normalize_json(&stdout, &home, &work);
+    let mut files = serde_json::Map::new();
+    for entry in fs::read_dir(work).unwrap() {
+        let entry = entry.unwrap();
+        files.insert(
+            entry.file_name().into_string().unwrap(),
+            json!(fs::read_to_string(entry.path()).unwrap_or_else(|e| {
+                panic!("read workspace file {}: {e}", entry.path().display())
+            })),
+        );
+    }
+    let files = serde_json::to_string_pretty(&files).unwrap() + "\n";
+    let update = std::env::var("GOLDEN_UPDATE").as_deref() == Ok("1");
+    snapshot("requests.txt", &requests, update);
+    snapshot("stream.jsonl", &stdout, update);
+    snapshot("files.json", &files, update);
+}
