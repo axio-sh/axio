@@ -78,9 +78,12 @@ pub(crate) const NOT_RUN_MARKER: &str = tool_status_text!(NOT_RUN_PREFIX);
 
 #[cfg(test)]
 mod tests {
+    /// File name, its source, and each expected snippet with its count.
+    type Emitter<'a> = (&'a str, &'a str, &'a [(&'a str, usize)]);
+
     #[test]
     fn every_status_emitter_uses_the_shared_text() {
-        let emitters: &[(&str, &str, &[(&str, usize)])] = &[
+        let emitters: &[Emitter<'_>] = &[
             (
                 "agent.rs",
                 include_str!("agent.rs"),
