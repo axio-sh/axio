@@ -7,6 +7,15 @@ requests in `umbra-me/axio`. Versions follow
 
 ## Unreleased
 
+## [0.13.1] - 2026-12-11
+
+### Fixed
+
+- Saving an "always in this project" rule no longer overwrites a
+  `permissions.json` that doesn't parse: it says which file to fix, and
+  the rule still applies for the session (#166).
+
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
