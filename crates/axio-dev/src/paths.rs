@@ -5,9 +5,16 @@
 //! manual run use it so nothing is written under the real home.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+/// `AXIO_DEV_CACHE`, resolved to an absolute path. A relative value is anchored
+/// at the current directory when ax-dev starts, so a later working-directory
+/// change does not point the cache somewhere else.
 pub fn cache_dir() -> PathBuf {
+    absolute_dir(cache_dir_raw())
+}
+
+fn cache_dir_raw() -> PathBuf {
     if let Some(dir) = std::env::var_os("AXIO_DEV_CACHE") {
         return PathBuf::from(dir);
     }
@@ -20,6 +27,92 @@ pub fn cache_dir() -> PathBuf {
         .join(".local")
         .join("share")
         .join("axio-dev")
+}
+
+pub fn absolute_dir(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+/// One cache path component: `[0-9a-z.+#-]`, never empty, `.`, or `..`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains("..")
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'z' | b'.' | b'+' | b'#' | b'-'))
+}
+
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// `cache/<kind>/<id>` after rejecting a bad id, a `..` component, and any
+/// symlink or reparse point on the managed directory or an ancestor inside
+/// the cache. `kind` is `trees` or `bin`.
+pub fn managed(cache: &Path, kind: &str, id: &str) -> Result<PathBuf, String> {
+    if kind != "trees" && kind != "bin" {
+        return Err(format!("refusing to use cache directory {kind}"));
+    }
+    if !valid_id(id) {
+        return Err(format!("refusing build id {id}"));
+    }
+    let cache = absolute_dir(cache.to_path_buf());
+    let target = cache.join(kind).join(id);
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "refusing to touch {} outside the cache",
+            target.display()
+        ));
+    }
+    let resolved = absolute_dir(target.clone());
+    if !resolved.starts_with(&cache) {
+        return Err(format!(
+            "refusing to touch {} outside the cache",
+            target.display()
+        ));
+    }
+    refuse_reparse(&cache, &target)?;
+    Ok(target)
+}
+
+/// Walks from the cache down to `target`. An intermediate symlink would make
+/// a later check follow it, so each existing component is examined first.
+fn refuse_reparse(cache: &Path, target: &Path) -> Result<(), String> {
+    let rest = target
+        .strip_prefix(cache)
+        .map_err(|_| format!("refusing to touch {} outside the cache", target.display()))?;
+    let mut prefix = cache.to_path_buf();
+    for component in rest.components() {
+        prefix.push(component);
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(meta) if is_reparse(&meta) => {
+                return Err(format!(
+                    "refusing to use {}: it is a symlink",
+                    prefix.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("{}: {e}", prefix.display())),
+        }
+    }
+    Ok(())
 }
 
 /// The agent directory the dev build gets as `AXIO_HOME`.
@@ -117,6 +210,39 @@ mod tests {
         let path = std::env::join_paths([cache.join("bin"), bin.clone()]).unwrap();
         let found = find_release(&path, &cache).unwrap();
         assert_eq!(found, bin.join(name));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_relative_cache_path_is_absolute() {
+        let abs = absolute_dir(PathBuf::from("rel-axio-dev"));
+        assert!(abs.is_absolute());
+        assert!(abs.ends_with("rel-axio-dev"));
+    }
+
+    #[test]
+    fn build_ids_are_a_single_safe_path_component() {
+        assert!(valid_id("0123456789abcdef0123456789abcdef01234567"));
+        assert!(valid_id("0.13.2-dev.4"));
+        assert!(valid_id("0.13.2-dev.4+ff5c632"));
+        assert!(valid_id("#173"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("."));
+        assert!(!valid_id(".."));
+        assert!(!valid_id("../../victim"));
+        assert!(!valid_id(r"..\victim"));
+        assert!(!valid_id("ABC1234"));
+        assert!(!valid_id("nested/id"));
+    }
+
+    #[test]
+    fn managed_paths_reject_a_traversal_id() {
+        let root = std::env::temp_dir().join(format!("ax-dev-managed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(cache.join("bin")).unwrap();
+        let err = managed(&cache, "bin", "../../victim").unwrap_err();
+        assert!(err.contains("refusing"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

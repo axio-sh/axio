@@ -6,23 +6,37 @@ use std::path::Path;
 
 const SKIP: &[&str] = &["chatgpt", "mcp"];
 
-/// Provider objects that hold an `apiKey`. The `chatgpt` and `mcp` sections
-/// are never copied, even if they contain a key.
+/// Provider objects that hold an `apiKey`. Only `apiKey` and, when present,
+/// `baseUrl` are copied. A refresh token, access token, OAuth entry, or the
+/// `chatgpt` and `mcp` sections are never copied, even beside an `apiKey`.
 pub fn api_keys(doc: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in doc {
         if SKIP.contains(&key.as_str()) {
             continue;
         }
-        let Some(api_key) = value.get("apiKey").and_then(Value::as_str) else {
+        let Some(kept) = allow_entry(value) else {
             continue;
         };
-        if api_key.is_empty() {
-            continue;
-        }
-        out.insert(key.clone(), value.clone());
+        out.insert(key.clone(), kept);
     }
     out
+}
+
+fn allow_entry(value: &Value) -> Option<Value> {
+    let obj = value.as_object()?;
+    let api_key = obj.get("apiKey").and_then(Value::as_str)?;
+    if api_key.is_empty() {
+        return None;
+    }
+    let mut kept = Map::new();
+    kept.insert("apiKey".into(), Value::String(api_key.to_string()));
+    if let Some(base) = obj.get("baseUrl").and_then(Value::as_str)
+        && !base.is_empty()
+    {
+        kept.insert("baseUrl".into(), Value::String(base.to_string()));
+    }
+    Some(Value::Object(kept))
 }
 
 pub fn merge_keys(dev: &mut Map<String, Value>, release: &Map<String, Value>) {
@@ -57,25 +71,26 @@ pub fn read_auth(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-pub fn write_auth(path: &Path, doc: &Map<String, Value>) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+/// Merges the allowlisted keys into the dev `auth.json` under the same lock
+/// the release build uses for that file.
+pub fn merge_into(path: &Path, release: &Map<String, Value>) -> Result<(), String> {
+    let copied = api_keys(release);
+    axio_core::auth::update(path, move |dev| {
+        for (key, value) in copied {
+            dev.entry(key).or_insert(value);
         }
-    }
-    let text =
-        serde_json::to_string_pretty(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, text + "\n").map_err(|e| format!("{}: {e}", temp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
+    })
+}
+
+pub fn copied_line(dir: &Path) -> String {
+    format!("ax-dev: copied API keys into {}", dir.display())
+}
+
+pub fn write_auth(path: &Path, doc: &Map<String, Value>) -> Result<(), String> {
+    let doc = doc.clone();
+    axio_core::auth::update(path, move |all| {
+        *all = doc;
+    })
 }
 
 #[cfg(test)]
@@ -86,16 +101,26 @@ mod tests {
     #[test]
     fn copies_api_keys_and_leaves_sign_ins() {
         let release = json!({
-            "anthropic": {"apiKey": "sk-test", "baseUrl": "https://api.anthropic.com"},
+            "anthropic": {
+                "apiKey": "sk-test",
+                "baseUrl": "https://api.anthropic.com",
+                "refresh_token": "spent-once",
+                "access_token": "also-secret"
+            },
             "local": {"baseUrl": "http://localhost:11434/v1"},
             "empty": {"apiKey": ""},
-            "chatgpt": {"refresh_token": "spent-once"},
+            "chatgpt": {"apiKey": "should-not-copy", "refresh_token": "spent-once"},
             "mcp": {"https://example/mcp": {"refresh_token": "spent-once"}}
         });
         let doc = release.as_object().unwrap();
         let copied = api_keys(doc);
         assert_eq!(copied["anthropic"]["apiKey"], "sk-test");
         assert_eq!(copied["anthropic"]["baseUrl"], "https://api.anthropic.com");
+        assert!(copied["anthropic"].get("refresh_token").is_none());
+        assert!(copied["anthropic"].get("access_token").is_none());
+        let copied_text = serde_json::to_string(&copied).unwrap();
+        assert!(!copied_text.contains("spent-once"));
+        assert!(!copied_text.contains("also-secret"));
         assert!(copied.get("local").is_none(), "no apiKey");
         assert!(copied.get("empty").is_none(), "blank apiKey");
         assert!(copied.get("chatgpt").is_none());
@@ -122,6 +147,29 @@ mod tests {
         assert!(text.contains("sk-test"));
         assert!(!text.contains("chatgpt"));
         assert!(!text.contains("spent-once"));
+        assert!(!text.contains("also-secret"));
+        assert!(!text.contains("should-not-copy"));
+        assert!(!copied_line(path.parent().unwrap()).contains("sk-test"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_permission_error_is_returned() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ax-dev-keys-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = write_auth(&dir.join("auth.json"), &Map::new());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err(), "a read-only directory must not be ignored");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

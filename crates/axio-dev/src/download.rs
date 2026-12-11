@@ -13,7 +13,7 @@
 use crate::github;
 use crate::hash;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -89,6 +89,7 @@ pub fn artifact_name(asset: &str) -> &str {
 }
 
 /// Newest non-draft `-dev` prerelease that publishes `asset` and SHA256SUMS.
+/// The release must be marked `prerelease` and its tag must contain `-dev`.
 pub fn select_dev_release(list: &Value, asset: &str) -> Option<DevRelease> {
     let releases = list.as_array()?;
     let mut best: Option<((u64, u64, u64, u64), DevRelease)> = None;
@@ -96,9 +97,15 @@ pub fn select_dev_release(list: &Value, asset: &str) -> Option<DevRelease> {
         if release["draft"].as_bool().unwrap_or(false) {
             continue;
         }
+        if !release["prerelease"].as_bool().unwrap_or(false) {
+            continue;
+        }
         let Some(tag) = release["tag_name"].as_str() else {
             continue;
         };
+        if !tag.contains("-dev") {
+            continue;
+        }
         let Some(rank) = dev_rank(tag) else {
             continue;
         };
@@ -245,25 +252,117 @@ pub struct Artifact {
     pub path: std::path::PathBuf,
 }
 
-/// Downloads the pull request's `axio-<target>` artifact. Fails when `gh`
-/// cannot see one, so the caller builds locally.
-pub fn download_pr_artifact(dir: &Path, commit: &str, asset: &str) -> Result<Artifact, String> {
+/// Workflow file that calls `build-binaries.yml` for a pull request.
+/// `release.yml` and `dev-release.yml` upload the same artifact names, so the
+/// run list has to name this file. `gh run download` has no workflow flag; it
+/// receives the run id this list selected.
+pub const PR_WORKFLOW: &str = "pr-build.yml";
+
+pub fn run_list_args(commit: &str) -> Vec<String> {
+    vec![
+        "run".into(),
+        "list".into(),
+        "--repo".into(),
+        "axio-sh/axio".into(),
+        "--workflow".into(),
+        PR_WORKFLOW.into(),
+        "--commit".into(),
+        commit.into(),
+        "--status".into(),
+        "success".into(),
+        "--json".into(),
+        "databaseId,headSha,conclusion,workflowName".into(),
+        "--limit".into(),
+        "10".into(),
+    ]
+}
+
+/// The first successful run whose full head SHA is exactly `commit`.
+pub fn select_run(runs: &Value, commit: &str) -> Result<(u64, String), String> {
+    let want =
+        crate::github::full_sha(commit).ok_or("the pull request commit is not a full sha")?;
+    let list = runs.as_array().ok_or("gh run list did not return a list")?;
+    for run in list {
+        let Some(head) = run["headSha"].as_str().and_then(crate::github::full_sha) else {
+            continue;
+        };
+        if head != want {
+            continue;
+        }
+        let Some(id) = run["databaseId"].as_u64() else {
+            continue;
+        };
+        return Ok((id, head));
+    }
+    Err("no successful pull-request artifact for this commit".into())
+}
+
+/// A new empty directory, mode 0700 on Unix, that no previous download shares.
+pub fn prepare_download_dir(parent: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(parent)
+            .map_err(|e| format!("{}: {e}", parent.display()))?
+            .permissions();
+        perms.set_mode(0o700);
+        std::fs::set_permissions(parent, perms)
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let dir = parent.join(format!(
+        "run-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    if std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .next()
+        .is_some()
+    {
+        return Err(format!("{} was not empty", dir.display()));
+    }
+    Ok(dir)
+}
+
+/// The artifact file itself, at the top of `dir`, named exactly `asset`.
+/// `build-binaries.yml` uploads `dist/axio-<target>` (plus `.exe` on Windows),
+/// and one `gh run download --name` extracts that file into the directory.
+pub fn expected_artifact(dir: &Path, asset: &str) -> Result<PathBuf, String> {
+    let path = dir.join(asset);
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| format!("the artifact did not contain {asset}"))?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err(format!("the artifact did not contain {asset}"));
+    }
+    Ok(path)
+}
+
+/// Downloads the pull request's `axio-<target>` artifact for this exact
+/// commit. Fails when `gh` cannot see one, so the caller builds locally.
+pub fn download_pr_artifact(parent: &Path, commit: &str, asset: &str) -> Result<Artifact, String> {
+    let commit =
+        crate::github::full_sha(commit).ok_or("the pull request commit is not a full sha")?;
     let name = artifact_name(asset);
+    let args = run_list_args(&commit);
     let out = Command::new("gh")
-        .args([
-            "run",
-            "list",
-            "--repo",
-            "axio-sh/axio",
-            "--commit",
-            commit,
-            "--status",
-            "success",
-            "--json",
-            "databaseId,headSha,conclusion",
-            "--limit",
-            "10",
-        ])
+        .args(&args)
         .env("GH_PROMPT_DISABLED", "1")
         .output()
         .map_err(|e| format!("gh: {e}"))?;
@@ -274,15 +373,8 @@ pub fn download_pr_artifact(dir: &Path, commit: &str, asset: &str) -> Result<Art
         ));
     }
     let runs: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("gh: {e}"))?;
-    let run = runs
-        .as_array()
-        .and_then(|list| list.first())
-        .ok_or("no successful Actions run for this commit")?;
-    let run_id = run["databaseId"]
-        .as_u64()
-        .ok_or("the Actions run has no id")?;
-    let head = run["headSha"].as_str().unwrap_or(commit).to_string();
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (run_id, head) = select_run(&runs, &commit)?;
+    let dir = prepare_download_dir(parent)?;
     let id = run_id.to_string();
     let downloaded = Command::new("gh")
         .args([
@@ -295,18 +387,24 @@ pub fn download_pr_artifact(dir: &Path, commit: &str, asset: &str) -> Result<Art
             name,
             "-D",
         ])
-        .arg(dir)
+        .arg(&dir)
         .env("GH_PROMPT_DISABLED", "1")
         .output()
         .map_err(|e| format!("gh: {e}"))?;
     if !downloaded.status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(format!(
             "gh run download: {}",
             String::from_utf8_lossy(&downloaded.stderr).trim()
         ));
     }
-    let path =
-        find_downloaded(dir, asset).ok_or("the artifact did not contain this platform's binary")?;
+    let path = match expected_artifact(&dir, asset) {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(err);
+        }
+    };
     Ok(Artifact {
         run_id,
         commit: head,
@@ -314,35 +412,18 @@ pub fn download_pr_artifact(dir: &Path, commit: &str, asset: &str) -> Result<Art
     })
 }
 
-fn find_downloaded(dir: &Path, asset: &str) -> Option<std::path::PathBuf> {
-    let names = [
-        asset.to_string(),
-        format!("{asset}.exe"),
-        artifact_name(asset).to_string(),
-    ];
-    for name in &names {
-        let direct = dir.join(name);
-        if direct.is_file() {
-            return Some(direct);
-        }
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && names
-                .iter()
-                .any(|n| path.file_name().and_then(|s| s.to_str()) == Some(n))
-        {
-            return Some(path);
-        }
-        if path.is_dir()
-            && let Some(found) = find_downloaded(&path, asset)
-        {
-            return Some(found);
-        }
-    }
-    None
+/// Refuses a quarantined source, then writes `dest`. The attribute is left
+/// in place; the error tells the user the `xattr -d` command.
+pub fn copy_artifact(src: &Path, dest: &Path) -> Result<(), String> {
+    refuse_if_quarantined(quarantine_present(src), src)?;
+    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    place_binary(&bytes, dest)
+}
+
+/// Quarantine check for a binary that is about to be executed, including one
+/// taken from the cache.
+pub fn guard_launch(path: &Path) -> Result<(), String> {
+    refuse_if_quarantined(quarantine_present(path), path)
 }
 
 /// Downloads the asset and its SHA256SUMS and installs `dest` only when they agree.
@@ -390,6 +471,24 @@ mod tests {
                 "assets": [
                     {"name": "axio-test", "browser_download_url": "http://files/old"},
                     {"name": "SHA256SUMS", "browser_download_url": "http://files/old-sums"}
+                ]
+            },
+            {
+                "tag_name": "v0.13.2-dev.9",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "axio-test", "browser_download_url": "http://files/not-pre"},
+                    {"name": "SHA256SUMS", "browser_download_url": "http://files/not-pre-sums"}
+                ]
+            },
+            {
+                "tag_name": "v0.14.0",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "axio-test", "browser_download_url": "http://files/stable"},
+                    {"name": "SHA256SUMS", "browser_download_url": "http://files/stable-sums"}
                 ]
             },
             {
@@ -510,5 +609,104 @@ mod tests {
         }])
         .to_string()
         .into_bytes()
+    }
+
+    #[test]
+    fn pr_runs_are_selected_by_workflow_and_the_full_head_sha() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let args = run_list_args(sha);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--workflow", "pr-build.yml"])
+        );
+        assert!(args.windows(2).any(|pair| pair == ["--commit", sha]));
+        let runs = json!([
+            {"databaseId": 1, "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conclusion": "success"},
+            {"databaseId": 9, "headSha": sha, "conclusion": "success"}
+        ]);
+        assert_eq!(select_run(&runs, sha).unwrap(), (9, sha.to_string()));
+        let other = json!([
+            {"databaseId": 1, "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conclusion": "success"}
+        ]);
+        assert!(select_run(&other, sha).is_err());
+        assert!(select_run(&runs, "abc1234").is_err());
+    }
+
+    #[test]
+    fn an_artifact_must_be_the_exact_file_name_in_a_fresh_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-artifact-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = prepare_download_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let again = prepare_download_dir(&root).unwrap();
+        assert_ne!(dir, again);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested").join("axio-test"), b"no").unwrap();
+        std::fs::write(dir.join("axio-test.exe"), b"no").unwrap();
+        assert!(expected_artifact(&dir, "axio-test").is_err());
+        std::fs::write(dir.join("axio-test"), b"yes").unwrap();
+        assert_eq!(
+            expected_artifact(&dir, "axio-test").unwrap(),
+            dir.join("axio-test")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_quarantined_artifact_is_not_copied_or_stripped() {
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-quarantine-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("axio-test");
+        std::fs::write(&src, b"binary").unwrap();
+        let wrote = Command::new("xattr")
+            .args(["-w", "com.apple.quarantine", "0083;00000000;ax-dev-test;"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(wrote.success());
+        let dest = root.join("out").join("axio");
+        let err = copy_artifact(&src, &dest).unwrap_err();
+        assert!(stops(&err), "{err}");
+        assert!(err.contains("xattr -d com.apple.quarantine"), "{err}");
+        assert!(!dest.exists(), "a quarantined artifact was copied");
+        let still = Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            still.status.success(),
+            "the quarantine attribute was stripped"
+        );
+        let cached = root.join("cached");
+        std::fs::write(&cached, b"cached").unwrap();
+        let marked = Command::new("xattr")
+            .args(["-w", "com.apple.quarantine", "0083;00000000;ax-dev-test;"])
+            .arg(&cached)
+            .status()
+            .unwrap();
+        assert!(marked.success());
+        assert!(guard_launch(&cached).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

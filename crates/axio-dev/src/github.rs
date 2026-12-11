@@ -61,6 +61,16 @@ pub struct PullStatus {
     pub state: String,
 }
 
+/// A full git commit id: forty hexadecimal digits. Short ids are for display.
+pub fn full_sha(sha: &str) -> Option<String> {
+    let sha = sha.trim().to_ascii_lowercase();
+    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(sha)
+    } else {
+        None
+    }
+}
+
 pub fn pull_status(base: &str, number: u64, timeout: Duration) -> Result<PullStatus, String> {
     let url = format!(
         "{}/repos/axio-sh/axio/pulls/{number}",

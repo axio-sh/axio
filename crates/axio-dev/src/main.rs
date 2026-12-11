@@ -1,8 +1,12 @@
-//! `ax-dev` runs a dev build of axio. Its own flags are `--pick`, `--status`
-//! and `--update`; anything else is passed to the dev build.
+//! `ax-dev` runs a dev build of axio. Its own flags are `--pick`, `--status`,
+//! `--update` and `--help`; anything else is passed to the dev build.
+//!
+//! A pull request is pinned to the commit that was picked. The hourly check
+//! only notices a newer head. Main may update in the background.
 
-use axio_dev::check::{self, Notice};
+use axio_dev::check::{self, FollowUp, Notice};
 use axio_dev::compile::{self};
+use axio_dev::download;
 use axio_dev::github;
 use axio_dev::keys;
 use axio_dev::paths;
@@ -22,11 +26,15 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("--help" | "-h") if args.len() == 1 => {
+            println!("{}", axio_dev::usage());
+            Ok(())
+        }
         Some("--pick") if args.len() == 1 => pick(),
         Some("--status") if args.len() == 1 => status(),
         Some("--update") if args.len() == 1 => update(),
         Some("--ax-dev-rebuild") if args.len() == 1 => compile::worker(),
-        Some("--pick" | "--status" | "--update" | "--ax-dev-rebuild") => {
+        Some("--pick" | "--status" | "--update" | "--help" | "-h" | "--ax-dev-rebuild") => {
             Err(format!("{} takes no arguments", args[0]))
         }
         _ => launch(&args),
@@ -41,10 +49,9 @@ fn cache() -> Result<PathBuf, String> {
 
 fn pick() -> Result<(), String> {
     let cache = cache()?;
-    let mut state = state::load(&cache);
-    offer_keys(&cache, &mut state)?;
-    state::save(&cache, &state)?;
+    offer_keys(&cache)?;
     let pulls = github::open_pulls(&github::api_base())?;
+    let state = state::load(&cache);
     let release = paths::find_release(std::env::var_os("PATH").unwrap_or_default(), &cache);
     let items = picker::items(&pulls, &state.builds, state.current.as_deref(), release);
     print!("{}", picker::render(&items));
@@ -56,7 +63,7 @@ fn pick() -> Result<(), String> {
     match action {
         Action::Main => {
             let built = compile::provide(&cache, &[])?;
-            finish(&cache, &mut state, built)
+            finish(&cache, built)
         }
         Action::Pull(number) => {
             let sha = pulls
@@ -65,7 +72,7 @@ fn pick() -> Result<(), String> {
                 .map(|pr| pr.sha.clone())
                 .unwrap_or_default();
             let built = compile::provide(&cache, &[Pin { number, sha }])?;
-            finish(&cache, &mut state, built)
+            finish(&cache, built)
         }
         Action::Combine => {
             eprint!("Pull requests (173+175): ");
@@ -85,49 +92,70 @@ fn pick() -> Result<(), String> {
                 })
                 .collect();
             let built = compile::provide(&cache, &pins)?;
-            finish(&cache, &mut state, built)
+            finish(&cache, built)
         }
         Action::Previous(id) => {
-            let build = state
-                .builds
-                .iter()
-                .find(|b| b.id == id)
-                .cloned()
-                .ok_or("that build is gone")?;
-            if !paths::binary(&cache, &id).is_file() {
-                return Err("that build's binary is missing; pick a source to rebuild it".into());
+            let missing = state::edit(&cache, |state| {
+                let Some(build) = state.builds.iter().find(|b| b.id == id).cloned() else {
+                    return Some("that build is gone".to_string());
+                };
+                if paths::managed(&cache, "bin", &id).is_err()
+                    || !paths::binary(&cache, &id).is_file()
+                {
+                    return Some(
+                        "that build's binary is missing; pick a source to rebuild it".into(),
+                    );
+                }
+                state.generation = state.generation.saturating_add(1);
+                state.current = Some(id.clone());
+                state.source = Some(Source {
+                    label: build.label,
+                    sha: build.sha,
+                    pulls: build.pulls,
+                    dev_version: build.dev_version,
+                });
+                state.pending = None;
+                state.fallback = None;
+                None
+            })?;
+            if let Some(err) = missing {
+                return Err(err);
             }
-            state.current = Some(id);
-            state.source = Some(Source {
-                label: build.label,
-                sha: build.sha,
-                pulls: build.pulls,
-                dev_version: build.dev_version,
-            });
-            state::save(&cache, &state)?;
             println!("ax-dev: next launch uses that build");
             Ok(())
         }
         Action::Release(None) => Err("the release is not installed (no axio or ax on PATH)".into()),
         Action::Release(Some(path)) => {
-            state.source = Some(Source {
-                label: "release".into(),
-                sha: String::new(),
-                pulls: vec![],
-                dev_version: None,
-            });
-            state.current = None;
-            state::save(&cache, &state)?;
+            state::edit(&cache, |state| {
+                state.generation = state.generation.saturating_add(1);
+                state.source = Some(Source {
+                    label: "release".into(),
+                    sha: String::new(),
+                    pulls: vec![],
+                    dev_version: None,
+                });
+                state.current = None;
+                state.pending = None;
+                state.fallback = None;
+            })?;
             println!("ax-dev: next launch runs the release at {}", path.display());
             Ok(())
         }
     }
 }
 
-fn finish(cache: &Path, state: &mut State, built: axio_dev::state::Build) -> Result<(), String> {
+fn finish(cache: &Path, built: axio_dev::state::Build) -> Result<(), String> {
     let label = built.label.clone();
     let sha = check::short_sha(&built.sha).to_string();
-    compile::remember(cache, state, built)?;
+    let dropped = state::edit(cache, |state| {
+        state.generation = state.generation.saturating_add(1);
+        let dropped = compile::install(state, built.clone());
+        state.fallback = None;
+        dropped
+    })?;
+    for old in dropped {
+        compile::discard(cache, &old.id)?;
+    }
     println!("ax-dev: ready {label} at {sha}; next launch uses it");
     Ok(())
 }
@@ -166,6 +194,13 @@ fn status_text(state: &State, cache: &Path) -> String {
         }
         lines.push(format!("binary  {}", paths::binary(cache, id).display()));
     }
+    if let Some(fallback) = &state.fallback {
+        let why = if fallback.merged { "merged" } else { "closed" };
+        lines.push(format!(
+            "fallback #{} {why}; waiting for a main build",
+            fallback.number
+        ));
+    }
     if state.pending.is_some() {
         lines.push("pending a rebuild; the next launch uses it".into());
     }
@@ -178,7 +213,7 @@ fn status_text(state: &State, cache: &Path) -> String {
 
 fn update() -> Result<(), String> {
     let cache = cache()?;
-    let mut state = state::load(&cache);
+    let state = state::load(&cache);
     let source = state
         .source
         .clone()
@@ -193,125 +228,208 @@ fn update() -> Result<(), String> {
             source.label,
             check::short_sha(&source.sha)
         ),
-        Notice::Rebuild { sha, .. } => {
-            let built = compile::provide(&cache, &pins_at(&source.pulls, &sha))?;
-            finish(&cache, &mut state, built)?;
+        Notice::Ahead { pulls, .. } => {
+            let built = compile::provide(&cache, &pulls)?;
+            finish(&cache, built)?;
+        }
+        Notice::Rebuild { .. } => {
+            let built = compile::provide(&cache, &[])?;
+            finish(&cache, built)?;
         }
         Notice::Fallback { number, merged, .. } => {
             println!("{}", check::fallback_line(number, merged));
             let built = compile::provide(&cache, &[])?;
-            finish(&cache, &mut state, built)?;
+            finish(&cache, built)?;
         }
     }
-    state.checked = Some(check::now());
-    state::save(&cache, &state)?;
+    state::edit(&cache, |state| {
+        state.checked = Some(check::now());
+    })?;
     Ok(())
 }
 
 fn launch(args: &[String]) -> Result<(), String> {
     let cache = cache()?;
-    let mut state = state::load(&cache);
-    promote(&cache, &mut state)?;
-    offer_keys(&cache, &mut state)?;
-    hourly(&cache, &mut state);
-    state::save(&cache, &state)?;
+    promote(&cache)?;
+    offer_keys(&cache)?;
+    hourly(&cache)?;
+    let state = state::load(&cache);
     let home = paths::dev_home(&cache);
     if state.source.as_ref().is_some_and(|s| s.label == "release") {
         let path = paths::find_release(std::env::var_os("PATH").unwrap_or_default(), &cache)
             .ok_or("the release is not installed (no axio or ax on PATH)")?;
+        download::guard_launch(&path)?;
         return exec(&path, args, &home);
     }
     let id = state
         .current
         .clone()
         .ok_or("no build chosen; run ax-dev --pick")?;
+    paths::managed(&cache, "bin", &id)?;
     let bin = paths::binary(&cache, &id);
     if !bin.is_file() {
         return Err("the chosen build is missing; run ax-dev --pick".into());
     }
+    download::guard_launch(&bin)?;
     exec(&bin, args, &home)
 }
 
-fn promote(cache: &Path, state: &mut State) -> Result<(), String> {
-    let Some(pending) = state.pending.clone() else {
-        return Ok(());
-    };
-    if !paths::binary(cache, &pending.id).is_file() {
-        return Ok(());
+fn promote(cache: &Path) -> Result<(), String> {
+    let action = state::edit(cache, |state| {
+        let Some(pending) = state.pending.clone() else {
+            return Promote::None;
+        };
+        if paths::managed(cache, "bin", &pending.id).is_err() {
+            state.pending = None;
+            return Promote::None;
+        }
+        if !paths::binary(cache, &pending.id).is_file() {
+            return Promote::None;
+        }
+        let fallback_main = state.fallback.is_some() && pending.label == "main";
+        let same = state
+            .source
+            .as_ref()
+            .is_some_and(|source| source.label == pending.label);
+        if !same && !fallback_main {
+            let id = pending.id.clone();
+            state.pending = None;
+            return Promote::Discard(id);
+        }
+        let dropped = compile::install(state, pending);
+        state.fallback = None;
+        Promote::Dropped(dropped)
+    })?;
+    match action {
+        Promote::None => Ok(()),
+        Promote::Discard(id) => compile::discard(cache, &id),
+        Promote::Dropped(dropped) => {
+            for old in dropped {
+                compile::discard(cache, &old.id)?;
+            }
+            Ok(())
+        }
     }
-    let same = state
-        .source
-        .as_ref()
-        .is_some_and(|s| s.label == pending.label);
-    if !same {
-        state.pending = None;
-        compile::discard(cache, &pending.id);
-        return Ok(());
-    }
-    compile::remember(cache, state, pending)
 }
 
-fn hourly(cache: &Path, state: &mut State) {
+enum Promote {
+    None,
+    Discard(String),
+    Dropped(Vec<axio_dev::state::Build>),
+}
+
+fn hourly(cache: &Path) -> Result<(), String> {
+    let state = state::load(cache);
     if !check::check_due(state.checked, check::now()) {
-        return;
+        return Ok(());
     }
     let Some(source) = state.source.clone() else {
-        return;
+        return Ok(());
     };
     if source.label == "release" {
-        state.checked = Some(check::now());
-        return;
+        return state::edit(cache, |state| {
+            state.checked = Some(check::now());
+        });
     }
     let notice = match check::inspect(&github::api_base(), &source) {
         Ok(notice) => notice,
         Err(_) => {
-            state.checked = Some(check::now());
-            return;
+            state::edit(cache, |state| {
+                state.checked = Some(check::now());
+            })?;
+            if state.fallback.is_some() {
+                let generation = state::load(cache).generation;
+                let _ = compile::spawn_rebuild(cache, &[], generation, true);
+            }
+            return Ok(());
         }
     };
-    state.checked = Some(check::now());
-    match notice {
-        Notice::None => {}
-        Notice::Rebuild { label, sha } => {
-            eprintln!("{}", check::rebuild_line(&label, &sha));
-            let _ = compile::spawn_rebuild(cache, &pins_at(&source.pulls, &sha));
+    state::edit(cache, |state| {
+        state.checked = Some(check::now());
+    })?;
+    match check::follow_up(&source, notice) {
+        FollowUp::Nothing => Ok(()),
+        FollowUp::Notice(line) => {
+            eprintln!("{line}");
+            Ok(())
         }
-        Notice::Fallback {
+        FollowUp::BuildMain { line } => {
+            eprintln!("{line}");
+            let generation = state::load(cache).generation;
+            let _ = compile::spawn_rebuild(cache, &[], generation, false);
+            Ok(())
+        }
+        FollowUp::StartFallback {
+            line,
             number,
             merged,
-            main_sha,
+            sha,
         } => {
-            eprintln!("{}", check::fallback_line(number, merged));
-            state.source = Some(Source {
-                label: "main".into(),
-                sha: main_sha.clone().unwrap_or_default(),
-                pulls: vec![],
-                dev_version: None,
-            });
-            if let Some(sha) = &main_sha {
-                if let Some(existing) = state.builds.iter().find(|b| {
-                    b.label == "main" && b.dev_version.is_none() && check::same_commit(&b.sha, sha)
-                }) {
-                    state.current = Some(existing.id.clone());
-                    return;
+            eprintln!("{line}");
+            let switched = state::edit(cache, |state| {
+                if switch_to_installed_main(state, cache, &sha) {
+                    true
+                } else {
+                    state.fallback = Some(state::Fallback {
+                        number,
+                        merged,
+                        sha,
+                    });
+                    false
                 }
-                eprintln!("{}", check::rebuild_line("main", sha));
+            })?;
+            if !switched {
+                let generation = state::load(cache).generation;
+                let _ = compile::spawn_rebuild(cache, &[], generation, true);
             }
-            let _ = compile::spawn_rebuild(cache, &[]);
+            Ok(())
         }
     }
 }
 
-fn offer_keys(cache: &Path, state: &mut State) -> Result<(), String> {
-    if state.keys_offered {
+/// Points the running build at an installed main binary for `sha`.
+/// Does nothing when that binary is not on disk, so status cannot claim main
+/// while the pull request build is still what launches.
+fn switch_to_installed_main(state: &mut State, cache: &Path, sha: &str) -> bool {
+    if sha.is_empty() {
+        return false;
+    }
+    let Some(existing) = state
+        .builds
+        .iter()
+        .find(|build| build.label == "main" && check::same_commit(&build.sha, sha))
+        .cloned()
+    else {
+        return false;
+    };
+    if paths::managed(cache, "bin", &existing.id).is_err()
+        || !paths::binary(cache, &existing.id).is_file()
+    {
+        return false;
+    }
+    state.current = Some(existing.id.clone());
+    state.source = Some(Source {
+        label: existing.label.clone(),
+        sha: existing.sha.clone(),
+        pulls: existing.pulls.clone(),
+        dev_version: existing.dev_version.clone(),
+    });
+    state.pending = None;
+    state.fallback = None;
+    true
+}
+
+fn offer_keys(cache: &Path) -> Result<(), String> {
+    if state::load(cache).keys_offered {
         return Ok(());
     }
     let release = keys::read_auth(&paths::release_agent_dir().join("auth.json"));
     let copied = keys::api_keys(&release);
     let note = keys::signin_note(&release);
     if copied.is_empty() && note.is_none() {
-        state.keys_offered = true;
-        return Ok(());
+        return state::edit(cache, |state| {
+            state.keys_offered = true;
+        });
     }
     if !io::stdin().is_terminal() {
         return Ok(());
@@ -322,29 +440,20 @@ fn offer_keys(cache: &Path, state: &mut State) -> Result<(), String> {
         let line = read_line()?;
         if matches!(line.trim(), "y" | "Y" | "yes" | "Yes") {
             let path = paths::dev_home(cache).join("auth.json");
-            let mut dev = keys::read_auth(&path);
-            keys::merge_keys(&mut dev, &release);
-            keys::write_auth(&path, &dev)?;
+            keys::merge_into(&path, &release)?;
             eprintln!(
-                "ax-dev: copied API keys into {}",
-                path.parent().unwrap_or(Path::new(&path)).display()
+                "{}",
+                keys::copied_line(path.parent().unwrap_or(path.as_path()))
             );
         }
     }
     if let Some(note) = note {
         eprintln!("{note}");
     }
-    state.keys_offered = true;
+    state::edit(cache, |state| {
+        state.keys_offered = true;
+    })?;
     Ok(())
-}
-
-/// A single pull's new head, so an artifact download follows the commit that moved.
-fn pins_at(pulls: &[Pin], sha: &str) -> Vec<Pin> {
-    let mut pulls = pulls.to_vec();
-    if pulls.len() == 1 {
-        pulls[0].sha = sha.to_string();
-    }
-    pulls
 }
 
 fn read_line() -> Result<String, String> {
@@ -373,5 +482,117 @@ fn exec(bin: &Path, args: &[String], home: &Path) -> Result<(), String> {
             .status()
             .map_err(|e| format!("could not run {}: {e}", bin.display()))?;
         std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axio_dev::state::{Build, Fallback};
+
+    #[test]
+    fn status_reports_the_build_that_is_running_while_main_is_pending() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let mut state = State {
+            source: Some(Source {
+                label: "#173".into(),
+                sha: sha.into(),
+                pulls: vec![Pin {
+                    number: 173,
+                    sha: sha.into(),
+                }],
+                dev_version: None,
+            }),
+            current: Some(sha.into()),
+            ..State::default()
+        };
+        state.builds.push(Build {
+            id: sha.into(),
+            sha: sha.into(),
+            label: "#173".into(),
+            built: "2026-12-11 00:00:00Z".into(),
+            pulls: vec![],
+            dev_version: None,
+            run_id: None,
+            commit: None,
+        });
+        state.fallback = Some(Fallback {
+            number: 173,
+            merged: true,
+            sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".into(),
+        });
+        let text = status_text(&state, Path::new("/tmp/axio-dev-cache"));
+        assert!(text.contains("source  #173"), "{text}");
+        assert!(
+            !text.lines().any(|line| line.starts_with("source  main")),
+            "{text}"
+        );
+        assert!(
+            text.contains("fallback #173 merged; waiting for a main build"),
+            "{text}"
+        );
+        assert!(text.contains(sha), "{text}");
+    }
+
+    #[test]
+    fn an_installed_main_build_can_replace_the_pull_and_a_missing_one_cannot() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-switch-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        let bin = paths::binary(&cache, sha);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"axio").unwrap();
+        let mut state = State {
+            source: Some(Source {
+                label: "#173".into(),
+                sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                pulls: vec![Pin {
+                    number: 173,
+                    sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                }],
+                dev_version: None,
+            }),
+            current: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            builds: vec![Build {
+                id: sha.into(),
+                sha: sha.into(),
+                label: "main".into(),
+                built: "2026-12-11 00:00:00Z".into(),
+                pulls: vec![],
+                dev_version: None,
+                run_id: None,
+                commit: None,
+            }],
+            ..State::default()
+        };
+        assert!(switch_to_installed_main(&mut state, &cache, sha));
+        assert_eq!(state.source.as_ref().unwrap().label, "main");
+        assert_eq!(state.current.as_deref(), Some(sha));
+        assert!(state.fallback.is_none());
+
+        let missing = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        state.source = Some(Source {
+            label: "#173".into(),
+            sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            pulls: vec![],
+            dev_version: None,
+        });
+        state.current = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+        state.builds[0].id = missing.into();
+        state.builds[0].sha = missing.into();
+        assert!(!switch_to_installed_main(&mut state, &cache, missing));
+        assert_eq!(state.source.as_ref().unwrap().label, "#173");
+        assert_eq!(
+            state.current.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

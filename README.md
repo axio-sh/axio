@@ -87,29 +87,36 @@ $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $nul
 ```sh
 ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
 ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")
-ax-dev --status   # what is selected, and where its settings live
-ax-dev --update   # fetch again if that source moved
+ax-dev --status   # the build that is running, and where its settings live
+ax-dev --update   # build the current head of the chosen source
+ax-dev --help
 ```
 
 Latest main is the newest `-dev` prerelease when one is published for this
-platform (a prerelease, never GitHub's "latest"). ax-dev checks that file
-against the release's `SHA256SUMS` before it runs it. One pull request is
-its Actions artifact, and only when `gh` is installed and signed in;
-otherwise, and for several pull requests combined, ax-dev builds locally.
-On launch, at most once an hour, it checks whether the chosen source moved.
-If it did, it rebuilds in the background and the next launch uses the new
-build. A pull request that merged falls back to main. Offline, the current
-build runs.
+platform (a prerelease whose tag contains `-dev`, never GitHub's "latest").
+ax-dev checks that file against the release's `SHA256SUMS` before it runs
+it. One pull request is its Actions artifact from `pr-build.yml`, and only
+when `gh` is installed and signed in; otherwise, and for several pull
+requests combined, ax-dev builds locally. Picking a pull request approves
+that exact commit. On launch, at most once an hour, ax-dev checks whether
+the chosen source moved. Main may update in the background (the checksummed
+`-dev` prerelease, or a local build when none is published). A pull request
+with new commits only prints a notice, for example `ax-dev: #173 has new
+commits (abc1234); run ax-dev --update to build them`. `--update` is what
+builds that new commit. A pull request that merged or closed falls back to
+main once a main build is installed; until then the pull request build keeps
+running, and `--status` says so. Offline, the current build runs.
 
-The first run can copy API keys from the release. ChatGPT and MCP sign-ins
-are not copied: those refresh tokens are single-use, so sign in once inside
-the dev build. Dev settings live in `~/.local/share/axio-dev/home` (on
+The first run can copy API keys from the release: `apiKey` and `baseUrl`
+only. Refresh tokens, access tokens, and ChatGPT and MCP sign-ins are not
+copied, so sign in once inside the dev build for those. Dev settings live in `~/.local/share/axio-dev/home` (on
 Windows, `%LOCALAPPDATA%\axio-dev\home`).
 
 A binary ax-dev downloads is not quarantined by the download itself: only
 browsers and some other apps set `com.apple.quarantine`. ax-dev does not
-strip attributes. It checks the SHA-256 (or, for a pull request, records the
-Actions run and commit), marks the file executable, and if
+strip attributes. It checks the SHA-256 of a dev prerelease (or, for a pull
+request, that the Actions run's full commit is the one that was picked),
+marks the file executable, and if
 `com.apple.quarantine` is set anyway it stops. Clear it yourself, then run
 ax-dev again:
 

@@ -31,6 +31,7 @@ dependencies = [
 name = "axio-dev"
 version = "0.13.1"
 dependencies = [
+ "axio-core",
  "serde",
  "serde_json",
  "ureq",

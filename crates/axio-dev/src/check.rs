@@ -1,6 +1,9 @@
-//! Whether the chosen source moved, at most once an hour. The launch that
-//! notices prints one line and rebuilds in the background; the next launch
-//! uses the new build.
+//! Whether the chosen source moved, at most once an hour.
+//!
+//! Main may be rebuilt in the background: it is reviewed code. A pull request
+//! is approved only at the commit that was picked, so a newer head is a notice
+//! and `--update` is what builds it. A merged pull keeps running until a main
+//! build is actually installed.
 
 use crate::github::{self, PullStatus};
 use crate::state::{Pin, Source};
@@ -8,17 +11,43 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const HOUR: u64 = 3600;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     None,
+    /// Main moved. Safe to build in the background.
     Rebuild {
         label: String,
         sha: String,
+    },
+    /// A selected pull request has new commits. Do not build them unasked.
+    Ahead {
+        label: String,
+        sha: String,
+        pulls: Vec<Pin>,
     },
     Fallback {
         number: u64,
         merged: bool,
         main_sha: Option<String>,
+    },
+}
+
+/// What the hourly check does with a [`Notice`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum FollowUp {
+    Nothing,
+    /// Print `line` and leave the running build alone.
+    Notice(String),
+    /// Print `line` and build main in the background.
+    BuildMain {
+        line: String,
+    },
+    /// Remember a fallback and build main. The running build stays put.
+    StartFallback {
+        line: String,
+        number: u64,
+        merged: bool,
+        sha: String,
     },
 }
 
@@ -79,6 +108,39 @@ pub fn rebuild_line(label: &str, sha: &str) -> String {
     )
 }
 
+pub fn ahead_line(label: &str, sha: &str) -> String {
+    format!(
+        "ax-dev: {label} has new commits ({}); run ax-dev --update to build them",
+        short_sha(sha)
+    )
+}
+
+pub fn follow_up(source: &Source, notice: Notice) -> FollowUp {
+    match notice {
+        Notice::None => FollowUp::Nothing,
+        Notice::Ahead { label, sha, .. } => FollowUp::Notice(ahead_line(&label, &sha)),
+        Notice::Rebuild { label, sha } => {
+            if source.pulls.is_empty() {
+                FollowUp::BuildMain {
+                    line: rebuild_line(&label, &sha),
+                }
+            } else {
+                FollowUp::Notice(ahead_line(&label, &sha))
+            }
+        }
+        Notice::Fallback {
+            number,
+            merged,
+            main_sha,
+        } => FollowUp::StartFallback {
+            line: fallback_line(number, merged),
+            number,
+            merged,
+            sha: main_sha.unwrap_or_default(),
+        },
+    }
+}
+
 pub fn fallback_line(number: u64, merged: bool) -> String {
     let why = if merged { "merged" } else { "closed" };
     format!("ax-dev: #{number} {why}; falling back to main")
@@ -107,15 +169,24 @@ pub fn notice_pulls(source: &Source, remote: &[PullStatus]) -> Notice {
             };
         }
     }
-    for pin in &source.pulls {
+    let mut pulls = source.pulls.clone();
+    let mut moved = None;
+    for pin in &mut pulls {
         if let Some(found) = remote.iter().find(|r| r.number == pin.number)
             && !same_commit(&pin.sha, &found.sha)
         {
-            return Notice::Rebuild {
-                label: source.label.clone(),
-                sha: found.sha.clone(),
-            };
+            if moved.is_none() {
+                moved = Some(found.sha.clone());
+            }
+            pin.sha = found.sha.clone();
         }
+    }
+    if let Some(sha) = moved {
+        return Notice::Ahead {
+            label: source.label.clone(),
+            sha,
+            pulls,
+        };
     }
     Notice::None
 }
@@ -202,11 +273,32 @@ mod tests {
             }],
         );
         match notice {
-            Notice::Rebuild { label, sha } => {
+            Notice::Ahead { label, sha, pulls } => {
                 assert_eq!(
-                    rebuild_line(&label, &sha),
-                    "ax-dev: rebuilding #173 at abc1234 in the background; next launch uses it"
+                    ahead_line(&label, &sha),
+                    "ax-dev: #173 has new commits (abc1234); run ax-dev --update to build them"
                 );
+                assert_eq!(pulls[0].sha, "abc1234ffff");
+                assert_eq!(
+                    follow_up(&chosen, Notice::Ahead { label, sha, pulls }),
+                    FollowUp::Notice(
+                        "ax-dev: #173 has new commits (abc1234); run ax-dev --update to build them"
+                            .into()
+                    )
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let main = source("main", "0000000aaaaaaaa", vec![]);
+        match follow_up(
+            &main,
+            Notice::Rebuild {
+                label: "main".into(),
+                sha: "deadbeef".into(),
+            },
+        ) {
+            FollowUp::BuildMain { line } => {
+                assert!(line.contains("rebuilding main"));
             }
             other => panic!("{other:?}"),
         }
