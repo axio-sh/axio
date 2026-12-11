@@ -17,6 +17,7 @@
 
 pub mod bench;
 pub mod components;
+pub mod highlight;
 pub mod theme;
 pub mod transcript;
 mod window;
