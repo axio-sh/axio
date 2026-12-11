@@ -1,0 +1,68 @@
+name: proxy-experiment
+
+# Throwaway. Measures a tiny launcher against today's one binary.
+# Do not merge. The lead closes the pull request after reading the artifact.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/proxy-experiment.yml
+      - crates/axio-proxy/**
+      - bench/proxy_experiment.py
+      - bench/test_proxy_experiment.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proxy-experiment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: proxy (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Build axio and the proxy
+        shell: bash
+        run: |
+          set -eu
+          cargo build --release --locked -p axio
+          cargo build --release --manifest-path crates/axio-proxy/Cargo.toml
+      - name: Measure
+        shell: bash
+        run: |
+          set -eu
+          if command -v python3 >/dev/null 2>&1; then PY=python3; else PY=python; fi
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          "$PY" bench/proxy_experiment.py \
+            --release "target/release/axio$exe" \
+            --proxy-bin "crates/axio-proxy/target/release/axio-proxy$exe" \
+            --gui-bin "crates/axio-proxy/target/release/axio-gui-standin$exe" \
+            --out proxy-experiment.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proxy-experiment-${{ runner.os }}
+          path: proxy-experiment.json
+          if-no-files-found: error
+
+  macos:
+    name: proxy (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps: *steps
+
+  windows:
+    name: proxy (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps: *steps

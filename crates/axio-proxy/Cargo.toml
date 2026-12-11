@@ -1,0 +1,24 @@
+[package]
+name = "axio-proxy"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Throwaway launcher experiment. Not a workspace member, so its release profile does not apply to axio."
+
+[[bin]]
+name = "axio-proxy"
+path = "src/main.rs"
+
+[[bin]]
+name = "axio-gui-standin"
+path = "src/gui.rs"
+
+# Size profile for this package alone. A workspace member cannot have its own
+# profile, which is why this crate is built with --manifest-path.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

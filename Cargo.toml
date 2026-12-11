@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/axio", "crates/axio-core", "crates/axio-dev", "crates/axio-tui"]
+exclude = ["crates/axio-proxy"]
 default-members = ["crates/axio"]
 resolver = "3"
 
