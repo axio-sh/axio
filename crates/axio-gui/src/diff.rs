@@ -965,10 +965,7 @@ mod tests {
         let host = window.root(&mut cx).unwrap();
         cx.run_until_parked();
         let (before, diff_focus) = host.read_with(&cx, |host, app| {
-            (
-                host.before.clone(),
-                host.diff.read(app, |view, _| view.focus.clone()),
-            )
+            (host.before.clone(), host.diff.read(app).focus.clone())
         });
         cx.update(|window, app| before.focus(window, app));
         draw(&mut cx);

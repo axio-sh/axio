@@ -1873,6 +1873,8 @@ mod tests {
 
     #[test]
     fn shared_hunk_fixtures_match_apply() {
+        // Format is crates/axio-core/tests/fixtures/hunks/README.md on
+        // core-provenance: before/after/keep/expected, keep is 1 or 0 per hunk.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../axio-core/tests/fixtures/hunks");
         let mut cases = 0usize;
@@ -1883,43 +1885,43 @@ mod tests {
             }
             cases += 1;
             let dir = entry.path();
-            let binary = dir.join("before.bin").exists();
-            let (before, after, expected) = if binary {
-                (
-                    std::fs::read(dir.join("before.bin")).unwrap(),
-                    std::fs::read(dir.join("after.bin")).unwrap(),
-                    std::fs::read(dir.join("expected.bin")).unwrap(),
-                )
+            let before = std::fs::read(dir.join("before")).unwrap();
+            let after = std::fs::read(dir.join("after")).unwrap();
+            let expected = std::fs::read(dir.join("expected")).unwrap();
+            let keep_mask = std::fs::read_to_string(dir.join("keep")).unwrap();
+            // An empty side is a file that does not exist (see the README).
+            let before_side = if before.is_empty() {
+                None
             } else {
-                (
-                    std::fs::read(dir.join("before.txt")).unwrap(),
-                    std::fs::read(dir.join("after.txt")).unwrap(),
-                    std::fs::read(dir.join("expected.txt")).unwrap(),
-                )
+                Some(before.as_slice())
             };
-            let keep_mask = std::fs::read_to_string(dir.join("keep.txt")).unwrap();
-            let file = compute_bytes("fixture", Some(&before), Some(&after), opts(3));
-            let keep = mask_ids(&file, keep_mask.trim());
-            let got = apply(&file, Some(&before), Some(&after), &keep).unwrap();
-            assert_eq!(
-                got.as_deref(),
-                Some(expected.as_slice()),
-                "{}",
-                dir.display()
-            );
+            let after_side = if after.is_empty() {
+                None
+            } else {
+                Some(after.as_slice())
+            };
+            let file = compute_bytes("fixture", before_side, after_side, opts(3));
+            let keep = mask_ids(&file, &keep_mask);
+            let got = apply(&file, before_side, after_side, &keep).unwrap();
+            match got {
+                None => assert!(
+                    expected.is_empty(),
+                    "{}: deleting the path should leave no bytes",
+                    dir.display()
+                ),
+                Some(bytes) => assert_eq!(bytes, expected, "{}", dir.display()),
+            }
         }
-        assert!(cases >= 5, "expected the shared fixture set");
+        assert_eq!(cases, 12, "the canonical fixture set");
     }
 
     fn mask_ids(file: &FileDiff, mask: &str) -> Vec<HunkId> {
-        match mask {
-            "all" => ids(file),
-            "none" => Vec::new(),
-            other => other
-                .split(',')
-                .filter(|part| !part.is_empty())
-                .map(|part| file.hunks[part.parse::<usize>().unwrap()].id)
-                .collect(),
-        }
+        let bits: Vec<char> = mask.chars().filter(|c| *c == '0' || *c == '1').collect();
+        assert_eq!(bits.len(), file.hunks.len(), "{}", file.path);
+        bits.iter()
+            .enumerate()
+            .filter(|(_, bit)| **bit == '1')
+            .map(|(index, _)| file.hunks[index].id)
+            .collect()
     }
 }
