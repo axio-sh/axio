@@ -18,7 +18,17 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
         |token: &str| post_stream(&url, &[("authorization", format!("Bearer {token}"))], &body);
     let reader = match send(&token) {
         // Refused before its expiry time, as after a clock change: refresh once.
-        Err(e) if e.starts_with("401 ") => send(&crate::chatgpt::bearer_after_rejection(&token)?),
+        Err(e) if e.starts_with("401 ") => {
+            let token = crate::chatgpt::bearer_after_rejection(&token)?;
+            match send(&token) {
+                // Still refused with a fresh token: a sign-in problem.
+                Err(retried) if retried.starts_with("401 ") => {
+                    crate::authlog::refused("api-401", &retried);
+                    Err(retried)
+                }
+                other => other,
+            }
+        }
         other => other,
     }
     .map_err(explained)?;

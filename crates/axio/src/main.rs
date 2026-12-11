@@ -20,9 +20,9 @@ mod update;
 
 // The core crate holds the leaves; the binary keeps their old paths.
 pub use axio_core::{
-    background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message, plan,
-    plugins, private, profile, provider, roles, sandbox, search, session, settings, skills, sse,
-    toml_lite, web,
+    authlog, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
+    plan, plugins, private, profile, provider, roles, sandbox, search, session, settings, skills,
+    sse, toml_lite, web,
 };
 
 use agent::Agent;
@@ -247,7 +247,7 @@ fn status_lines(
     };
     let window = agent.model.context_window();
     let used = agent.context.max(agent.estimated_context());
-    vec![
+    let mut lines = vec![
         format!(
             "model      {} · {}",
             agent.model,
@@ -307,7 +307,14 @@ fn status_lines(
                 "off in this profile"
             }
         ),
-    ]
+    ];
+    // The latest sign-in problem, when a ChatGPT model could have had one.
+    if agent.model.provider == chatgpt::PROVIDER
+        && let Some(brief) = authlog::latest().as_deref().and_then(authlog::brief)
+    {
+        lines.push(format!("sign-in    {brief}"));
+    }
+    lines
 }
 
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
@@ -1449,6 +1456,7 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
     oauth::set_home(&home);
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
+    authlog::set_launch("acp");
     let sessions_home = home.clone();
     let (preview_home, preview_profile) = (home.clone(), profile.clone());
     let preview: acp::Preview = Box::new(move |cwd| {
@@ -1657,6 +1665,8 @@ fn run() -> Result<ExitCode, String> {
     // keep the whole folder private, including files from older versions.
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
+    // For the sign-in diagnostic log: how this axio was started.
+    authlog::set_launch(if args.print { "cli" } else { "tui" });
     let interactive = !args.print && io::stdin().is_terminal();
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
@@ -2117,6 +2127,48 @@ mod tests {
             turn_line(&term, &a, &["speed", "first"]),
             "",
             "nothing measured yet"
+        );
+    }
+
+    #[test]
+    fn status_shows_the_latest_sign_in_problem_only_for_chatgpt() {
+        let tmp = std::env::temp_dir();
+        let profile = profile::load(&tmp, "standard").unwrap();
+        let term = ui::Term::new(&tmp, false, false);
+        let a = Agent::new(
+            Model::parse("chatgpt/gpt-6-luna"),
+            tmp.clone(),
+            String::new(),
+        );
+        let log = private::logs().unwrap().join("auth.log");
+        let _ = std::fs::remove_file(&log);
+        let entry = r#"{"time":"2026-12-11T06:24:09Z","version":"0.13.1","launch":"tui","what":"refresh","status":400,"error":"invalid_grant"}"#;
+        std::fs::write(&log, entry).unwrap();
+        let lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let sign_in = lines.iter().find(|l| l.starts_with("sign-in")).unwrap();
+        assert!(
+            sign_in.contains(
+                "last ChatGPT sign-in problem: 2026-12-11T06:24:09Z refresh 400 invalid_grant"
+            ),
+            "{sign_in}"
+        );
+        // Other models never show it, and without a log nothing is added.
+        let other = Agent::new(
+            Model::parse("anthropic/claude-opus-5-5"),
+            tmp.clone(),
+            String::new(),
+        );
+        assert!(
+            status_lines(&other, &profile, None, &term, &[], &[])
+                .iter()
+                .all(|l| !l.starts_with("sign-in"))
+        );
+        let _ = std::fs::remove_file(&log);
+        assert!(
+            status_lines(&a, &profile, None, &term, &[], &[])
+                .iter()
+                .all(|l| !l.starts_with("sign-in")),
+            "no log, no line"
         );
     }
 

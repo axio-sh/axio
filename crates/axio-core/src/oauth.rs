@@ -191,26 +191,54 @@ fn discover(url: &str, challenge: &str) -> Result<AuthServer, String> {
     })
 }
 
-pub(crate) fn token_request(endpoint: &str, pairs: &[(&str, &str)]) -> Result<Value, String> {
+/// A token endpoint failure: the error the caller shows, plus what the
+/// reply held. `body` is the parsed JSON, never raw text, so diagnostics
+/// can name its fields without ever copying their values; `status` is 0
+/// when the endpoint could not be reached.
+pub(crate) struct Refusal {
+    pub message: String,
+    pub status: u16,
+    pub body: Option<Value>,
+}
+
+/// Posts to a token endpoint, keeping what a failure replied.
+pub(crate) fn token_request_full(endpoint: &str, pairs: &[(&str, &str)]) -> Result<Value, Refusal> {
     let resp = agent()
         .post(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
         .send(form(pairs))
-        .map_err(|e| format!("could not reach {endpoint}: {e}"))?;
+        .map_err(|e| Refusal {
+            message: format!("could not reach {endpoint}: {e}"),
+            status: 0,
+            body: None,
+        })?;
     let status = resp.status().as_u16();
     let body = resp.into_body().read_to_string().unwrap_or_default();
-    let v: Value =
-        serde_json::from_str(&body).map_err(|_| format!("{endpoint} returned {status}: {body}"))?;
+    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+        return Err(Refusal {
+            message: format!("{endpoint} returned {status}: {body}"),
+            status,
+            body: None,
+        });
+    };
     if !(200..300).contains(&status) || v.get("access_token").is_none() {
         let why = v["error_description"]
             .as_str()
             .or(v["error"].as_str())
             .unwrap_or(&body)
             .to_string();
-        return Err(format!("the sign-in was refused: {why}"));
+        return Err(Refusal {
+            message: format!("the sign-in was refused: {why}"),
+            status,
+            body: Some(v),
+        });
     }
     Ok(v)
+}
+
+pub(crate) fn token_request(endpoint: &str, pairs: &[(&str, &str)]) -> Result<Value, String> {
+    token_request_full(endpoint, pairs).map_err(|r| r.message)
 }
 
 fn credential(
