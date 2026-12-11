@@ -925,6 +925,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
                     }
                 }
+                term.flush_reads();
                 let line = turn_line(
                     &term,
                     &agent,
