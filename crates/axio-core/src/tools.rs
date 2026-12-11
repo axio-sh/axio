@@ -462,6 +462,32 @@ mod tests {
     }
 
     #[test]
+    fn multi_edit_failure_leaves_the_file_unchanged() {
+        let dir = tmp();
+        let path = dir.join("batch.txt");
+        let original = "one\ntwo\nthree\n";
+        std::fs::write(&path, original).unwrap();
+        let result = run(
+            "Edit",
+            &json!({"file_path": "batch.txt", "edits": [
+                {"old_string": "one", "new_string": "first"},
+                {"old_string": "two", "new_string": "second"},
+                {"old_string": "absent", "new_string": "third"},
+            ]}),
+            &dir,
+            &mut || false,
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(after, original);
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("edit 3") && error.contains("old_string not found"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn read_refuses_binary_files() {
         let dir = std::env::temp_dir().join(format!("axio-binary-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
