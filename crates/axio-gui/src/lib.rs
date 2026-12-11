@@ -17,6 +17,9 @@
 
 pub mod bench;
 pub mod components;
+// Not wired to a screen yet.
+#[allow(dead_code)]
+mod composer;
 pub mod theme;
 pub mod transcript;
 mod window;
