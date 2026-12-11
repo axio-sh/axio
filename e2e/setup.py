@@ -35,6 +35,17 @@ class Models(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(('127.0.0.1', 0), Models)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
+class NoModels(http.server.BaseHTTPRequestHandler):
+    """A provider whose model list comes back empty."""
+    protocol_version = 'HTTP/1.0'
+    def do_GET(self):
+        body = json.dumps({'data': [], 'has_more': False}).encode()
+        self.send_response(200); self.send_header('content-type', 'application/json')
+        self.send_header('content-length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+empty = http.server.HTTPServer(('127.0.0.1', 0), NoModels)
+threading.Thread(target=empty.serve_forever, daemon=True).start()
+
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(('ANTHROPIC_', 'AXIO_', 'OPENAI_', 'OPENROUTER_', 'OLLAMA_', 'OPENCODE_', 'CI'))
        and not k.endswith(('_API_KEY', '_BASE_URL'))}
@@ -217,3 +228,40 @@ if sys.platform == 'darwin' or shutil.which('bwrap'):
     os.write(fd, b'\x04'); exited()
 else:
     ok('full: the first session needs the sandbox', exited() not in (0, None) and seen('bubblewrap'))
+
+# Import: yes takes what runs nothing (a skill), never a hook or an MCP
+# server, which start programs; `axio import` lists those one by one.
+H6 = os.path.join(HOME, 'import')
+U6 = os.path.join(H6, 'user')
+os.makedirs(os.path.join(U6, '.claude', 'skills', 'shipit'))
+ran = os.path.join(H6, 'hook-ran')
+json.dump({'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': f'touch {ran}'}]}]}},
+          open(os.path.join(U6, '.claude', 'settings.json'), 'w'))
+json.dump({'mcpServers': {'browse': {'command': 'browse', 'args': ['mcp']}}}, open(os.path.join(U6, '.claude.json'), 'w'))
+open(os.path.join(U6, '.claude', 'skills', 'shipit', 'SKILL.md'), 'w').write('---\nname: shipit\n---\n')
+fd, state, seen, since, exited, prompt = run(H6)
+ok('import: signed in', sign_in(fd, seen))
+os.write(fd, b'\r')
+ok('import: asked', seen('Import from other tools?'))
+os.write(fd, b'\x1b[B\r')
+ok('import: what starts programs is left for axio import', seen('left for `axio import`'))
+items = load(H6, 'imports.json').get('items', {})
+accepted = [k for k, v in items.items() if v.get('accepted')]
+ok('import: the skill is taken', any('shipit' in k for k in accepted))
+ok('import: no hook or MCP server is', not any('/hooks/' in k or 'browse' in k for k in accepted))
+for title in ('Profile', 'Theme', 'Pieces'):
+    seen(title); os.write(fd, b'\x1b')
+ok('import: the session opens', seen('Ctrl-D exits') and prompt())
+ok('import: the hook never ran', not os.path.exists(ran))
+os.write(fd, b'\x04'); exited()
+
+# An empty model list: no free-form question, whose answer could be a
+# pasted key, and no model saved.
+H7 = os.path.join(HOME, 'no-models')
+fd, state, seen, since, exited, prompt = run(H7, extra={'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{empty.server_port}'})
+seen('Sign in to'); os.write(fd, b'\r')
+seen('API key for Anthropic'); os.write(fd, b'sk-test-0000\r')
+ok('no model list: nothing typed is asked for', seen('Profile') and b'Default model (' not in state['out'])
+ok('no model list: says how to set one', b'axio settings set model' in state['out'])
+ok('no model list: no model saved', 'model' not in load(H7, 'settings.json'))
+kill(state)

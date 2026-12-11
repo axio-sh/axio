@@ -693,6 +693,63 @@ mod tests {
     }
 
     #[test]
+    fn first_runs_yes_takes_only_what_runs_nothing() {
+        let h = fake_home("first-run-yes");
+        let items = scan(&h);
+        let runs = |i: &Item| matches!(i.kind, Kind::Hooks(_) | Kind::Plugin { .. } | Kind::Mcp(_));
+        assert!(items.iter().any(|i| matches!(i.kind, Kind::Hooks(_))));
+        assert!(items.iter().any(|i| matches!(i.kind, Kind::Mcp(_))));
+        let mut record = Record::default();
+        let pending = record.pending(&items);
+        let (taken, left) = record.accept_inert(&pending);
+        let accepted = record.accepted(&items);
+        assert!(
+            accepted.iter().all(|i| !runs(i)),
+            "accepted something that runs: {:?}",
+            accepted.iter().map(|i| i.id()).collect::<Vec<_>>()
+        );
+        assert!(accepted.iter().any(|i| matches!(i.kind, Kind::Skills(_))));
+        assert_eq!(taken, accepted.len());
+        let usable_runs = items
+            .iter()
+            .filter(|i| runs(i) && !matches!(i.support, Support::No(_)))
+            .count();
+        assert_eq!(left, usable_runs);
+        std::fs::remove_dir_all(h).unwrap();
+    }
+
+    #[test]
+    fn the_record_is_private_and_never_written_over_an_odd_file() {
+        let home = std::env::temp_dir().join(format!("axio-import-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let mut record = Record::default();
+        record.never = true;
+        record.save(&home).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.join("imports.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(Record::load(&home).never);
+        let names: Vec<String> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(names.is_empty(), "{names:?}");
+        std::fs::remove_file(home.join("imports.json")).unwrap();
+        std::fs::create_dir(home.join("imports.json")).unwrap();
+        assert!(record.save(&home).is_err());
+        assert!(home.join("imports.json").is_dir());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn claude_code_agents_are_offered_as_roles() {
         let h = std::env::temp_dir().join(format!("axio-import-agents-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&h);
