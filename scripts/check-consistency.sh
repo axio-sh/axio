@@ -174,7 +174,7 @@ echo "consistency: the macOS scope fixtures pass"
 sh scripts/test-check-test-sleeps.sh >/dev/null || fail "scripts/test-check-test-sleeps.sh failed"
 python3 -I scripts/check-test-sleeps.py || fail "tests sleep more than scripts/test-sleep-baseline.json allows"
 
-# 9. Pull requests build release artifacts only when scripts/build-scope.sh
+# 10. Pull requests build release artifacts only when scripts/build-scope.sh
 #    says so; its fixtures pin which changes count as build inputs.
 #    pr-build.yml runs the base branch's copy, so a pull request cannot
 #    rewrite the rule for its own run.
