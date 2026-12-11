@@ -58,10 +58,11 @@ def main():
         if not entry or entry.startswith('#'):
             continue
         timeout, name = entry.split()
-        if name not in SKIP:
+        if name != 'get' and name not in SKIP:
             cases.append((int(timeout), name))
     for name, reason in (SKIP | STANDALONE_SKIP).items():
         print(f'SKIP {name}: {reason}', flush=True)
+    print('get.py runs separately under Git Bash with the installer environment', flush=True)
     cases.append((30, 'auth_console'))
     git_exec = subprocess.check_output(['git', '--exec-path'], text=True, timeout=10).strip()
     git = next(path for path in Path(git_exec).parents if (path / 'bin/bash.exe').is_file())

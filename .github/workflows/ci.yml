@@ -199,8 +199,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build -p axio --release --locked
+      - id: build
+        run: cargo build -p axio --release --locked
       - run: python -X utf8 e2e/windows.py target/release/axio.exe
+      - name: Smoke-test the PowerShell installer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: python e2e/get.py target/release/axio.exe "$RUNNER_TEMP/get"
 
   supply-chain:
     needs: changes

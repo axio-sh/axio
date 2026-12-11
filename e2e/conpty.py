@@ -60,6 +60,7 @@ terminate = api('TerminateProcess', w.BOOL, w.HANDLE, w.UINT)
 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
+STARTF_USESTDHANDLES = 0x00000100
 WAIT_TIMEOUT = 258
 
 
@@ -112,6 +113,9 @@ class Terminal:
                          c.sizeof(w.HANDLE), None, None))
             info = StartupInfoEx()
             info.startup.cb = c.sizeof(info)
+            # With the flag and null handles, Windows supplies ConPTY's handles
+            # instead of copying the host's redirected CI pipes.
+            info.startup.flags = STARTF_USESTDHANDLES
             info.attributes = c.addressof(attributes)
             process = ProcessInfo()
             command = c.create_unicode_buffer(subprocess.list2cmdline(args))
