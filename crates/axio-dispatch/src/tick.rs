@@ -1,8 +1,9 @@
 use crate::{
+    identity::Pin,
     job::{Job, Kind, Quiet, Session},
     run::{Journal, Occurrence, Run, State},
     store::{LEASE_MS, Locked, Store},
-    time::{Clock, Due, Schedule, disposition},
+    time::{Clock, Due, MINUTE_MS, Schedule, disposition},
 };
 use axio_core::{
     child::{Spec, perm_spec},
@@ -12,13 +13,83 @@ use axio_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 const HEARTBEAT_MS: i64 = 30_000;
+const TICK_BUDGET_MS: i64 = 50_000;
+
+struct Deadline {
+    wall_ms: i64,
+    started: Instant,
+    budget: Duration,
+}
+
+impl Deadline {
+    fn new(now: i64, budget_ms: i64) -> Self {
+        Self {
+            wall_ms: now.saturating_add(budget_ms),
+            started: Instant::now(),
+            budget: Duration::from_millis(budget_ms as u64),
+        }
+    }
+
+    fn expired(&self, now: i64) -> bool {
+        now >= self.wall_ms || self.started.elapsed() >= self.budget
+    }
+}
 
 pub struct Launch {
     pub spec: Spec,
     policy: Permissions,
+    definition_digest: String,
+    capability_roots: Vec<PathBuf>,
+    pins: Vec<Pin>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Manifest<'a> {
+    definition_digest: &'a str,
+    launch: &'a Spec,
+    capability_roots: &'a [PathBuf],
+    path_identities: &'a [Pin],
+    environment_allowlist: &'a [&'a str],
+    hooks_digest: Option<&'a str>,
+    mcp_digest: Option<&'a str>,
+}
+
+impl Launch {
+    pub(crate) fn manifest(&self) -> Manifest<'_> {
+        Manifest {
+            definition_digest: &self.definition_digest,
+            launch: &self.spec,
+            capability_roots: &self.capability_roots,
+            path_identities: &self.pins,
+            environment_allowlist: &[],
+            hooks_digest: None,
+            mcp_digest: None,
+        }
+    }
+
+    pub(crate) fn digest(&self) -> io::Result<String> {
+        crate::sha256(&self.manifest())
+    }
+
+    fn verify_paths(&self) -> io::Result<()> {
+        if self.pins.iter().all(Pin::matches) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "launch path identity changed",
+            ))
+        }
+    }
 }
 
 pub trait Runner {
@@ -63,12 +134,13 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
         return Ok(0);
     }
     let now = clock.now();
+    let deadline = Deadline::new(now, TICK_BUDGET_MS);
     let Some(lock) = store.lock(now)? else {
         return Ok(0);
     };
     let config = lock.config()?;
-    let mut jobs = lock.jobs()?;
-    let mut journal = Journal::read(&lock)?;
+    let mut jobs = lock.checked_jobs()?;
+    let mut journal = Journal::read_at(&lock, clock)?;
     if !config.enabled {
         return Ok(0);
     }
@@ -83,10 +155,15 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
         .collect::<Vec<_>>()
     {
         match run.state {
-            State::Claimed if !session_started(&run) => {
+            State::Claimed if run.is_manual() && now.saturating_sub(run.at_ms) <= LEASE_MS => (),
+            State::Claimed if !run.is_manual() && !session_started(&run) => {
                 work.insert(run.occurrence);
             }
-            State::Claimed | State::Running | State::Heartbeat | State::Cancelled
+            State::Claimed
+            | State::Running
+            | State::Heartbeat
+            | State::Cancelled
+            | State::TimedOut
                 if run.state == State::Claimed || now.saturating_sub(run.at_ms) > LEASE_MS =>
             {
                 if let Some(job) = jobs.iter_mut().find(|job| job.id == run.job_id) {
@@ -146,11 +223,15 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
         let current = match journal.get(&key) {
             Some(existing) => existing.clone(),
             None => {
-                let hash = job.hash()?;
-                if let Due::Fire { late } = due {
-                    journal.claim(&lock, &job.id, &key, &hash, now, late)?
+                let hash = job
+                    .approved_hash
+                    .as_deref()
+                    .ok_or_else(|| missing("job has no approval"))?;
+                let mut run = Run::new(&job.id, &key, hash, now, due == Due::Fire { late: true })?;
+                run.admit_scheduled(slot);
+                if matches!(due, Due::Fire { .. }) {
+                    journal.claim(&lock, run)?
                 } else {
-                    let mut run = Run::new(&job.id, &key, &hash, now, false)?;
                     let (state, reason) = if due == Due::Expired {
                         (State::Expired, "one-shot expired")
                     } else {
@@ -162,7 +243,7 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
                 }
             }
         };
-        if current.state == State::Claimed {
+        if current.state == State::Claimed && !current.is_manual() {
             work.insert(key);
         }
         if let Some(next) = next {
@@ -181,7 +262,10 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
 
     let mut started = 0;
     for key in work {
-        started += usize::from(supervise(store, clock, runner, &key, false)?);
+        if deadline.expired(clock.now()) {
+            break;
+        }
+        started += usize::from(supervise(store, clock, runner, &key, Some(&deadline))?);
     }
     Ok(started)
 }
@@ -200,7 +284,7 @@ pub fn manual(
     }
     let lock = required_lock(store, clock.now())?;
     lock.config()?;
-    let jobs = lock.jobs()?;
+    let jobs = lock.checked_jobs()?;
     let job = jobs
         .iter()
         .find(|job| job.id == job_id)
@@ -218,7 +302,7 @@ pub fn manual(
             "one-shot expired",
         ));
     }
-    let mut journal = Journal::read(&lock)?;
+    let mut journal = Journal::read_at(&lock, clock)?;
     let key = if matches!(job.definition.schedule, Schedule::Once { .. }) {
         job.key()
     } else {
@@ -230,19 +314,28 @@ pub fn manual(
             "one-shot already has a run",
         ));
     }
-    let run = journal.claim(&lock, job_id, &key, &job.hash()?, now, false)?;
+    let hash = job
+        .approved_hash
+        .as_deref()
+        .ok_or_else(|| missing("job has no approval"))?;
+    let mut pending = Run::new(job_id, &key, hash, now, false)?;
+    pending.admit_manual();
+    let run = journal.claim(&lock, pending)?;
     drop(lock);
     if run.state == State::Claimed {
-        supervise(store, clock, runner, &key, true)?;
+        supervise(store, clock, runner, &key, None)?;
     }
     let lock = required_lock(store, clock.now())?;
-    Ok(Journal::read(&lock)?.get(&key).cloned().unwrap_or(run))
+    Ok(Journal::read_at(&lock, clock)?
+        .get(&key)
+        .cloned()
+        .unwrap_or(run))
 }
 
 pub fn cancel(store: &Store, clock: &dyn Clock, run_id: &str) -> io::Result<()> {
     let now = clock.now();
     let lock = required_lock(store, now)?;
-    let mut journal = Journal::read(&lock)?;
+    let mut journal = Journal::read_at(&lock, clock)?;
     let mut run = journal
         .entries()
         .find(|run| run.run_id == run_id)
@@ -278,12 +371,12 @@ fn supervise(
     clock: &dyn Clock,
     runner: &dyn Runner,
     key: &str,
-    manual: bool,
+    tick_deadline: Option<&Deadline>,
 ) -> io::Result<bool> {
     let now = clock.now();
     let lock = required_lock(store, now)?;
     let config = lock.config()?;
-    let mut journal = Journal::read(&lock)?;
+    let mut journal = Journal::read_at(&lock, clock)?;
     let Some(mut run) = journal
         .get(key)
         .filter(|r| r.state == State::Claimed)
@@ -291,10 +384,13 @@ fn supervise(
     else {
         return Ok(false);
     };
-    if !manual && !config.enabled {
+    if run.is_manual() != tick_deadline.is_none()
+        || (tick_deadline.is_some() && !config.enabled)
+        || tick_deadline.is_some_and(|deadline| deadline.expired(now))
+    {
         return Ok(false);
     }
-    let mut jobs = lock.jobs()?;
+    let mut jobs = lock.checked_jobs()?;
     let Some(job) = jobs.iter_mut().find(|job| job.id == run.job_id) else {
         run.transition(State::Cancelled, now, Some("job was removed"));
         journal.record(&lock, run)?;
@@ -303,7 +399,7 @@ fn supervise(
     if !job.enabled || job.paused {
         return Ok(false);
     }
-    if !manual
+    if tick_deadline.is_some()
         && job.definition.quiet == Quiet::Defer
         && let Some(hours) = config.quiet_hours
         && hours.contains(clock.local(now)?.minute())
@@ -313,6 +409,7 @@ fn supervise(
     if !runner.available() && job.definition.kind != Kind::Workflow {
         return Ok(false);
     }
+    let run_deadline = Deadline::new(now, i64::from(job.timeout_minutes) * MINUTE_MS);
     let launch = match prepare(store, job, &run) {
         Ok(launch) => launch,
         Err(reason) => {
@@ -329,6 +426,39 @@ fn supervise(
     run.transition(State::Running, now, None);
     run.session = launch.spec.resume.clone();
     journal.record(&lock, run.clone())?;
+    let boundary = clock.now();
+    let mut current_jobs = lock.checked_jobs()?;
+    let Some(current) = current_jobs.iter_mut().find(|job| job.id == run.job_id) else {
+        run.transition(State::Cancelled, boundary, Some("job was removed"));
+        journal.record(&lock, run)?;
+        return Ok(false);
+    };
+    if !current.enabled
+        || current.paused
+        || current.approved_hash.as_deref() != Some(&run.job_hash)
+        || launch.verify_paths().is_err()
+    {
+        current.paused = true;
+        lock.write_jobs(&current_jobs)?;
+        run.transition(
+            State::Paused,
+            boundary,
+            Some("launch approval or path identity changed"),
+        );
+        journal.record(&lock, run)?;
+        return Ok(false);
+    }
+    if run_deadline.expired(boundary)
+        || tick_deadline.is_some_and(|deadline| deadline.expired(boundary))
+    {
+        run.transition(
+            State::TimedOut,
+            boundary,
+            Some("dispatch deadline reached before spawn"),
+        );
+        journal.record(&lock, run)?;
+        return Ok(false);
+    }
     let mut child = match runner.start(&run, &launch) {
         Ok(child) => ActiveChild(Some(child)),
         Err(_) => {
@@ -345,11 +475,11 @@ fn supervise(
         let event = child.child().poll()?;
         let now = clock.now();
         let lock = required_lock(store, now)?;
-        let mut journal = Journal::read(&lock)?;
+        let mut journal = Journal::read_at(&lock, clock)?;
         let Some(latest) = journal.get(key).filter(|r| r.run_id == run.run_id) else {
             break;
         };
-        if latest.state == State::Cancelled && latest.stopping {
+        if matches!(latest.state, State::Cancelled | State::TimedOut) && latest.stopping {
             drop(lock);
             child.child().stop_group()?;
             child.0.take();
@@ -357,6 +487,19 @@ fn supervise(
             break;
         }
         if !matches!(latest.state, State::Running | State::Heartbeat) {
+            break;
+        }
+        if !matches!(event, Event::Done | Event::Failed)
+            && (run_deadline.expired(now)
+                || tick_deadline.is_some_and(|deadline| deadline.expired(now)))
+        {
+            run.transition(State::TimedOut, now, Some("dispatch deadline reached"));
+            run.stopping = true;
+            journal.record(&lock, run.clone())?;
+            drop(lock);
+            child.child().stop_group()?;
+            child.0.take();
+            acknowledge_stop(store, clock, key, &run.run_id)?;
             break;
         }
         match event {
@@ -404,13 +547,17 @@ fn supervise(
 fn acknowledge_stop(store: &Store, clock: &dyn Clock, key: &str, run_id: &str) -> io::Result<()> {
     let now = clock.now();
     let lock = required_lock(store, now)?;
-    let mut journal = Journal::read(&lock)?;
+    let mut journal = Journal::read_at(&lock, clock)?;
     if let Some(mut run) = journal
         .get(key)
-        .filter(|r| r.run_id == run_id && r.state == State::Cancelled && r.stopping)
+        .filter(|r| {
+            r.run_id == run_id
+                && matches!(r.state, State::Cancelled | State::TimedOut)
+                && r.stopping
+        })
         .cloned()
     {
-        run.transition(State::Cancelled, now.max(run.at_ms), Some("child stopped"));
+        run.transition(run.state, now.max(run.at_ms), Some("child stopped"));
         run.pid = None;
         journal.record(&lock, run)?;
     }
@@ -447,15 +594,21 @@ fn session_started(run: &Run) -> bool {
 }
 
 fn prepare(store: &Store, job: &Job, run: &Run) -> Result<Launch, &'static str> {
-    let hash = job.hash().map_err(|_| "job cannot be hashed")?;
+    let launch = resolve_launch(store, job)?;
+    let hash = launch.digest().map_err(|_| "job cannot be hashed")?;
     if job.approved_hash.as_deref() != Some(&hash) || run.job_hash != hash {
         return Err("job approval changed");
     }
+    if job.definition.kind == Kind::Workflow {
+        return Err("workflows piece unavailable");
+    }
+    Ok(launch)
+}
+
+pub(crate) fn resolve_launch(store: &Store, job: &Job) -> Result<Launch, &'static str> {
     let definition = &job.definition;
-    match definition.kind {
-        Kind::Workflow => return Err("workflows piece unavailable"),
-        Kind::Webhook => return Err("webhooks are unavailable"),
-        Kind::Routine | Kind::Schedule => (),
+    if definition.kind == Kind::Webhook {
+        return Err("webhooks are unavailable");
     }
     let home = store.home();
     let project = definition.project.as_deref();
@@ -498,12 +651,25 @@ fn prepare(store: &Store, job: &Job, run: &Run) -> Result<Launch, &'static str> 
         }
         Session::New | Session::Fresh => None,
     };
-    let cwd = project.unwrap_or(home).to_path_buf();
-    let task = definition
-        .prompt
-        .clone()
-        .filter(|p| !p.trim().is_empty())
-        .ok_or("prompt is missing")?;
+    let cwd = project
+        .unwrap_or(home)
+        .canonicalize()
+        .map_err(|_| "working directory is unavailable")?;
+    let mut pins = vec![Pin::new(&cwd, true).map_err(|_| "working directory is unavailable")?];
+    let mut capability_roots = vec![cwd.clone()];
+    if let Some(path) = &resume {
+        pins.push(Pin::new(path, false).map_err(|_| "session is unavailable")?);
+        capability_roots.push(path.clone());
+    }
+    let task = if definition.kind == Kind::Workflow && definition.workflow.is_some() {
+        String::new()
+    } else {
+        definition
+            .prompt
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or("prompt is missing")?
+    };
     // Shell, writes and subagents need a confinement contract before the
     // production adapter can offer them. They can otherwise edit this store.
     let tools = definition
@@ -529,6 +695,9 @@ fn prepare(store: &Store, job: &Job, run: &Run) -> Result<Launch, &'static str> 
             ..Spec::default()
         },
         policy,
+        definition_digest: job.hash().map_err(|_| "job cannot be hashed")?,
+        capability_roots,
+        pins,
     })
 }
 
@@ -635,6 +804,7 @@ mod tests {
     struct Fake<'a> {
         starts: Cell<usize>,
         stops: Cell<usize>,
+        stuck: bool,
         on_poll: RefCell<Option<Box<dyn FnOnce() -> Event + 'a>>>,
     }
 
@@ -643,6 +813,7 @@ mod tests {
             Self {
                 starts: Cell::new(0),
                 stops: Cell::new(0),
+                stuck: false,
                 on_poll: RefCell::new(None),
             }
         }
@@ -671,12 +842,17 @@ mod tests {
         }
 
         fn poll(&mut self) -> io::Result<Event> {
+            let default = if self.0.stuck {
+                Event::Running
+            } else {
+                Event::Done
+            };
             Ok(self
                 .0
                 .on_poll
                 .borrow_mut()
                 .take()
-                .map_or(Event::Done, |callback| callback()))
+                .map_or(default, |callback| callback()))
         }
 
         fn stop_group(&mut self) -> io::Result<()> {
@@ -699,13 +875,179 @@ mod tests {
         config.enabled = enabled;
         lock.write_config(&config).unwrap();
         let mut job = Job::new(Definition::prompt("fixture".into(), schedule), &clock(0)).unwrap();
-        job.enable().unwrap();
-        lock.write_jobs(&[job.clone()]).unwrap();
+        drop(lock);
+        approve_fixture(store, &mut job);
         job
+    }
+
+    fn approve_fixture(store: &Store, job: &mut Job) {
+        let lock = store.lock(0).unwrap().unwrap();
+        let digest = resolve_launch(store, job).unwrap().digest().unwrap();
+        let mut jobs = [job.clone()];
+        lock.write_approval(&mut jobs, 0, digest).unwrap();
+        let [approved] = jobs;
+        *job = approved;
+    }
+
+    fn scheduled_fixture(job: &Job, now: i64) -> Run {
+        let mut run = Run::new(
+            &job.id,
+            &job.key(),
+            job.approved_hash.as_deref().unwrap(),
+            now,
+            false,
+        )
+        .unwrap();
+        run.admit_scheduled(job.slot());
+        run
     }
 
     fn runs(store: &Store) -> Vec<Run> {
         store.lock(0).unwrap().unwrap().runs().unwrap()
+    }
+
+    #[test]
+    fn interval_slot_is_not_admissible_before_its_scheduled_time() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let job = put(&store, Schedule::Every { minutes: 15 }, true);
+        let lock = store.lock(1).unwrap().unwrap();
+        let run = scheduled_fixture(&job, 1);
+        lock.append(&run).unwrap();
+        assert!(Journal::read_at(&lock, &clock(1)).is_err());
+        assert!(store.root.join("quarantine/runs.jsonl/original").is_file());
+        let raw: Value =
+            serde_json::from_slice(&fs::read(store.root.join("jobs.json")).unwrap()).unwrap();
+        assert_eq!(raw["jobs"][0]["paused"], true);
+    }
+
+    #[test]
+    fn launch_pin_detects_project_replacement_before_start() {
+        struct SwappingClock<'a> {
+            store: &'a Store,
+            project: &'a Path,
+            swapped: Cell<bool>,
+        }
+        impl Clock for SwappingClock<'_> {
+            fn now(&self) -> i64 {
+                if !self.swapped.get()
+                    && self.store.runs().is_ok_and(|rows| {
+                        rows.last().is_some_and(|row| row.state == State::Running)
+                    })
+                {
+                    fs::rename(self.project, self.store.home().join("original-project")).unwrap();
+                    fs::create_dir(self.project).unwrap();
+                    self.swapped.set(true);
+                }
+                1
+            }
+
+            fn local(&self, ms: i64) -> io::Result<crate::time::Civil> {
+                crate::time::Civil::from_ms(ms)
+            }
+        }
+
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let mut job = put(&store, Schedule::Once { at_ms: 1 }, true);
+        let project = home.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        Trust::load(&home.0)
+            .record(&home.0, &project, true)
+            .unwrap();
+        job.definition.project = Some(project.clone());
+        approve_fixture(&store, &mut job);
+
+        let clock = SwappingClock {
+            store: &store,
+            project: &project,
+            swapped: Cell::new(false),
+        };
+        let fake = Fake::new();
+        assert_eq!(tick(&store, &clock, &fake).unwrap(), 0);
+        assert!(clock.swapped.get());
+        assert_eq!(fake.starts.get(), 0);
+        assert!(store.jobs().unwrap()[0].paused);
+        assert_eq!(runs(&store).last().unwrap().state, State::Paused);
+    }
+
+    #[test]
+    fn externally_rewritten_jobs_pause_even_with_the_same_definition() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        put(&store, Schedule::Once { at_ms: 1 }, true);
+        let path = store.root.join("jobs.json");
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, [bytes, vec![b'\n']].concat()).unwrap();
+        let fake = Fake::new();
+        tick(&store, &clock(1), &fake).unwrap();
+        assert!(store.jobs().unwrap()[0].paused);
+        assert_eq!(fake.starts.get(), 0);
+    }
+
+    #[test]
+    fn changed_effective_effort_pauses_an_approved_job() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        put(&store, Schedule::Once { at_ms: 1 }, true);
+        fs::write(home.0.join("settings.json"), br#"{"effort":"high"}"#).unwrap();
+        let fake = Fake::new();
+        tick(&store, &clock(1), &fake).unwrap();
+        assert!(store.jobs().unwrap()[0].paused);
+        assert_eq!(fake.starts.get(), 0);
+    }
+
+    struct Advancing(Cell<i64>);
+    impl Clock for Advancing {
+        fn now(&self) -> i64 {
+            self.0.get()
+        }
+        fn local(&self, ms: i64) -> io::Result<crate::time::Civil> {
+            crate::time::Civil::from_ms(ms)
+        }
+    }
+
+    #[test]
+    fn stuck_child_stops_at_tick_deadline() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        put(&store, Schedule::Once { at_ms: 1 }, true);
+        let clock = Advancing(Cell::new(1));
+        let fake = Fake {
+            stuck: true,
+            ..Fake::new()
+        };
+        *fake.on_poll.borrow_mut() = Some(Box::new(|| {
+            clock.0.set(3 * 60 * MINUTE_MS);
+            Event::Running
+        }));
+        tick(&store, &clock, &fake).unwrap();
+        assert_eq!(fake.stops.get(), 1);
+        assert_eq!(
+            serde_json::to_value(runs(&store).last().unwrap()).unwrap()["state"],
+            "timed_out"
+        );
+    }
+
+    #[test]
+    fn manual_child_stops_at_the_configured_run_deadline() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let mut job = put(&store, Schedule::Every { minutes: 15 }, true);
+        job.timeout_minutes = 1;
+        approve_fixture(&store, &mut job);
+        let clock = Advancing(Cell::new(1));
+        let fake = Fake {
+            stuck: true,
+            ..Fake::new()
+        };
+        *fake.on_poll.borrow_mut() = Some(Box::new(|| {
+            clock.0.set(1 + MINUTE_MS);
+            Event::Running
+        }));
+        let run = manual(&store, &clock, &fake, &job.id).unwrap();
+        assert_eq!((run.state, fake.stops.get()), (State::TimedOut, 1));
     }
 
     #[test]
@@ -742,11 +1084,12 @@ mod tests {
             let store = Store::new(&home.0);
             let job = put(&store, Schedule::Once { at_ms: 1 }, true);
             let lock = store.lock(1).unwrap().unwrap();
-            let mut run = Run::new(&job.id, &job.key(), &job.hash().unwrap(), 1, false).unwrap();
+            let mut run = scheduled_fixture(&job, 1);
+            lock.append(&run).unwrap();
             if started {
                 run.transition(State::Running, 1, None);
+                lock.append(&run).unwrap();
             }
-            lock.append(&run).unwrap();
             drop(lock);
             let fake = Fake::new();
             let now = LEASE_MS + 2;
@@ -766,8 +1109,14 @@ mod tests {
             let home = Home::new();
             let store = Store::new(&home.0);
             let job = put(&store, Schedule::Once { at_ms: 1 }, true);
-            let mut run = Run::new(&job.id, &job.key(), &job.hash().unwrap(), 1, false).unwrap();
+            let mut run = scheduled_fixture(&job, 1);
             if heartbeat {
+                let lock = store.lock(1).unwrap().unwrap();
+                lock.append(&run).unwrap();
+                run.transition(State::Running, 1, None);
+                lock.append(&run).unwrap();
+                run.pid = Some(42);
+                lock.append(&run).unwrap();
                 run.transition(State::Heartbeat, 1, None);
             } else {
                 let mut session =
@@ -797,7 +1146,7 @@ mod tests {
             let store = Store::new(&home.0);
             let job = put(&store, Schedule::Once { at_ms: 1 }, true);
             let lock = store.lock(1).unwrap().unwrap();
-            let run = Run::new(&job.id, &job.key(), &job.hash().unwrap(), 1, false).unwrap();
+            let run = scheduled_fixture(&job, 1);
             lock.append(&run).unwrap();
             drop(lock);
             let fake = Fake::new();
@@ -906,7 +1255,7 @@ mod tests {
         let mut trust = Trust::load(&home.0);
         trust.record(&home.0, &project, true).unwrap();
         job.definition.project = Some(project.clone());
-        job.enable().unwrap();
+        approve_fixture(&store, &mut job);
         trust.record(&home.0, &project, false).unwrap();
         store.lock(0).unwrap().unwrap().write_jobs(&[job]).unwrap();
         tick(&store, &clock(2), &fake).unwrap();
@@ -973,7 +1322,7 @@ mod tests {
             name: "fixture".into(),
             hash: "fixture-hash".into(),
         });
-        job.enable().unwrap();
+        approve_fixture(&store, &mut job);
         store.lock(0).unwrap().unwrap().write_jobs(&[job]).unwrap();
         tick(&store, &clock(1), &UnattendedModelGate).unwrap();
         let history = runs(&store);
@@ -990,7 +1339,7 @@ mod tests {
         let home = Home::new();
         let store = Store::new(&home.0);
         let job = put(&store, Schedule::Once { at_ms: 1 }, true);
-        let run = Run::new(&job.id, &job.key(), &job.hash().unwrap(), 1, false).unwrap();
+        let run = scheduled_fixture(&job, 1);
         let before = prepare(&store, &job, &run).unwrap().spec.model;
         fs::write(
             home.0.join("settings.json"),
@@ -1032,7 +1381,7 @@ mod tests {
                 job.grace_ms = grace;
             }
             job.definition.quiet = Quiet::Defer;
-            job.enable().unwrap();
+            approve_fixture(&store, &mut job);
             let lock = store.lock(0).unwrap().unwrap();
             lock.write_jobs(&[job]).unwrap();
             let mut config = lock.config().unwrap();

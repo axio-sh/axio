@@ -87,6 +87,13 @@ impl Definition {
     }
 }
 
+pub const DEFAULT_TIMEOUT_MINUTES: u16 = 30;
+pub const MAX_TIMEOUT_MINUTES: u16 = 120;
+
+fn default_timeout() -> u16 {
+    DEFAULT_TIMEOUT_MINUTES
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
@@ -96,6 +103,10 @@ pub struct Job {
     #[serde(default)]
     pub paused: bool,
     pub approved_hash: Option<String>,
+    pub approval_generation: Option<u64>,
+    #[serde(default = "default_timeout")]
+    pub timeout_minutes: u16,
+    pub first_slot: Option<Slot>,
     #[serde(flatten)]
     pub definition: Definition,
     pub next_due_ms: i64,
@@ -116,6 +127,9 @@ impl Job {
             enabled: false,
             paused: false,
             approved_hash: None,
+            approval_generation: None,
+            timeout_minutes: default_timeout(),
+            first_slot: Some(slot),
             definition,
             next_due_ms: slot.due_ms,
             next_civil_date: slot.date,
@@ -142,6 +156,7 @@ impl Job {
             || civil != self.next_civil_date.is_some()
             || once != self.expires_ms.is_some()
             || self.grace_ms < 0
+            || !(1..=MAX_TIMEOUT_MINUTES).contains(&self.timeout_minutes)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -157,14 +172,16 @@ impl Job {
             &self.definition,
             self.grace_ms,
             self.expires_ms,
+            self.first_slot,
+            self.timeout_minutes,
         ))
     }
 
-    pub fn enable(&mut self) -> io::Result<()> {
-        self.approved_hash = Some(self.hash()?);
+    pub(crate) fn approve(&mut self, hash: String, generation: u64) {
+        self.approved_hash = Some(hash);
+        self.approval_generation = Some(generation);
         self.enabled = true;
         self.paused = false;
-        Ok(())
     }
 
     pub fn slot(&self) -> Slot {

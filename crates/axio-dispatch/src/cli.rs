@@ -1,14 +1,15 @@
 use crate::{
-    job::{Definition, Destination, Job, Session},
+    job::{DEFAULT_TIMEOUT_MINUTES, Definition, Destination, Job, MAX_TIMEOUT_MINUTES, Session},
+    run::Journal,
     store::{Store, Timer},
-    tick::{UnattendedModelGate, cancel, manual, required_lock, tick},
+    tick::{UnattendedModelGate, cancel, manual, required_lock, resolve_launch, tick},
     time::{Clock, HostClock, Schedule, parse_minute, parse_rfc3339},
     timer,
 };
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -20,6 +21,7 @@ const HELP: &str = "Usage: axio-dispatch [schedule] <add|list|rm|run|pause|resum
 add --prompt <text> (--at <RFC3339> | --every <minutes> | --daily <hh:mm>
                      | --weekdays <mon,tue,...> --at-time <hh:mm>)
     [--project <path>] [--session fresh|new|continue [--thread <id>]]
+    [--timeout-minutes <1–120>]
 list [--json]
 rm|run|pause|resume <job-id>
 resume authorizes and enables the current job definition.
@@ -47,11 +49,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> io:
     let store = Store::new(&home);
     match command.to_str() {
         Some("add") => {
-            let definition = parse_add(args, &home)?;
-            let job = Job::new(definition, &clock)?;
+            let (definition, timeout) = parse_add(args, &home)?;
+            let mut job = Job::new(definition, &clock)?;
+            job.timeout_minutes = timeout;
             let lock = required_lock(&store, clock.now())?;
             lock.validate()?;
-            let mut jobs = lock.jobs()?;
+            let mut jobs = lock.checked_jobs()?;
             if jobs.iter().any(|existing| existing.id == job.id) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -77,21 +80,31 @@ pub fn run(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> io:
             }
             Ok(())
         }
-        Some("rm" | "pause" | "resume") => {
+        Some("resume") => {
+            let input = io::stdin();
+            let terminal = input.is_terminal() && io::stdout().is_terminal();
+            if !terminal {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "approval requires an interactive terminal",
+                ));
+            }
+            resume(&store, &clock, single_id(args)?, &mut input.lock(), out)
+        }
+        Some("rm" | "pause") => {
             let id = single_id(args)?;
             let lock = required_lock(&store, clock.now())?;
             lock.validate()?;
-            let mut jobs = lock.jobs()?;
+            let mut jobs = lock.checked_jobs()?;
             let index = jobs
                 .iter()
                 .position(|job| job.id == id)
                 .ok_or_else(|| input("unknown job"))?;
             if command == "rm" {
+                Journal::read_at(&lock, &clock)?.retire_claim(&lock, id, clock.now())?;
                 jobs.remove(index);
-            } else if command == "pause" {
-                jobs[index].paused = true;
             } else {
-                jobs[index].enable()?;
+                jobs[index].paused = true;
             }
             lock.write_jobs(&jobs)
         }
@@ -163,6 +176,71 @@ pub fn run(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> io:
     }
 }
 
+fn resume(
+    store: &Store,
+    clock: &dyn Clock,
+    id: &str,
+    reader: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let lock = required_lock(store, clock.now())?;
+    lock.validate()?;
+    let jobs = lock.checked_jobs()?;
+    let mut job = jobs
+        .into_iter()
+        .find(|job| job.id == id)
+        .ok_or_else(|| input("unknown job"))?;
+    if job.first_slot.is_none() {
+        job.first_slot = Some(job.slot());
+    }
+    let launch = resolve_launch(store, &job).map_err(input)?;
+    let digest = launch.digest()?;
+    drop(lock);
+    confirm_manifest(&launch, reader, out)?;
+
+    let lock = required_lock(store, clock.now())?;
+    lock.validate()?;
+    let mut jobs = lock.checked_jobs()?;
+    let index = jobs
+        .iter()
+        .position(|job| job.id == id)
+        .ok_or_else(|| input("unknown job"))?;
+    if jobs[index].first_slot.is_none() {
+        jobs[index].first_slot = Some(jobs[index].slot());
+    }
+    if resolve_launch(store, &jobs[index])
+        .map_err(input)?
+        .digest()?
+        != digest
+    {
+        return Err(input("launch manifest changed during approval"));
+    }
+    if jobs[index].approved_hash.as_deref() != Some(&digest) {
+        Journal::read_at(&lock, clock)?.retire_claim(&lock, id, clock.now())?;
+    }
+    lock.write_approval(&mut jobs, index, digest)
+}
+
+fn confirm_manifest(
+    launch: &crate::tick::Launch,
+    reader: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    serde_json::to_writer_pretty(&mut *out, &launch.manifest())?;
+    writeln!(out, "\nType approve to enable this job.")?;
+    out.flush()?;
+    let mut confirmation = String::new();
+    reader.read_line(&mut confirmation)?;
+    if confirmation.trim() == "approve" {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "approval declined",
+        ))
+    }
+}
+
 fn json(out: &mut dyn Write, data: &impl serde::Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *out, data)?;
     writeln!(out)
@@ -208,7 +286,7 @@ fn single_id(args: &[OsString]) -> io::Result<&str> {
     }
 }
 
-fn parse_add(args: &[OsString], home: &Path) -> io::Result<Definition> {
+fn parse_add(args: &[OsString], home: &Path) -> io::Result<(Definition, u16)> {
     let mut values = BTreeMap::new();
     for pair in args.chunks(2) {
         let [flag, value] = pair else {
@@ -226,6 +304,7 @@ fn parse_add(args: &[OsString], home: &Path) -> io::Result<Definition> {
                 | "--project"
                 | "--session"
                 | "--thread"
+                | "--timeout-minutes"
         ) || values.insert(key, value.as_os_str()).is_some()
         {
             return Err(input("unknown or repeated add option"));
@@ -302,7 +381,14 @@ fn parse_add(args: &[OsString], home: &Path) -> io::Result<Definition> {
         .map_err(|_| input("could not load dispatch settings"))?
         .model
         .or_else(|| Some(axio_core::provider::DEFAULT_MODEL.into()));
-    Ok(definition)
+    let timeout = get("--timeout-minutes")?.map_or(Ok(DEFAULT_TIMEOUT_MINUTES), |value| {
+        value
+            .parse::<u16>()
+            .ok()
+            .filter(|value| (1..=MAX_TIMEOUT_MINUTES).contains(value))
+            .ok_or_else(|| input("timeout must be between 1 and 120 minutes"))
+    })?;
+    Ok((definition, timeout))
 }
 
 fn named_session(home: &Path, thread: &OsStr) -> io::Result<PathBuf> {
@@ -327,4 +413,58 @@ fn named_session(home: &Path, thread: &OsStr) -> io::Result<PathBuf> {
 
 fn input(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Home;
+
+    #[test]
+    fn approval_prints_the_manifest_and_advances_generation_only_on_confirmation() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let clock = HostClock;
+        let job = Job::new(
+            Definition::prompt("fixture".into(), Schedule::Every { minutes: 15 }),
+            &clock,
+        )
+        .unwrap();
+        let id = job.id.clone();
+        store
+            .lock(clock.now())
+            .unwrap()
+            .unwrap()
+            .write_jobs(&[job])
+            .unwrap();
+
+        let mut output = Vec::new();
+        assert!(resume(&store, &clock, &id, &mut "yes\n".as_bytes(), &mut output).is_err());
+        assert!(store.jobs().unwrap()[0].approval_generation.is_none());
+        let printed = String::from_utf8(output).unwrap();
+        for field in [
+            "permissions",
+            "capabilityRoots",
+            "environmentAllowlist",
+            "hooksDigest",
+            "mcpDigest",
+        ] {
+            assert!(printed.contains(field), "{field}");
+        }
+        resume(
+            &store,
+            &clock,
+            &id,
+            &mut "approve\n".as_bytes(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let lock = store.lock(clock.now()).unwrap().unwrap();
+        let mut jobs = lock.checked_jobs().unwrap();
+        assert_eq!(jobs[0].approval_generation, Some(1));
+        assert!(jobs[0].enabled);
+        jobs[0].paused = true;
+        lock.write_jobs(&jobs).unwrap();
+        assert_eq!(lock.checked_jobs().unwrap()[0].approval_generation, Some(1));
+    }
 }

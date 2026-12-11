@@ -43,3 +43,37 @@ removes matching artifacts. Both commands preserve jobs and history.
 - The GUI link, workflow driver, timed workflow waits and webhook listener
   are separate integrations. The current tick records that a due workflow
   could not start because its driver is unavailable.
+
+## Approval and tool boundary
+
+The adversary is Axio's own agent tools. Arbitrary code running as the same
+user is out of scope. Core protects the dispatch directory from Write and
+Edit. Its Bash deny rules are best effort when interpreting commands such as
+`python -c`, `cp`, and here-documents. The full profile's OS sandbox is the
+Bash boundary on platforms where it is available.
+
+`resume` requires an interactive terminal and prints the canonical launch
+manifest before asking the owner to type `approve`. The manifest covers
+the definition, model, effort, permissions, tools, capability roots, pinned
+paths, and the environment allowlist. The hook and MCP digests are empty
+until their dispatch adapters exist.
+
+Each confirmed approval advances the store's generation. The seal retains
+each approval's manifest digest, generation, and original `jobs.json` file
+identity and modification time. It also binds the current file identity,
+modification time, and content digest. A rewrite detected when dispatch
+checks whether it can fire clears the affected approvals and pauses the
+jobs. A crash between replacing the jobs file and committing its seal also
+requires fresh approval. The journal independently rejects invalid state
+transitions and checks due-slot evidence before recovering a claim.
+
+The project and resumed session are pinned by identity and checked again
+before starting a child. A job's timeout defaults to 30 minutes and can be
+set to 1–120 minutes when adding the job. Timer invocations have an additional
+50-second limit across the whole tick. The supervisor stops the child group
+at the first deadline and records `timed_out`.
+
+Host time and file identity use the standard platform interfaces on Unix
+and kernel32 on Windows, with checked layouts and without a direct
+`libc` dependency. Real unattended model firing stays gated off pending
+owner approval.

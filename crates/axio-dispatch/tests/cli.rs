@@ -40,6 +40,20 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn resume_refuses_noninteractive_approval() {
+    let f = Fixture::new();
+    let id = f.ok(&["add", "--prompt", "fixture", "--every", "15"]);
+    let out = f.run(&["resume", id.trim()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("terminal"));
+    let list = f.ok(&["list", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&list).unwrap()[0]["enabled"],
+        false
+    );
+}
+
+#[test]
 fn help_status_and_empty_lists_leave_a_fresh_home_alone() {
     let f = Fixture::new();
     assert!(f.ok(&["schedule", "--help"]).contains("schedule"));
@@ -57,9 +71,6 @@ fn add_pause_resume_remove_and_run_stays_gated() {
     let jobs = || serde_json::from_str::<serde_json::Value>(&f.ok(&["list", "--json"])).unwrap();
     assert_eq!(jobs()[0]["enabled"], false);
     assert!(jobs()[0]["approvedHash"].is_null());
-    f.ok(&["resume", id]);
-    assert_eq!(jobs()[0]["enabled"], true);
-    assert_eq!(jobs()[0]["approvedHash"].as_str().unwrap().len(), 64);
     let out = f.run(&["run", id]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("model firing is disabled"));

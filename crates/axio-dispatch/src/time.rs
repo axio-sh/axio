@@ -142,56 +142,124 @@ impl Clock for HostClock {
 }
 
 #[cfg(unix)]
+#[repr(C)]
+struct Tm {
+    sec: std::ffi::c_int,
+    min: std::ffi::c_int,
+    hour: std::ffi::c_int,
+    mday: std::ffi::c_int,
+    mon: std::ffi::c_int,
+    year: std::ffi::c_int,
+    wday: std::ffi::c_int,
+    yday: std::ffi::c_int,
+    isdst: std::ffi::c_int,
+    gmtoff: std::ffi::c_long,
+    zone: *const std::ffi::c_char,
+}
+
+#[cfg(all(unix, any(target_pointer_width = "64", target_env = "musl")))]
+type TimeT = i64;
+#[cfg(all(unix, target_pointer_width = "32", not(target_env = "musl")))]
+type TimeT = std::ffi::c_long;
+
+#[cfg(unix)]
 fn host_local(utc_ms: i64) -> io::Result<Civil> {
-    #[allow(clippy::useless_conversion)] // time_t can be narrower than i64.
-    let secs = libc::time_t::try_from(utc_ms.div_euclid(1000))
+    unsafe extern "C" {
+        #[cfg_attr(
+            all(target_env = "musl", target_pointer_width = "32"),
+            link_name = "__localtime64_r"
+        )]
+        fn localtime_r(time: *const TimeT, result: *mut Tm) -> *mut Tm;
+    }
+    #[allow(clippy::useless_conversion)] // A 32-bit glibc time_t is narrower than i64.
+    let secs = TimeT::try_from(utc_ms.div_euclid(1000))
         .map_err(|_| bad_time("time outside host calendar"))?;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // localtime_r initializes this caller-owned buffer on success.
-    let result = unsafe { libc::localtime_r(&secs, local.as_mut_ptr()) };
-    if result.is_null() {
+    let mut local = std::mem::MaybeUninit::<Tm>::uninit();
+    // macOS, glibc and musl fill a caller-owned struct tm on success.
+    if unsafe { localtime_r(&secs, local.as_mut_ptr()) }.is_null() {
         return Err(io::Error::last_os_error());
     }
     let local = unsafe { local.assume_init() };
     Ok(Civil {
-        date: Date::new(
-            local.tm_year + 1900,
-            (local.tm_mon + 1) as u8,
-            local.tm_mday as u8,
-        )?,
-        ms_since_midnight: i64::from(local.tm_hour) * HOUR_MS
-            + i64::from(local.tm_min) * MINUTE_MS
-            + i64::from(local.tm_sec) * 1000
+        date: Date::new(local.year + 1900, (local.mon + 1) as u8, local.mday as u8)?,
+        ms_since_midnight: i64::from(local.hour) * HOUR_MS
+            + i64::from(local.min) * MINUTE_MS
+            + i64::from(local.sec) * 1000
             + utc_ms.rem_euclid(1000),
     })
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn unix_tm_matches_platform_layout() {
+    use std::mem::{align_of, offset_of, size_of};
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        (
+            size_of::<Tm>(),
+            align_of::<Tm>(),
+            offset_of!(Tm, gmtoff),
+            offset_of!(Tm, zone)
+        ),
+        (56, 8, 40, 48)
+    );
+    #[cfg(target_pointer_width = "32")]
+    assert_eq!(
+        (
+            size_of::<Tm>(),
+            align_of::<Tm>(),
+            offset_of!(Tm, gmtoff),
+            offset_of!(Tm, zone)
+        ),
+        (44, 4, 36, 40)
+    );
+    assert_eq!(offset_of!(Tm, sec), 0);
+    assert_eq!(offset_of!(Tm, hour), 8);
+    assert_eq!(offset_of!(Tm, year), 20);
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsSystemTime {
+    year: u16,
+    month: u16,
+    weekday: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    millisecond: u16,
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_system_time_matches_kernel_layout() {
+    use std::mem::{align_of, offset_of, size_of};
+    assert_eq!(
+        (
+            size_of::<WindowsSystemTime>(),
+            align_of::<WindowsSystemTime>()
+        ),
+        (16, 2)
+    );
+    assert_eq!(offset_of!(WindowsSystemTime, day), 6);
+    assert_eq!(offset_of!(WindowsSystemTime, millisecond), 14);
+}
+
 #[cfg(windows)]
 fn host_local(utc_ms: i64) -> io::Result<Civil> {
-    #[repr(C)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        weekday: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        millisecond: u16,
-    }
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SystemTimeToTzSpecificLocalTimeEx(
             zone: *const std::ffi::c_void,
-            utc: *const SystemTime,
-            local: *mut SystemTime,
+            utc: *const WindowsSystemTime,
+            local: *mut WindowsSystemTime,
         ) -> i32;
     }
 
     let nominal = Civil::from_ms(utc_ms)?;
     let (year, month, day) = nominal.date.parts();
-    let utc = SystemTime {
+    let utc = WindowsSystemTime {
         year: year as u16,
         month: u16::from(month),
         weekday: 0,
@@ -201,7 +269,7 @@ fn host_local(utc_ms: i64) -> io::Result<Civil> {
         second: (nominal.ms_since_midnight / 1000 % 60) as u16,
         millisecond: (nominal.ms_since_midnight % 1000) as u16,
     };
-    let mut local = std::mem::MaybeUninit::<SystemTime>::uninit();
+    let mut local = std::mem::MaybeUninit::<WindowsSystemTime>::uninit();
     // A null zone selects the active Windows time zone. Success initializes local.
     if unsafe { SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, local.as_mut_ptr()) } == 0
     {
@@ -275,7 +343,8 @@ pub enum Schedule {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Slot {
     pub due_ms: i64,
     pub date: Option<Date>,

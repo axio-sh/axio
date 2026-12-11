@@ -1,13 +1,18 @@
+use crate::identity::Stamp;
 use crate::job::Job;
 use crate::run::{Run, State};
 use axio_core::private;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions, TryLockError},
+};
 
 pub const LEASE_MS: i64 = 120_000;
 const VERSION: u32 = 1;
+const SEAL_NAME: &str = "jobs.seal.json";
 const CONFIG_MAX: u64 = 16 * 1024;
 const JOBS_MAX: u64 = 1024 * 1024;
 const RUNS_MAX: u64 = 16 * 1024 * 1024;
@@ -69,7 +74,40 @@ impl Default for Config {
 #[derive(Deserialize)]
 struct Jobs {
     version: u32,
+    #[serde(default)]
+    generation: u64,
     jobs: Vec<Job>,
+}
+
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobSnapshot {
+    generation: u64,
+    stamp: Stamp,
+    digest: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct JobSeal {
+    snapshot: JobSnapshot,
+    approvals: BTreeMap<String, JobApproval>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobApproval {
+    generation: u64,
+    manifest_digest: String,
+    approved_file: Stamp,
+}
+
+impl JobApproval {
+    fn matches(&self, job: &Job, generation: u64) -> bool {
+        self.generation > 0
+            && self.generation <= generation
+            && job.approval_generation == Some(self.generation)
+            && job.approved_hash.as_deref() == Some(&self.manifest_digest)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -139,21 +177,46 @@ impl Store {
     }
 
     fn read_jobs(&self) -> io::Result<Vec<Job>> {
-        read_json::<Jobs>(&self.root.join("jobs.json"), JOBS_MAX).and_then(|doc| {
-            let Some(doc) = doc else {
-                return Ok(Vec::new());
-            };
-            check_version(doc.version)?;
-            let mut ids = std::collections::HashSet::new();
-            for job in &doc.jobs {
-                job.validate()
-                    .map_err(|_| invalid("invalid dispatch job"))?;
-                if !ids.insert(job.id.as_str()) {
-                    return Err(invalid("duplicate dispatch job id"));
-                }
+        self.job_document().map(|(doc, _)| doc.jobs)
+    }
+
+    fn job_document(&self) -> io::Result<(Jobs, Option<JobSnapshot>)> {
+        let path = self.root.join("jobs.json");
+        let Some(file) = open_bounded(&path, JOBS_MAX)? else {
+            return Ok((
+                Jobs {
+                    version: VERSION,
+                    generation: 0,
+                    jobs: Vec::new(),
+                },
+                None,
+            ));
+        };
+        let stamp = Stamp::read(&file)?;
+        let bytes = read_file(&file, JOBS_MAX)?;
+        if Stamp::read(&file)? != stamp {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "jobs changed while reading",
+            ));
+        }
+        let doc: Jobs = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("invalid dispatch jobs document"))?;
+        check_version(doc.version)?;
+        let mut ids = std::collections::HashSet::new();
+        for job in &doc.jobs {
+            job.validate()
+                .map_err(|_| invalid("invalid dispatch job"))?;
+            if !ids.insert(job.id.as_str()) {
+                return Err(invalid("duplicate dispatch job id"));
             }
-            Ok(doc.jobs)
-        })
+        }
+        let seal = JobSnapshot {
+            generation: doc.generation,
+            stamp,
+            digest: crate::digest_bytes(&bytes),
+        };
+        Ok((doc, Some(seal)))
     }
 
     fn read_runs(&self) -> io::Result<Vec<Run>> {
@@ -262,7 +325,25 @@ impl Locked<'_> {
     }
 
     pub fn runs(&self) -> io::Result<Vec<Run>> {
-        self.checked("runs.jsonl", self.store.read_runs())
+        match self.store.read_runs() {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                self.reject_journal("invalid dispatch run journal")
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn reject_journal<T>(&self, message: &str) -> io::Result<T> {
+        let mut jobs = self.checked_jobs()?;
+        for job in &mut jobs {
+            if job.enabled {
+                job.paused = true;
+            }
+        }
+        if jobs.iter().any(|job| job.enabled) {
+            self.write_jobs(&jobs)?;
+        }
+        self.checked("runs.jsonl", Err(invalid(message)))
     }
 
     fn checked<T>(&self, name: &str, result: io::Result<T>) -> io::Result<T> {
@@ -289,21 +370,130 @@ impl Locked<'_> {
         self.write("config.json", config, CONFIG_MAX)
     }
 
-    pub fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
-        self.jobs()?;
+    /// A scheduler or CLI mutation may carry forward approvals only from a
+    /// document whose identity, timestamp, digest and generation all match.
+    pub(crate) fn checked_jobs(&self) -> io::Result<Vec<Job>> {
+        let (mut doc, actual) = self.checked("jobs.json", self.store.job_document())?;
+        let Some(actual) = actual else {
+            if let Some(expected) = self.job_seal()? {
+                self.write_generation(&[], expected.snapshot.generation, BTreeMap::new(), None)?;
+            }
+            return Ok(doc.jobs);
+        };
+        let expected = self.job_seal()?;
+        let generation = expected.as_ref().map_or(0, |seal| seal.snapshot.generation);
+        let sealed = expected.as_ref().filter(|seal| seal.snapshot == actual);
+        let mut changed = sealed.is_none();
+        for job in &mut doc.jobs {
+            let valid = sealed
+                .and_then(|seal| seal.approvals.get(&job.id))
+                .is_some_and(|approval| approval.matches(job, generation));
+            if !valid
+                && (job.enabled || job.approved_hash.is_some() || job.approval_generation.is_some())
+            {
+                changed = true;
+                job.enabled = false;
+                job.paused = true;
+                job.approved_hash = None;
+                job.approval_generation = None;
+            }
+        }
+        if changed {
+            let approvals = expected
+                .filter(|seal| seal.snapshot == actual)
+                .map_or_else(BTreeMap::new, |seal| seal.approvals);
+            self.write_generation(&doc.jobs, generation, approvals, None)?;
+        }
+        Ok(doc.jobs)
+    }
+
+    fn job_seal(&self) -> io::Result<Option<JobSeal>> {
+        self.checked(
+            SEAL_NAME,
+            read_json(&self.store.root.join(SEAL_NAME), JOBS_MAX),
+        )
+    }
+
+    fn verified_generation(&self) -> io::Result<(u64, BTreeMap<String, JobApproval>)> {
+        let (document, actual) = self.checked("jobs.json", self.store.job_document())?;
+        let expected = self.job_seal()?;
+        if actual.as_ref() != expected.as_ref().map(|seal| &seal.snapshot) {
+            return Err(invalid("dispatch jobs changed after validation"));
+        }
+        Ok((
+            document.generation,
+            expected.map_or_else(BTreeMap::new, |seal| seal.approvals),
+        ))
+    }
+
+    pub(crate) fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
+        let (generation, approvals) = self.verified_generation()?;
+        self.write_generation(jobs, generation, approvals, None)
+    }
+
+    pub(crate) fn write_approval(
+        &self,
+        jobs: &mut [Job],
+        index: usize,
+        hash: String,
+    ) -> io::Result<()> {
+        let (generation, approvals) = self.verified_generation()?;
+        let generation = generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("approval generation overflow"))?;
+        jobs[index].approve(hash, generation);
+        self.write_generation(jobs, generation, approvals, Some(index))
+    }
+
+    fn write_generation(
+        &self,
+        jobs: &[Job],
+        generation: u64,
+        mut approvals: BTreeMap<String, JobApproval>,
+        approved: Option<usize>,
+    ) -> io::Result<()> {
         #[derive(Serialize)]
         struct Document<'a> {
             version: u32,
+            generation: u64,
             jobs: &'a [Job],
         }
-        self.write(
-            "jobs.json",
-            &Document {
-                version: VERSION,
-                jobs,
+        self.store.healthy()?;
+        approvals.retain(|id, binding| {
+            jobs.iter()
+                .any(|job| &job.id == id && binding.matches(job, generation))
+        });
+        let bytes = serde_json::to_vec(&Document {
+            version: VERSION,
+            generation,
+            jobs,
+        })?;
+        if bytes.len() as u64 > JOBS_MAX {
+            return Err(invalid("dispatch document exceeds size limit"));
+        }
+        let path = self.store.root.join("jobs.json");
+        let stamp = atomic_replace(&path, &bytes, Stamp::read)?;
+        if let Some(job) = approved.map(|i| &jobs[i]) {
+            approvals.insert(
+                job.id.clone(),
+                JobApproval {
+                    generation,
+                    manifest_digest: job.approved_hash.clone().expect("approved before sealing"),
+                    approved_file: stamp,
+                },
+            );
+        }
+        let seal = JobSeal {
+            snapshot: JobSnapshot {
+                generation,
+                stamp,
+                digest: crate::digest_bytes(&bytes),
             },
-            JOBS_MAX,
-        )
+            approvals,
+        };
+        // Losing power between these replacements invalidates the bindings.
+        // The next owner interaction may explicitly approve them again.
+        self.write(SEAL_NAME, &seal, JOBS_MAX)
     }
 
     fn write(&self, name: &str, doc: &impl Serialize, cap: u64) -> io::Result<()> {
@@ -318,7 +508,7 @@ impl Locked<'_> {
     pub(crate) fn append(&self, run: &Run) -> io::Result<()> {
         self.store.healthy()?;
         let mut line = serde_json::to_vec(run)?;
-        if line.len() > LINE_MAX + 1 {
+        if line.len() > LINE_MAX {
             return Err(invalid("dispatch run line exceeds size limit"));
         }
         line.push(b'\n');
@@ -376,6 +566,12 @@ fn read_json<T: DeserializeOwned>(path: &Path, cap: u64) -> io::Result<Option<T>
 }
 
 fn read_bounded(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    open_bounded(path, cap)?
+        .map(|file| read_file(&file, cap))
+        .transpose()
+}
+
+fn open_bounded(path: &Path, cap: u64) -> io::Result<Option<File>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() || meta.len() > cap => {
             return Err(invalid("dispatch file is irregular or exceeds size limit"));
@@ -385,12 +581,20 @@ fn read_bounded(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
         Err(e) => return Err(e),
     }
     let file = options().read(true).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > cap {
+        return Err(invalid("dispatch file is irregular or exceeds size limit"));
+    }
+    Ok(Some(file))
+}
+
+fn read_file(file: &File, cap: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(cap + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > cap {
         return Err(invalid("dispatch file exceeds size limit"));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -398,14 +602,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 fn options() -> OpenOptions {
-    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        opts.mode(0o600);
     }
+    crate::identity::nonfollowing(&mut opts);
     opts
 }
 
@@ -420,21 +623,32 @@ fn create_dir(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
+    atomic_replace(path, contents, |_| Ok(()))
+}
+
+fn atomic_replace<T>(
+    path: &Path,
+    contents: &[u8],
+    inspect: impl FnOnce(&File) -> io::Result<T>,
+) -> io::Result<T> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("dispatch file has no parent"))?;
-    let nonce =
-        axio_core::crypto::base64url(&axio_core::crypto::random(12).map_err(io::Error::other)?);
-    let temp = parent.join(format!(".dispatch-{nonce}.tmp"));
+    let temp = parent.join(format!(".dispatch-{}.tmp", crate::new_id()?));
     let mut file = options().create_new(true).write(true).open(&temp)?;
     let prepared = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    let renamed = prepared.and_then(|()| fs::rename(&temp, path));
+    let renamed = prepared.and_then(|()| {
+        let record = inspect(&options().read(true).open(&temp)?)?;
+        fs::rename(&temp, path)?;
+        Ok(record)
+    });
     if renamed.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    renamed?;
-    sync_dir(parent)
+    let record = renamed?;
+    sync_dir(parent)?;
+    Ok(record)
 }
 
 fn sync_dir(#[cfg_attr(not(unix), allow(unused_variables))] path: &Path) -> io::Result<()> {
