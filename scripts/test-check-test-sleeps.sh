@@ -103,6 +103,25 @@ mv "$repo/e2e/wait.py" "$repo/e2e/wait2.py"
 check fail "a moved file asks for --write" "--write"
 check pass "--write takes a move at the same total" "" --write
 
+# Forms Daybreak found the first version missed.
+python3 -I -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text()+"\n#[cfg(all(test, unix))]\nmod gated {\n    fn w() {\n        std::thread::sleep(std::time::Duration::from_millis(1));\n    }\n}\n\n#[cfg(test)]\nmod outside;\n")' "$repo/crates/a/src/lib.rs"
+check fail "a sleep under cfg(all(test, unix)) counts" "crates/a/src/lib.rs"
+printf '#[test]\nfn w() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n' > "$repo/crates/a/src/outside.rs"
+check fail "a sleep in an out-of-line cfg(test) module counts" "crates/a/src/outside.rs:3"
+printf 'from time import sleep as nap\nnap(0.01)\n' > "$repo/e2e/alias.py"
+check fail "a sleep called through an alias counts" "e2e/alias.py:2"
+rm "$repo/e2e/alias.py"
+printf 'import time\ntime.sleep \\\n    (0.01)\n' > "$repo/e2e/split.py"
+check fail "a sleep call split over two lines counts" "e2e/split.py:2"
+rm "$repo/e2e/split.py"
+printf '#[cfg(test)]\nmod t {\n    use std::thread::sleep as nap;\n    fn w() {\n        nap(std::time::Duration::from_millis(1));\n    }\n}\n' > "$repo/crates/a/tests/alias.rs"
+check fail "a Rust sleep called through an alias counts" "crates/a/tests/alias.rs:5"
+rm "$repo/crates/a/tests/alias.rs"
+printf '{"e2e/wait2.py":' > "$repo/scripts/test-sleep-baseline.json"
+check fail "a malformed baseline fails with a message" "is not a JSON object"
+printf '[1]' > "$repo/scripts/test-sleep-baseline.json"
+check fail "a baseline of the wrong shape fails with a message" "is not a JSON object"
+
 if [ "$failures" -ne 0 ]; then
   echo "test-check-test-sleeps: $failures failed"
   exit 1

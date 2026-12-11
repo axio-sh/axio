@@ -6,10 +6,16 @@ test, or too long everywhere, which makes a slow one. The tests still sleep in
 places, so this check holds the number where it is and lets it only go down.
 
 Test code is every Python file under e2e/, every Rust file under a crate's
-tests/ folder, and in the other Rust files under crates/ each item marked
-`#[cfg(test)]` (a test module, a test-only function or impl). A sleep is a
-call of `sleep(...)`, such as `time.sleep(0.1)` or `thread::sleep(d)`, outside
-comments and strings; a function's own `def sleep` or `fn sleep` is not one.
+tests/ folder, and in the other Rust files under crates/ each item a cfg on
+`test` gates (`#[cfg(test)]`, `#[cfg(all(test, unix))]`), including a module
+declared out of line (`#[cfg(test)] mod tests;`) and its files. A sleep is a
+call of `sleep(...)`, such as `time.sleep(0.1)` or `thread::sleep(d)`, or of
+a name it is imported as (`sleep as nap`), outside comments and strings; the
+call may break its line before the `(`. A function's own `def sleep` or
+`fn sleep` is not one.
+
+Not counted: `sleep` run by a shell (a helper script, or a command string a
+test hands to bash), and, on Python before 3.12, a call inside an f-string.
 
 scripts/test-sleep-baseline.json holds each file's count. The check fails when
 the total is above the baseline's, and names the files that grew, with each
@@ -27,6 +33,7 @@ Usage:
 
 from __future__ import annotations
 
+import bisect
 import io
 import json
 import pathlib
@@ -35,9 +42,17 @@ import sys
 import tokenize
 
 BASELINE = pathlib.Path("scripts") / "test-sleep-baseline.json"
-SLEEP_CALL = re.compile(r"(?<![A-Za-z0-9_])sleep\s*\(")
 DECLARATION = re.compile(r"\b(?:fn|def)\s+$")
-CFG_TEST = re.compile(r"^(\s*)#\[cfg\(test\)\]")
+CFG = re.compile(r"^(\s*)#\[cfg\(")
+ALIAS = re.compile(r"\bsleep\s+as\s+([A-Za-z_][A-Za-z0-9_]*)")
+OUT_OF_LINE_MOD = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+
+def is_test_cfg(condition: str) -> bool:
+    """`test`, `all(test, unix)` and the like; not `not(test)`."""
+    without_not = re.sub(r"not\s*\(\s*test\s*\)", "", condition)
+    return re.search(r"\btest\b", without_not) is not None
 
 
 def python_code(text: str) -> list[str]:
@@ -118,45 +133,81 @@ def rust_code(text: str) -> list[str]:
     return "".join(out).splitlines()
 
 
-def cfg_test_lines(code: list[str]) -> set[int]:
-    """The 0-based lines of each `#[cfg(test)]` item: from the attribute to
-    the item's `;`, or to the `}` at the attribute's indentation."""
+def cfg_test_items(code: list[str]) -> tuple[set[int], list[str]]:
+    """The 0-based lines of each item a cfg on `test` gates (`#[cfg(test)]`,
+    `#[cfg(all(test, unix))]`): from the attribute to the item's `;`, or to
+    the `}` at the attribute's indentation. Also the module files such an
+    item declares out of line (`mod tests;`, or its `#[path]`)."""
     inside: set[int] = set()
+    modules: list[str] = []
     k = 0
     while k < len(code):
-        match = CFG_TEST.match(code[k])
+        match = CFG.match(code[k])
         if not match:
             k += 1
             continue
+        # The attribute can span lines; it ends at the line closing `)]`.
+        attr_end = k
+        while attr_end < len(code) - 1 and not code[attr_end].rstrip().endswith(")]"):
+            attr_end += 1
+        condition = " ".join(code[k : attr_end + 1])
+        if not is_test_cfg(condition):
+            k = attr_end + 1
+            continue
         indent, start = match.group(1), k
-        j = k + 1
+        j = attr_end + 1
+        attrs = condition
         while j < len(code) and code[j].strip().startswith("#["):
+            attrs += code[j]
             j += 1
         if j < len(code) and code[j].rstrip().endswith(";"):
             end = j
+            declared = OUT_OF_LINE_MOD.match(code[j])
+            if declared:
+                path = PATH_ATTR.search(attrs)
+                modules.append(path.group(1) if path else declared.group(1))
         else:
             end = j
             while end < len(code) and not code[end].startswith(indent + "}"):
                 end += 1
         inside.update(range(start, end + 1))
         k = end + 1
-    return inside
+    return inside, modules
 
 
-def sleep_lines(path: pathlib.Path, relative: str) -> list[int]:
+def module_files(relative: str, declared: str) -> list[str]:
+    """Where an out-of-line module `mod <declared>;` in `relative` lives: its
+    file, and the folder that holds its own submodules."""
+    source = pathlib.PurePosixPath(relative)
+    if declared.endswith(".rs"):
+        file = source.parent / declared
+        return [file.as_posix(), file.with_suffix("").as_posix() + "/"]
+    folder = source.parent if source.name in ("lib.rs", "main.rs", "mod.rs") else source.with_suffix("")
+    return [(folder / f"{declared}.rs").as_posix(), (folder / declared).as_posix() + "/"]
+
+
+def code_of(path: pathlib.Path, relative: str) -> list[str]:
     text = path.read_text(encoding="utf-8", errors="replace")
-    if relative.endswith(".py"):
-        code, counted = python_code(text), None
-    else:
-        code = rust_code(text)
-        counted = None if "/tests/" in relative else cfg_test_lines(code)
+    return python_code(text) if relative.endswith(".py") else rust_code(text)
+
+
+def sleep_lines(code: list[str], counted: set[int] | None) -> list[int]:
+    """The line of each sleep call, counting only `counted` lines when given.
+    A call may break its line before the `(`, and may use a name imported
+    `as` another (`from time import sleep as nap`)."""
+    names = {"sleep", *ALIAS.findall("\n".join(code))}
+    call = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(sorted(names)) + r")(?:\s|\\\n)*\(")
+    starts = [0]
+    for line in code:
+        starts.append(starts[-1] + len(line) + 1)
+    text = "\n".join(code)
     found = []
-    for index, line in enumerate(code):
+    for match in call.finditer(text):
+        index = bisect.bisect_right(starts, match.start()) - 1
         if counted is not None and index not in counted:
             continue
-        for match in SLEEP_CALL.finditer(line):
-            if not DECLARATION.search(line[: match.start()]):
-                found.append(index + 1)
+        if not DECLARATION.search(text[starts[index] : match.start()]):
+            found.append(index + 1)
     return found
 
 
@@ -180,13 +231,32 @@ def main(argv: list[str]) -> int:
             print(__doc__.split("Usage:")[1].strip(), file=sys.stderr)
             return 2
 
-    lines = {rel: sleep_lines(root / rel, rel) for rel in test_files(root)}
+    files = test_files(root)
+    code = {rel: code_of(root / rel, rel) for rel in files}
+    gated: dict[str, set[int]] = {}
+    test_modules: list[str] = []
+    for rel in files:
+        if rel.endswith(".rs") and "/tests/" not in rel:
+            gated[rel], modules = cfg_test_items(code[rel])
+            test_modules += [m for d in modules for m in module_files(rel, d)]
+    whole = lambda rel: not rel.endswith(".rs") or "/tests/" in rel or any(
+        rel == m or (m.endswith("/") and rel.startswith(m)) for m in test_modules
+    )
+    lines = {rel: sleep_lines(code[rel], None if whole(rel) else gated[rel]) for rel in files}
     counts = {rel: len(found) for rel, found in lines.items() if found}
     baseline_path = root / BASELINE
     try:
         baseline = json.loads(baseline_path.read_text())
     except FileNotFoundError:
         baseline = None
+    except (OSError, ValueError) as error:
+        print(f"test sleeps: {BASELINE.as_posix()} is not a JSON object of file counts: {error}")
+        return 1
+    if baseline is not None and not (
+        isinstance(baseline, dict) and all(isinstance(k, str) and type(v) is int for k, v in baseline.items())
+    ):
+        print(f"test sleeps: {BASELINE.as_posix()} is not a JSON object of file counts")
+        return 1
     total = sum(counts.values())
 
     if write:
