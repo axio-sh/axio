@@ -1,3 +1,9 @@
+//! OpenAI chat completions, which most hosted and local endpoints also speak.
+//! `openai`, `openrouter` and `ollama-cloud` have built-in endpoints; any
+//! other provider name reads `<NAME>_BASE_URL` and an optional
+//! `<NAME>_API_KEY`. OpenCode Go sends the same request and reads the same
+//! stream from its own address.
+
 use super::anthropic::parse_input;
 use super::{Delta, Reply, Request, Stop, Usage, post_stream};
 use crate::message::{Block, Message};
@@ -5,24 +11,38 @@ use crate::sse;
 use serde_json::{Value, json};
 use std::io::BufRead;
 
-/// OpenAI chat completions, which most hosted and local endpoints also speak.
-/// `openai` and `openrouter` have built-in endpoints; any other provider name
-/// reads `<NAME>_BASE_URL` and an optional `<NAME>_API_KEY`.
 /// The endpoint's base, without a trailing slash, and its auth header.
 fn connection(provider: &str) -> Result<super::Connection, String> {
-    let name = provider.to_uppercase().replace('-', "_");
-    let base = crate::auth::get(&format!("{name}_BASE_URL"), provider, "baseUrl")
-        .or_else(|| match provider {
-            "openai" => Some("https://api.openai.com/v1".into()),
-            "openrouter" => Some("https://openrouter.ai/api/v1".into()),
-            _ => None,
-        })
-        .ok_or_else(|| format!("set {name}_BASE_URL, or run /login"))?;
     let mut headers = Vec::new();
-    if let Some(key) = crate::auth::get(&format!("{name}_API_KEY"), provider, "apiKey") {
+    if let Some(key) = crate::auth::api_key(provider) {
         headers.push(("authorization", format!("Bearer {key}")));
     }
-    Ok((base.trim_end_matches('/').to_string(), headers))
+    Ok((base(provider)?, headers))
+}
+
+/// The endpoint's base: `<NAME>_BASE_URL`, else the built-in address.
+pub(crate) fn base(provider: &str) -> Result<String, String> {
+    let name = provider.to_uppercase().replace('-', "_");
+    let found = crate::auth::get(&format!("{name}_BASE_URL"), provider, "baseUrl")
+        .or_else(|| built_in(provider).map(String::from))
+        .ok_or_else(|| format!("set {name}_BASE_URL, or run /login"))?;
+    Ok(found.trim_end_matches('/').to_string())
+}
+
+/// The address a provider with a built-in endpoint talks to.
+pub(crate) fn built_in(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai" => Some("https://api.openai.com/v1"),
+        "openrouter" => Some("https://openrouter.ai/api/v1"),
+        // Ollama Cloud's OpenAI-compatible API; its models are listed at
+        // `/v1/models` (https://docs.ollama.com/api/introduction#base-urls).
+        super::OLLAMA_CLOUD => Some("https://ollama.com/v1"),
+        // The root of OpenCode Go's APIs: Chat Completions under its
+        // `/openai/v1`, the model list under its `/v1`
+        // (https://opencode.ai/docs/console/harnesses#base-urls).
+        super::opencode::PROVIDER => Some("https://opencode.ai/inference/go"),
+        _ => None,
+    }
 }
 
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
@@ -35,7 +55,12 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
 /// cannot chat, such as embeddings and speech, which are left out.
 pub fn models(provider: &str) -> Result<Vec<String>, String> {
     let (base, headers) = connection(provider)?;
-    let ids = super::model_ids(&super::get_json(&format!("{base}/models"), &headers)?)?;
+    let url = format!("{base}/models");
+    let list = match provider {
+        super::OLLAMA_CLOUD => super::get_json_within(&url, &headers, super::LIST_WAIT),
+        _ => super::get_json(&url, &headers),
+    }?;
+    let ids = super::model_ids(&list)?;
     if provider != "openai" {
         return Ok(ids);
     }
@@ -59,7 +84,7 @@ pub fn models(provider: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn body(req: &Request) -> Value {
+pub(crate) fn body(req: &Request) -> Value {
     let mut messages = vec![json!({"role": "system", "content": req.system})];
     for m in req.messages {
         push_message(&mut messages, m);
@@ -151,7 +176,7 @@ struct Call {
     args: String,
 }
 
-fn parse_stream<R: BufRead>(
+pub(crate) fn parse_stream<R: BufRead>(
     reader: R,
     req: &Request,
     on: &mut dyn FnMut(Delta),

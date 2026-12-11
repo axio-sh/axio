@@ -229,6 +229,37 @@ pub fn save(path: &Path, provider: &str, field: &str, value: &str) -> Result<(),
     })
 }
 
+/// `provider`'s API key: its environment names in order ([`key_names`]),
+/// then the key `/login` saved for it.
+pub fn api_key(provider: &str) -> Option<String> {
+    api_key_under(|env| get(env, provider, "apiKey"), provider)
+}
+
+/// [`api_key`] with each environment name looked up through `read`.
+pub(crate) fn api_key_under(
+    read: impl Fn(&str) -> Option<String>,
+    provider: &str,
+) -> Option<String> {
+    key_names(provider).into_iter().find_map(|env| read(&env))
+}
+
+/// The environment names `provider`'s API key may have: axio's own
+/// `<NAME>_API_KEY` first, then the name the service's own tools read,
+/// where that is another one. A key set for Ollama or OpenCode itself signs
+/// axio in too.
+pub fn key_names(provider: &str) -> Vec<String> {
+    let mut names = vec![format!(
+        "{}_API_KEY",
+        provider.to_uppercase().replace('-', "_")
+    )];
+    match provider {
+        crate::provider::OLLAMA_CLOUD => names.push("OLLAMA_API_KEY".into()),
+        crate::provider::opencode::PROVIDER => names.push("OPENCODE_API_KEY".into()),
+        _ => {}
+    }
+    names
+}
+
 /// Removes a provider's saved entry; `false` when there was none.
 pub fn forget(path: &Path, provider: &str) -> Result<bool, String> {
     update(path, |all| all.remove(provider).is_some())
@@ -252,10 +283,10 @@ pub fn missing_key(provider: &str) -> bool {
                 && get("ANTHROPIC_AUTH_TOKEN", provider, "authToken").is_none()
         }
         "chatgpt" => !crate::chatgpt::signed_in(),
-        "openai" | "openrouter" => {
-            let env = format!("{}_API_KEY", provider.to_uppercase());
-            get(&env, provider, "apiKey").is_none()
-        }
+        "openai"
+        | "openrouter"
+        | crate::provider::OLLAMA_CLOUD
+        | crate::provider::opencode::PROVIDER => api_key(provider).is_none(),
         _ => false,
     }
 }
@@ -340,6 +371,42 @@ mod tests {
             "the old file was folded in"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_service_key_is_found_under_axios_name_or_its_own() {
+        assert_eq!(
+            key_names("ollama-cloud"),
+            ["OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"]
+        );
+        assert_eq!(
+            key_names("opencode-go"),
+            ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"]
+        );
+        assert_eq!(key_names("openrouter"), ["OPENROUTER_API_KEY"]);
+        let set = |names: &[&'static str]| {
+            let names = names.to_vec();
+            move |env: &str| names.contains(&env).then(|| format!("from {env}"))
+        };
+        assert_eq!(
+            api_key_under(set(&["OLLAMA_API_KEY"]), "ollama-cloud").as_deref(),
+            Some("from OLLAMA_API_KEY")
+        );
+        assert_eq!(
+            // Axio's own name is the more specific one, so it wins.
+            api_key_under(
+                set(&["OLLAMA_API_KEY", "OLLAMA_CLOUD_API_KEY"]),
+                "ollama-cloud"
+            )
+            .as_deref(),
+            Some("from OLLAMA_CLOUD_API_KEY")
+        );
+        assert_eq!(
+            api_key_under(set(&["OLLAMA_API_KEY"]), "opencode-go"),
+            None,
+            "one service's key never serves another"
+        );
+        assert_eq!(api_key_under(set(&[]), "opencode-go"), None);
     }
 
     #[test]

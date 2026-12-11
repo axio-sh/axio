@@ -6,7 +6,16 @@ use std::time::Duration;
 
 pub mod anthropic;
 pub mod openai;
+pub mod opencode;
 pub mod responses;
+
+/// Ollama's hosted models, which speak the OpenAI-compatible API.
+pub const OLLAMA_CLOUD: &str = "ollama-cloud";
+
+/// How long Ollama Cloud's and OpenCode Go's model lists may take before a
+/// picker opens without them. A picker fetches its lists as it opens, so a
+/// slow one would otherwise be felt as a wait.
+pub(crate) const LIST_WAIT: Duration = Duration::from_secs(5);
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
 
@@ -25,8 +34,9 @@ pub enum Api {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
-    /// Name used for credentials and display: anthropic, openai, openrouter, or
-    /// any other OpenAI-compatible endpoint configured through the environment.
+    /// Name used for credentials and display: anthropic, openai, openrouter,
+    /// ollama-cloud, opencode-go, or any other OpenAI-compatible endpoint
+    /// configured through the environment.
     pub provider: String,
     pub id: String,
     pub api: Api,
@@ -244,6 +254,14 @@ impl Request<'_> {
 }
 
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
+    match req.model.provider.as_str() {
+        // Its gateway also takes who is calling and which conversation.
+        opencode::PROVIDER => opencode::complete(req, on),
+        _ => complete_on_api(req, on),
+    }
+}
+
+fn complete_on_api(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
     match req.model.api {
         Api::Anthropic => anthropic::complete(req, on),
         Api::OpenAi => openai::complete(req, on),
@@ -310,7 +328,16 @@ pub(crate) type Connection = (String, Vec<(&'static str, String)>);
 
 /// Fetches a JSON document, with the provider's error when the status is not 2xx.
 pub(crate) fn get_json(url: &str, headers: &[(&str, String)]) -> Result<serde_json::Value, String> {
-    let mut req = http(Some(Duration::from_secs(15))).get(url);
+    get_json_within(url, headers, Duration::from_secs(15))
+}
+
+/// [`get_json`] giving up after `wait`.
+pub(crate) fn get_json_within(
+    url: &str,
+    headers: &[(&str, String)],
+    wait: Duration,
+) -> Result<serde_json::Value, String> {
+    let mut req = http(Some(wait)).get(url);
     for (k, v) in headers {
         req = req.header(*k, v);
     }
@@ -365,7 +392,14 @@ pub fn info(model: &str) -> Option<Info> {
 }
 
 /// Providers with a built-in endpoint.
-pub const KNOWN: [&str; 4] = ["anthropic", "chatgpt", "openai", "openrouter"];
+pub const KNOWN: [&str; 6] = [
+    "anthropic",
+    "chatgpt",
+    "openai",
+    "openrouter",
+    OLLAMA_CLOUD,
+    opencode::PROVIDER,
+];
 
 /// Providers set up on this machine: known ones with a key, then any other
 /// endpoint saved with a base URL.
@@ -393,6 +427,7 @@ pub fn models(provider: &str) -> Result<Vec<String>, String> {
     let ids = match provider {
         "anthropic" => anthropic::models()?,
         crate::chatgpt::PROVIDER => crate::chatgpt::models()?,
+        opencode::PROVIDER => opencode::models()?,
         p => openai::models(p)?,
     };
     Ok(ids
@@ -659,5 +694,195 @@ mod tests {
         assert_eq!(Model::parse(DEFAULT_MODEL).context_window(), 1_000_000);
         assert_eq!(Model::parse("claude-haiku-4-5").context_window(), 200_000);
         assert_eq!(Model::parse("openai/gpt-x").context_window(), 128_000);
+    }
+
+    /// A server that accepts a connection and never answers.
+    fn silent() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+    }
+
+    #[test]
+    fn hosted_subscriptions_are_known_openai_compatible_providers() {
+        for spec in ["ollama-cloud/gemma4:31b", "opencode-go/kimi-k3"] {
+            let (provider, id) = spec.split_once('/').unwrap();
+            assert!(KNOWN.contains(&provider), "{provider} is not in KNOWN");
+            let m = Model::parse(spec);
+            assert_eq!(
+                (m.provider.as_str(), m.id.as_str(), m.api),
+                (provider, id, Api::OpenAi)
+            );
+            assert_eq!(
+                m.context_window(),
+                128_000,
+                "{spec}: nothing lists a window"
+            );
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_lists_and_chats_on_its_openai_compatible_api() {
+        use crate::testserve::{ok, serve};
+        let list = r#"{"object":"list","data":[{"id":"zeta"},{"id":"gemma4:31b"},{"id":"alpha"}]}"#;
+        let stream = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let server = serve(move |path| match path {
+            "/v1/models" => ok(list),
+            "/v1/chat/completions" => format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{stream}",
+                stream.len()
+            ),
+            _ => panic!("unexpected {path}"),
+        });
+        // SAFETY: names only these tests read.
+        unsafe {
+            std::env::set_var("OLLAMA_CLOUD_BASE_URL", format!("{}/v1", server.base));
+            std::env::set_var("OLLAMA_CLOUD_API_KEY", "k-ollama");
+        }
+        assert!(!crate::auth::missing_key("ollama-cloud"));
+        assert!(signed_in().contains(&"ollama-cloud".to_string()));
+        assert_eq!(
+            models("ollama-cloud").unwrap(),
+            [
+                "ollama-cloud/alpha",
+                "ollama-cloud/gemma4:31b",
+                "ollama-cloud/zeta"
+            ]
+        );
+        let reply = with_model("ollama-cloud/gemma4:31b", |r| complete(r, &mut |_| {})).unwrap();
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for head in seen.iter() {
+            assert!(
+                head.to_lowercase()
+                    .contains("\r\nauthorization: bearer k-ollama\r\n"),
+                "{head}"
+            );
+        }
+        assert!(seen[0].starts_with("GET /v1/models "));
+        assert!(seen[1].starts_with("POST /v1/chat/completions "));
+        assert_eq!(
+            reply.content,
+            [Block::Text { text: "hi".into() }],
+            "the colons in an Ollama id stay in the model field"
+        );
+    }
+
+    #[test]
+    fn opencode_go_lists_its_text_models_and_chats_through_chat_completions() {
+        use crate::testserve::{ok, serve};
+        // Trimmed from the service's list, as its API documentation shows it.
+        let list = serde_json::json!({"object": "list", "data": [
+          {"id": "glm-5.3", "object": "model", "owned_by": "opencode",
+           "name": "GLM-5.3", "type": "chat",
+           "limit": {"context": 1000000, "output": 131072},
+           "capabilities": {"tools": {"supported": true},
+                            "reasoning": {"supported": true, "effort": ["low", "high", "max"]}},
+           "cost": {"text": {"input": {"price": 1.4}, "output": {"price": 4.4}}},
+           "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/go/openai/v1"}}},
+          {"id": "kimi-k3", "object": "model", "name": "Kimi K3", "type": "chat",
+           "capabilities": {"reasoning": {"supported": true, "effort": ["low", "high", "max"],
+                                          "default": {"type": "effort", "value": "high"}}}},
+          {"id": "claude-sonnet-5-5", "object": "model", "name": "Claude Sonnet 5.5",
+           "type": "chat",
+           "api": {"messages": {"base_url": "https://opencode.ai/inference/go/anthropic/v1"}}},
+          {"id": "no-type-yet", "object": "model", "name": "no-type-yet"},
+          {"id": "jev-1.14", "object": "model", "name": "Jev 1.14", "type": "decision"},
+          {"id": "text-embedding-3-small", "object": "model", "type": "embedding"}
+        ]})
+        .to_string();
+        let stream = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let server = serve(move |path| match path {
+            "/go/v1/models" => ok(&list),
+            "/go/openai/v1/chat/completions" => format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{stream}",
+                stream.len()
+            ),
+            _ => panic!("unexpected {path}"),
+        });
+        // SAFETY: names only these tests read.
+        unsafe {
+            std::env::set_var("OPENCODE_GO_BASE_URL", format!("{}/go", server.base));
+            std::env::set_var("OPENCODE_GO_API_KEY", "k-opencode");
+        }
+        assert!(!crate::auth::missing_key("opencode-go"));
+        // Decision and embedding models cannot chat: they are left out, not
+        // offered half-working.
+        assert_eq!(
+            models("opencode-go").unwrap(),
+            [
+                "opencode-go/claude-sonnet-5-5",
+                "opencode-go/glm-5.3",
+                "opencode-go/kimi-k3",
+                // The service's model details were unavailable: the model
+                // stays, and only its display name is missing.
+                "opencode-go/no-type-yet"
+            ]
+        );
+        let glm = info("opencode-go/glm-5.3").unwrap();
+        assert_eq!(glm.window, Some(1_000_000));
+        assert_eq!(glm.about.as_deref(), Some("GLM-5.3"));
+        let kimi = Model::parse("opencode-go/kimi-k3");
+        assert_eq!(kimi.efforts(), ["low", "high", "max"]);
+        assert_eq!(kimi.default_effort().as_deref(), Some("high"));
+        assert_eq!(
+            Model::parse("opencode-go/glm-5.3").context_window(),
+            1_000_000
+        );
+        assert!(info("opencode-go/jev-1.14").is_none());
+
+        let reply = with_model("opencode-go/claude-sonnet-5-5", |r| {
+            complete(r, &mut |_| {})
+        })
+        .unwrap();
+        assert_eq!(reply.content, [Block::Text { text: "hi".into() }]);
+        let seen = server.seen.lock().unwrap();
+        let head = |i: usize| seen[i].to_lowercase();
+        assert!(seen[0].starts_with("GET /go/v1/models "), "{}", seen[0]);
+        assert!(
+            seen[1].starts_with("POST /go/openai/v1/chat/completions "),
+            "a Messages model still goes through Chat Completions, which Console translates: {}",
+            seen[1]
+        );
+        for i in [0, 1] {
+            assert!(
+                head(i).contains("\r\nauthorization: bearer k-opencode\r\n"),
+                "{}",
+                seen[i]
+            );
+            assert!(head(i).contains("\r\nuser-agent: axio/"), "{}", seen[i]);
+        }
+        let session = |i: usize| {
+            head(i)
+                .split_once("\r\nx-opencode-session: ")
+                .and_then(|(_, rest)| rest.split_once("\r\n"))
+                .map(|(id, _)| id.to_string())
+                .expect("every Go request says which conversation it is")
+        };
+        assert!(!session(0).is_empty());
+        assert_eq!(session(0), session(1), "one conversation, one id");
+    }
+
+    #[test]
+    fn hosted_services_have_their_documented_addresses() {
+        assert_eq!(
+            openai::built_in("ollama-cloud"),
+            Some("https://ollama.com/v1")
+        );
+        assert_eq!(
+            openai::built_in("opencode-go"),
+            Some("https://opencode.ai/inference/go")
+        );
+    }
+
+    #[test]
+    fn a_model_list_gives_up_after_its_wait() {
+        let started = std::time::Instant::now();
+        let err = get_json_within(
+            &format!("{}/v1/models", silent()),
+            &[],
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{err}");
     }
 }

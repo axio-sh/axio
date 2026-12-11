@@ -202,6 +202,25 @@ mod tests {
     }
 
     #[test]
+    fn subscription_models_have_no_invented_price() {
+        // Ollama Cloud and OpenCode Go are paid by subscription or from a
+        // balance: no per-token price is made up for them, and a usage
+        // block's own figure is not taken as dollars.
+        let u = usage(1_000, 100, 0, 0);
+        let mut s = Spend::default();
+        for spec in ["ollama-cloud/gemma4:31b", "opencode-go/kimi-k3"] {
+            let model = Model::parse(spec);
+            assert_eq!(price(&model, false, 0), None, "{spec}");
+            assert_eq!(of(&model, false, &u), None, "{spec}");
+            assert!(!reports(&model), "{spec} documents no cost field");
+            s.add(&model, false, &u);
+        }
+        assert_eq!(s.usd, 0.0);
+        assert_eq!(s.unpriced_tokens, 2_200);
+        assert!(!s.on_plan);
+    }
+
+    #[test]
     fn spend_labels_say_what_is_known() {
         let mut s = Spend::default();
         assert_eq!(s.label(), "$0.00");

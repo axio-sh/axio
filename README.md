@@ -80,6 +80,14 @@ read-only sub-agents are held to read-only by permission rules instead.
   `openrouter/<vendor>/<id>`, or `<name>/<id>` with `<NAME>_BASE_URL`).
   Several can be signed in at once, and `/model` switches between them in the
   middle of a conversation, tool calls included.
+- **Subscriptions**: Ollama Cloud (`ollama-cloud/<model>`, key
+  `OLLAMA_CLOUD_API_KEY` or `OLLAMA_API_KEY`) and OpenCode Go
+  (`opencode-go/<model>`, key `OPENCODE_GO_API_KEY` or `OPENCODE_API_KEY`).
+  `/login` saves either key, `/model` lists the models the account may use
+  from the service, and `OLLAMA_CLOUD_BASE_URL` or `OPENCODE_GO_BASE_URL`
+  points axio elsewhere. Both are paid by subscription, so axio has no
+  per-token price for them; OpenCode Go's decision and embedding models cannot
+  chat and are not listed.
 - **Sign in with ChatGPT**: `/login chatgpt` uses a ChatGPT subscription
   instead of an API key, through OpenAI's sign-in for third-party agents (it
   lists axio by name on your account). Models are `chatgpt/<model>`, run

@@ -40,6 +40,8 @@ fn options_come_before_a_session_and_start_nothing() {
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
+        .env_remove("OLLAMA_CLOUD_API_KEY")
+        .env_remove("OPENCODE_GO_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -132,6 +134,8 @@ fn options_of(home: &std::path::Path, project: &std::path::Path, env: &[(&str, &
         .env_remove("ANTHROPIC_BASE_URL")
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
+        .env_remove("OLLAMA_CLOUD_API_KEY")
+        .env_remove("OPENCODE_GO_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -195,4 +199,31 @@ fn options_say_who_is_signed_in() {
         json!(["anthropic", "local"]),
         "{r:#}"
     );
+}
+
+#[test]
+fn a_key_in_the_services_own_name_counts_as_signed_in() {
+    let home = std::env::temp_dir().join(format!("axio-acp-own-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    // Ollama's and OpenCode's own tools read these names, so a key set for
+    // them signs axio in too. The addresses have nothing listening, so
+    // listing models fails at once without leaving the machine.
+    let r = options_of(
+        &home,
+        &project,
+        &[
+            ("OPENCODE_API_KEY", "k"),
+            ("OPENCODE_GO_BASE_URL", "http://127.0.0.1:9"),
+            ("OLLAMA_API_KEY", "k"),
+            ("OLLAMA_CLOUD_BASE_URL", "http://127.0.0.1:9"),
+        ],
+    );
+    assert_eq!(
+        r["result"]["_meta"]["axio"]["signedIn"],
+        json!(["ollama-cloud", "opencode-go"]),
+        "{r:#}"
+    );
+    std::fs::remove_dir_all(home).unwrap();
 }
