@@ -1,0 +1,71 @@
+name: workflow-guard
+
+# A pull request runs its own copy of ci.yml, so it could rewrite the gate.
+# This workflow runs main's copy instead (pull_request_target) and holds any
+# PR that changes .github/ until a maintainer labels it workflows-reviewed.
+# The pass belongs to the commit that was head when the label was added:
+# every push removes the label, and only the labeled event itself passes.
+#
+# It checks out nothing and runs no code from the pull request.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
+
+permissions: {}
+
+jobs:
+  workflow-guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Removing the label after a push.
+      pull-requests: write
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          wanted=workflows-reviewed
+
+          # Old and new names, so a rename out of .github/ still counts.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          listed=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' | wc -l)
+          total=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          if [ "$listed" -lt "$total" ]; then
+            echo "GitHub lists $listed of $total changed files; review this PR by hand."
+            exit 1
+          fi
+          if ! grep -q '^\.github/' <<< "$files"; then
+            echo "No changes under .github/."
+            exit 0
+          fi
+
+          if [ "$ACTION" = synchronize ]; then
+            if gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' | grep -qx "$wanted"; then
+              gh api -X DELETE "repos/$REPO/issues/$PR/labels/$wanted" > /dev/null
+              echo "Removed $wanted: it was added before this push."
+            fi
+          fi
+
+          if [ "$ACTION" != labeled ] || [ "$LABEL" != "$wanted" ]; then
+            echo "This PR changes .github/. A maintainer adds the $wanted label after reviewing its latest commit."
+            exit 1
+          fi
+          current=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          if [ "$current" != "$HEAD" ]; then
+            echo "The PR moved from $HEAD to $current after the label was added; review and label again."
+            exit 1
+          fi
+          permission=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq .permission)
+          case $permission in
+            admin|maintain|write) echo "$SENDER ($permission) reviewed the .github/ changes at $HEAD." ;;
+            *) echo "$SENDER has $permission access; a maintainer must add $wanted."; exit 1 ;;
+          esac
