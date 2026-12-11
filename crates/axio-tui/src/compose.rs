@@ -33,7 +33,8 @@ impl Draft {
     fn new(text: &str) -> io::Result<Self> {
         let visual = std::env::var("VISUAL").ok();
         let editor = std::env::var("EDITOR").ok();
-        let mut command = editor_command(visual.as_deref(), editor.as_deref())?;
+        let mut command = editor_command(visual.as_deref(), editor.as_deref())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let name = base64url(&random(12).map_err(io::Error::other)?);
         let path = std::env::temp_dir().join(format!("axio-draft-{name}.md"));
         let mut options = OpenOptions::new();
@@ -55,7 +56,7 @@ impl Draft {
     fn edit(&mut self) -> io::Result<String> {
         let status = term::editor_status(&mut self.command)?;
         if !status.success() {
-            return Err(io::Error::other(status.to_string()));
+            return Err(io::Error::other("editor exited unsuccessfully"));
         }
         let text = fs::read_to_string(&self.path)?;
         Ok(term::clean(text.trim_start_matches('\u{feff}')))
@@ -68,11 +69,7 @@ impl Drop for Draft {
     }
 }
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn editor_command(visual: Option<&str>, editor: Option<&str>) -> io::Result<Command> {
+fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Result<Command, &'static str> {
     let default = if cfg!(windows) { "notepad" } else { "vi" };
     let command = visual
         .filter(|s| !s.trim().is_empty())
@@ -82,7 +79,7 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> io::Result<Comm
     let program = words
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid("editor command has no program"))?;
+        .ok_or("editor command has no program")?;
     #[cfg(windows)]
     let program = {
         // Rust can implicitly run cmd.exe for a batch file.
@@ -92,9 +89,7 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> io::Result<Comm
                 program
             }
             _ => {
-                return Err(invalid(
-                    "editor command must name an executable (.exe or .com)",
-                ));
+                return Err("editor command must name an executable (.exe or .com)");
             }
         }
     };
@@ -104,19 +99,25 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> io::Result<Comm
 }
 
 /// Shell quoting and escaping, without expanding variables or metacharacters.
-fn words(command: &str) -> io::Result<Vec<String>> {
+fn words(command: &str) -> Result<Vec<String>, &'static str> {
     let mut args = Vec::new();
     let mut chars = command.chars().peekable();
     let mut quote = None;
-    let mut word: Option<String> = None;
+    let mut word = String::new();
+    let mut started = false;
     while let Some(ch) = chars.next() {
         match ch {
             ch if quote == Some(ch) => quote = None,
             '\'' | '"' if quote.is_none() => {
                 quote = Some(ch);
-                word.get_or_insert_default();
+                started = true;
             }
-            ch if ch.is_ascii_whitespace() && quote.is_none() => args.extend(word.take()),
+            ch if ch.is_ascii_whitespace() && quote.is_none() => {
+                if started {
+                    args.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
             '\\' if quote != Some('\'') => {
                 match (quote, chars.peek().copied()) {
                     (_, Some('\n')) => {
@@ -129,22 +130,29 @@ fn words(command: &str) -> io::Result<Vec<String>> {
                         if !cfg!(windows) || c.is_ascii_whitespace() || matches!(c, '"' | '\'') => {
                     }
                     (None, None) if !cfg!(windows) => {
-                        return Err(invalid("unterminated escape in editor command"));
+                        return Err("unterminated escape in editor command");
                     }
                     _ => {
-                        word.get_or_insert_default().push(ch);
+                        started = true;
+                        word.push(ch);
                         continue;
                     }
                 }
-                word.get_or_insert_default().extend(chars.next());
+                started = true;
+                word.extend(chars.next());
             }
-            _ => word.get_or_insert_default().push(ch),
+            _ => {
+                started = true;
+                word.push(ch);
+            }
         }
     }
     if quote.is_some() {
-        return Err(invalid("unterminated quote in editor command"));
+        return Err("unterminated quote in editor command");
     }
-    args.extend(word);
+    if started {
+        args.push(word);
+    }
     Ok(args)
 }
 

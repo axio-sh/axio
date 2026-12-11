@@ -29,18 +29,8 @@ pub fn copy(messages: &[Message], target: &str) -> String {
 }
 
 fn selection(messages: &[Message], target: &str) -> Result<String, &'static str> {
-    let mut replies = messages
-        .iter()
-        .rev()
-        .filter(|m| matches!(m, Message::Assistant { .. }))
-        .map(|m| crate::term::clean(&m.text()))
-        .filter(|text| !text.trim().is_empty());
-    if target == "code" {
-        return replies
-            .find_map(|reply| last_fence(&reply).map(str::to_owned))
-            .ok_or("no fenced code block to copy");
-    }
-    let index = if target.is_empty() {
+    let code = target == "code";
+    let mut index = if target.is_empty() || code {
         0
     } else {
         target
@@ -49,9 +39,27 @@ fn selection(messages: &[Message], target: &str) -> Result<String, &'static str>
             .and_then(|n| n.checked_sub(1))
             .ok_or("usage: /copy [N|code]")?
     };
-    replies
-        .nth(index)
-        .ok_or("no matching assistant reply to copy")
+    for message in messages.iter().rev() {
+        if !matches!(message, Message::Assistant { .. }) {
+            continue;
+        }
+        let reply = crate::term::clean(&message.text());
+        if code {
+            if let Some(block) = last_fence(&reply) {
+                return Ok(block.into());
+            }
+        } else if !reply.trim().is_empty() {
+            if index == 0 {
+                return Ok(reply);
+            }
+            index -= 1;
+        }
+    }
+    Err(if code {
+        "no fenced code block to copy"
+    } else {
+        "no matching assistant reply to copy"
+    })
 }
 
 fn last_fence(text: &str) -> Option<&str> {
@@ -92,11 +100,12 @@ fn encode(text: &str, tmux: bool) -> (String, usize, bool) {
     let end = text.floor_char_boundary(75_000);
     let copied = &text[..end];
     let encoded = base64(copied.as_bytes());
-    let osc = if tmux {
-        format!("\x1bPtmux;\x1b\x1b]52;c;{encoded}\x07\x1b\\")
+    let (prefix, suffix) = if tmux {
+        ("\x1bPtmux;\x1b\x1b]52;c;", "\x07\x1b\\")
     } else {
-        format!("\x1b]52;c;{encoded}\x07")
+        ("\x1b]52;c;", "\x07")
     };
+    let osc = format!("{prefix}{encoded}{suffix}");
     (osc, copied.chars().count(), end < text.len())
 }
 
