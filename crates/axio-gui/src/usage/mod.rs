@@ -49,7 +49,7 @@ impl Quota {
         resets_at: Option<Timestamp>,
     ) -> Option<Self> {
         Some(Self {
-            used_percent: used_percent.filter(|percent| (0.0..=100.0).contains(percent))?,
+            used_percent: used_percent.filter(|percent| percent.is_finite() && *percent >= 0.0)?,
             window: window.filter(|window| !window.is_zero())?,
             resets_at: resets_at?,
         })

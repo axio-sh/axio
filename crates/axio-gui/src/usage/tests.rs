@@ -34,8 +34,13 @@ fn fixture(name: &str) -> &[u8] {
         "axio-usage.jsonl" => include_bytes!("fixtures/axio-usage.jsonl"),
         "claude-project.jsonl" => include_bytes!("fixtures/claude-project.jsonl"),
         "claude-copy.jsonl" => include_bytes!("fixtures/claude-copy.jsonl"),
+        "claude-cache-creation.jsonl" => include_bytes!("fixtures/claude-cache-creation.jsonl"),
         "codex-limits.jsonl" => include_bytes!("fixtures/codex-limits.jsonl"),
+        "codex-over-quota.jsonl" => include_bytes!("fixtures/codex-over-quota.jsonl"),
         "codex-rollout.jsonl" => include_bytes!("fixtures/codex-rollout.jsonl"),
+        "codex-cumulative.jsonl" => include_bytes!("fixtures/codex-cumulative.jsonl"),
+        "codex-reset.jsonl" => include_bytes!("fixtures/codex-reset.jsonl"),
+        "codex-bad-timestamp.jsonl" => include_bytes!("fixtures/codex-bad-timestamp.jsonl"),
         _ => panic!("unknown synthetic fixture {name}"),
     }
 }
@@ -108,6 +113,15 @@ fn claude_deduplicates_across_lines_and_project_files() {
 }
 
 #[test]
+fn claude_sums_the_nested_cache_write_breakdown_without_a_flat_total() {
+    let scan = scan_fixtures(Source::ClaudeCode, &["claude-cache-creation.jsonl"]);
+    assert_eq!(scan.diagnostics.malformed_lines, 0);
+    assert_eq!(scan.records.len(), 2);
+    assert_eq!(scan.records[0].tokens.cache_write, 30);
+    assert_eq!(scan.records[1].tokens.cache_write, 40);
+}
+
+#[test]
 fn codex_deltas_exclude_cache_and_do_not_recount_snapshots() {
     let scan = scan_fixtures(
         Source::Codex,
@@ -138,8 +152,8 @@ fn codex_deltas_exclude_cache_and_do_not_recount_snapshots() {
     assert_eq!(
         rows[2].tokens,
         Tokens {
-            input: 3,
-            output: 2,
+            input: 23,
+            output: 3,
             cache_read: 7,
             cache_write: 0
         }
@@ -163,6 +177,45 @@ fn codex_deltas_exclude_cache_and_do_not_recount_snapshots() {
         rows.iter()
             .all(|row| row.provider == "openai" && row.cost == Cost::Unknown)
     );
+}
+
+#[test]
+fn codex_uses_cumulative_deltas_when_last_is_zero_or_disagrees() {
+    let scan = scan_fixtures(Source::Codex, &["codex-cumulative.jsonl"]);
+    let tokens: Vec<_> = scan
+        .records
+        .iter()
+        .map(|row| (row.tokens.input, row.tokens.output))
+        .collect();
+    assert_eq!(tokens, [(80, 5), (70, 10)]);
+    let totals = aggregate(&scan.records, |_| UtcOffset::UTC, &PriceTable::new());
+    let day = totals.days.values().next().unwrap();
+    assert_eq!((day.tokens.input, day.tokens.output), (150, 15));
+}
+
+#[test]
+fn codex_resumes_after_a_zeroed_context_window_breakdown() {
+    let scan = scan_fixtures(Source::Codex, &["codex-reset.jsonl"]);
+    let tokens: Vec<_> = scan
+        .records
+        .iter()
+        .map(|row| (row.tokens.input, row.tokens.output))
+        .collect();
+    assert_eq!(tokens, [(80, 5), (30, 4)]);
+    assert_eq!(scan.diagnostics.malformed_lines, 0);
+}
+
+#[test]
+fn codex_bad_timestamp_does_not_replace_the_last_valid_baseline() {
+    let scan = scan_fixtures(Source::Codex, &["codex-bad-timestamp.jsonl"]);
+    let tokens: Vec<_> = scan
+        .records
+        .iter()
+        .map(|row| (row.tokens.input, row.tokens.output))
+        .collect();
+    assert_eq!(tokens, [(80, 5), (70, 10)]);
+    assert_eq!(scan.diagnostics.malformed_lines, 1);
+    assert!(scan.state.partial);
 }
 
 #[test]
@@ -191,6 +244,14 @@ fn codex_uses_the_latest_limit_even_when_it_is_incomplete() {
     assert_eq!(limits.state.observed_at, ts("2026-11-01T00:00:02Z"));
     assert!(limits.state.partial);
     assert!(limits.primary.is_none());
+}
+
+#[test]
+fn codex_reports_quota_usage_above_one_hundred_percent() {
+    let scan = scan_fixtures(Source::Codex, &["codex-over-quota.jsonl"]);
+    let limits = scan.limits.unwrap();
+    assert_eq!(limits.primary.unwrap().used_percent, 120.0);
+    assert!(!limits.state.partial);
 }
 
 #[test]
@@ -367,6 +428,14 @@ fn incomplete_quota_has_no_value_and_age_is_relative_to_the_caller() {
     assert_eq!(Quota::from_fields(None, Some(window), Some(reset)), None);
     assert_eq!(
         Quota::from_fields(Some(f64::NAN), Some(window), Some(reset)),
+        None
+    );
+    assert_eq!(
+        Quota::from_fields(Some(f64::INFINITY), Some(window), Some(reset)),
+        None
+    );
+    assert_eq!(
+        Quota::from_fields(Some(-1.0), Some(window), Some(reset)),
         None
     );
     let complete = Quota::from_fields(Some(0.0), Some(window), Some(reset)).unwrap();

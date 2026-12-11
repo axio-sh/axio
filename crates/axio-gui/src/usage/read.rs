@@ -359,30 +359,26 @@ impl FileState {
             return Err(());
         }
         let total = codex_tokens(&info["total_token_usage"])?;
-        let last = codex_tokens(&info["last_token_usage"])?;
         let id = string(&payload["message_id"])
             .or_else(|| string(&payload["response_id"]))
             .or_else(|| string(&line["message_id"]));
         if id.is_some_and(|id| self.codex_ids.contains(id)) || total == Some(self.total) {
             return Ok(Item::Duplicate);
         }
-        let tokens = match total {
+        let (tokens, next_total) = match total {
             Some(total) => {
-                let delta = total.checked_sub(self.total).ok_or(())?;
-                // A bad timestamp discards this event, while its counters
-                // still establish the baseline for the next snapshot.
-                self.total = total;
-                last.unwrap_or(delta)
+                // A backwards breakdown starts a new counter sequence.
+                (total.checked_sub(self.total).unwrap_or(total), total)
             }
             None => {
-                let Some(last) = last else {
+                let Some(last) = codex_tokens(&info["last_token_usage"])? else {
                     return Ok(Item::Ignore);
                 };
-                self.total = self.total.add(last);
-                last
+                (last, self.total.add(last))
             }
         };
         let at = timestamp(line)?;
+        self.total = next_total;
         if let Some(id) = id {
             self.codex_ids.insert(id.into());
         }
@@ -407,7 +403,7 @@ impl FileState {
             .map(|session| Identity::CodexSnapshot {
                 session: session.into(),
                 at,
-                counters: total.unwrap_or(self.total),
+                counters: next_total,
             });
         Ok(Item::Usage(row, key))
     }
@@ -440,11 +436,23 @@ fn claude(kind: &str, line: &Value) -> Result<Item, ()> {
 }
 
 pub(super) fn claude_tokens(usage: &Value) -> Option<Tokens> {
+    let cache_write = match usage.get("cache_creation_input_tokens") {
+        Some(flat) => flat.as_u64()?,
+        None => {
+            let split = &usage["cache_creation"];
+            if !split.is_null() && !split.is_object() {
+                return None;
+            }
+            counter(split, "ephemeral_5m_input_tokens")
+                .ok()?
+                .checked_add(counter(split, "ephemeral_1h_input_tokens").ok()?)?
+        }
+    };
     Some(Tokens {
         input: usage["input_tokens"].as_u64()?,
         output: usage["output_tokens"].as_u64()?,
         cache_read: counter(usage, "cache_read_input_tokens").ok()?,
-        cache_write: counter(usage, "cache_creation_input_tokens").ok()?,
+        cache_write,
     })
 }
 
