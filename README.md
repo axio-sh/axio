@@ -14,7 +14,7 @@ curl -fsSL https://axio.sh/install | sh
 # Windows, in PowerShell
 irm https://axio.sh/install.ps1 | iex
 # or with Homebrew (the formula lives in this repository):
-brew tap umbra-me/axio https://github.com/umbra-me/axio && brew install umbra-me/axio/axio
+brew tap axio-sh/axio https://github.com/axio-sh/axio && brew install axio-sh/axio/axio
 ```
 
 Those are this repository's `scripts/get.sh` and `scripts/get.ps1`, served
@@ -27,7 +27,7 @@ with cargo.
 
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
-cargo install --git https://github.com/umbra-me/axio --locked   # just axio
+cargo install --git https://github.com/axio-sh/axio --locked   # just axio
 axio                      # interactive; offers every way to sign in on first run
 axio auth set anthropic   # or set or change it here, or export ANTHROPIC_API_KEY
 axio -p "explain src/"    # one answer, then exit
@@ -41,7 +41,7 @@ axio app                  # open the desktop app (macOS; in development, no down
 ```
 
 Release binaries for macOS, Linux and Windows are on the
-[releases page](https://github.com/umbra-me/axio/releases), each listed in
+[releases page](https://github.com/axio-sh/axio/releases), each listed in
 `SHA256SUMS`. `axio update` downloads the one for your platform, checks its
 SHA-256 against that file and replaces the running binary; it only reads
 from GitHub when you run it. A copy that something else keeps is left
@@ -625,7 +625,7 @@ that idea; the desktop app that grew out of it is Axio Atrium.
 [CONTRIBUTING.md](CONTRIBUTING.md) says what axio turns down, how to run
 the checks and what a change needs.
 Questions and feedback go to
-[Discussions](https://github.com/umbra-me/axio/discussions).
+[Discussions](https://github.com/axio-sh/axio/discussions).
 
 ## Licence
 

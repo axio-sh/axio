@@ -112,7 +112,7 @@ if not WIN:
          'mkdir -p "$2/bin" && printf \'#!/bin/sh\\necho axio 9.9.9\\n\' > "$2/bin/axio" && chmod 755 "$2/bin/axio"\n')
     r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin', CARGO_LOG=log)
     args = open(log).read() if os.path.exists(log) else ''
-    ok('without a binary, builds from source', r.returncode == 0 and 'install --git https://github.com/umbra-me/axio --locked' in args
+    ok('without a binary, builds from source', r.returncode == 0 and 'install --git https://github.com/axio-sh/axio --locked' in args
        and 'axio 9.9.9' in r.stdout and os.path.islink(os.path.join(built, 'ax')))
     r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin', CARGO_LOG=log, AXIO_VERSION='1.2.3')
     ok('builds the version asked for', r.returncode == 0 and '--tag v1.2.3' in open(log).read())

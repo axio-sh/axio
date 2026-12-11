@@ -75,8 +75,10 @@ only once the release workflow has built the binaries.
 
 `https://axio.sh/install` and `https://axio.sh/install.ps1` serve copies of
 `scripts/get.sh` and `scripts/get.ps1`. When either script changed in this
-release, update the copies from a checkout of `umbra-me/axio-sh` and merge
-that there:
+release, update the copies in the site's own repository and merge that
+there. axio.sh is built from `sites/axio` in `umbral-au/web` (each change
+there adds a changeset); until its cutover, production still ships from
+`axio-sh/site`, and a change that must go live before then goes to both:
 
 ```sh
 node scripts/sync-installers.mjs ../axio

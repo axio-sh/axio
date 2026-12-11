@@ -12,7 +12,7 @@
 #
 # To take axio out again, from the same folder:
 #   $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_UNINSTALL = $null
-# This file is umbra-me/axio's scripts/get.ps1; axio.sh serves a copy of it.
+# This file is axio-sh/axio's scripts/get.ps1; axio.sh serves a copy of it.
 
 # A block of its own, so a failure ends the install and not the PowerShell
 # window that `iex` runs it in.
@@ -21,7 +21,7 @@
   # Without this, Windows PowerShell 5.1 draws a progress bar per chunk and
   # the download takes many times longer.
   $ProgressPreference = 'SilentlyContinue'
-  $repo = 'umbra-me/axio'
+  $repo = 'axio-sh/axio'
   $asset = 'axio-x86_64-pc-windows-msvc.exe'
 
   if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
