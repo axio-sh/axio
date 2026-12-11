@@ -57,6 +57,24 @@ list), or with the `ci:build` label; main builds every commit through
 dev-release. The builds are not a required check, but when they ran on a
 pull request, they must be green before it merges.
 
+GitHub's hosted macOS runners run short: a macOS job that waits 15 minutes
+for one is cancelled before its first step, with the annotation "The job
+was not acquired by Runner of type hosted even after multiple attempts". On
+a pull request, `gate` passes over such a job, and only such a job
+([`scripts/ci-unacquired.py`](scripts/ci-unacquired.py), the base branch's
+copy, decides), so the merge does not wait on GitHub's capacity. The macOS
+checks still have to have run somewhere before it merges:
+
+- a maintainer's pull request merged this way needs `umbral/check` recorded
+  from a Mac (`just check`, which runs the same terminal checks);
+- an outside contribution gets the macOS jobs rerun until they pass, or a
+  maintainer runs the checks above on a Mac.
+
+A cancelled run, and any job that is cancelled after it started, still
+fails `gate`. On main, the nightly run and a run by hand every job must run
+and pass; when main's run fails only for want of a macOS runner,
+`ci-rerun` reruns its failed jobs once.
+
 The macOS terminal checks only really ran from #191 (December 2026): before
 it, the runner had no `timeout` command, every check exited at once, and
 the job passed without testing anything. Treat older macOS terminal greens

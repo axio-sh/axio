@@ -196,4 +196,16 @@ grep -q 'git show "$BASE:scripts/build-scope.sh"' .github/workflows/pr-build.yml
   fail ".github/workflows/pr-build.yml runs the pull request's own scripts/build-scope.sh"
 echo "consistency: the build scope fixtures pass"
 
+# 11. On a pull request, gate passes over a macOS job GitHub never gave a
+#    runner only when scripts/ci-unacquired.py says so; its fixtures pin what
+#    counts. ci.yml runs the base branch's copy and ci-rerun.yml main's, so a
+#    pull request cannot rewrite the rule for its own run.
+sh scripts/test-ci-unacquired.sh > /dev/null || fail "scripts/test-ci-unacquired.sh failed: run it to see which case"
+grep -q 'python3 -I base/scripts/ci-unacquired.py' .github/workflows/ci.yml &&
+  grep -q 'ref: ${{ github.event.pull_request.base.sha }}' .github/workflows/ci.yml ||
+  fail ".github/workflows/ci.yml does not run the base branch's scripts/ci-unacquired.py"
+! grep -Eq '^ +(python3 +(-I +)?)?scripts/ci-unacquired\.py' .github/workflows/ci.yml .github/workflows/ci-rerun.yml ||
+  fail "a workflow runs the pull request's own scripts/ci-unacquired.py"
+echo "consistency: the unacquired-runner fixtures pass"
+
 echo "consistency: everything agrees"
