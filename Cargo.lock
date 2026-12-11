@@ -568,6 +568,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "axio-protocol"
+version = "0.14.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "axio-tui"
 version = "0.14.0"
 dependencies = [
