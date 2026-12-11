@@ -864,6 +864,12 @@ impl Permissions {
                     .into(),
             );
         }
+        if tool == "Edit"
+            && input.get("edits").is_some()
+            && let Err(why) = crate::tools::edit_batch_path(cwd, input)
+        {
+            return Verdict::Deny(why);
+        }
         // Deny rules hold in every mode, so a command they cannot be checked
         // against asks first, even when bypassing permissions.
         let command = input["command"].as_str().unwrap_or("");

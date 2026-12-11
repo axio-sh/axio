@@ -910,6 +910,16 @@ fn preview(
     };
     let shown = path.display().to_string();
     let locations = json!([{"path": shown}]);
+    if tool == "Edit" && input.get("edits").is_some() {
+        let diff = crate::tools::edit_batch_path(cwd, input)
+            .ok()
+            .and_then(|path| {
+                let old = read(&path)?;
+                let (new, _) = crate::tools::apply_edit_batch(old.clone(), input, &path).ok()?;
+                Some(json!({"type": "diff", "path": shown, "oldText": old, "newText": new}))
+            });
+        return (locations, json!(diff.into_iter().collect::<Vec<_>>()));
+    }
     let old = match tool {
         "Write" | "Edit" => read(&path),
         _ => None,
