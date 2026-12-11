@@ -182,26 +182,25 @@ pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<
         .get(*first)
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
-    // Assigning through the index aborts on a string, number or array.
-    // Null and a missing key can become an object.
+    // Index assignment aborts on a string, number, or array. Null and a
+    // missing key can become an object; anything else is left unchanged.
     let mut at = &mut section;
-    for key in &rest[..rest.len() - 1] {
-        if !(at.is_object() || at.is_null())
-            || at
-                .get(*key)
-                .is_some_and(|v| !(v.is_object() || v.is_null()))
-        {
+    for (i, key) in rest.iter().enumerate() {
+        if !(at.is_object() || at.is_null()) {
             return Err("not an object".into());
         }
-        if !at[*key].is_object() {
+        if i + 1 == rest.len() {
+            at[*key] = value;
+            break;
+        }
+        if at.get(*key).is_some_and(|v| !v.is_object() && !v.is_null()) {
+            return Err("not an object".into());
+        }
+        if !at.get(*key).is_some_and(|v| v.is_object()) {
             at[*key] = serde_json::json!({});
         }
         at = at.get_mut(*key).ok_or("not an object")?;
     }
-    if !(at.is_object() || at.is_null()) {
-        return Err("not an object".into());
-    }
-    at[rest[rest.len() - 1]] = value;
     set(home, first, section)
 }
 
