@@ -26,6 +26,7 @@ pub use axio_core::{
 };
 
 use agent::Agent;
+use axio_core::front_end::{Event, FrontEnd};
 use provider::Model;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -2007,10 +2008,10 @@ fn run() -> Result<ExitCode, String> {
                 match agent.prompt_with(&text, notes.collect(), &mut term) {
                     Ok(()) => {}
                     Err(e) if e == agent::ABORTED => {
-                        agent::Ui::notice(&mut term, "stopped");
+                        term.event(Event::Notice("stopped"));
                     }
                     Err(e) => {
-                        agent::Ui::notice(&mut term, "");
+                        term.event(Event::Notice(""));
                         let e = term::clean(&e);
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
                     }

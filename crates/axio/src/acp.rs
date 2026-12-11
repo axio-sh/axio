@@ -4,10 +4,11 @@
 //! hands the client's replies to permission requests straight to the waiting
 //! turn and turns `session/cancel` into a stop.
 
-use crate::agent::{Agent, Ui};
+use crate::agent::Agent;
 use crate::message::{Block, Message};
-use crate::provider::{Delta, Model, Stop, Usage};
+use crate::provider::{Model, Stop, Usage};
 use crate::skills::Library;
+use axio_core::front_end::{Event, FrontEnd, Permission, ToolReply};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -1091,35 +1092,7 @@ impl Turn<'_> {
     }
 }
 
-impl Ui for Turn<'_> {
-    fn steered(&mut self) -> Vec<String> {
-        self.peer
-            .steer
-            .lock()
-            .map(|mut steer| std::mem::take(&mut steer.waiting))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect()
-    }
-
-    fn delta(&mut self, d: Delta) {
-        let (kind, text) = match d {
-            Delta::Text(t) => {
-                if self.gap && self.spoke {
-                    self.update(json!({"sessionUpdate": "agent_message_chunk",
-                                       "content": {"type": "text", "text": "\n\n"}}));
-                }
-                self.gap = false;
-                self.spoke = true;
-                ("agent_message_chunk", t)
-            }
-            Delta::ThinkingText(t) => ("agent_thought_chunk", t),
-            _ => return,
-        };
-        self.update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
-    }
-
+impl Turn<'_> {
     fn asking(&mut self, name: &str, input: &Value) {
         let (locations, content) = self.shown(name, input);
         let id = self.new_call();
@@ -1219,13 +1192,7 @@ impl Ui for Turn<'_> {
         self.update(v);
     }
 
-    fn agent_done(
-        &mut self,
-        call: &str,
-        _label: &str,
-        result: &Result<String, String>,
-        summary: &str,
-    ) {
+    fn agent_done(&mut self, call: &str, result: &Result<String, String>, summary: &str) {
         let Some(sub) = self.agents.get(call) else {
             return;
         };
@@ -1254,26 +1221,68 @@ impl Ui for Turn<'_> {
         self.update(update);
     }
 
-    fn interrupted(&mut self) -> bool {
-        self.peer.stopped()
-    }
-
     fn notice(&mut self, text: &str) {
         self.update(json!({"sessionUpdate": "agent_thought_chunk",
                            "content": {"type": "text", "text": format!("[axio] {text}\n")}}));
     }
+}
 
-    fn can_ask(&self) -> bool {
+impl FrontEnd for Turn<'_> {
+    fn take_steered(&mut self) -> Vec<String> {
+        self.peer
+            .steer
+            .lock()
+            .map(|mut steer| std::mem::take(&mut steer.waiting))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn event(&mut self, event: Event<'_>) {
+        let (kind, text) = match event {
+            Event::Text(t) => {
+                if self.gap && self.spoke {
+                    self.update(json!({"sessionUpdate": "agent_message_chunk",
+                                       "content": {"type": "text", "text": "\n\n"}}));
+                }
+                self.gap = false;
+                self.spoke = true;
+                ("agent_message_chunk", t)
+            }
+            Event::ThinkingText(t) => ("agent_thought_chunk", t),
+            Event::PermissionPreview { name, input } => return self.asking(name, input),
+            Event::ToolStart { name, input } => return self.tool_start(name, input),
+            Event::ToolEnd(result) => return self.tool_end(result),
+            Event::Stopped(stop) => return self.stopped(stop),
+            Event::Usage(usage) => return self.usage(usage),
+            Event::Notice(text) => return self.notice(text),
+            Event::SubagentPlanned { call, label } => return self.agent_planned(call, label),
+            Event::SubagentStep { call, title } => return self.agent_step(call, title),
+            Event::SubagentDone {
+                call,
+                result,
+                summary,
+                ..
+            } => {
+                return self.agent_done(call, result, summary);
+            }
+            _ => return,
+        };
+        self.update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
+    }
+
+    fn interrupted(&mut self) -> bool {
+        self.peer.stopped()
+    }
+
+    fn can_ask_permission(&self) -> bool {
         true
     }
 
     /// Read, Write and Edit go through the client when it offers files, so
     /// they see unsaved buffers and the editor sees the changes.
-    fn remote_tool(
-        &mut self,
-        name: &str,
-        input: &Value,
-    ) -> Option<(Result<String, String>, Vec<Block>)> {
+    fn remote_tool(&mut self, name: &str, input: &Value) -> Option<ToolReply> {
         let path = input["file_path"].as_str()?;
         let through = match name {
             "Read" => self.files.read && crate::context::image_type(Path::new(path)).is_none(),
@@ -1294,11 +1303,22 @@ impl Ui for Turn<'_> {
         ))
     }
 
-    fn ask(&mut self, question: &str) -> bool {
-        self.permission(question, &["Yes".into(), "No".into()]) == Some(0)
+    fn confirm(&mut self, question: &str) -> bool {
+        self.permission(Permission {
+            prompt: question,
+            options: &["Yes".into(), "No".into()],
+            tool: None,
+        }) == Some(0)
     }
 
-    fn permission(&mut self, question: &str, options: &[String]) -> Option<usize> {
+    fn permission(
+        &mut self,
+        Permission {
+            prompt: question,
+            options,
+            ..
+        }: Permission<'_>,
+    ) -> Option<usize> {
         let id = match &self.pending {
             Some(id) => id.clone(),
             None => {
@@ -1438,18 +1458,14 @@ fn header_cwd(path: &Path) -> Option<String> {
 /// For hooks run outside a prompt (SessionStart, SessionEnd).
 struct Quiet;
 
-impl Ui for Quiet {
-    fn delta(&mut self, _: Delta) {}
-    fn tool_start(&mut self, _: &str, _: &Value) {}
-    fn tool_end(&mut self, _: &Result<String, String>) {}
-    fn stopped(&mut self, _: &Stop) {}
-    fn usage(&mut self, _: Usage) {}
+impl FrontEnd for Quiet {
+    fn event(&mut self, _: Event<'_>) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Reply, Request};
+    use crate::provider::{Delta, Reply, Request};
     use std::time::Instant;
 
     #[derive(Clone)]
