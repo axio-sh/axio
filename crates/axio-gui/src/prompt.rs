@@ -174,12 +174,12 @@ impl Prompt {
     }
 
     fn undo(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
-        let (from, to) = if forward {
-            (&mut self.redo, &mut self.undo)
+        let popped = if forward {
+            self.redo.pop()
         } else {
-            (&mut self.undo, &mut self.redo)
+            self.undo.pop()
         };
-        if let Some(edit) = from.pop() {
+        if let Some(edit) = popped {
             let (old, new, selection) = if forward {
                 (&edit.removed, &edit.inserted, (edit.after, edit.after))
             } else {
@@ -191,7 +191,11 @@ impl Prompt {
             self.layout = None;
             self.select(selection.1, true, window, cx);
             window.notify_text_input_changed(&self.focus);
-            to.push(edit);
+            if forward {
+                self.undo.push(edit);
+            } else {
+                self.redo.push(edit);
+            }
         }
     }
 
