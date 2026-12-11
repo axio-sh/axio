@@ -1198,13 +1198,17 @@ impl Agent {
                     self.push(Message::user_text(note))?;
                 }
             }
-            // The worker borrows the history for the call rather than a
-            // copy of it, and gives it back when the call ends.
             let tools = self.offered();
+            // The worker borrows the history for the call rather than a
+            // copy of it, and gives it back when the call ends. A panic in
+            // the call (a front end's callback) puts it back before going
+            // on up, so a caller that catches the panic keeps it.
             let history = Arc::new(std::mem::take(&mut self.messages));
-            let reply = self.call(&self.system, &history, tools, true, None, ui);
+            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.call(&self.system, &history, tools, true, None, ui)
+            }));
             self.messages = Arc::try_unwrap(history).unwrap_or_else(|left| (*left).clone());
-            let reply = reply?;
+            let reply = reply.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
             let (msg, stop, usage) = reply.into_message();
             self.context = usage.context();
             ui.event(Event::Usage(usage));
