@@ -650,7 +650,9 @@ impl Layout {
     /// Escape codes that redraw this layout over one drawn with its cursor on
     /// `previous_cursor_row`.
     pub fn redraw(&self, previous_cursor_row: usize) -> String {
-        let mut s = String::from("\r");
+        // DEC 2026: the terminal holds this update and paints it at once.
+        // Terminals that do not know the mode ignore it.
+        let mut s = String::from("\x1b[?2026h\r");
         if previous_cursor_row > 0 {
             s.push_str(&format!("\x1b[{previous_cursor_row}A"));
         }
@@ -664,6 +666,7 @@ impl Layout {
         if self.cursor_col > 0 {
             s.push_str(&format!("\x1b[{}C", self.cursor_col));
         }
+        s.push_str("\x1b[?2026l");
         s
     }
 }
