@@ -107,6 +107,13 @@ pub fn models() -> Result<Vec<String>, String> {
     super::model_ids(&list)
 }
 
+/// The bytes `post_stream` sends: ureq's `send_json` writes the body
+/// with `serde_json::to_vec_pretty`.
+#[cfg(test)]
+pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
+    serde_json::to_vec_pretty(&body(req)).unwrap()
+}
+
 fn body(req: &Request) -> Value {
     let mut tools: Vec<Value> = req
         .tools

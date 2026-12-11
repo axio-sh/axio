@@ -90,6 +90,13 @@ pub fn models(provider: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// The bytes `post_stream` sends: ureq's `send_json` writes the body
+/// with `serde_json::to_vec_pretty`.
+#[cfg(test)]
+pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
+    serde_json::to_vec_pretty(&body(req)).unwrap()
+}
+
 pub(crate) fn body(req: &Request) -> Value {
     let mut messages = vec![json!({"role": "system", "content": req.system})];
     for m in req.messages {

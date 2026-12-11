@@ -31,6 +31,13 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
     parse_stream(reader, req, on).map_err(explained)
 }
 
+/// The bytes `post_stream` sends: ureq's `send_json` writes the body
+/// with `serde_json::to_vec_pretty`.
+#[cfg(test)]
+pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
+    serde_json::to_vec_pretty(&body(req)).unwrap()
+}
+
 fn body(req: &Request) -> Value {
     let mut input = Vec::new();
     for m in req.messages {
