@@ -234,7 +234,7 @@ fn edit_diff(
 const MAX_DIFF_LINES: usize = 16;
 
 #[derive(Debug, PartialEq)]
-enum Op {
+pub(crate) enum Op {
     Same(usize),
     Del(usize),
     Add(usize),
@@ -242,7 +242,7 @@ enum Op {
 
 /// A line diff: the longest common subsequence for blocks of a few hundred
 /// lines, else common ends and a plain replacement in between.
-fn line_diff(a: &[&str], b: &[&str]) -> Vec<Op> {
+pub(crate) fn line_diff(a: &[&str], b: &[&str]) -> Vec<Op> {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
         .iter()

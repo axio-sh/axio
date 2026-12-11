@@ -81,6 +81,8 @@ pub mod provider;
 pub mod roles;
 /// The sandbox: where commands may write and which network they may reach.
 pub mod sandbox;
+/// What `axio work --read/--write` lets the file tools touch.
+pub mod scope;
 /// The search module: the Grep and Glob tools.
 pub mod search;
 /// Sessions: the append-only JSONL transcripts of a conversation.
