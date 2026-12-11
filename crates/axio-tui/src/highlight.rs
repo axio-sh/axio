@@ -44,9 +44,11 @@ pub fn theme(name: Option<&str>) -> Option<Theme> {
 }
 
 struct Lang {
-    /// The names a fence gives it, lower case.
-    names: &'static [&'static str],
-    keywords: &'static [&'static str],
+    /// The names a fence gives it, lower case, and its keywords, each
+    /// list one string split at spaces: a slice of strings would cost a
+    /// pointer and a relocation per word in the binary.
+    names: &'static str,
+    keywords: &'static str,
     /// What starts a comment to the end of the line: `//`, `#` or none.
     line: &'static str,
     /// Whether `/* */` comments exist.
@@ -58,193 +60,70 @@ const C_LIKE: &str = "\"'";
 
 const LANGS: &[Lang] = &[
     Lang {
-        names: &["rust", "rs"],
-        keywords: &[
-            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-            "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
-            "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
-            "trait", "true", "type", "unsafe", "use", "where", "while",
-        ],
+        names: "rust rs",
+        keywords: "as async await break const continue crate dyn else enum extern false fn for \
+            if impl in let loop match mod move mut pub ref return self Self static \
+            struct super trait true type unsafe use where while",
         line: "//",
         block: true,
         // A lone quote is a lifetime as often as a char.
         quotes: "\"",
     },
     Lang {
-        names: &["python", "py", "python3"],
-        keywords: &[
-            "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
-            "elif", "else", "except", "False", "finally", "for", "from", "global", "if", "import",
-            "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return",
-            "True", "try", "while", "with", "yield",
-        ],
+        names: "python py python3",
+        keywords: "and as assert async await break class continue def del elif else except \
+            False finally for from global if import in is lambda None nonlocal not or \
+            pass raise return True try while with yield",
         line: "#",
         block: false,
         quotes: C_LIKE,
     },
     Lang {
-        names: &[
-            "javascript",
-            "js",
-            "jsx",
-            "mjs",
-            "cjs",
-            "typescript",
-            "ts",
-            "tsx",
-        ],
-        keywords: &[
-            "async",
-            "await",
-            "break",
-            "case",
-            "catch",
-            "class",
-            "const",
-            "continue",
-            "default",
-            "delete",
-            "do",
-            "else",
-            "enum",
-            "export",
-            "extends",
-            "false",
-            "finally",
-            "for",
-            "from",
-            "function",
-            "if",
-            "implements",
-            "import",
-            "in",
-            "instanceof",
-            "interface",
-            "let",
-            "new",
-            "null",
-            "of",
-            "return",
-            "static",
-            "super",
-            "switch",
-            "this",
-            "throw",
-            "true",
-            "try",
-            "type",
-            "typeof",
-            "undefined",
-            "var",
-            "void",
-            "while",
-            "yield",
-        ],
+        names: "javascript js jsx mjs cjs typescript ts tsx",
+        keywords: "async await break case catch class const continue default delete do else \
+            enum export extends false finally for from function if implements import in \
+            instanceof interface let new null of return static super switch this throw \
+            true try type typeof undefined var void while yield",
         line: "//",
         block: true,
         quotes: "\"'`",
     },
     Lang {
-        names: &["go", "golang"],
-        keywords: &[
-            "break",
-            "case",
-            "chan",
-            "const",
-            "continue",
-            "default",
-            "defer",
-            "else",
-            "fallthrough",
-            "false",
-            "for",
-            "func",
-            "go",
-            "goto",
-            "if",
-            "import",
-            "interface",
-            "map",
-            "nil",
-            "package",
-            "range",
-            "return",
-            "select",
-            "struct",
-            "switch",
-            "true",
-            "type",
-            "var",
-        ],
+        names: "go golang",
+        keywords: "break case chan const continue default defer else fallthrough false for func \
+            go goto if import interface map nil package range return select struct \
+            switch true type var",
         line: "//",
         block: true,
         quotes: "\"'`",
     },
     Lang {
-        names: &["sh", "bash", "shell", "zsh", "console"],
-        keywords: &[
-            "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
-            "in", "local", "return", "then", "until", "while",
-        ],
+        names: "sh bash shell zsh console",
+        keywords: "case do done elif else esac export fi for function if in local return then \
+            until while",
         line: "#",
         block: false,
         quotes: C_LIKE,
     },
     Lang {
-        names: &["json", "jsonc"],
-        keywords: &["true", "false", "null"],
+        names: "json jsonc",
+        keywords: "true false null",
         line: "//",
         block: true,
         quotes: "\"",
     },
     Lang {
-        names: &["toml", "yaml", "yml"],
-        keywords: &["true", "false", "null", "yes", "no"],
+        names: "toml yaml yml",
+        keywords: "true false null yes no",
         line: "#",
         block: false,
         quotes: C_LIKE,
     },
     Lang {
-        names: &["c", "h", "cpp", "c++", "cc", "hpp"],
-        keywords: &[
-            "auto",
-            "break",
-            "case",
-            "char",
-            "class",
-            "const",
-            "continue",
-            "default",
-            "do",
-            "double",
-            "else",
-            "enum",
-            "extern",
-            "false",
-            "float",
-            "for",
-            "goto",
-            "if",
-            "int",
-            "long",
-            "namespace",
-            "NULL",
-            "nullptr",
-            "return",
-            "short",
-            "signed",
-            "sizeof",
-            "static",
-            "struct",
-            "switch",
-            "true",
-            "typedef",
-            "union",
-            "unsigned",
-            "void",
-            "volatile",
-            "while",
-        ],
+        names: "c h cpp c++ cc hpp",
+        keywords: "auto break case char class const continue default do double else enum extern \
+            false float for goto if int long namespace NULL nullptr return short signed \
+            sizeof static struct switch true typedef union unsigned void volatile while",
         line: "//",
         block: true,
         quotes: C_LIKE,
@@ -282,7 +161,9 @@ impl Highlighter {
     /// the language is unknown or the theme is `none`.
     pub fn new(info: &str, theme: Option<Theme>) -> Option<Highlighter> {
         let name = info.split_whitespace().next()?.to_ascii_lowercase();
-        let lang = LANGS.iter().find(|l| l.names.contains(&name.as_str()))?;
+        let lang = LANGS
+            .iter()
+            .find(|l| l.names.split(' ').any(|n| n == name))?;
         Some(Highlighter {
             lang,
             theme: theme?,
@@ -414,7 +295,7 @@ impl Highlighter {
         }
         let color = if self.word.starts_with(|c: char| c.is_ascii_digit()) {
             Some(self.theme.number)
-        } else if self.lang.keywords.contains(&self.word.as_str()) {
+        } else if self.lang.keywords.split(' ').any(|k| k == self.word) {
             Some(self.theme.keyword)
         } else {
             None
@@ -499,6 +380,18 @@ mod tests {
         ];
         for (lang, text, want) in cases {
             assert_eq!(line(lang, text), want, "{lang}");
+        }
+    }
+
+    #[test]
+    fn the_tables_split_into_single_words() {
+        for l in LANGS {
+            for list in [l.names, l.keywords] {
+                assert!(
+                    list.split(' ')
+                        .all(|w| !w.is_empty() && !w.contains(char::is_whitespace))
+                );
+            }
         }
     }
 
