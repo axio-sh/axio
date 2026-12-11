@@ -27,7 +27,7 @@ with cargo.
 
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
-cargo install --git https://github.com/axio-sh/axio --locked   # just axio
+cargo install --git https://github.com/axio-sh/axio --locked axio   # just axio
 axio                      # interactive; offers every way to sign in on first run
 axio auth set anthropic   # or set or change it here, or export ANTHROPIC_API_KEY
 axio -p "explain src/"    # one answer, then exit
