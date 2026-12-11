@@ -1,0 +1,33 @@
+{
+  "prompt": "Update the field notes and report the check.",
+  "instructions": "Keep the field notes in plain text.",
+  "profile": {"extends": "minimal", "modules": ["search"]},
+  "replies": [
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-1", "function": {"name": "Bash", "arguments": "{\"command\":\"printf 'cedar\\\\nriver\\\\n' > notes.txt; printf 'seeded\\\\n'\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 120, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-2", "function": {"name": "Read", "arguments": "{\"file_path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 140, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-3", "function": {"name": "Edit", "arguments": "{\"file_path\":\"notes.txt\",\"old_string\":\"cedar\",\"new_string\":\"willow\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 160, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-4", "function": {"name": "Grep", "arguments": "{\"path\":\"notes.txt\",\"pattern\":\"willow\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 180, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-5", "function": {"name": "Write", "arguments": "{\"file_path\":\"summary.txt\",\"content\":\"Willow by the river.\\n\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 200, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-6", "function": {"name": "Glob", "arguments": "{\"pattern\":\"summary.*\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 220, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-7", "function": {"name": "Bash", "arguments": "{\"command\":\"printf 'deliberate failure\\\\n' >&2; exit 7\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 240, "completion_tokens": 4}}
+    ],
+    [
+      {"choices": [{"index": 0, "delta": {"content": "**Field notes updated.**\n"}}]},
+      {"choices": [{"index": 0, "delta": {"content": "The check exited with code 7.\n"}}]},
+      {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 260, "completion_tokens": 12}}
+    ]
+  ]
+}
