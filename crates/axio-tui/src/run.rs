@@ -321,7 +321,7 @@ fn with_queue(status: &str, queue: &Queue) -> String {
 /// `cycle` is Shift+Tab: it moves to the next permission mode and returns
 /// the new status line.
 /// While follow-ups wait under the prompt, Up on an empty line takes the
-/// last one back to edit and Esc twice clears them.
+/// last one back to edit.
 fn read_prompt(
     editor: &mut editor::Editor,
     keys: &mut term::Keys,
@@ -330,6 +330,15 @@ fn read_prompt(
     agent: &mut Agent,
 ) -> Input {
     let mut status = std::mem::take(&mut editor.footer);
+    // Follow-ups taken back with Up during the turn continue here.
+    let mut back = keys.take_recalled();
+    if !back.is_empty() {
+        let typed = editor.text();
+        if !typed.is_empty() {
+            back.insert(0, typed);
+        }
+        editor.prefill(&back.join("\n"));
+    }
     editor.footer = with_queue(&status, queue);
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
@@ -370,11 +379,6 @@ fn read_prompt(
                 if let Some(text) = queue.pull_last() {
                     editor.prefill(&text);
                 }
-                editor.footer = with_queue(&status, queue);
-                editor::Outcome::Editing
-            }
-            term::Key::Esc if !queue.is_empty() && editor.text().is_empty() => {
-                queue.esc(Instant::now());
                 editor.footer = with_queue(&status, queue);
                 editor::Outcome::Editing
             }
@@ -744,7 +748,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             && let Some(next) = term.follow_ups.next()
         {
             println!();
-            println!("{}{next}", editor::PROMPT);
+            println!("{}{}", editor::PROMPT, term::clean(&next));
             prompt = next;
         }
         if prompt.is_empty() {
@@ -801,6 +805,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     );
                 }
                 for row in rows {
+                    let row = ui::fit(&row, term::width().saturating_sub(1));
                     eprintln!("{}", term.dim(&row));
                 }
             }
@@ -1012,7 +1017,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 if !left.is_empty() {
                     prompt = left.join("\n");
                     println!();
-                    println!("{}{prompt}", editor::PROMPT);
+                    println!("{}{}", editor::PROMPT, term::clean(&prompt));
                 }
             }
         }

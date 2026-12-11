@@ -2,19 +2,14 @@
 //! a turn of its own once the turn before it ends, unlike a line sent with
 //! Enter, which joins the running turn at its next step.
 
-use axio_core::text::clip;
+use axio_core::text::{clean, clip};
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
-
-/// Two presses of Esc on an empty prompt within this clear the queue.
-const ESC_TWICE: Duration = Duration::from_millis(800);
 
 #[derive(Default)]
 pub struct Queue {
     items: VecDeque<String>,
     /// Esc stopped a turn: the queue waits for the user instead of starting.
     held: bool,
-    last_esc: Option<Instant>,
 }
 
 impl Queue {
@@ -68,26 +63,11 @@ impl Queue {
     /// Empties the queue and returns how many it dropped.
     pub fn clear(&mut self) -> usize {
         self.held = false;
-        self.last_esc = None;
         std::mem::take(&mut self.items).len()
     }
 
-    /// Esc on an empty prompt; the second within [`ESC_TWICE`] clears the
-    /// queue. Returns whether it did.
-    pub fn esc(&mut self, now: Instant) -> bool {
-        let twice = self
-            .last_esc
-            .is_some_and(|t| now.duration_since(t) < ESC_TWICE);
-        if twice {
-            self.clear();
-        } else {
-            self.last_esc = Some(now);
-        }
-        twice
-    }
-
     /// The rows shown under the prompt: a count with the keys, then the
-    /// first line of each follow-up.
+    /// first line of each follow-up, without the escapes it may carry.
     pub fn lines(&self) -> Vec<String> {
         if self.items.is_empty() {
             return Vec::new();
@@ -98,11 +78,11 @@ impl Queue {
             "they run after the next turn"
         };
         let mut rows = vec![format!(
-            "{} queued · {run} · Up edits the last · Esc Esc clears",
+            "{} queued · {run} · Up edits the last · /queue clear empties it",
             self.items.len()
         )];
         for (i, item) in self.items.iter().enumerate() {
-            rows.push(format!("  {}. {}", i + 1, clip(item, 72)));
+            rows.push(format!("  {}. {}", i + 1, clip(&clean(item), 72)));
         }
         rows
     }

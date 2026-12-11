@@ -441,7 +441,7 @@ impl Editor {
                     .unwrap_or_else(|| s.replace('\t', "    "));
                 self.insert(&text);
             }
-            Key::AltEnter => self.insert("\n"),
+            Key::AltEnter | Key::ShiftEnter => self.insert("\n"),
             Key::Enter => {
                 if self.cursor == self.buf.len() && self.buf.last() == Some(&'\\') {
                     self.buf.pop();
@@ -587,7 +587,8 @@ impl Editor {
                     out.push('\n');
                     row += 1;
                 }
-                let line: String = line.chars().take(width - 1).collect();
+                let line = crate::term::clean(line).replace('\t', " ");
+                let line = crate::ui::fit(&line, width - 1);
                 out.push_str(&crate::ui::paint(self.color, crate::ui::DIM, &line));
             }
         }
@@ -1111,11 +1112,13 @@ mod tests {
 
     #[test]
     fn footer_rows_are_cleaned_and_never_wrap() {
-        let mut e = Editor::default();
-        e.footer = format!(
-            "{}\n  1. a\x1b[31mred\x1b]0;title\x07\tok",
-            "状态".repeat(40)
-        );
+        let e = Editor {
+            footer: format!(
+                "{}\n  1. a\x1b[31mred\x1b]0;title\x07\tok",
+                "状态".repeat(40)
+            ),
+            ..Editor::default()
+        };
         let l = e.layout(40);
         assert_eq!(l.end_row, 2, "the prompt row and two footer rows");
         let rows: Vec<&str> = l.text.lines().skip(1).collect();

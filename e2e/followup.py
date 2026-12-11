@@ -16,18 +16,21 @@ class Stub(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
         def ev(d): self.wfile.write(f'data: {json.dumps(d)}\n\n'.encode()); self.wfile.flush()
         try:
-            said = str(body['messages'][-1].get('content'))
+            # The prompt is the last paragraph that is not one of axio's
+            # [notes]: a stopped turn's prompt and a shell note can share it.
+            paras = str(body['messages'][-1].get('content')).split('\n\n')
+            said = {([p for p in paras if not p.startswith('[')] or [''])[-1]}
             if body['messages'][-1]['role'] == 'tool':
                 ev({'choices': [{'delta': {'content': 'tool done'}, 'finish_reason': 'stop'}]})
-            elif said.endswith('slow reply'):
+            elif 'slow reply' in said:
                 ev({'choices': [{'delta': {'content': 'thinking '}}]})
                 gate.wait(20)
                 ev({'choices': [{'delta': {'content': 'done'}, 'finish_reason': 'stop'}]})
-            elif said.endswith('fail reply'):
+            elif 'fail reply' in said:
                 ev({'choices': [{'delta': {'content': 'thinking '}}]})
                 gate.wait(20)
                 ev({'error': {'message': 'boom', 'type': 'invalid_request_error'}})
-            elif said.endswith('run it'):
+            elif 'run it' in said:
                 ev({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'function': {'name': 'Bash', 'arguments': json.dumps({'command': 'touch asked-file'})}}]}, 'finish_reason': 'tool_calls'}]})
             else:
                 ev({'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]})

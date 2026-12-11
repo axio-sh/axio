@@ -336,7 +336,7 @@ fn latest_line(text: &str, room: usize) -> Option<String> {
 }
 
 /// The start of `s` that fits in `cols` terminal columns.
-fn fit(s: &str, cols: usize) -> String {
+pub(crate) fn fit(s: &str, cols: usize) -> String {
     let mut used = 0;
     s.chars()
         .take_while(|c| {
@@ -536,7 +536,7 @@ impl Term {
         self.last_output = Some((format!("{title} {detail}").trim_end().to_string(), text));
         // Lines queued while the tool ran, shown after its output.
         for line in std::mem::take(&mut self.held_notes) {
-            eprintln!("{}", self.dim(&line));
+            eprintln!("{}", self.dim(&term::clean(&line)));
         }
     }
 
@@ -669,9 +669,21 @@ impl FrontEnd for Term {
             if let Some(text) = self.follow_ups.pull_last() {
                 self.note(format!("follow-up {n} back to edit: {}", clip(&text, 80)));
                 if let Some(k) = &mut self.keys {
-                    k.type_ahead(term::Key::Paste(text));
+                    k.recall(text);
                 }
             }
+        }
+        if stop {
+            // Text taken back to edit goes back in the queue, which waits.
+            let back = self
+                .keys
+                .as_mut()
+                .map(|k| k.take_recalled())
+                .unwrap_or_default();
+            for text in back {
+                self.follow_ups.push(text);
+            }
+            self.follow_ups.hold();
         }
         if let Some(k) = &mut self.keys {
             k.queued = self.follow_ups.len();

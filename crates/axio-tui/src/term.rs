@@ -47,6 +47,8 @@ pub enum Key {
     Char(char),
     Enter,
     AltEnter,
+    /// Shift+Enter, told apart from Alt+Enter only under the kitty protocol.
+    ShiftEnter,
     Backspace,
     AltBackspace,
     Delete,
@@ -188,7 +190,8 @@ fn kitty_key(params: &str) -> Key {
     let ctrl = bits & 4 != 0;
     match (code, shift, alt, ctrl) {
         (27, false, false, false) => Key::Esc,
-        (13, _, true, false) | (13, true, false, false) => Key::AltEnter,
+        (13, _, true, false) => Key::AltEnter,
+        (13, true, false, false) => Key::ShiftEnter,
         (13, false, false, false) => Key::Enter,
         (9, true, _, false) => Key::BackTab,
         (9, false, false, false) => Key::Tab,
@@ -248,6 +251,10 @@ pub struct Keys {
     follow_ups: Vec<String>,
     /// Up pressed during a turn with nothing typed: take back a follow-up.
     recalls: usize,
+    /// Follow-ups taken back with Up, in queue order: the start of what is
+    /// typed. Kept apart from `typed_ahead`, which Esc clears and a question
+    /// reads, so the text is never lost or taken as an answer.
+    recalled: Vec<String>,
     /// Follow-ups already queued, which Up can take back.
     pub queued: usize,
 }
@@ -282,6 +289,7 @@ impl Keys {
             steered: Vec::new(),
             follow_ups: Vec::new(),
             recalls: 0,
+            recalled: Vec::new(),
             queued: 0,
         }
     }
@@ -353,7 +361,8 @@ impl Keys {
                     return true;
                 }
                 Some(key @ (Key::Enter | Key::AltEnter)) => {
-                    let line = typed_text(self.typed_ahead.drain(..));
+                    let start = std::mem::take(&mut self.recalled).join("\n");
+                    let line = typed_text(start, self.typed_ahead.drain(..));
                     let sent = match key {
                         Key::Enter => &mut self.steered,
                         _ => &mut self.follow_ups,
@@ -379,7 +388,7 @@ impl Keys {
 impl Keys {
     /// What the user has typed so far during this turn.
     pub fn typing(&self) -> String {
-        typed_text(self.typed_ahead.iter().cloned())
+        typed_text(self.recalled.join("\n"), self.typed_ahead.iter().cloned())
     }
 
     /// Lines the user sent with Enter while a turn ran.
@@ -397,9 +406,15 @@ impl Keys {
         std::mem::take(&mut self.recalls)
     }
 
-    /// Puts a key back in front of what is typed during the turn.
-    pub fn type_ahead(&mut self, key: Key) {
-        self.typed_ahead.push_back(key);
+    /// A follow-up taken back with Up: it goes before what is typed, and
+    /// before any taken back earlier, since those came later in the queue.
+    pub fn recall(&mut self, text: String) {
+        self.recalled.insert(0, text);
+    }
+
+    /// The follow-ups taken back with Up and not sent again, in queue order.
+    pub fn take_recalled(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.recalled)
     }
 }
 
@@ -416,20 +431,20 @@ impl Keys {
             steered: Vec::new(),
             follow_ups: Vec::new(),
             recalls: 0,
+            recalled: Vec::new(),
             queued: 0,
         };
         (tx, keys)
     }
 }
 
-/// The text a run of keys types, applying backspaces.
-fn typed_text(keys: impl Iterator<Item = Key>) -> String {
-    let mut s = String::new();
+/// The text a run of keys types after `s`, applying backspaces.
+fn typed_text(mut s: String, keys: impl Iterator<Item = Key>) -> String {
     for k in keys {
         match k {
             Key::Char(c) => s.push(c),
             Key::Paste(p) => s.push_str(&p),
-            Key::AltEnter => s.push('\n'),
+            Key::AltEnter | Key::ShiftEnter => s.push('\n'),
             Key::Backspace => {
                 s.pop();
             }
@@ -989,7 +1004,7 @@ mod tests {
         assert_eq!(keys(b"\t"), [Key::Ctrl('i')]);
         // CSI u with flags 1: Shift+Enter is a newline, Tab is not Ctrl+I,
         // and a lone Escape is not the start of a sequence.
-        assert_eq!(keys(b"\x1b[13;2u"), [Key::AltEnter]);
+        assert_eq!(keys(b"\x1b[13;2u"), [Key::ShiftEnter]);
         assert_eq!(keys(b"\x1b[9u"), [Key::Tab]);
         assert_eq!(keys(b"\x1b[105;5u"), [Key::Ctrl('i')]);
         assert_eq!(keys(b"\x1b[27u"), [Key::Esc]);
