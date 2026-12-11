@@ -36,9 +36,10 @@ use std::process::{Command, ExitStatus};
     windows
 )))]
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, Thread};
 use std::time::Duration;
 
 /// How long a lone Escape waits for the rest of an escape sequence.
@@ -236,12 +237,40 @@ fn paste(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
     )
 }
 
+/// Recognize the legacy and kitty Ctrl-G terminators before the next read.
+fn compose_in(bytes: &[u8], prefix: &mut usize) -> bool {
+    const KITTY: &[u8] = b"\x1b[103;";
+    let mut found = false;
+    for &b in bytes {
+        match (*prefix, b) {
+            (_, 0x07) => {
+                found = true;
+                *prefix = 0;
+            }
+            (2, b'0' | b'+') => {}
+            (i, b' '..=b'?') if i == KITTY.len() => {}
+            (i, b'u') if i == KITTY.len() => {
+                found = true;
+                *prefix = 0;
+            }
+            (i, b) if KITTY.get(i) == Some(&b) => *prefix += 1,
+            (_, b'\x1b') => *prefix = 1,
+            _ => *prefix = 0,
+        }
+    }
+    found
+}
+
+const PARK: u8 = 0;
+const RESUME: u8 = 1;
+const STOP: u8 = 2;
+
 /// Keys from the terminal, read by a background thread so a running turn can
 /// still notice Escape and Ctrl-C.
 pub struct Keys {
-    rx: Receiver<Vec<u8>>,
-    request: Sender<()>,
-    requested: bool,
+    rx: Receiver<(Vec<u8>, bool)>,
+    reader: Option<(Thread, Arc<AtomicU8>)>,
+    paused: bool,
     pending: VecDeque<u8>,
     wake: Arc<Mutex<Option<InputWake>>>,
     /// Keys typed during a turn, replayed into the next prompt.
@@ -253,34 +282,45 @@ pub struct Keys {
 impl Keys {
     pub fn spawn() -> Keys {
         let (tx, rx) = channel();
-        let (request, requests) = channel();
         let wake = Arc::new(Mutex::new(None::<InputWake>));
         let reader_wake = wake.clone();
-        std::thread::spawn(move || {
-            let mut stdin = std::io::stdin();
+        let resume = Arc::new(AtomicU8::new(PARK));
+        let reader_resume = resume.clone();
+        let reader = thread::spawn(move || {
+            let mut stdin = io::stdin();
             let mut buf = [0u8; 256];
-            // Read only on request. By the time the prompt handles Ctrl-G,
-            // the reader has handed off its last read and won't take input
-            // from the editor child.
-            while requests.recv().is_ok() {
-                let Ok(n) = stdin.read(&mut buf) else { break };
-                // Publish the whole read before Escape can be interpreted.
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+            let mut prefix = 0;
+            while let Ok(n) = stdin.read(&mut buf) {
+                let bytes = &buf[..n];
+                let paused = compose_in(bytes, &mut prefix);
+                // The chunk containing Ctrl-G is published before the reader
+                // parks. It resumes only when the consumer needs more input.
+                if n == 0 || tx.send((bytes.to_vec(), paused)).is_err() {
                     break;
                 }
-                if buf[..n]
-                    .iter()
-                    .any(|b| matches!(b, b'\r' | b'\n' | 0x1b | 0x03))
+                if (paused
+                    || bytes
+                        .iter()
+                        .any(|b| matches!(b, b'\r' | b'\n' | 0x1b | 0x03)))
                     && let Some(wake) = &*reader_wake.lock().unwrap()
                 {
                     wake();
+                }
+                if paused {
+                    loop {
+                        match reader_resume.swap(PARK, Ordering::Relaxed) {
+                            STOP => return,
+                            RESUME => break,
+                            _ => thread::park(),
+                        }
+                    }
                 }
             }
         });
         Keys {
             rx,
-            request,
-            requested: false,
+            reader: Some((reader.thread().clone(), resume)),
+            paused: false,
             pending: VecDeque::new(),
             wake,
             typed_ahead: VecDeque::new(),
@@ -292,22 +332,28 @@ impl Keys {
         *self.wake.lock().unwrap() = wake;
     }
 
-    fn ask_reader(&mut self) {
-        if !self.requested {
-            let _ = self.request.send(());
-            self.requested = true;
+    fn resume_reader(&mut self) {
+        if std::mem::take(&mut self.paused)
+            && let Some((thread, resume)) = &self.reader
+        {
+            resume.store(RESUME, Ordering::Relaxed);
+            thread.unpark();
         }
+    }
+
+    pub fn can_compose(&self) -> bool {
+        self.paused
     }
 
     fn refill(&mut self, wait: Option<Duration>) -> Option<()> {
         if self.pending.is_empty() {
-            self.ask_reader();
-            let bytes = match wait {
+            self.resume_reader();
+            let (bytes, paused) = match wait {
                 None => self.rx.recv().ok(),
                 Some(d) if d.is_zero() => self.rx.try_recv().ok(),
                 Some(d) => self.rx.recv_timeout(d).ok(),
             }?;
-            self.requested = false;
+            self.paused = paused;
             self.pending = bytes.into();
         }
         Some(())
@@ -325,10 +371,10 @@ impl Keys {
             return Some(Some(k));
         }
         if self.pending.is_empty() {
-            self.ask_reader();
+            self.resume_reader();
             match self.rx.recv_timeout(wait) {
-                Ok(bytes) => {
-                    self.requested = false;
+                Ok((bytes, paused)) => {
+                    self.paused = paused;
                     self.pending = bytes.into();
                 }
                 Err(RecvTimeoutError::Timeout) => return Some(None),
@@ -381,6 +427,15 @@ impl Keys {
             }
         }
         false
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        if let Some((thread, resume)) = &self.reader {
+            resume.store(STOP, Ordering::Relaxed);
+            thread.unpark();
+        }
     }
 }
 
@@ -1030,18 +1085,28 @@ mod tests {
         assert_eq!(keys(b"\x1b[102;3u"), [Key::WordRight]);
     }
 
-    fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
+    fn input() -> (impl Fn(Vec<u8>), Keys) {
         let (tx, rx) = channel();
         let keys = Keys {
             rx,
-            request: channel().0,
-            requested: false,
+            reader: None,
+            paused: false,
             pending: VecDeque::new(),
             wake: Arc::default(),
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
         };
-        (tx, keys)
+        (move |bytes| tx.send((bytes, false)).unwrap(), keys)
+    }
+
+    #[test]
+    fn only_potential_compose_keys_park_the_reader() {
+        let mut prefix = 0;
+        assert!(!compose_in(b"up\x1b[100;5u", &mut prefix));
+        assert!(!compose_in(b"\x1b[10", &mut prefix));
+        assert!(!compose_in(b"3;5", &mut prefix));
+        assert!(compose_in(b"u", &mut prefix));
+        assert!(compose_in(b"draft\x07", &mut prefix));
     }
 
     #[test]
@@ -1078,7 +1143,7 @@ mod tests {
     #[cfg(unix)]
     fn lone_escape_stops_without_waiting_for_more_input() {
         let (tx, mut keys) = input();
-        tx.send(vec![0x1b]).unwrap();
+        tx(vec![0x1b]);
         let start = std::time::Instant::now();
         assert!(keys.stop_requested());
         let elapsed = start.elapsed();
@@ -1092,14 +1157,14 @@ mod tests {
     fn turn_input_keeps_sequences_split_across_buffered_reads() {
         let (tx, mut keys) = input();
         for chunk in [b"\x1b".as_slice(), b"[A\x1b[1", b"5~\x1b[", b"Z"] {
-            tx.send(chunk.to_vec()).unwrap();
+            tx(chunk.to_vec());
         }
         assert!(!keys.stop_requested());
         assert_eq!(keys.next(), Some(Key::Up));
         assert_eq!(keys.next(), Some(Key::Other));
         assert_eq!(keys.next(), Some(Key::BackTab));
 
-        tx.send(b"reply\r".to_vec()).unwrap();
+        tx(b"reply\r".to_vec());
         assert!(!keys.stop_requested());
         assert_eq!(keys.take_steered(), ["reply"]);
     }

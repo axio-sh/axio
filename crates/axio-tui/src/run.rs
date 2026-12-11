@@ -382,6 +382,7 @@ fn read_prompt(
             editor::Outcome::CycleMode => {
                 editor.footer = cycle(agent);
             }
+            editor::Outcome::Compose if !keys.can_compose() => {}
             editor::Outcome::Redraw | editor::Outcome::Compose => {
                 if outcome == editor::Outcome::Compose {
                     crate::compose::edit_prompt(editor, raw, previous)?;
@@ -633,7 +634,7 @@ fn help(lib: &skills::Library) -> String {
     );
     s
 }
-/// A session at the terminal, in raw mode until it ends.
+/// A session at the terminal, in raw mode except during an editor handoff.
 pub fn run(launch: crate::Launch) -> Result<(), String> {
     let crate::Launch {
         home,

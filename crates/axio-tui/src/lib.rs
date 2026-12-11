@@ -39,8 +39,8 @@ pub struct Launch {
     pub prepared: Prepared,
 }
 
-/// A session at the terminal until the user leaves it. The terminal is in
-/// raw mode for the whole session and is restored on return or panic.
+/// A session in raw mode at the terminal. External editors use cooked mode,
+/// and the terminal is restored on return or panic.
 pub fn interactive(launch: Launch) -> Result<(), String> {
     run::run(launch)
 }
