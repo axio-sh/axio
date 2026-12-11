@@ -473,7 +473,9 @@ fn identity(path: &Path) -> Option<FileId> {
 ///
 /// The identity and hash are checked again just before the rename, but
 /// not atomically with it: a process of the same user that writes the file
-/// in that window, a few system calls wide, is written over.
+/// in that window, a few system calls wide, is written over. Nothing is
+/// flushed to disk, as Write and Edit do not flush either: on macOS a flush
+/// is F_FULLFSYNC, which stalled /undo for over a second on a busy disk.
 pub(crate) fn replace(
     path: &Path,
     expected: Option<Hash>,
@@ -533,10 +535,6 @@ pub(crate) fn replace(
             std::fs::remove_file(path).map_err(io)?;
         }
     }
-    #[cfg(unix)]
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
     Ok(Some(old))
 }
 
@@ -590,7 +588,6 @@ fn swap(
         t.set_permissions(f.metadata().map_err(io)?.permissions())
             .map_err(io)?;
     }
-    t.sync_all().map_err(io)?;
     drop(t);
     recheck(path, open, expected)?;
     std::fs::rename(tmp, path).map_err(io)
