@@ -2810,6 +2810,31 @@ mod tests {
     }
 
     #[test]
+    fn a_front_end_that_panics_mid_call_leaves_the_history() {
+        struct Panics;
+        impl FrontEnd for Panics {
+            fn event(&mut self, event: Event<'_>) {
+                if let Event::Waiting(_) = event {
+                    panic!("the front end failed");
+                }
+            }
+        }
+        let mut a = agent(|_, _| reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1));
+        a.messages = vec![
+            Message::user_text("one"),
+            Message::Assistant {
+                content: vec![Block::Text { text: "two".into() }],
+            },
+        ];
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = a.prompt("three", &mut Panics);
+        }));
+        assert!(caught.is_err());
+        let texts: Vec<String> = a.messages.iter().map(Message::text).collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+    }
+
+    #[test]
     fn compaction_estimate_counts_the_system_prompt() {
         let mut agent = agent(|req, _| {
             let text = if req.system == SUMMARY_SYSTEM {
