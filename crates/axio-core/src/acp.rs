@@ -1102,7 +1102,7 @@ impl Turn<'_> {
                    "toolCall": {"toolCallId": id, "title": question, "status": "pending"},
                    "options": options}),
         )?;
-        let outcome = &mut reply["result"]["outcome"];
+        let outcome = reply.get_mut("result")?.get_mut("outcome")?;
         (outcome["outcome"] == "selected").then(|| outcome.take())
     }
 
@@ -2164,24 +2164,30 @@ mod tests {
                     "AskUser",
                     json!({
                         "question": "Which format?",
-                        "options": [{"label":"JSON", "description":"Machine-readable"}, {"label":"Text"}]
+                        "options": [{"label":"JSON", "description":"Machine-readable"}, {"label":"Text"}],
+                        "multi_select": req.messages.last().is_some_and(|m| m.text() == "choose several")
                     }),
                 ),
             )
         });
         let sid = c.new_session(&dir);
-        for (n, choice, expected) in [
+        for (n, result, expected) in [
             (
                 1,
-                json!({"outcome":"selected","optionId":"1"}),
+                json!({"outcome":{"outcome":"selected","optionId":"1"}}),
                 r#"["Text"]"#,
             ),
-            (2, json!({"outcome":"cancelled"}), "user declined"),
+            (
+                2,
+                json!({"outcome":{"outcome":"cancelled"}}),
+                "user declined",
+            ),
             (
                 3,
-                json!({"outcome":"selected","optionId":"2","_meta":{"axio":{"answer":"YAML"}}}),
+                json!({"outcome":{"outcome":"selected","optionId":"2","_meta":{"axio":{"answer":"YAML"}}}}),
                 "YAML",
             ),
+            (4, json!(false), "user declined"),
         ] {
             c.next += 1;
             let id = c.next;
@@ -2192,7 +2198,7 @@ mod tests {
             let ask = c.wait("permission request", |v| {
                 v["method"] == "session/request_permission" && v["id"] == n
             });
-            c.send(json!({"jsonrpc": "2.0", "id": ask["id"], "result": {"outcome": choice}}));
+            c.send(json!({"jsonrpc": "2.0", "id": ask["id"], "result": result}));
             let params = &ask["params"];
             assert_eq!(params["toolCall"]["title"], "Which format?");
             assert_eq!(params["options"][0]["name"], "JSON — Machine-readable");
@@ -2209,6 +2215,34 @@ mod tests {
             assert_eq!(final_call["toolCallId"], params["toolCall"]["toolCallId"]);
             assert_eq!(final_call["content"][0]["content"]["text"], expected);
         }
+        c.next += 1;
+        let id = c.next;
+        c.send(
+            json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt",
+            "params": {"sessionId": sid, "prompt": [{"type":"text", "text":"choose several"}]}}),
+        );
+        let first = answer(&c, 5, Some("0"));
+        let second = answer(&c, 6, Some("1"));
+        let done = answer(&c, 7, Some("3"));
+        let call_id = &first["params"]["toolCall"]["toolCallId"];
+        assert_eq!(&second["params"]["toolCall"]["toolCallId"], call_id);
+        assert_eq!(&done["params"]["toolCall"]["toolCallId"], call_id);
+        assert_eq!(first["params"]["options"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            second["params"]["options"][0]["name"],
+            "[x] JSON — Machine-readable"
+        );
+        assert_eq!(done["params"]["options"][1]["name"], "[x] Text");
+        assert_eq!(done["params"]["options"][3]["name"], "Done");
+        c.wait("prompt result", |v| {
+            v["id"] == id && v.get("method").is_none()
+        });
+        let updates = c.updates("tool_call_update");
+        assert_eq!(
+            updates.last().unwrap()["content"][0]["content"]["text"],
+            r#"["JSON","Text"]"#
+        );
+        drop(c);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
