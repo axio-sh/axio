@@ -1,15 +1,15 @@
-//! ax-dev updating itself on `--update`.
+//! axd updating itself on `--update`.
 //!
 //! The binary knows the commit it was built from (`build.rs`). Under the
 //! build lock, `--update` fetches main from the trusted URL into the cache's
 //! clone and decides from that clone alone: main must contain the commit
-//! ax-dev was built from, and `git diff` between the two must touch ax-dev's
+//! axd was built from, and `git diff` between the two must touch axd's
 //! inputs. Then it builds `-p axio-dev` at the clone's `origin/main`, as it
 //! builds axio, and moves the new binary over the running one with a
 //! rename, so the file at that path is always one whole binary. No API
 //! answer chooses or approves what is built. On Windows the running exe
 //! cannot be replaced, so it is renamed aside first, and the copy left there
-//! is deleted on a later update. An ax-dev built from local changes, or from
+//! is deleted on a later update. An axd built from local changes, or from
 //! a commit main does not contain, is never replaced; it gets a notice.
 
 use crate::check::short_sha;
@@ -20,13 +20,13 @@ use crate::paths;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// The commit this ax-dev was built from, recorded by `build.rs`. It ends in
-/// `+modified` when the checkout had local changes to ax-dev.
+/// The commit this axd was built from, recorded by `build.rs`. It ends in
+/// `+modified` when the checkout had local changes to axd.
 pub fn built_from() -> Option<&'static str> {
     option_env!("AX_DEV_COMMIT")
 }
 
-/// The command that reinstalls ax-dev from main.
+/// The command that reinstalls axd from main.
 pub fn manual_command() -> &'static str {
     if cfg!(windows) {
         "$env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null"
@@ -35,7 +35,7 @@ pub fn manual_command() -> &'static str {
     }
 }
 
-/// What ax-dev is built from, relative to the workspace root, as `build.rs`
+/// What axd is built from, relative to the workspace root, as `build.rs`
 /// found it in the manifests (`inputs.rs`) and checked it for `+modified`.
 pub fn inputs() -> Vec<String> {
     env!("AX_DEV_INPUTS")
@@ -52,7 +52,7 @@ pub enum Plan {
 }
 
 /// What to do, from the clone alone: rebuild only when `main` contains
-/// `built` and changed ax-dev's inputs after it.
+/// `built` and changed axd's inputs after it.
 pub fn plan_local(repo: &Path, built: &str, main: &str) -> Result<Plan, String> {
     if built == main {
         return Ok(Plan::Current);
@@ -96,12 +96,12 @@ pub enum Outcome {
     Skipped(String),
 }
 
-/// Checks the clone's main and, when ax-dev's inputs changed, rebuilds and
+/// Checks the clone's main and, when axd's inputs changed, rebuilds and
 /// replaces the running binary.
 pub fn update(cache: &Path) -> Result<Outcome, String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .map_err(|e| format!("could not find the running ax-dev: {e}"))?;
+        .map_err(|e| format!("could not find the running axd: {e}"))?;
     remove_aside(&exe);
     let built = match built_from() {
         None => {
@@ -124,7 +124,7 @@ pub fn update(cache: &Path) -> Result<Outcome, String> {
         Plan::Current => Ok(Outcome::Current),
         Plan::Skip(why) => Ok(Outcome::Skipped(why)),
         Plan::Rebuild => {
-            let (sha, new) = compile::build_ax_dev(cache, &repo, &lock)?;
+            let (sha, new) = compile::build_axd(cache, &repo, &lock)?;
             replace_exe(&new, &exe)?;
             Ok(Outcome::Updated(short_sha(&sha).to_string()))
         }
@@ -146,7 +146,7 @@ pub fn replace_exe(new: &Path, exe: &Path) -> Result<(), String> {
         ));
     }
     let bytes = std::fs::read(new).map_err(|e| format!("{}: {e}", new.display()))?;
-    let tmp = paths::unique_temp(dir, "ax-dev-new");
+    let tmp = paths::unique_temp(dir, "axd-new");
     let written = (|| -> Result<(), String> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -185,7 +185,7 @@ fn swap(tmp: &Path, exe: &Path) -> Result<(), String> {
         .and_then(|file| file.sync_all())
         .map_err(|e| {
             format!(
-                "{}: {e} (the new ax-dev is in place but may not survive a crash)",
+                "{}: {e} (the new axd is in place but may not survive a crash)",
                 dir.display()
             )
         })
@@ -218,7 +218,7 @@ fn swap_aside_with(
     if let Err(e) = rename(tmp, exe) {
         if let Err(back) = rename(&aside, exe) {
             return Err(format!(
-                "the old ax-dev is not at {exe} any more: the new one could not be moved there ({e}) and the old one could not be moved back ({back}). It is at {aside}; restore it with: Move-Item -LiteralPath '{aside}' -Destination '{exe}'",
+                "the old axd is not at {exe} any more: the new one could not be moved there ({e}) and the old one could not be moved back ({back}). It is at {aside}; restore it with: Move-Item -LiteralPath '{aside}' -Destination '{exe}'",
                 exe = exe.display(),
                 aside = aside.display()
             ));
@@ -230,7 +230,7 @@ fn swap_aside_with(
     Ok(())
 }
 
-const ASIDE: &str = "ax-dev-old";
+const ASIDE: &str = "axd-old";
 
 /// Deletes copies an earlier update moved aside, beside `exe`.
 fn remove_aside(exe: &Path) {
@@ -265,7 +265,7 @@ mod tests {
 
     fn temp(name: &str) -> Temp {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-self-{name}-{}-{}",
+            "axd-self-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn the_running_ax_dev_knows_the_commit_it_was_built_from() {
+    fn the_running_axd_knows_the_commit_it_was_built_from() {
         let built = built_from().expect("build.rs recorded no commit");
         assert!(
             built.len() >= 40 && built[..40].bytes().all(|b| b.is_ascii_hexdigit()),
@@ -299,10 +299,10 @@ mod tests {
             .arg("-C")
             .arg(dir)
             .args(args)
-            .env("GIT_AUTHOR_NAME", "ax-dev")
-            .env("GIT_AUTHOR_EMAIL", "ax-dev@localhost")
-            .env("GIT_COMMITTER_NAME", "ax-dev")
-            .env("GIT_COMMITTER_EMAIL", "ax-dev@localhost")
+            .env("GIT_AUTHOR_NAME", "axd")
+            .env("GIT_AUTHOR_EMAIL", "axd@localhost")
+            .env("GIT_COMMITTER_NAME", "axd")
+            .env("GIT_COMMITTER_EMAIL", "axd@localhost")
             .output()
             .unwrap();
         assert!(
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_to_any_input_of_the_binary_rebuilds_ax_dev() {
+    fn a_change_to_any_input_of_the_binary_rebuilds_axd() {
         let root = temp("inputs");
         let repo = root.0.join("src");
         std::fs::create_dir_all(&repo).unwrap();
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn replacing_the_binary_never_leaves_a_half_written_file() {
         let root = temp("replace");
-        let exe = root.0.join("ax-dev");
+        let exe = root.0.join("axd");
         let built = root.0.join("built");
         std::fs::write(&exe, b"old").unwrap();
         std::fs::write(&built, b"new").unwrap();
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(
             names(&root.0),
-            ["ax-dev", "built"],
+            ["axd", "built"],
             "a temporary file was left"
         );
         #[cfg(unix)]
@@ -417,13 +417,13 @@ mod tests {
         let err = replace_exe(&root.0.join("missing"), &exe).unwrap_err();
         assert!(err.contains("missing"), "{err}");
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
-        assert_eq!(names(&root.0), ["ax-dev", "built"]);
+        assert_eq!(names(&root.0), ["axd", "built"]);
     }
 
     #[test]
     fn a_failed_rollback_says_where_the_old_binary_is_and_how_to_restore_it() {
         let root = temp("rollback");
-        let exe = root.0.join("ax-dev.exe");
+        let exe = root.0.join("axd.exe");
         let tmp = root.0.join("next");
         std::fs::write(&exe, b"old").unwrap();
         std::fs::write(&tmp, b"new").unwrap();
@@ -438,7 +438,7 @@ mod tests {
         .unwrap_err();
         let aside: Vec<String> = names(&root.0)
             .into_iter()
-            .filter(|n| n.starts_with(".ax-dev-old."))
+            .filter(|n| n.starts_with(".axd-old."))
             .collect();
         assert_eq!(aside.len(), 1, "{:?}", names(&root.0));
         let aside = root.0.join(&aside[0]);
@@ -452,18 +452,18 @@ mod tests {
     #[test]
     fn the_windows_swap_moves_the_running_binary_aside_first() {
         let root = temp("aside");
-        let exe = root.0.join("ax-dev.exe");
+        let exe = root.0.join("axd.exe");
         let tmp = root.0.join("next");
         std::fs::write(&exe, b"old").unwrap();
         std::fs::write(&tmp, b"new").unwrap();
         swap_aside(&tmp, &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         // Windows cannot delete the running copy; here it can, so it is gone.
-        assert_eq!(names(&root.0), ["ax-dev.exe"]);
+        assert_eq!(names(&root.0), ["axd.exe"]);
         // When the new file cannot be moved in, the old binary goes back.
         let err = swap_aside(&root.0.join("gone"), &exe).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
-        assert_eq!(names(&root.0), ["ax-dev.exe"]);
+        assert_eq!(names(&root.0), ["axd.exe"]);
     }
 }

@@ -115,14 +115,14 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 pub fn rebuild_line(label: &str, sha: &str) -> String {
     format!(
-        "ax-dev: rebuilding {label} at {} in the background; next launch uses it",
+        "axd: rebuilding {label} at {} in the background; next launch uses it",
         short_sha(sha)
     )
 }
 
 pub fn ahead_line(label: &str, sha: &str) -> String {
     format!(
-        "ax-dev: {label} has new commits ({}); run ax-dev --update to build them",
+        "axd: {label} has new commits ({}); run axd --update to build them",
         short_sha(sha)
     )
 }
@@ -218,7 +218,7 @@ pub fn main_choice(
 }
 
 pub fn unchecked_line(version: &str) -> String {
-    format!("ax-dev: could not check whether main has moved past {version}")
+    format!("axd: could not check whether main has moved past {version}")
 }
 
 fn ahead_of_dev(version: &str, head: &str, ahead_by: Option<u64>) -> String {
@@ -227,25 +227,25 @@ fn ahead_of_dev(version: &str, head: &str, ahead_by: Option<u64>) -> String {
         Some(n) => {
             let word = if n == 1 { "commit" } else { "commits" };
             format!(
-                "ax-dev: main is {n} {word} ahead of the newest dev build ({version}); building main at {at} locally"
+                "axd: main is {n} {word} ahead of the newest dev build ({version}); building main at {at} locally"
             )
         }
         None => format!(
-            "ax-dev: main is ahead of the newest dev build ({version}); building main at {at} locally"
+            "axd: main is ahead of the newest dev build ({version}); building main at {at} locally"
         ),
     }
 }
 
 fn behind_line(version: &str, head: &str) -> String {
     format!(
-        "ax-dev: main is behind the newest dev build ({version}); building main at {} locally",
+        "axd: main is behind the newest dev build ({version}); building main at {} locally",
         short_sha(head)
     )
 }
 
 fn diverged_line(version: &str, head: &str) -> String {
     format!(
-        "ax-dev: main has diverged from the newest dev build ({version}); building main at {} locally",
+        "axd: main has diverged from the newest dev build ({version}); building main at {} locally",
         short_sha(head)
     )
 }
@@ -343,7 +343,7 @@ fn status_phrase(head: &str, compare: Option<&github::Compare>) -> String {
 
 pub fn fallback_line(number: u64, merged: bool) -> String {
     let why = if merged { "merged" } else { "closed" };
-    format!("ax-dev: #{number} {why}; falling back to main")
+    format!("axd: #{number} {why}; falling back to main")
 }
 
 fn notice_main_release(
@@ -515,13 +515,13 @@ mod tests {
             Notice::Ahead { label, sha, pulls } => {
                 assert_eq!(
                     ahead_line(&label, &sha),
-                    "ax-dev: #173 has new commits (abc1234); run ax-dev --update to build them"
+                    "axd: #173 has new commits (abc1234); run axd --update to build them"
                 );
                 assert_eq!(pulls[0].sha, "abc1234ffff");
                 assert_eq!(
                     follow_up(&chosen, Notice::Ahead { label, sha, pulls }),
                     FollowUp::Notice(
-                        "ax-dev: #173 has new commits (abc1234); run ax-dev --update to build them"
+                        "axd: #173 has new commits (abc1234); run axd --update to build them"
                             .into()
                     )
                 );
@@ -566,7 +566,7 @@ mod tests {
             Notice::Fallback { number, merged, .. } => {
                 assert_eq!(
                     fallback_line(number, merged),
-                    "ax-dev: #173 merged; falling back to main"
+                    "axd: #173 merged; falling back to main"
                 );
             }
             other => panic!("{other:?}"),
@@ -714,7 +714,7 @@ mod tests {
             Notice::Local { line, sha } => {
                 assert_eq!(
                     line,
-                    "ax-dev: main is 5 commits ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+                    "axd: main is 5 commits ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
                 );
                 assert_eq!(sha, head);
                 assert!(
@@ -754,7 +754,7 @@ mod tests {
         };
         assert_eq!(
             line,
-            "ax-dev: main is ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+            "axd: main is ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
         );
         assert!(!line.contains("commits ahead"), "{line}");
     }
@@ -778,7 +778,7 @@ mod tests {
         match inspect(&behind, &on_dev_release()).unwrap() {
             Notice::Local { line, .. } => assert_eq!(
                 line,
-                "ax-dev: main is behind the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+                "axd: main is behind the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
             ),
             other => panic!("{other:?}"),
         }
@@ -796,7 +796,7 @@ mod tests {
         match inspect(&diverged, &on_dev_release()).unwrap() {
             Notice::Local { line, .. } => assert_eq!(
                 line,
-                "ax-dev: main has diverged from the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+                "axd: main has diverged from the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
             ),
             other => panic!("{other:?}"),
         }
@@ -813,7 +813,7 @@ mod tests {
             Notice::Unchecked { line } => {
                 assert_eq!(
                     line,
-                    "ax-dev: could not check whether main has moved past 0.13.2-dev.22"
+                    "axd: could not check whether main has moved past 0.13.2-dev.22"
                 );
                 assert!(!line.contains("up to date"), "{line}");
             }

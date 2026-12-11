@@ -52,7 +52,7 @@ pub fn provide_locked(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<B
 }
 
 /// A downloaded build, or `None` when this source has to be compiled.
-/// A quarantined file is an error: ax-dev does not run it and does not strip it.
+/// A quarantined file is an error: axd does not run it and does not strip it.
 fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>, String> {
     let kind = if pulls.is_empty() {
         Kind::Main
@@ -106,7 +106,7 @@ fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>
                 Err(e) if download::stops(&e) => Err(e),
                 Err(e) => {
                     let _ = std::fs::remove_file(&dest);
-                    eprintln!("ax-dev: {e}; building locally");
+                    eprintln!("axd: {e}; building locally");
                     Ok(None)
                 }
             }
@@ -160,7 +160,7 @@ fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>
                                 let _ = std::fs::remove_dir_all(dir);
                             }
                             let _ = std::fs::remove_file(&dest);
-                            eprintln!("ax-dev: {e}; building locally");
+                            eprintln!("axd: {e}; building locally");
                             Ok(None)
                         }
                     }
@@ -310,19 +310,15 @@ fn main_ref(repo: &Path) -> Result<String, String> {
     )?)
 }
 
-/// Compiles ax-dev itself at the commit the clone's `origin/main` names,
+/// Compiles axd itself at the commit the clone's `origin/main` names,
 /// the way axio is compiled. It takes no commit from its caller, so nothing
 /// an API says can choose what is built. Returns that commit and the binary
 /// inside its tree.
-pub fn build_ax_dev(
-    cache: &Path,
-    repo: &Path,
-    lock: &BuildLock,
-) -> Result<(String, PathBuf), String> {
+pub fn build_axd(cache: &Path, repo: &Path, lock: &BuildLock) -> Result<(String, PathBuf), String> {
     ensure_tool("cargo")?;
     let sha = main_ref(repo)?;
     let tree = stage(cache, repo, &sha, lock)?;
-    eprintln!("ax-dev: building ax-dev at {}", short_sha(&sha));
+    eprintln!("axd: building axd at {}", short_sha(&sha));
     let status = Command::new("cargo")
         .current_dir(&tree)
         .args(["build", "--release", "--locked", "-p", "axio-dev"])
@@ -331,12 +327,12 @@ pub fn build_ax_dev(
         .status()
         .map_err(|e| format!("cargo: {e}"))?;
     if !status.success() {
-        return Err("the ax-dev build failed".into());
+        return Err("the axd build failed".into());
     }
     let bin = tree
         .join("target")
         .join("release")
-        .join(format!("ax-dev{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("axd{}", std::env::consts::EXE_SUFFIX));
     Ok((sha, bin))
 }
 
@@ -544,7 +540,7 @@ fn ensure_repo(cache: &Path) -> Result<PathBuf, String> {
 /// so a later push cannot become the build.
 pub fn fetch_exact(repo: &Path, number: u64, sha: &str) -> Result<String, String> {
     let want = github::full_sha(sha).ok_or_else(|| {
-        format!("pull request #{number} is not pinned to a full commit; run ax-dev --update")
+        format!("pull request #{number} is not pinned to a full commit; run axd --update")
     })?;
     // The fetch itself may fail offline. A wrong origin or a symlinked
     // source is an error either way, and is not ignored.
@@ -634,7 +630,7 @@ fn dev_stamp(repo: &Path, cargo_toml: &str, sha: &str, label: &str) -> String {
         Ok(stamp) => stamp,
         Err(why) => {
             let stamp = format!("{version}-dev+{}", short_sha(sha));
-            eprintln!("ax-dev: {why}; stamping it {stamp}");
+            eprintln!("axd: {why}; stamping it {stamp}");
             stamp
         }
     }
@@ -722,7 +718,7 @@ fn next_patch(version: &str) -> Result<String, String> {
 
 fn cargo(repo: &Path, tree: &Path, sha: &str, label: &str) -> Result<(), String> {
     let built = check::format_utc(check::now());
-    eprintln!("ax-dev: building {label} at {}", short_sha(sha));
+    eprintln!("axd: building {label} at {}", short_sha(sha));
     let manifest = std::fs::read_to_string(tree.join("Cargo.toml")).unwrap_or_default();
     let status = Command::new("cargo")
         .current_dir(tree)
@@ -854,7 +850,7 @@ pub fn build_and_install(
         discard(cache, &old.id, &lock)?;
     }
     if let Err(err) = sweep_trees_locked(cache, &lock) {
-        eprintln!("ax-dev: {err}");
+        eprintln!("axd: {err}");
     }
     Ok(built)
 }
@@ -1139,7 +1135,7 @@ pub fn lock_builds(cache: &Path) -> Result<BuildLock, String> {
             let path = lock_path(cache);
             let holder = std::fs::read_to_string(&path).unwrap_or_default();
             eprintln!(
-                "ax-dev: waiting for another build (process {}) to finish; if none is running, delete {}",
+                "axd: waiting for another build (process {}) to finish; if none is running, delete {}",
                 holder.trim(),
                 path.display()
             );
@@ -1198,7 +1194,7 @@ pub fn spawn_rebuild(
     let log = open_log(&cache.join("rebuild.log"))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
-    cmd.arg("--ax-dev-rebuild")
+    cmd.arg("--axd-rebuild")
         .env("AXIO_DEV_CACHE", cache)
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(std::process::Stdio::null())
@@ -1225,7 +1221,7 @@ pub fn spawn_rebuild(
 pub fn worker() -> Result<(), String> {
     let cache = paths::cache_dir();
     if let Some(warning) = paths::prepare_cache(&cache)? {
-        eprintln!("ax-dev: {warning}");
+        eprintln!("axd: {warning}");
     }
     // The process that started this one took the lock and wrote this pid.
     let lock = BuildLock {
@@ -1259,7 +1255,7 @@ mod tests {
 
     fn temp(name: &str) -> Temp {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-{name}-{}-{}",
+            "axd-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1516,9 +1512,9 @@ mod tests {
         assert!(outside.join("secret").is_file());
     }
 
-    /// A workspace whose `axio-dev` package builds an `ax-dev` that prints
+    /// A workspace whose `axio-dev` package builds an `axd` that prints
     /// `marker`.
-    fn tiny_ax_dev(repo: &Path, marker: &str) {
+    fn tiny_axd(repo: &Path, marker: &str) {
         std::fs::write(
             repo.join("Cargo.toml"),
             "[workspace]\nmembers = [\"crates/axio-dev\"]\nresolver = \"3\"\n",
@@ -1528,7 +1524,7 @@ mod tests {
         std::fs::create_dir_all(krate.join("src")).unwrap();
         std::fs::write(
             krate.join("Cargo.toml"),
-            "[package]\nname = \"axio-dev\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"ax-dev\"\npath = \"src/main.rs\"\n",
+            "[package]\nname = \"axio-dev\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"axd\"\npath = \"src/main.rs\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -1552,17 +1548,17 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "core.autocrlf", "false"]);
-        tiny_ax_dev(&repo, "main");
+        tiny_axd(&repo, "main");
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "main"]);
         let main = rev(&repo);
         git(&repo, &["update-ref", "refs/remotes/origin/main", &main]);
         // A fork's commit is in the clone and checked out; it must not build.
         git(&repo, &["checkout", "-q", "-b", "fork"]);
-        tiny_ax_dev(&repo, "fork");
+        tiny_axd(&repo, "fork");
         git(&repo, &["commit", "-q", "-am", "fork"]);
         let lock = try_lock(&cache).unwrap().unwrap();
-        let (sha, bin) = build_ax_dev(&cache, &repo, &lock).unwrap();
+        let (sha, bin) = build_axd(&cache, &repo, &lock).unwrap();
         assert_eq!(sha, main);
         let out = Command::new(&bin).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "main");
@@ -1624,7 +1620,7 @@ mod tests {
         assert_eq!(
             local_main(&check::MainChoice::Local {
                 sha: sha.into(),
-                line: "ax-dev: main is 5 commits ahead".into(),
+                line: "axd: main is 5 commits ahead".into(),
             })
             .as_ref()
             .map(|(sha, _)| sha.as_str()),
@@ -1633,7 +1629,7 @@ mod tests {
         assert!(local_main(&check::MainChoice::Release).is_none());
         assert!(
             local_main(&check::MainChoice::Unchecked {
-                line: "ax-dev: could not check".into(),
+                line: "axd: could not check".into(),
             })
             .is_none()
         );
@@ -1839,10 +1835,10 @@ mod tests {
             .arg("-C")
             .arg(dir)
             .args(args)
-            .env("GIT_AUTHOR_NAME", "ax-dev")
-            .env("GIT_AUTHOR_EMAIL", "ax-dev@localhost")
-            .env("GIT_COMMITTER_NAME", "ax-dev")
-            .env("GIT_COMMITTER_EMAIL", "ax-dev@localhost")
+            .env("GIT_AUTHOR_NAME", "axd")
+            .env("GIT_AUTHOR_EMAIL", "axd@localhost")
+            .env("GIT_COMMITTER_NAME", "axd")
+            .env("GIT_COMMITTER_EMAIL", "axd@localhost")
             .status()
             .unwrap();
         assert!(status.success(), "{args:?} in {}", dir.display());
@@ -1913,7 +1909,7 @@ mod tests {
         let list = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
                     \"foo,bar.exe\",\"1234\",\"Console\",\"1\",\"9,000 K\"\r\n\
                     \"say \"\"hi\"\".exe\",\"77\",\"Console\",\"1\",\"1,024 K\"\r\n\
-                    \"ax-dev.exe\",\"4000\",\"Console\",\"1\",\"2,048 K\"\r\n";
+                    \"axd.exe\",\"4000\",\"Console\",\"1\",\"2,048 K\"\r\n";
         // A comma inside a quoted name does not shift the pid column.
         assert_eq!(tasklist_liveness(true, list, 1234, me), Liveness::Alive);
         assert_eq!(tasklist_liveness(true, list, 77, me), Liveness::Alive);
@@ -1933,12 +1929,12 @@ mod tests {
         );
         assert_eq!(tasklist_liveness(true, list, 12, 5555), Liveness::Unknown);
         assert_eq!(
-            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\r\n", 12, me),
+            tasklist_liveness(true, "\"axd.exe\",\"4000\r\n", 12, me),
             Liveness::Unknown,
             "an unterminated quote"
         );
         assert_eq!(
-            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\"\r\n\"x\",\"n/a\"\r\n", 12, me),
+            tasklist_liveness(true, "\"axd.exe\",\"4000\"\r\n\"x\",\"n/a\"\r\n", 12, me),
             Liveness::Unknown,
             "a pid that is not a number"
         );

@@ -1,4 +1,4 @@
-//! git, only inside ax-dev's cache. Identity is set on the command so a merge
+//! git, only inside axd's cache. Identity is set on the command so a merge
 //! commit does not depend on the user's git config, and a missing credential
 //! fails instead of prompting.
 //!
@@ -25,10 +25,10 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Output, String> {
     cmd.arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_AUTHOR_NAME", "ax-dev")
-        .env("GIT_AUTHOR_EMAIL", "ax-dev@localhost")
-        .env("GIT_COMMITTER_NAME", "ax-dev")
-        .env("GIT_COMMITTER_EMAIL", "ax-dev@localhost")
+        .env("GIT_AUTHOR_NAME", "axd")
+        .env("GIT_AUTHOR_EMAIL", "axd@localhost")
+        .env("GIT_COMMITTER_NAME", "axd")
+        .env("GIT_COMMITTER_EMAIL", "axd@localhost")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| format!("git: {e}"))
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn repository_hooks_do_not_run() {
         let root = std::env::temp_dir().join(format!(
-            "ax-dev-hooks-{}",
+            "axd-hooks-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

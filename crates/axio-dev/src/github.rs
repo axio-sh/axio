@@ -1,6 +1,6 @@
 //! The public GitHub API for axio-sh/axio. No token: pulls and releases are
 //! public. The origin is fixed: tests pass a loopback base to each call, and
-//! nothing in the environment can point ax-dev at another API.
+//! nothing in the environment can point axd at another API.
 
 use crate::picker::{self, Pull};
 use serde::Deserialize;
@@ -231,7 +231,7 @@ fn get(url: &str, timeout: Duration, api: bool) -> Result<(Vec<u8>, String), Str
     };
     let resp = agent
         .get(url)
-        .header("user-agent", "ax-dev")
+        .header("user-agent", "axd")
         .header("accept", accept)
         .call()
         .map_err(|e| format!("{url}: {e}"))?;

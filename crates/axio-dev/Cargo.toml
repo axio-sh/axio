@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "ax-dev"
+name = "axd"
 path = "src/main.rs"
 
 [dependencies]

@@ -68,7 +68,7 @@ with the project.
 
 ## Try work in progress
 
-`ax-dev` runs axio from source, or from a dev build published for main or
+`axd` runs axio from source, or from a dev build published for main or
 one pull request, without replacing the `axio` you have installed. Its
 settings, sessions and sign-ins stay in their own folder.
 
@@ -84,48 +84,48 @@ powershell -File scripts/get.ps1 -Dev
 $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null
 ```
 
-`--dev` builds ax-dev from the main branch with `cargo install --locked`.
+`--dev` builds axd from the main branch with `cargo install --locked`.
 
 ```sh
-ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
-ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")
-ax-dev --status   # the build that is running, and where its settings live
-ax-dev --update   # build the current head of the chosen source, and ax-dev itself when main changed it
-ax-dev --help
+axd --pick     # main, an open pull request, several combined, a previous build, or the release
+axd            # run the chosen build; arguments pass through (axd -p "hello")
+axd --status   # the build that is running, and where its settings live
+axd --update   # build the current head of the chosen source, and axd itself when main changed it
+axd --help
 ```
 
 Latest main is the newest `-dev` prerelease when that build's commit is
 still main's head (a prerelease whose tag contains `-dev`, never GitHub's
-"latest"). ax-dev checks that file against the release's `SHA256SUMS`
-before it runs it. When main has moved past that commit, ax-dev says so and
+"latest"). axd checks that file against the release's `SHA256SUMS`
+before it runs it. When main has moved past that commit, axd says so and
 builds main's head locally. One pull request is its Actions artifact from
 `pr-build.yml`, and only when `gh` is installed and signed in; otherwise,
-and for several pull requests combined, ax-dev builds locally. A pull
+and for several pull requests combined, axd builds locally. A pull
 request that changes no file under `crates/` or the Cargo files is listed
 last as `no binary change` and is not built, since its build would be
 main's binary. Picking a pull request approves that exact commit. On launch, at most once an hour,
-ax-dev checks whether the chosen source moved. Main may update in the
+axd checks whether the chosen source moved. Main may update in the
 background (the checksummed `-dev` prerelease when it is still main's head,
 or a local build when main has moved past it or none is published). A pull
-request with new commits only prints a notice, for example `ax-dev: #173 has new
-commits (abc1234); run ax-dev --update to build them`. `--update` is what
+request with new commits only prints a notice, for example `axd: #173 has new
+commits (abc1234); run axd --update to build them`. `--update` is what
 builds that new commit. A pull request that merged or closed falls back to
 main once a main build is installed; until then the pull request build keeps
 running, and `--status` says so. Offline, the current build runs.
 
-ax-dev records the commit it was built from. When main has changed
+axd records the commit it was built from. When main has changed
 `crates/axio-dev`, a crate it uses by path such as `crates/axio-core`, or
-the workspace's build files since, `--update` builds ax-dev at main's head
+the workspace's build files since, `--update` builds axd at main's head
 from its trusted clone, as it builds axio, and renames
 the new binary over the old one (on Windows the running one is moved aside
-first). An ax-dev built from local changes or from a commit that is not on
+first). An axd built from local changes or from a commit that is not on
 main is left alone, with a notice and the install command that replaces it.
 
 A local build reports the version `scripts/dev-version.sh` gives its commit,
 the same as a downloaded dev build: for main, the next patch version after the
 last release, `-dev` and the commits since it, such as `0.13.2-dev.32+28e98fe`;
 for one pull request, `<version>-pr.<number>+<sha>`. Several pull requests
-combined use the main form for their merged commit. ax-dev keeps the binary
+combined use the main form for their merged commit. axd keeps the binary
 of the last three builds, so `--pick` can switch back to an earlier one, and
 the source tree of the running build and of the build before it, its
 rollback. A tree is a whole cargo target folder (about 100 MB); every other
@@ -137,19 +137,19 @@ only. Refresh tokens, access tokens, and ChatGPT and MCP sign-ins are not
 copied, so sign in once inside the dev build for those. Dev settings live in `~/.local/share/axio-dev/home` (on
 Windows, `%LOCALAPPDATA%\axio-dev\home`).
 
-A binary ax-dev downloads is not quarantined by the download itself: only
-browsers and some other apps set `com.apple.quarantine`. ax-dev does not
+A binary axd downloads is not quarantined by the download itself: only
+browsers and some other apps set `com.apple.quarantine`. axd does not
 strip attributes. It checks the SHA-256 of a dev prerelease (or, for a pull
 request, that the Actions run's full commit is the one that was picked),
 marks the file executable, and if
 `com.apple.quarantine` is set anyway it stops. Clear it yourself, then run
-ax-dev again:
+axd again:
 
 ```sh
 xattr -d com.apple.quarantine ~/.local/share/axio-dev/bin/<id>/axio
 ```
 
-To remove ax-dev and leave the release:
+To remove axd and leave the release:
 
 ```sh
 curl -fsSL https://axio.sh/install | sh -s -- --dev --uninstall
@@ -159,7 +159,7 @@ curl -fsSL https://axio.sh/install | sh -s -- --dev --uninstall
 $env:AXIO_DEV = '1'; $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex
 ```
 
-That removes the `ax-dev` binary only. Delete the cache folder to erase dev
+That removes the `axd` binary only. Delete the cache folder to erase dev
 builds and settings.
 
 Runs on macOS, Linux and Windows 11. On Windows it needs

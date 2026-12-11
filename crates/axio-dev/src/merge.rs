@@ -77,7 +77,7 @@ mod tests {
     impl Tmp {
         fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "ax-dev-{name}-{}-{}",
+                "axd-{name}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
