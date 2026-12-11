@@ -441,4 +441,151 @@ mod tests {
         assert!(compacted[0].text().contains("two") && compacted[0].text().contains("did one"));
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "axio-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn body_after_header(bytes: &[u8]) -> &[u8] {
+        match bytes.iter().position(|b| *b == b'\n') {
+            Some(i) => &bytes[i + 1..],
+            None => &[],
+        }
+    }
+
+    #[test]
+    fn a_title_round_trips() {
+        let dir = scratch("title");
+        let mut s = Session::create(&dir, Path::new("/w")).unwrap();
+        s.append(&Message::user_text("hello")).unwrap();
+        let path = s.path.clone();
+        let before = std::fs::read(&path).unwrap();
+        s.set_title("Ship the parser").unwrap();
+        assert_eq!(title(&path).unwrap().as_deref(), Some("Ship the parser"));
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(
+            body_after_header(&after),
+            body_after_header(&before),
+            "a title is a field on the header, and the transcript bytes stay"
+        );
+        let header: Value =
+            serde_json::from_slice(&after[..after.iter().position(|b| *b == b'\n').unwrap()])
+                .unwrap();
+        assert_eq!(header["type"], "session");
+        assert_eq!(header["title"], "Ship the parser");
+        assert_eq!(header["cwd"], "/w");
+        assert_eq!(load(&path).unwrap()[0].text(), "hello");
+        s.set_title("hello\nworld\r\nagain").unwrap();
+        assert_eq!(title(&path).unwrap().as_deref(), Some("hello world again"));
+        let renamed = std::fs::read(&path).unwrap();
+        assert_eq!(
+            body_after_header(&renamed),
+            body_after_header(&before),
+            "renaming still leaves the transcript bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_session_without_a_title_still_loads() {
+        let dir = scratch("old-session");
+        let path = dir.join("old.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"session\",\"version\":1,\"cwd\":\"/w\",\"created_ms\":1}\n\
+             {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"legacy prompt\"}]}}\n",
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap()[0].text(), "legacy prompt");
+        assert_eq!(title(&path).unwrap(), None);
+        let listed = recent(&dir, 10);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].title.is_none());
+        assert_eq!(listed[0].label(), "legacy prompt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_matches_a_title_or_the_first_prompt_ignoring_case() {
+        let dir = scratch("search");
+        let mut named = Session::create(&dir, Path::new("/w")).unwrap();
+        named.set_title("Parser").unwrap();
+        named.append(&Message::user_text("hello")).unwrap();
+        let named_path = named.path.clone();
+        let mut prompted = Session::create(&dir, Path::new("/w")).unwrap();
+        prompted.append(&Message::user_text("Fix the parser")).unwrap();
+        let mut other = Session::create(&dir, Path::new("/w")).unwrap();
+        other.set_title("Notes").unwrap();
+        other.append(&Message::user_text("goodbye")).unwrap();
+        let mut later = Session::create(&dir, Path::new("/w")).unwrap();
+        later.append(&Message::user_text("hello there")).unwrap();
+        later
+            .append(&Message::Assistant {
+                content: vec![Block::Text {
+                    text: "the parser is fine".into(),
+                }],
+            })
+            .unwrap();
+        let later_path = later.path.clone();
+        drop((named, prompted, other, later));
+
+        let found = search(&dir, "pArSeR");
+        assert_eq!(found.len(), 2, "title and first prompt, not later messages");
+        assert!(found.iter().any(|s| s.path == named_path));
+        assert!(found.iter().all(|s| s.path != later_path));
+        let hello = search(&dir, "HELLO");
+        assert_eq!(hello.len(), 1);
+        assert_eq!(hello[0].title.as_deref(), Some("Parser"));
+        assert_eq!(search(&dir, "Goodbye").len(), 1);
+        assert!(search(&dir, "nope").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fork_leaves_the_original_byte_for_byte() {
+        let home = scratch("fork");
+        let cwd = home.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut s = Session::create(&dir_for(&home, &cwd), &cwd).unwrap();
+        s.set_title("Ship it").unwrap();
+        s.append(&Message::user_text("do the thing")).unwrap();
+        s.append(&Message::Assistant {
+            content: vec![Block::Text { text: "ok".into() }],
+        })
+        .unwrap();
+        let parent = s.path.clone();
+        drop(s);
+        let before = std::fs::read(&parent).unwrap();
+        let copy = fork(&home, &parent, &cwd).unwrap();
+        assert_eq!(std::fs::read(&parent).unwrap(), before);
+        assert_ne!(copy, parent);
+        assert_eq!(title(&parent).unwrap().as_deref(), Some("Ship it"));
+        assert_eq!(title(&copy).unwrap().as_deref(), Some("Ship it (fork)"));
+        let loaded = load(&copy).unwrap();
+        assert_eq!(loaded[0].text(), "do the thing");
+        assert_eq!(loaded[1].text(), "ok");
+
+        let mut plain = Session::create(&dir_for(&home, &cwd), &cwd).unwrap();
+        plain.append(&Message::user_text("do the thing")).unwrap();
+        let plain_path = plain.path.clone();
+        drop(plain);
+        let plain_before = std::fs::read(&plain_path).unwrap();
+        let plain_copy = fork(&home, &plain_path, &cwd).unwrap();
+        assert_eq!(std::fs::read(&plain_path).unwrap(), plain_before);
+        assert_eq!(
+            title(&plain_copy).unwrap().as_deref(),
+            Some("do the thing (fork)")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
