@@ -10,7 +10,7 @@ permissions:
 # A new push makes the previous build of the same pull request useless. A
 # label is its own group, so adding one never cancels a running build.
 concurrency:
-  group: pr-build-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && github.event.label.name || 'push' }}
+  group: pr-build-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'event-push' }}
   cancel-in-progress: true
 
 jobs:
@@ -46,14 +46,13 @@ jobs:
             echo "build=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          git show "$BASE:scripts/build-scope.sh" > "$RUNNER_TEMP/build-scope.sh"
-          if ! bash "$RUNNER_TEMP/build-scope.sh" "$(git merge-base "$BASE" "$HEAD")" "$HEAD" > "$RUNNER_TEMP/scope.txt"; then
-            cat "$RUNNER_TEMP/scope.txt"
-            echo "::warning::could not decide whether to build; building"
-            echo "build=true" | tee -a "$GITHUB_OUTPUT"
+          if git show "$BASE:scripts/build-scope.sh" > "$RUNNER_TEMP/build-scope.sh" &&
+            merge_base=$(git merge-base "$BASE" "$HEAD") &&
+            bash "$RUNNER_TEMP/build-scope.sh" "$merge_base" "$HEAD"; then
             exit 0
           fi
-          cat "$RUNNER_TEMP/scope.txt"
+          echo "::warning::could not decide whether to build; building"
+          echo "build=true" | tee -a "$GITHUB_OUTPUT"
 
   # Only PRs from this repository are stamped and uploaded: axd offers
   # uploaded PR builds to install, and a fork's build must never be one of

@@ -25,8 +25,10 @@ base=$(git rev-parse HEAD)
 failures=0
 expect() {
   want=$1 name=$2
-  if out=$(BUILD_REQUESTED=${requested:-} bash "$root/scripts/build-scope.sh" "$base" HEAD 2>&1); then
-    case $out in *"build needed"*) got=needed ;; *) got=skipped ;; esac
+  : > "$tmp/output"
+  if out=$(BUILD_REQUESTED=${requested:-} GITHUB_OUTPUT="$tmp/output" bash "$root/scripts/build-scope.sh" "$base" HEAD 2>&1); then
+    # What the workflow reads is the output file, not the message.
+    case $(cat "$tmp/output") in build=true) got=needed ;; build=false) got=skipped ;; *) got="output '$(cat "$tmp/output")'" ;; esac
   else
     got=error
   fi
@@ -68,6 +70,8 @@ done
 printf '#\n' > e2e/dev-release.sh && change
 expect needed "the dev-release check the build runs"
 printf 'name: ci\n' > .github/workflows/ci.yml && change
+expect needed "ci, whose coverage lets source changes skip the build"
+printf 'name: other\non: push\n' > .github/workflows/other.yml && change
 expect skipped "another workflow"
 printf 'z\n' > docs/a.md && change
 requested="the ci:build label" expect needed "the label"

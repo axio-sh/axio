@@ -12,9 +12,15 @@
 #   - the workflows that build and publish (pr-build, build-binaries,
 #     release, dev-release) and the check they run (e2e/dev-release.sh);
 #   - the installers and the version and formula scripts;
+#   - ci.yml, whose coverage is why a source change skips the build;
 #   - this script.
 # Set BUILD_REQUESTED to a reason to build anyway (the ci:build label).
 # Main builds every commit through dev-release, and releases build too.
+#
+# Not built on a pull request: a source change that only a release build
+# for one target compiles (cfg on windows and not(debug_assertions), or on
+# musl). dev-release builds it on main, and a red build there publishes
+# nothing; the owner chose that over building every pull request.
 #
 # pr-build.yml runs the base branch's copy, so a pull request cannot change
 # the rule for its own run.
@@ -53,6 +59,7 @@ while IFS= read -r -d '' path; do
     Cargo.toml | Cargo.lock | */Cargo.toml | rust-toolchain.toml | .cargo/* | build.rs | */build.rs | \
       .github/workflows/pr-build.yml | .github/workflows/build-binaries.yml | \
       .github/workflows/release.yml | .github/workflows/dev-release.yml | e2e/dev-release.sh | \
+      .github/workflows/ci.yml | \
       scripts/get.sh | scripts/get.ps1 | scripts/formula.sh | scripts/dev-version.sh | \
       scripts/build-scope.sh)
       reasons+=("$path") ;;
