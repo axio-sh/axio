@@ -1020,11 +1020,16 @@ fn denies(rule: &Rule, tool: &str, input: &Value, cwd: &Path) -> bool {
 /// `permissions.json` rather than the repository, so a cloned project cannot
 /// grant itself permissions.
 pub fn project_rules(home: &Path, root: &Path) -> Vec<Rule> {
+    // A path that isn't UTF-8 has no exact key: its lossy form is shared
+    // with other paths, so it gets no project rules at all.
+    let Some(key) = root.to_str() else {
+        return Vec::new();
+    };
     let doc: Value = std::fs::read_to_string(home.join("permissions.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    doc["projects"][root.display().to_string()]
+    doc["projects"][key]
         .as_array()
         .into_iter()
         .flatten()
@@ -1033,6 +1038,12 @@ pub fn project_rules(home: &Path, root: &Path) -> Vec<Rule> {
 }
 
 pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), String> {
+    let Some(key) = root.to_str() else {
+        return Err(format!(
+            "{} is not valid UTF-8, so a rule for it can't be kept apart from other projects",
+            root.display()
+        ));
+    };
     let path = home.join("permissions.json");
     // A file that is there but doesn't read is someone's saved rules with a
     // typo in them: writing over it would lose every rule, so say so instead.
@@ -1057,8 +1068,7 @@ pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), St
     if !doc["projects"].is_object() {
         doc["projects"] = serde_json::json!({});
     }
-    let key = root.display().to_string();
-    let list = doc["projects"][&key]
+    let list = doc["projects"][key]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -1066,7 +1076,7 @@ pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), St
     if !list.iter().any(|v| v.as_str() == Some(&text)) {
         let mut list = list;
         list.push(Value::String(text));
-        doc["projects"][&key] = Value::Array(list);
+        doc["projects"][key] = Value::Array(list);
     }
     crate::private::dir(home).map_err(|e| e.to_string())?;
     crate::private::write(&path, format!("{doc:#}\n").as_bytes())
@@ -1811,6 +1821,31 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&home);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_path_that_is_not_utf8_never_shares_another_projects_rules() {
+        use std::os::unix::ffi::OsStrExt;
+        // Both paths print as "/work/�"; keyed by that, a rule saved for one
+        // would be applied to the other.
+        let one = Path::new(std::ffi::OsStr::from_bytes(b"/work/\x80"));
+        let other = Path::new(std::ffi::OsStr::from_bytes(b"/work/\x81"));
+        let home = std::env::temp_dir().join(format!("axio-perm-utf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let saved = save_project_rule(&home, one, &rule("Bash(cargo test:*)"));
+        assert!(saved.is_err(), "a rule for a path that can't be keyed exactly is refused");
+        assert!(project_rules(&home, other).is_empty());
+        // A file that already holds the lossy key is not read for either path.
+        std::fs::write(
+            home.join("permissions.json"),
+            "{\"projects\": {\"/work/\u{fffd}\": [\"Bash(cargo test:*)\"]}}\n",
+        )
+        .unwrap();
+        assert!(project_rules(&home, one).is_empty());
+        assert!(project_rules(&home, other).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
