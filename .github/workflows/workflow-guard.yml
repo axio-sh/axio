@@ -5,12 +5,20 @@ name: workflow-guard
 # PR into main that changes .github/ until a maintainer labels it
 # workflows-reviewed. The pass belongs to the commit that was head when the
 # label was added: every push, and every change of base, removes the label.
+# Only the run for adding the label reads it; any other event passes only if
+# this workflow's last decided run at the same head passed. So a newer event
+# may cancel an older run: a cancelled synchronize run leaves a stale label
+# that nothing trusts, and a cancelled labeled run costs a re-label.
 #
 # It checks out nothing and runs no code from the pull request.
 on:
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+concurrency:
+  group: workflow-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions: {}
 
@@ -21,6 +29,8 @@ jobs:
       contents: read
       # Removing the label after a push or a change of base.
       pull-requests: write
+      # This workflow's earlier runs at the same head.
+      actions: read
     steps:
       - shell: bash
         env:
@@ -33,6 +43,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           SENDER: ${{ github.event.sender.login }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           wanted=workflows-reviewed
@@ -90,19 +101,30 @@ jobs:
 
           if [ "$ACTION" = labeled ] && [ "$LABEL" = "$wanted" ]; then
             same_head
+            # A re-run of this run after the label was removed must not pass.
+            has_label || { echo "$wanted is no longer on this PR."; exit 1; }
             maintainer "$SENDER"
             exit 0
           fi
 
-          # Title and body edits re-run this check. Every push and base change
-          # removes the label, so a label still present was added for this head.
-          if [ "$ACTION" = edited ] && has_label; then
-            same_head
-            labeler=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
-              --jq ".[] | select(.event == \"labeled\" and .label.name == \"$wanted\") | .actor.login" | tail -n 1)
-            maintainer "$labeler"
-            exit 0
+          if [ "$ACTION" = unlabeled ] && [ "$LABEL" = "$wanted" ]; then
+            echo "$wanted was removed. A maintainer adds it again after reviewing $HEAD."
+            exit 1
           fi
 
+          # Any other event trusts no label: the synchronize run that would
+          # remove a stale one may have been cancelled. It passes only if this
+          # workflow's last decided run at this head (not this run; cancelled
+          # and skipped runs decide nothing) passed. A pull request can make
+          # neither kind of impostor count: a check run it creates is not a
+          # workflow run, and its branch's copy of this file runs only on
+          # events other than pull_request_target.
+          same_head
+          last=$(gh api "repos/$REPO/actions/workflows/workflow-guard.yml/runs?head_sha=$HEAD&event=pull_request_target&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID and .conclusion != null and .conclusion != \"cancelled\" and .conclusion != \"skipped\")] | sort_by(.created_at, .id) | last | .conclusion // \"none\"")
+          if [ "$last" = success ]; then
+            echo "workflow-guard last passed at $HEAD, and nothing since has failed it."
+            exit 0
+          fi
           echo "This PR changes .github/. A maintainer adds $wanted after reviewing its latest commit."
           exit 1
