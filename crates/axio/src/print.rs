@@ -1,8 +1,9 @@
 //! `axio -p --output-format json|stream-json`: one turn as JSON on stdout,
 //! for scripts and CI, in place of the terminal's drawing.
 
-use crate::agent::{Agent, Ui};
-use crate::provider::{Delta, Stop, Usage};
+use crate::agent::Agent;
+use crate::provider::Usage;
+use axio_core::front_end::{Event, FrontEnd};
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -59,16 +60,29 @@ impl Lines<'_> {
     }
 }
 
-impl Ui for Lines<'_> {
-    fn delta(&mut self, d: Delta) {
-        if let Delta::Text(text) = d {
-            self.step(json!({"type": "text", "text": text}));
+impl FrontEnd for Lines<'_> {
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::Text(text) => self.step(json!({"type": "text", "text": text})),
+            Event::ToolStart { name, input } => self.tool_start(name, input),
+            Event::ToolEnd(result) => self.tool_end(result),
+            Event::Usage(usage) => self.usage(usage),
+            Event::Notice(text) => self.notice(text),
+            _ => {}
         }
     }
+
+    fn interrupted(&mut self) -> bool {
+        self.gone
+    }
+}
+
+impl Lines<'_> {
     fn tool_start(&mut self, name: &str, input: &Value) {
         self.step(json!({"type": "tool", "name": name, "input": input}));
         self.call = Some((name.into(), input.clone()));
     }
+
     fn tool_end(&mut self, result: &Result<String, String>) {
         let (ok, text) = match result {
             Ok(text) => (true, text),
@@ -83,16 +97,14 @@ impl Ui for Lines<'_> {
                 .push(json!({"name": name, "input": input, "reason": text}));
         }
     }
-    fn stopped(&mut self, _: &Stop) {}
+
     fn usage(&mut self, u: Usage) {
         self.usage.input += u.input;
         self.usage.output += u.output;
         self.usage.cache_read += u.cache_read;
         self.usage.cache_write += u.cache_write;
     }
-    fn interrupted(&mut self) -> bool {
-        self.gone
-    }
+
     fn notice(&mut self, text: &str) {
         if self.stream {
             self.emit(json!({"type": "notice", "text": text}));
@@ -156,4 +168,66 @@ pub fn run(
     }
     lines.emit(last);
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{Delta, Model, Reply, Stop};
+    use std::io;
+
+    #[test]
+    fn a_broken_stream_writer_stops_before_the_next_delta() {
+        #[derive(Default)]
+        struct Writer {
+            bytes: Vec<u8>,
+            flushes: usize,
+        }
+
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                if self.flushes == 2 {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                Ok(())
+            }
+        }
+
+        let mut agent = Agent::new(
+            Model::parse("golden/fixture"),
+            "/fixture".into(),
+            String::new(),
+        );
+        agent.set_complete(|_, on| {
+            on(Delta::Text("first"));
+            on(Delta::Text("second"));
+            Ok(Reply {
+                content: Vec::new(),
+                stop: Stop::EndTurn,
+                usage: Usage::default(),
+            })
+        });
+        let mut writer = Writer::default();
+        assert!(!run(
+            &mut agent,
+            "startup",
+            "go",
+            Format::StreamJson,
+            &mut writer
+        ));
+        let bytes = String::from_utf8(writer.bytes).unwrap();
+        let mut lines = bytes.lines();
+        assert!(lines.next().unwrap().ends_with(r#""type":"start"}"#));
+        assert_eq!(lines.next(), Some(r#"{"text":"first","type":"text"}"#));
+        let last: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(last["type"], "error");
+        assert_eq!(last["message"], crate::agent::ABORTED);
+        assert_eq!(lines.next(), None);
+        assert_eq!(writer.flushes, 3);
+    }
 }

@@ -28,6 +28,8 @@ pub mod crypto;
 /// A saved session as Markdown. The `axio export` command — argument parsing
 /// and where the text goes — is the binary's.
 pub mod export;
+/// Blocking adapter callbacks for turn events and questions.
+pub mod front_end;
 /// Hooks: commands run at fixed points, in the wire format other harnesses share.
 pub mod hooks;
 /// Offers from other harnesses: hooks, plugins, MCP servers and skills.

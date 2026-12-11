@@ -201,6 +201,50 @@ fn windows_git_root() -> PathBuf {
         .to_owned()
 }
 
+fn fixture_command(root: &Path, home: &Path, work: &Path, port: u16) -> Command {
+    let bin =
+        std::env::var_os("AXIO_GOLDEN_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_axio").into());
+    let mut axio = Command::new(bin);
+    axio.current_dir(work)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TEMP", root.join("tmp"))
+        .env("TMP", root.join("tmp"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("AXIO_HOME", home)
+        .env("GOLDEN_BASE_URL", format!("http://127.0.0.1:{port}/v1"))
+        .env("GOLDEN_API_KEY", "local-test-key")
+        .env("LC_ALL", "C");
+    #[cfg(windows)]
+    {
+        let git = windows_git_root();
+        let tools = git.join("usr/bin");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(tools.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        axio.env("PATH", path)
+            .env("AXIO_BASH", git.join("bin/bash.exe"));
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                axio.env(name, value);
+            }
+        }
+    }
+
+    axio
+}
+
+#[path = "golden/adapters.rs"]
+mod adapters;
+
 #[test]
 fn golden_cli_session() {
     let fixture: Value = serde_json::from_str(include_str!("golden/session.json")).unwrap();
@@ -251,60 +295,24 @@ fn golden_cli_session() {
     let (running, exited) = mpsc::channel();
     let server = std::thread::spawn(move || serve(listener, &replies, exited));
 
-    let bin =
-        std::env::var_os("AXIO_GOLDEN_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_axio").into());
-    let mut axio = Command::new(bin);
-    axio.current_dir(&work)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", root.join("home"))
-        .env("USERPROFILE", root.join("home"))
-        .env("TMPDIR", root.join("tmp"))
-        .env("TEMP", root.join("tmp"))
-        .env("TMP", root.join("tmp"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("AXIO_HOME", &home)
-        .env("GOLDEN_BASE_URL", format!("http://127.0.0.1:{port}/v1"))
-        .env("GOLDEN_API_KEY", "local-test-key")
-        .env("LC_ALL", "C")
-        .args([
-            "--no-session",
-            "--no-project-config",
-            "--profile",
-            "golden",
-            "-m",
-            "golden/fixture",
-            "--permission-mode",
-            "bypassPermissions",
-            "-p",
-            "--output-format",
-            "stream-json",
-            fixture["prompt"].as_str().unwrap(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(root.join("stdout")).unwrap())
-        .stderr(fs::File::create(root.join("stderr")).unwrap());
-    #[cfg(windows)]
-    {
-        let git = windows_git_root();
-        let tools = git.join("usr/bin");
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(
-            std::iter::once(tools.clone()).chain(std::env::split_paths(&path)),
-        )
-        .unwrap();
-        axio.env("PATH", path)
-            .env("AXIO_BASH", git.join("bin/bash.exe"));
-        for name in ["SystemRoot", "WINDIR"] {
-            if let Some(value) = std::env::var_os(name) {
-                axio.env(name, value);
-            }
-        }
-    }
-
+    let mut axio = fixture_command(root, &home, &work, port);
+    axio.args([
+        "--no-session",
+        "--no-project-config",
+        "--profile",
+        "golden",
+        "-m",
+        "golden/fixture",
+        "--permission-mode",
+        "bypassPermissions",
+        "-p",
+        "--output-format",
+        "stream-json",
+        fixture["prompt"].as_str().unwrap(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(fs::File::create(root.join("stdout")).unwrap())
+    .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
