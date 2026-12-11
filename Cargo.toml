@@ -12,7 +12,33 @@ license = "Apache-2.0"
 repository = "https://github.com/axio-sh/axio"
 
 [profile.release]
+# Smaller code than opt-level 3. JSON parsing and the session loop stay
+# at 3: opt-level s everywhere slowed the 1,000-turn resume (#232).
+# ryu is not in this tree; zmij is the formatter serde_json uses, and
+# serde_core is where serde's derive runtime lives.
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.axio-core]
+opt-level = 3
+
+[profile.release.package.serde]
+opt-level = 3
+
+[profile.release.package.serde_core]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.itoa]
+opt-level = 3
+
+[profile.release.package.zmij]
+opt-level = 3
