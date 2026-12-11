@@ -159,4 +159,14 @@ leaks=$(git ls-files -z | xargs -0 grep -aoE "$home" 2>/dev/null |
 [ -z "$leaks" ] || fail "tracked files name a home folder: $(echo "$leaks" | tr '\n' ' ')"
 echo "consistency: no tracked bytecode or home folders"
 
+# 8. Pull requests skip macOS only when scripts/ci-scope.sh says so; its
+#    fixtures pin which changes count as macOS-specific. ci.yml runs the base
+#    branch's copy, so a pull request cannot rewrite the rule for its own run.
+sh scripts/test-ci-scope.sh > /dev/null || fail "scripts/test-ci-scope.sh failed: run it to see which case"
+grep -q 'git show "$BASE:scripts/ci-scope.sh"' .github/workflows/ci.yml ||
+  fail ".github/workflows/ci.yml does not run the base branch's scripts/ci-scope.sh"
+! grep -Eq '^ +(bash +)?scripts/ci-scope\.sh' .github/workflows/ci.yml ||
+  fail ".github/workflows/ci.yml runs the pull request's own scripts/ci-scope.sh"
+echo "consistency: the macOS scope fixtures pass"
+
 echo "consistency: everything agrees"
