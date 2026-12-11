@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum Message {
     User { content: Vec<Block> },
@@ -9,6 +10,7 @@ pub enum Message {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
     Text {
@@ -22,6 +24,7 @@ pub enum Block {
     ToolResult {
         id: String,
         output: String,
+        #[serde(default)]
         is_error: bool,
     },
     /// An image the user attached, base64-encoded.
@@ -38,12 +41,17 @@ pub enum Block {
 }
 
 impl Message {
-    /// A transcript `message` object. Serde's derived `Deserialize` for this
-    /// enum is a large monomorphization that nothing else needs.
-    pub fn from_stored(v: &Value) -> Option<Self> {
-        let role = v.get("role")?.as_str()?;
-        let content = blocks_from_stored(v.get("content")?)?;
-        match role {
+    /// A transcript `message` object. Strings are moved out of `v`, so a
+    /// line parsed once is not copied again. Serde's derived `Deserialize`
+    /// is test-only: in a release build it was one of the larger copies.
+    pub fn from_stored(v: Value) -> Option<Self> {
+        let mut obj = match v {
+            Value::Object(map) => map,
+            _ => return None,
+        };
+        let role = take_string(&mut obj, "role")?;
+        let content = blocks_from_stored(obj.remove("content")?)?;
+        match role.as_str() {
             "user" => Some(Message::User { content }),
             "assistant" => Some(Message::Assistant { content }),
             _ => None,
@@ -98,41 +106,50 @@ impl Message {
 }
 
 /// A JSON array of transcript blocks. `None` when `v` is not that array,
-/// including when one element is not a block.
-pub fn blocks_from_stored(v: &Value) -> Option<Vec<Block>> {
-    v.as_array()?.iter().map(block).collect()
+/// including when one element is not a block. Strings are moved out of `v`.
+pub fn blocks_from_stored(v: Value) -> Option<Vec<Block>> {
+    let Value::Array(items) = v else {
+        return None;
+    };
+    items.into_iter().map(block).collect()
 }
 
-fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str)
+fn take_string(obj: &mut serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    match obj.remove(key)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
 }
 
-fn block(v: &Value) -> Option<Block> {
-    match field(v, "type")? {
+fn block(v: Value) -> Option<Block> {
+    let Value::Object(mut obj) = v else {
+        return None;
+    };
+    match take_string(&mut obj, "type")?.as_str() {
         "text" => Some(Block::Text {
-            text: field(v, "text")?.to_string(),
+            text: take_string(&mut obj, "text")?,
         }),
         "tool_call" => Some(Block::ToolCall {
-            id: field(v, "id")?.to_string(),
-            name: field(v, "name")?.to_string(),
-            input: v.get("input")?.clone(),
+            id: take_string(&mut obj, "id")?,
+            name: take_string(&mut obj, "name")?,
+            input: obj.remove("input")?,
         }),
         "tool_result" => Some(Block::ToolResult {
-            id: field(v, "id")?.to_string(),
-            output: field(v, "output")?.to_string(),
-            is_error: match v.get("is_error") {
+            id: take_string(&mut obj, "id")?,
+            output: take_string(&mut obj, "output")?,
+            is_error: match obj.remove("is_error") {
                 None => false,
-                Some(Value::Bool(b)) => *b,
+                Some(Value::Bool(b)) => b,
                 Some(_) => return None,
             },
         }),
         "image" => Some(Block::Image {
-            media_type: field(v, "media_type")?.to_string(),
-            data: field(v, "data")?.to_string(),
+            media_type: take_string(&mut obj, "media_type")?,
+            data: take_string(&mut obj, "data")?,
         }),
         "opaque" => Some(Block::Opaque {
-            provider: field(v, "provider")?.to_string(),
-            value: v.get("value")?.clone(),
+            provider: take_string(&mut obj, "provider")?,
+            value: obj.remove("value")?,
         }),
         _ => None,
     }
@@ -213,9 +230,9 @@ mod tests {
             .unwrap()
             .remove("is_error");
         stored["extra"] = json!(1);
-        assert_eq!(Message::from_stored(&stored), Some(original));
+        assert_eq!(Message::from_stored(stored), Some(original));
         assert_eq!(
-            Message::from_stored(&json!({"role": "nope", "content": []})),
+            Message::from_stored(json!({"role": "nope", "content": []})),
             None
         );
     }
