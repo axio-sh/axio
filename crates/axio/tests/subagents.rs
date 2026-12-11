@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct Seen {
-    at: Instant,
     children_replied: usize,
     body: Value,
 }
@@ -49,7 +48,6 @@ fn serve(reply: fn(&Value) -> Reply) -> (u16, Arc<Mutex<Vec<Seen>>>) {
                 }
                 let body: Value = serde_json::from_slice(&body).unwrap();
                 log.lock().unwrap().push(Seen {
-                    at: Instant::now(),
                     children_replied: children_replied.load(Ordering::SeqCst),
                     body: body.clone(),
                 });
@@ -343,7 +341,7 @@ fn closing_an_attached_childs_input_stops_it() {
 }
 
 #[test]
-fn the_parallel_setting_limits_running_sub_agents() {
+fn the_legacy_parallel_setting_is_accepted_and_reported_once() {
     let (port, seen) = serve(two_explorers);
     let home = home("serial", port);
     std::fs::write(
@@ -357,13 +355,16 @@ fn the_parallel_setting_limits_running_sub_agents() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let notices = stderr
+        .lines()
+        .filter(|line| line.contains("subagents.parallel is deprecated"))
+        .count();
+    assert_eq!(notices, 1, "{stderr}");
     let seen = seen.lock().unwrap();
     let children: Vec<&Seen> = seen.iter().filter(|s| is_child(&s.body)).collect();
     assert_eq!(children.len(), 2);
-    assert!(
-        children[1].at - children[0].at >= Duration::from_millis(350),
-        "the second child waited for the first"
-    );
+    assert_eq!(children[1].children_replied, 1, "B must wait for A's reply");
 }
 
 /// A one-tool MCP server: this test binary re-run with AXIO_TEST_MCP set.

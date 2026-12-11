@@ -951,12 +951,6 @@ pub fn settings(agent: &mut Agent, term: &mut ui::Term, home: &Path, models: &mu
                 None => return,
             }
         }
-        ["subagents", "parallel"] => {
-            match pick_one(term, "Sub-agents at once", &["1", "2", "3", "4", "6", "8"]) {
-                Some(v) => serde_json::json!(v.parse::<u64>().unwrap_or(4)),
-                None => return,
-            }
-        }
         ["subagents", "nesting"] => {
             match pick_one(term, "Sub-agent nesting", &["0", "1", "2", "3"]) {
                 Some(v) => serde_json::json!(v.parse::<u64>().unwrap_or(0)),

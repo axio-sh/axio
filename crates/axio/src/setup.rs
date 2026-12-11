@@ -30,6 +30,7 @@ impl SetupHost for Console {
             ),
             Notice::Duplicate(what) => eprintln!("axio: ignored duplicate {what}"),
             Notice::InvalidRule(rule) => eprintln!("axio: ignored the permission rule {rule:?}"),
+            Notice::DeprecatedSetting(key) => eprintln!("axio: {key} is deprecated and ignored"),
             Notice::SkippedHook(why) => eprintln!("axio: skipped hook: {why}"),
             Notice::SkippedMcp(why) => eprintln!("axio: skipped MCP server: {why}"),
             Notice::McpFailed(why) => eprintln!(

@@ -52,7 +52,7 @@ pub struct StatusLine {
 pub struct Subagents {
     /// Levels below the main agent that may start sub-agents (0 by default).
     pub nesting: Option<u32>,
-    /// Host concurrency limit when it runs multiple plans.
+    /// Deprecated. Accepted for compatibility and ignored.
     pub parallel: Option<usize>,
     /// The model a role's `fast` means.
     pub fast_model: Option<String>,
@@ -164,7 +164,7 @@ pub fn set(home: &Path, key: &str, value: serde_json::Value) -> Result<(), Strin
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Sets a possibly nested key, such as `["subagents", "parallel"]`, in
+/// Sets a possibly nested key, such as `["subagents", "nesting"]`, in
 /// `home/settings.json`, keeping everything else.
 pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<(), String> {
     let Some((first, rest)) = path.split_first() else {
