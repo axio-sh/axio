@@ -747,9 +747,12 @@ fn host(url: &str) -> Option<String> {
 
 /// `path` made absolute against `cwd`, with `.` and `..` worked out.
 fn normalize(path: &str, cwd: &Path) -> PathBuf {
-    let joined = cwd.join(path);
+    normalize_path(&cwd.join(path))
+}
+
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for c in joined.components() {
+    for c in path.components() {
         match c {
             std::path::Component::ParentDir => {
                 out.pop();
@@ -850,10 +853,9 @@ pub struct Permissions {
 impl Permissions {
     pub fn decide(&self, tool: &str, input: &Value, cwd: &Path) -> Verdict {
         let protected = match tool {
-            "Write" | "Edit" => input["file_path"].as_str().is_some_and(|p| {
-                crate::sandbox::dispatch_protected(&normalize(p, cwd))
-                    || crate::sandbox::dispatch_protected(&cwd.join(p))
-            }),
+            "Write" | "Edit" => input["file_path"]
+                .as_str()
+                .is_some_and(|p| crate::sandbox::dispatch_protected(&cwd.join(p))),
             "Bash" => check_dispatch_bash(input["command"].as_str().unwrap_or(""), cwd).is_err(),
             _ => false,
         };
@@ -1016,13 +1018,38 @@ impl Permissions {
 pub(crate) const DISPATCH_DENIED: &str = "Axio dispatch state is protected from tool writes";
 
 pub(crate) fn check_dispatch_bash(command: &str, cwd: &Path) -> Result<(), &'static str> {
+    check_dispatch_bash_paths(
+        command,
+        cwd,
+        &crate::context::home().join("dispatch"),
+        crate::context::user_home().as_deref(),
+    )
+}
+
+fn check_dispatch_bash_paths(
+    command: &str,
+    cwd: &Path,
+    dispatch: &Path,
+    home: Option<&Path>,
+) -> Result<(), &'static str> {
     let mut denied = false;
     // Use the same literal words and redirections as the Bash deny checker.
     // A general shell command needs the full profile's sandbox.
     let _ = plain(command, &mut |word| {
-        denied |= !word.dynamic
-            && !word.text.is_empty()
-            && crate::sandbox::dispatch_protected(&cwd.join(&word.text));
+        if denied || word.text.is_empty() {
+            return;
+        }
+        // The scanner represents both $HOME and its braced form as $HOME.
+        let home_tail = word
+            .text
+            .strip_prefix("~/")
+            .or_else(|| word.text.strip_prefix("$HOME/"));
+        let candidate = if let Some(tail) = home_tail {
+            home.map(|dir| dir.join(tail.trim_start_matches('/')))
+        } else {
+            (!word.dynamic).then(|| cwd.join(&word.text))
+        };
+        denied = candidate.is_some_and(|path| crate::sandbox::is_dispatch_path(&path, dispatch));
     });
     if denied { Err(DISPATCH_DENIED) } else { Ok(()) }
 }
@@ -1106,6 +1133,26 @@ mod tests {
 
     fn bash(c: &str) -> Value {
         json!({"command": c})
+    }
+
+    #[test]
+    fn dispatch_bash_checks_home_forms_in_redirects_and_arguments() {
+        let home = std::env::temp_dir().join("axio-dispatch-home-policy-fixture");
+        let protected = home.join(".axio/agent/dispatch");
+        for base in ["~", "$HOME", "${HOME}"] {
+            let word = format!("{base}/.axio/agent/dispatch/jobs.json");
+            for command in [
+                format!("printf x > {word}"),
+                format!("cp fixture.txt {word}"),
+                format!("tee {word}"),
+            ] {
+                assert!(
+                    check_dispatch_bash_paths(&command, Path::new("."), &protected, Some(&home))
+                        .is_err(),
+                    "{command}"
+                );
+            }
+        }
     }
 
     #[test]

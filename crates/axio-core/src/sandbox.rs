@@ -234,16 +234,7 @@ pub fn bash_program() -> PathBuf {
 pub fn bash(script: &str, cwd: &Path) -> Result<Command, String> {
     crate::permissions::check_dispatch_bash(script, cwd)?;
     Ok(match active() {
-        Some(s) => {
-            let dispatch = crate::context::home().join("dispatch");
-            if dispatch.is_dir() {
-                let mut sandbox = s.clone();
-                sandbox.protected.push(real(&dispatch));
-                sandbox.command(script)
-            } else {
-                s.command(script)
-            }
-        }
+        Some(s) => s.dispatch_command(&crate::context::home().join("dispatch"), script),
         None => {
             let mut c = Command::new(bash_program());
             c.args(["-c", script]);
@@ -252,12 +243,68 @@ pub fn bash(script: &str, cwd: &Path) -> Result<Command, String> {
     })
 }
 
+impl Sandbox {
+    fn dispatch_command(&self, dispatch: &Path, script: &str) -> Command {
+        let absolute = std::path::absolute(dispatch).unwrap_or_else(|_| dispatch.to_path_buf());
+        let target = if cfg!(target_os = "linux") && !absolute.is_dir() {
+            // A bind mount needs a source. Until setup creates the store,
+            // the nearest existing directory must prevent its creation.
+            absolute
+                .ancestors()
+                .find(|dir| dir.is_dir())
+                .unwrap_or(&absolute)
+        } else {
+            &absolute
+        };
+        let protected = resolve(target).unwrap_or_else(|| target.to_path_buf());
+        if self
+            .writable
+            .iter()
+            .any(|dir| starts_with_path(&protected, dir) || starts_with_path(dir, &protected))
+        {
+            let mut sandbox = self.clone();
+            sandbox.protected.push(protected);
+            sandbox.command(script)
+        } else {
+            self.command(script)
+        }
+    }
+}
+
 pub(crate) fn dispatch_protected(path: &Path) -> bool {
-    let root = crate::context::home().join("dispatch");
-    path.starts_with(&root)
+    is_dispatch_path(path, &crate::context::home().join("dispatch"))
+}
+
+pub(crate) fn is_dispatch_path(path: &Path, root: &Path) -> bool {
+    let normalized = crate::permissions::normalize_path(path);
+    let normalized_root = crate::permissions::normalize_path(root);
+    starts_with_path(&normalized, &normalized_root)
         || resolve(path)
-            .zip(resolve(&root))
-            .is_some_and(|(path, root)| path.starts_with(root))
+            .or_else(|| resolve(&normalized))
+            .zip(resolve(root).or_else(|| resolve(&normalized_root)))
+            .is_some_and(|(path, root)| starts_with_path(&path, &root))
+}
+
+fn starts_with_path(path: &Path, root: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let mut path = path.components();
+        root.components().all(|part| {
+            path.next().is_some_and(|found| {
+                let found = found.as_os_str();
+                let part = part.as_os_str();
+                found.eq_ignore_ascii_case(part)
+                    || found
+                        .to_str()
+                        .zip(part.to_str())
+                        .is_some_and(|(found, part)| {
+                            (!found.is_ascii() || !part.is_ascii())
+                                && found.to_lowercase() == part.to_lowercase()
+                        })
+            })
+        })
+    } else {
+        path.starts_with(root)
+    }
 }
 
 /// Refuses a Write or Edit outside the writable folders.
@@ -288,6 +335,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("src")).unwrap();
         real(&d)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn full_sandbox_protects_dispatch_before_the_directory_exists() {
+        let project = project("dispatch-before-install");
+        let home = project.join("agent");
+        std::fs::create_dir(&home).unwrap();
+        let dispatch = home.join("dispatch");
+        let command = Sandbox::for_project(&project, true).dispatch_command(&dispatch, "true");
+        let args: Vec<_> = command.get_args().collect();
+        let protected = if cfg!(target_os = "macos") {
+            let rule = format!("(deny file-write* (subpath \"{}\"))", dispatch.display());
+            args.iter().any(|arg| arg.to_string_lossy().contains(&rule))
+        } else {
+            args.windows(3).any(|args| {
+                args == [
+                    std::ffi::OsStr::new("--ro-bind"),
+                    home.as_os_str(),
+                    home.as_os_str(),
+                ]
+            })
+        };
+        assert!(!dispatch.exists());
+        std::fs::remove_dir_all(project).unwrap();
+        assert!(protected);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn dispatch_paths_match_case_insensitively_before_creation() {
+        let project = project("dispatch-case");
+        let result = [
+            ("DISPATCH/jobs.json", "dispatch"),
+            ("ÉQUIPE/DISPATCH/jobs.json", "équipe/dispatch"),
+        ]
+        .into_iter()
+        .all(|(path, root)| is_dispatch_path(&project.join(path), &project.join(root)));
+        std::fs::remove_dir_all(project).unwrap();
+        assert!(result);
+    }
+
+    #[test]
+    fn dispatch_paths_normalize_dotdot_before_the_write_check() {
+        let home = crate::context::home();
+        assert!(check_write(&home.join("missing-for-test/../dispatch/jobs.json")).is_err());
     }
 
     #[test]
