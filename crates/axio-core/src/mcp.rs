@@ -1603,9 +1603,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let stream: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+        let listed: Arc<AtomicBool> = Arc::default();
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let stream = stream.clone();
+                let listed = listed.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(conn.try_clone().unwrap());
                     let mut first = String::new();
@@ -1641,12 +1643,15 @@ mod tests {
                     .unwrap();
                     let msg: Value = serde_json::from_slice(&body).unwrap();
                     let Some(id) = msg.get("id") else { return };
+                    let mut changed = false;
                     let result = match msg["method"].as_str().unwrap_or("") {
                         "initialize" => {
                             json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "old"}})
                         }
                         "tools/list" => {
-                            json!({"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]})
+                            changed = !listed.swap(true, Ordering::Relaxed);
+                            let name = if changed { "echo" } else { "echo_again" };
+                            json!({"tools": [{"name": name, "description": "Echo", "inputSchema": {"type": "object"}}]})
                         }
                         "tools/call" => {
                             json!({"content": [{"type": "text", "text": format!("echo: {}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))}]})
@@ -1656,6 +1661,11 @@ mod tests {
                     let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
                     let mut s = stream.lock().unwrap();
                     let s = s.as_mut().expect("the stream is open");
+                    if changed {
+                        let notification =
+                            json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                        write!(s, "event: message\ndata: {notification}\n\n").unwrap();
+                    }
                     write!(s, "event: message\ndata: {reply}\n\n").unwrap();
                     s.flush().unwrap();
                 });
@@ -1687,7 +1697,7 @@ mod tests {
             None,
             Path::new("mcp.json"),
         );
-        let mcp = Mcp::start(&c, &std::env::temp_dir());
+        let mut mcp = Mcp::start(&c, &std::env::temp_dir());
         assert!(mcp.failed.is_empty(), "{:?}", mcp.failed);
         let names: Vec<&str> = mcp.specs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["mcp__old__echo"]);
@@ -1695,6 +1705,9 @@ mod tests {
             mcp.call_text("mcp__old__echo", &json!({"text": "hi"}), &mut || false),
             Ok("echo: hi".into())
         );
+        assert!(mcp.refresh());
+        assert!(!mcp.owns("mcp__old__echo"));
+        assert!(mcp.owns("mcp__old__echo_again"));
     }
 
     #[test]
@@ -1821,7 +1834,15 @@ mod tests {
                     let mut body = vec![0; len];
                     reader.read_exact(&mut body).unwrap();
                     let msg: Value = serde_json::from_slice(&body).unwrap();
-                    log.lock().unwrap().push(msg.clone());
+                    let earlier_lists = {
+                        let mut requests = log.lock().unwrap();
+                        let lists = requests
+                            .iter()
+                            .filter(|m| m["method"] == "tools/list")
+                            .count();
+                        requests.push(msg.clone());
+                        lists
+                    };
                     let mut out = stream;
                     let reply = |out: &mut std::net::TcpStream,
                                  status: &str,
@@ -1861,8 +1882,13 @@ mod tests {
                         ),
                         "tools/list" => {
                             let ping = json!({"jsonrpc": "2.0", "id": "srv-1", "method": "ping"});
+                            let name = if earlier_lists == 0 {
+                                "add"
+                            } else {
+                                "subtract"
+                            };
                             let tools = rpc(
-                                json!({"tools": [{"name": "add", "inputSchema": {"type": "object"}}]}),
+                                json!({"tools": [{"name": name, "inputSchema": {"type": "object"}}]}),
                             );
                             reply(
                                 &mut out,
@@ -1875,14 +1901,16 @@ mod tests {
                         "tools/call" => {
                             let a = &msg["params"]["arguments"];
                             let sum = a["a"].as_i64().unwrap_or(0) + a["b"].as_i64().unwrap_or(0);
+                            let notification = json!({"jsonrpc":"2.0", "method":"notifications/tools/list_changed"});
+                            let result = rpc(
+                                json!({"content": [{"type": "text", "text": sum.to_string()}]}),
+                            );
                             reply(
                                 &mut out,
                                 "200 OK",
-                                "application/json",
+                                "text/event-stream",
                                 "",
-                                &rpc(
-                                    json!({"content": [{"type": "text", "text": sum.to_string()}]}),
-                                ),
+                                &format!("data: {notification}\n\ndata: {result}\n\n"),
                             );
                         }
                         _ if msg.get("id").is_none() || msg.get("result").is_some() => {
@@ -1910,7 +1938,7 @@ mod tests {
             None,
             Path::new("mcp.json"),
         );
-        let mcp = Mcp::start(&c, &std::env::temp_dir());
+        let mut mcp = Mcp::start(&c, &std::env::temp_dir());
         assert_eq!(mcp.failed, [format!("locked: {}", sign_in_hint("locked"))]);
         assert_eq!(
             mcp.specs
@@ -1923,6 +1951,9 @@ mod tests {
             mcp.call_text("mcp__calc__add", &json!({"a": 2, "b": 3}), &mut || false),
             Ok("5".into())
         );
+        assert!(mcp.refresh());
+        assert!(!mcp.owns("mcp__calc__add"));
+        assert!(mcp.owns("mcp__calc__subtract"));
         let log = seen.lock().unwrap();
         assert!(
             log.iter()
