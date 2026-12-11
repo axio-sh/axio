@@ -30,7 +30,9 @@ pub struct Source {
     pub dev_version: Option<String>,
 }
 
-/// A binary already built. At most three of these are kept.
+/// A binary already built. At most three of these are kept; the trees of
+/// the first two are kept too (`compile::sweep_trees`), since a tree is a
+/// whole cargo target folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     pub id: String,
