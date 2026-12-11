@@ -8,7 +8,7 @@ OpenAI-compatible server on loopback, as in `e2e/`), with temporary `HOME`,
 `XDG_*` and `AXIO_HOME` folders.
 
 ```sh
-python3 bench/run.py                         # everything, includes 30-second idle samples and release rebuilds
+python3 bench/run.py                         # everything, includes idle samples and release rebuilds
 python3 bench/run.py --only tui,memory       # some sections
 python3 bench/run.py --quick                 # one run of each, to try the harness
 python3 bench/run.py --out bench/baseline/macos-arm64.json
@@ -38,11 +38,11 @@ and `stdev`, plus `p95` when there are at least 10 samples. `--runs`
 | `test` | `workspace` | `cargo test --workspace --exclude axio-gui --locked` with the tests already built, and each test binary's own time from the last run. |
 | `size` | `release_bytes` | Size of `target/release/axio`. `[profile.release]` sets `strip = true`, so this is already the stripped size. |
 | `version` | `python_spawn`, `hyperfine` | Wall time of `axio --version`: 300 runs from Python (includes Python's spawn cost), and `hyperfine -N` when installed. |
-| `print` | `start_to_request`, `reply_to_first_token` | Launch `axio -p --output-format stream-json` in an empty workspace. Time to the first HTTP request line at the loopback stub, then from the first SSE content write to the matching stdout text event. |
+| `print` | `start_to_request`, `reply_to_first_token` | Launch `axio -p --output-format stream-json` in an empty workspace. Time to receipt of the complete HTTP request body, then from the first SSE content write to the matching JSON text event on stdout. |
 | `tui` | `first_frame` | From `fork` to axio's first byte, and to the drawn prompt with the cursor on it (`\r\e[2C`, the marker `e2e/golden_tui.py` waits for). 20 runs after two warm-ups, fresh `AXIO_HOME` each. Also lists any request axio sent the stub before its first frame. |
 | | `first_frame_mcp` | The same prompt, with a stdio MCP server and an HTTP one that waits 300 ms on `initialize`. |
-| | `turn.enter_to_request`, `turn.reply_to_first_token` | Type a prompt and wait for its echo. Time Enter to the first HTTP request line, then the SSE content write to the reply appearing in the PTY. The stub's request parsing and response preparation are outside both intervals. |
-| | `idle_cpu` | Process user and system CPU time per wall second in `ms CPU/s`, after a one-second settle and over a 30-second idle wait. Measured with Linux `/proc/<pid>/stat` or macOS `proc_pid_rusage`. |
+| | `turn.enter_to_request`, `turn.reply_to_first_token` | Type a prompt and wait for its echo. Time Enter to receipt of the complete HTTP request body, then the SSE content write to the reply appearing in the PTY. The stub's request parsing and response preparation are outside both intervals. |
+| | `idle_wakeups` | Wakeups per second over five seconds after a one-second settle. Linux sums the voluntary and involuntary context-switch counters across threads present at each snapshot. macOS sums package-idle and interrupt wakeups from `proc_pid_rusage`. |
 | | `typing_while_streaming` | The stub streams 1,200 tokens, one every 20 ms. axio does not echo the prompt editor during a turn (`echo_while_streaming` records whether any typed text appeared before Enter), so each of 40 samples types a word and presses Enter, and the measure is Enter to the `queued: <word>` notice. The terminal reader wakes the turn loop on Enter. `stream_token_to_screen` is the time from the stub writing a token to that token reaching the terminal. The process's CPU time and peak RSS for the whole session are recorded too. |
 | | `esc_to_stopped` | Esc during a streaming reply to the `stopped` line. On Unix during a turn, Esc can stop immediately if the rest of an escape sequence is not already buffered. |
 | `memory` | `idle_rss`, `idle_peak_rss` | Resident size one second after the first frame, and peak resident size over the process's life: `VmRSS` and `VmHWM` from `/proc/<pid>/status` on Linux, `ps -o rss` and `wait4` `ru_maxrss` elsewhere. |
@@ -68,10 +68,11 @@ harness fails if axio does not report resuming every message.
   hundreds of milliseconds longer while the system checks it. The harness
   runs `axio --version` three times before timing anything.
 - **Request and first-token timings** include loopback and observer scheduling.
-  The first complete HTTP line is the arrival proxy for a request leaving the
-  client. The SSE timestamp is just before writing the content chunk.
-- **Idle CPU** has a one-tick resolution on Linux (often about 0.33 ms CPU/s
-  over 30 seconds). A zero sample means no CPU time was recorded in that window.
+  The request timestamp follows the complete body read. The SSE timestamp is
+  just before the content chunk is written. The stub waits 100 ms to send
+  the stop event and the harness requires the first token before that event.
+- **Idle wakeups** are platform-specific counters. The comparison opens base
+  and head together and samples both across the same five-second window.
 - **Terminal latencies** are a few milliseconds and include Python's own
   scheduling. They are good at catching a jump from 5 to 50 ms, not a change
   from 5 to 6 ms. `stream_token_to_screen` is sub-millisecond on loopback.
@@ -123,10 +124,12 @@ The runtime measures run in rounds that alternate base and head (A B, B A,
 Each round runs, per binary: 30 `--version` spawns, 4 launches to the first
 frame (after two warm-ups), 4 print launches, 4 idle-prompt submissions,
 one streamed 300-token reply with 16 queued messages, 5 Esc stops, one
-30-second idle CPU window, one idle memory launch, and one resume each of
-the 60- and 1,000-turn sessions. The table shows each median with its sample
-count. When `--build-runs` is set, each source tree also builds in an empty
-target and rebuilds after a one-line CLI edit, alternating the tree order.
+idle memory launch, and one resume each of the 60- and 1,000-turn sessions.
+The two TUIs also share one five-second idle-wakeup window per round. The
+table shows each median with its sample count. Source-tree comparisons
+prime one fresh target per tree. `--build-runs` times warm one-line CLI
+edits in those targets, alternating the tree order. `--clean-release`
+reports the initial build times after locked dependency sources have been fetched.
 
 | Measure | Level | Margin | At least |
 |---|---|---|---|
@@ -135,9 +138,9 @@ target and rebuilds after a one-line CLI edit, alternating the tree order.
 | `tui.first_frame.prompt_ready` | block | +50% | +5 ms |
 | `print.start_to_request` | warn | +50% | +5 ms |
 | `print.reply_to_first_token` | warn | +50% | +2 ms |
-| `tui.turn.enter_to_request` | warn | +50% | +5 ms |
+| `tui.turn.enter_to_request` | warn | +50% | +2 ms |
 | `tui.turn.reply_to_first_token` | warn | +50% | +2 ms |
-| `tui.idle_cpu` | warn | +25% | +1 ms CPU/s |
+| `tui.idle_wakeups` | block | +25% | +1 wakeup/s |
 | `tui.first_frame_mcp.prompt_ready` | block | +50% | +5 ms |
 | `tui.typing_while_streaming.stream_token_to_screen` | block | +50% | +2 ms |
 | `tui.typing_while_streaming.enter_to_queued_notice` | block | +25% | +8 ms |
@@ -149,7 +152,7 @@ target and rebuilds after a one-line CLI edit, alternating the tree order.
 | `memory.session_long.resume_to_prompt` | block | +50% | +5 ms |
 | `memory.session_long.rss_after_resume` | block | +15% | +1 MiB |
 | `memory.session_long.peak_rss` | block | +15% | +2 MiB |
-| `build.release_workspace` | warn | +15% | +10 s |
+| `build.release_workspace` (historical reports) | warn | +15% | +10 s |
 | `build.clean_release` and report-only `build.clean_debug` | warn | +15% | +5 s |
 | `incremental.cli/release` and other report-only `incremental.*` rows | warn | +25% | +0.25 s |
 | `test.workspace` (reports only) | warn | +30% | +2 s |
@@ -166,8 +169,9 @@ request's own CI runs alongside this job, and `run.py --only ci` reads
 Ten runtime rounds yield 300 `--version` samples, 40 first frames, 40
 print launches, 40 idle-prompt submissions, 160 queued notices, 3,000
 streamed tokens, 50 Esc stops, and 10 of each idle, memory and session
-measure per side. The idle CPU windows alone take 10 minutes per
-comparison. To choose the original allowances, two identical builds
+measure per side. The paired idle windows take 50 seconds per comparison.
+The new request and first-token rows remain warn-only pending a same-build
+comparison on Linux. To choose the original allowances, two identical builds
 were compared over 10 rounds on an M5 Max and in the `rust:1.98.1-bookworm` container (4 CPUs),
 and the rounds resampled: the 99th percentile of the difference between the
 two medians, against each allowance (macOS / Linux):
@@ -207,16 +211,15 @@ the crates), the summary says so.
 ### Running it locally
 
 ```sh
-# Two source trees: both are built into one target folder (default
-# <head-tree>/target), then measured.
+# Two source trees, each with its own target under <head-tree>/target.
 git worktree add --detach ../axio-main origin/main
 python3 bench/compare.py --base-tree ../axio-main --head-tree .
 
 # Two binaries you built; each must be named axio.
 python3 bench/compare.py --base /path/a/axio --head /path/b/axio --rounds 4
 
-# Include the clean and one-line release builds used by CI.
-python3 bench/compare.py --base-tree ../main --head-tree . --build-runs 5
+# Take four warm edits and report the first clean build as well.
+python3 bench/compare.py --base-tree ../main --head-tree . --build-runs 4 --clean-release
 
 # Any two run.py reports, for the warn-only build, rebuild and test times.
 # Not interleaved: run both back to back on an idle machine.
@@ -268,15 +271,15 @@ down:
 ### In CI
 
 `.github/workflows/bench.yml` runs on pull requests (except docs-only
-changes, as `ci.yml`) and by hand (`workflow_dispatch`, with the base branch
-and the round count as inputs). On `ubuntu-latest` it checks out the merge
-commit, adds the base (the merge commit's first parent) as a `git worktree`,
-builds both into one `target` folder so the dependencies build once, and
-runs `compare.py` with 10 runtime rounds and 5 clean and one-line release
-build samples per side. The build samples reuse the downloaded dependency
-sources and start compilation in an empty target each time. A newer push
-cancels the older run. The job's timeout is 55 minutes. Nothing is cached
-between runs.
+changes), on main, nightly, and by hand. On Ubuntu it compares the checked-out
+commit with its first parent. A manual run can choose an origin branch and
+a round count. The default is ten runtime rounds and four warm release
+rebuilds per tree. The initial clean release build is reported on main and
+nightly, and when a change touches a Cargo manifest, lockfile or Rust
+toolchain file. A normal PR job is estimated at **11–14 minutes**, with a
+20-minute timeout for runner variation. Each tree starts with its own
+empty target and reuses it for the warm edits. A newer push cancels the
+older PR run.
 
 It runs on Linux only. Windows has no pty for the terminal and memory
 measures, and Linux runs every measure; a macOS job would repeat the same

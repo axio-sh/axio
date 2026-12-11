@@ -4,8 +4,8 @@
     python3 bench/compare.py --base A/axio --head B/axio [--rounds N]
     python3 bench/compare.py --base-report a.json --head-report b.json
 
-With trees it builds both in release mode with one target folder, then
-measures. The runtime measures run in rounds, base and head alternating
+With trees it builds each in its own fresh release target, then measures.
+The runtime measures run in rounds, base and head alternating
 (A B, B A, ...), so drift on the machine falls on both. Prints a markdown
 table, appends it to $GITHUB_STEP_SUMMARY when set, and exits 1 only when a
 blocking measure is over budget. Python 3.9+ standard library only.
@@ -15,7 +15,6 @@ import fnmatch
 import json
 import os
 from pathlib import Path
-import shutil
 import statistics
 import subprocess
 import sys
@@ -122,8 +121,6 @@ def measure_round(exe, into, a):
                                  ("tui.turn", bench.bench_turn(root, a.frame_runs, exe))):
             for key, result in results.items():
                 add(into, f"{section}.{key}", result["samples"])
-        if a.idle_seconds and (bench.LINUX or sys.platform == "darwin"):
-            add(into, "tui.idle_cpu", bench.bench_idle_cpu(root, 1, exe, a.idle_seconds)["samples"])
         mem = bench.bench_memory(root, 1, {"session_in_context": 60, "session_long": a.session_turns}, exe)
         add(into, "memory.idle_rss", mem["idle_rss"]["samples"])
         for name in ("session_in_context", "session_long"):
@@ -140,6 +137,11 @@ def measure(base_exe, head_exe, a):
             start = time.perf_counter()
             measure_round(exe, into, a)
             bench.log(f"round {r + 1}/{a.rounds} {name}: {time.perf_counter() - start:.1f}s")
+        if a.idle_seconds and bench.HAS_PTY and (bench.LINUX or sys.platform == "darwin"):
+            with tempfile.TemporaryDirectory(prefix="axio-compare-idle-") as raw:
+                base_idle, head_idle = bench.bench_idle_wakeups(Path(raw), (base_exe, head_exe), a.idle_seconds)
+            add(base, "tui.idle_wakeups", [base_idle])
+            add(head, "tui.idle_wakeups", [head_idle])
     return base, head
 
 
@@ -150,52 +152,33 @@ def cargo_release(tree, target):
     return time.perf_counter() - start
 
 
-def touch_crates(tree):
-    now = time.time()
-    for rel in ("crates/axio-core/src/lib.rs", "crates/axio/src/main.rs"):
-        os.utime(tree / rel, (now, now))
-
-
-def build_trees(base_tree, head_tree, target, out):
-    """Builds both trees into one target folder, so the dependencies build
-    once. Cargo names workspace crates by their path inside the workspace, so
-    both trees share those artifacts and judge freshness by file times: a
-    tree checked out before the other was built would look up to date. Each
-    timed build therefore touches its crate roots first, and the binary is
-    copied out straight after its build."""
-    exes, times = {}, {}
-
-    def keep(name):
-        exe = out / name / f"axio{bench.EXE}"  # must stay "axio": axio-<name> selects a profile
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target / "release" / f"axio{bench.EXE}", exe)
-        exes[name] = exe
-
-    bench.log("building the dependencies (base)")
-    cargo_release(base_tree, target)
-    for name, tree in (("head", head_tree), ("base", base_tree)):
-        bench.log(f"building {name}'s workspace crates")
-        touch_crates(tree)
-        times[name] = cargo_release(tree, target)
-        keep(name)
-    return exes, times
-
-
-def measure_builds(base_tree, head_tree, target, runs):
-    base, head = {}, {}
-    for i in range(runs):
-        pair = ((base_tree, base, "base"), (head_tree, head, "head"))
-        for tree, into, label in pair if i % 2 == 0 else reversed(pair):
-            # Each clean sample starts with an empty target. The edited
-            # build reuses only the artifacts from that same sample.
-            with tempfile.TemporaryDirectory(prefix="bench-clean-", dir=target) as raw:
-                dest = Path(raw)
-                clean = cargo_release(tree, dest)
-                incremental = bench.release_rebuild(tree, {**os.environ, "CARGO_TARGET_DIR": raw}, i)
-                add(into, "build.clean_release", [clean])
-                add(into, "incremental.cli/release", [incremental])
-                bench.log(f"build {i + 1}/{runs} {label}: {clean:.1f}s clean, {incremental:.1f}s edited")
-    return base, head
+def measure_trees(base_tree, head_tree, target, a):
+    if a.clean_release:
+        # Equalize source caches before reporting either clean compilation.
+        for tree in (base_tree, head_tree):
+            host = subprocess.check_output(["rustc", "--print", "host-tuple"], cwd=tree, text=True).strip()
+            subprocess.run(["cargo", "fetch", "--locked", "--target", host], cwd=tree, check=True)
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="bench-compare-", dir=target) as raw:
+        base_target, head_target = Path(raw) / "base", Path(raw) / "head"
+        bench.log("priming the base release target")
+        base_clean = cargo_release(base_tree, base_target)
+        bench.log("priming the head release target")
+        head_clean = cargo_release(head_tree, head_target)
+        base_exe = base_target / "release" / f"axio{bench.EXE}"
+        head_exe = head_target / "release" / f"axio{bench.EXE}"
+        identical = base_exe.read_bytes() == head_exe.read_bytes()
+        base, head = measure(base_exe, head_exe, a)
+        if a.clean_release:
+            add(base, "build.clean_release", [base_clean])
+            add(head, "build.clean_release", [head_clean])
+        pair = ((base_tree, base_target, base, "base"), (head_tree, head_target, head, "head"))
+        for i in range(a.build_runs):
+            for tree, dest, into, label in pair if i % 2 == 0 else reversed(pair):
+                elapsed = bench.release_rebuild(tree, {**os.environ, "CARGO_TARGET_DIR": str(dest)}, i)
+                add(into, "incremental.cli/release", [elapsed])
+                bench.log(f"edited build {i + 1}/{a.build_runs} {label}: {elapsed:.1f}s")
+        return base, head, identical
 
 
 def from_report(path):
@@ -222,12 +205,13 @@ def main(argv=None):
     ap.add_argument("--head", type=Path, help="head binary (named axio)")
     ap.add_argument("--base-tree", type=Path, help="base source tree, built here")
     ap.add_argument("--head-tree", type=Path, help="head source tree, built here")
-    ap.add_argument("--target-dir", type=Path, help="shared cargo target folder (default <head-tree>/target)")
+    ap.add_argument("--target-dir", type=Path, help="parent for fresh per-tree cargo targets (default <head-tree>/target)")
     ap.add_argument("--base-report", type=Path, help="run.py report for the base (not interleaved)")
     ap.add_argument("--head-report", type=Path, help="run.py report for the head")
     ap.add_argument("--rounds", type=int, default=10, help="interleaved rounds (default 10)")
-    ap.add_argument("--build-runs", type=int, default=0, help="clean and one-line release builds per tree (default 0)")
-    ap.add_argument("--idle-seconds", type=int, default=30, help="idle CPU window per round (default 30; 0 skips)")
+    ap.add_argument("--build-runs", type=int, default=0, help="one-line release rebuilds per tree (default 0)")
+    ap.add_argument("--clean-release", action="store_true", help="report the initial clean release build per tree")
+    ap.add_argument("--idle-seconds", type=int, default=5, help="paired idle-wakeups window per round (default 5; 0 skips)")
     ap.add_argument("--version-runs", type=int, default=30, help="axio --version runs per round")
     ap.add_argument("--frame-runs", type=int, default=4, help="launches to the first frame per round")
     ap.add_argument("--queue-samples", type=int, default=16, help="Enter-to-queued samples per round")
@@ -239,8 +223,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.build_runs < 0 or a.idle_seconds < 0:
         ap.error("--build-runs and --idle-seconds must be non-negative")
-    if a.build_runs and not (a.base_tree and a.head_tree):
-        ap.error("--build-runs requires --base-tree and --head-tree")
+    if (a.build_runs or a.clean_release) and not (a.base_tree and a.head_tree):
+        ap.error("--build-runs and --clean-release require --base-tree and --head-tree")
     rules = load_rules(a.budgets)
     notes = []
     if a.base_report or a.head_report:
@@ -250,25 +234,17 @@ def main(argv=None):
     else:
         if a.base_tree and a.head_tree:
             target = (a.target_dir or a.head_tree / "target").resolve()
-            exes, times = build_trees(a.base_tree.resolve(), a.head_tree.resolve(), target,
-                                      target / "bench-compare")
-            a.base, a.head = exes["base"], exes["head"]
-        elif not (a.base and a.head):
-            ap.error("give --base and --head, --base-tree and --head-tree, or two reports")
+            base, head, identical = measure_trees(a.base_tree.resolve(), a.head_tree.resolve(), target, a)
         else:
-            times = None
-        for exe in (a.base, a.head):
-            if not exe.is_file() or exe.name != f"axio{bench.EXE}":
-                ap.error(f"{exe}: not a file named axio{bench.EXE}")
-        if a.base.read_bytes() == a.head.read_bytes():
+            if not (a.base and a.head):
+                ap.error("give --base and --head, --base-tree and --head-tree, or two reports")
+            for exe in (a.base, a.head):
+                if not exe.is_file() or exe.name != f"axio{bench.EXE}":
+                    ap.error(f"{exe}: not a file named axio{bench.EXE}")
+            identical = a.base.read_bytes() == a.head.read_bytes()
+            base, head = measure(a.base.resolve(), a.head.resolve(), a)
+        if identical:
             notes.append("Base and head are the same binary, byte for byte.")
-        base, head = measure(a.base.resolve(), a.head.resolve(), a)
-        if times:
-            base["build.release_workspace"], head["build.release_workspace"] = [times["base"]], [times["head"]]
-            if a.build_runs:
-                base_build, head_build = measure_builds(a.base_tree.resolve(), a.head_tree.resolve(), target, a.build_runs)
-                base.update(base_build)
-                head.update(head_build)
         if not bench.HAS_PTY:
             notes.append("Skipped print, tui and memory: they need POSIX selectable pipes or a pseudo-terminal.")
     rows = compare(rules, base, head)

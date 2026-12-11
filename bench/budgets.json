@@ -148,7 +148,7 @@
         "unit": "ms",
         "margin": 0.5,
         "slack": 5.0,
-        "what": "print process launch to the first HTTP request line at the stub"
+        "what": "print process launch to the complete HTTP request body at the stub"
       },
       "print.reply_to_first_token": {
         "level": "warn",
@@ -161,8 +161,8 @@
         "level": "warn",
         "unit": "ms",
         "margin": 0.5,
-        "slack": 5.0,
-        "what": "Enter at an idle prompt to the first HTTP request line at the stub"
+        "slack": 2.0,
+        "what": "Enter at an idle prompt to the complete HTTP request body at the stub"
       },
       "tui.turn.reply_to_first_token": {
         "level": "warn",
@@ -171,12 +171,12 @@
         "slack": 2.0,
         "what": "first SSE write to the reply token on the terminal"
       },
-      "tui.idle_cpu": {
-        "level": "warn",
-        "unit": "ms CPU/s",
+      "tui.idle_wakeups": {
+        "level": "block",
+        "unit": "wakeups/s",
         "margin": 0.25,
         "slack": 1.0,
-        "what": "user and system CPU per second over a 30-second idle TUI window"
+        "what": "idle TUI wakeups per second over a paired five-second window"
       },
       "tui.first_frame.prompt_ready": {
         "level": "block",
@@ -274,14 +274,14 @@
         "unit": "s",
         "margin": 0.15,
         "slack": 5.0,
-        "what": "clean build, from run.py reports"
+        "what": "clean release build where enabled, or clean builds from run.py reports"
       },
       "incremental.*": {
         "level": "warn",
         "unit": "s",
         "margin": 0.25,
         "slack": 0.25,
-        "what": "incremental rebuild, from run.py reports"
+        "what": "one-line release rebuild, or incremental builds from run.py reports"
       },
       "test.workspace": {
         "level": "warn",

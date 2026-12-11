@@ -8,7 +8,8 @@ release binary in a pseudo-terminal against a local stub provider, with a
 temporary HOME and AXIO_HOME.
 """
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
+import ctypes
 import datetime
 import http.server
 import json
@@ -327,29 +328,26 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.server.gets.append(self.path)
         self.send_error(404)
 
-    def parse_request(self):
-        # BaseHTTPRequestHandler has just read the first HTTP line.
-        self.request_at = time.perf_counter()
-        return super().parse_request()
-
     def do_POST(self):
         srv = self.server
-        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        raw = self.rfile.read(int(self.headers["content-length"]))
+        received = time.perf_counter()
+        body = json.loads(raw)
         srv.requests.append({"bytes": int(self.headers["content-length"]), "messages": len(body["messages"])})
         last = json.dumps(body["messages"][-1])
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
 
-        def event(delta, finish=None, first=False):
+        def event(delta, finish=None):
             choice = {"delta": delta}
             if finish:
                 choice["finish_reason"] = finish
             payload = f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
-            if first:
-                srv.timings.append((self.request_at, time.perf_counter()))
+            sent_at = time.perf_counter()
             self.wfile.write(payload)
             self.wfile.flush()
+            return sent_at
 
         try:
             if "BENCH_STREAM" in last:
@@ -361,18 +359,24 @@ class Model(http.server.BaseHTTPRequestHandler):
                     srv.sent.append((token, sent_at))
                     time.sleep(srv.interval)
             else:
-                event({"content": srv.reply}, first=True)
+                replied = event({"content": srv.reply})
+                if srv.finish_delay:
+                    time.sleep(srv.finish_delay)
+                    srv.timings.append((received, replied, time.perf_counter()))
+                    srv.reply_stopped.set()
             event({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
 
 
-def stub(tokens=0, interval=0.02, handler=Model, reply="ok"):
+def stub(tokens=0, interval=0.02, handler=Model, reply="ok", *, finish_delay=0):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     srv.daemon_threads = True
     srv.requests, srv.gets, srv.sent = [], [], []
     srv.timings = []
+    srv.finish_delay = finish_delay
+    srv.reply_stopped = threading.Event()
     srv.tokens, srv.interval, srv.reply = tokens, interval, reply
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return srv
@@ -509,13 +513,15 @@ FIRST_TOKEN = "benchfirsttoken5729"
 def turn_latencies(server, index, started, observed):
     if len(server.requests) != index + 1 or len(server.timings) != index + 1:
         raise RuntimeError("expected exactly one new single-token fixture request")
-    received, replied = server.timings[index]
+    received, replied, finish_at = server.timings[index]
     if not started <= received <= replied <= observed:
         raise RuntimeError("turn timestamps are out of order")
+    if observed >= finish_at:
+        raise RuntimeError("expected to observe the first token before stop")
     return (received - started) * 1000, (observed - replied) * 1000
 
 
-def pipe_marker_time(pipe, marker, timeout=15):
+def print_text_time(pipe, token, timeout=15):
     output = bytearray()
     deadline = time.perf_counter() + timeout
     while (remaining := deadline - time.perf_counter()) > 0:
@@ -527,14 +533,17 @@ def pipe_marker_time(pipe, marker, timeout=15):
         if not chunk:
             break
         output.extend(chunk)
-        if marker in output:
-            return observed
-    raise RuntimeError(f"no {marker!r} in print output: {bytes(output[-600:])!r}")
+        while (newline := output.find(b"\n")) != -1:
+            event = json.loads(output[:newline])
+            del output[:newline + 1]
+            if isinstance(event, dict) and event.get("type") == "text" and event.get("text") == token:
+                return observed
+    raise RuntimeError(f"no text event for {token!r} in print output: {bytes(output[-600:])!r}")
 
 
 def bench_print(root, runs, exe=RELEASE_BIN):
     starts, replies = [], []
-    with stub(reply=FIRST_TOKEN) as srv:
+    with stub(reply=FIRST_TOKEN, finish_delay=0.1) as srv:
         try:
             for i in range(runs):
                 home, env = fixture_env(root, srv)
@@ -543,7 +552,7 @@ def bench_print(root, runs, exe=RELEASE_BIN):
                 with subprocess.Popen(args, env=env, cwd=home / "work", stdin=subprocess.DEVNULL,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                     try:
-                        observed = pipe_marker_time(child.stdout, f'"text":"{FIRST_TOKEN}","type":"text"'.encode())
+                        observed = print_text_time(child.stdout, FIRST_TOKEN)
                         _, stderr = child.communicate(timeout=15)
                         if child.returncode:
                             raise RuntimeError(f"print exited {child.returncode}: {stderr[-600:]!r}")
@@ -560,9 +569,10 @@ def bench_print(root, runs, exe=RELEASE_BIN):
 
 def bench_turn(root, runs, exe=RELEASE_BIN):
     enters, replies = [], []
-    with stub(reply=FIRST_TOKEN) as srv:
+    with stub(reply=FIRST_TOKEN, finish_delay=0.1) as srv:
         try:
             for i in range(runs):
+                srv.reply_stopped.clear()
                 with closing(Tui(root, srv, ["--no-session"], exe=exe)) as tui:
                     _, ready = tui.wait_for(READY)
                     tui.send("Say hello")
@@ -570,6 +580,8 @@ def bench_turn(root, runs, exe=RELEASE_BIN):
                     started = time.perf_counter()
                     tui.send("\r")
                     observed, token = tui.wait_for(FIRST_TOKEN, typed)
+                    if not srv.reply_stopped.wait(15):
+                        raise RuntimeError("fixture did not finish the TUI reply")
                     tui.wait_for(READY, token)
                     enter, reply = turn_latencies(srv, i, started, observed)
                     enters.append(enter)
@@ -579,43 +591,103 @@ def bench_turn(root, runs, exe=RELEASE_BIN):
     return {"enter_to_request": stats(enters, "ms"), "reply_to_first_token": stats(replies, "ms")}
 
 
+class MachTimebaseInfo(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+class DarwinUsage(ctypes.Structure):
+    # rusage_info_v0 in sys/resource.h.
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
+            "wired_size", "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
+        )
+    ]
+
+
+def darwin_usage(lib, pid):
+    usage = DarwinUsage()
+    if lib.proc_pid_rusage(pid, 0, ctypes.byref(usage)) != 0:
+        raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
+    return usage
+
+
+def mach_seconds(ticks, numer, denom):
+    return ticks * numer / (denom * 1_000_000_000)
+
+
+def linux_cpu_ticks(stat):
+    # The command can contain spaces and right parentheses. Split at the last one.
+    fields = stat.rsplit(")", 1)[1].split()
+    return sum(map(int, fields[11:13]))
+
+
 def process_cpu_seconds(pid):
     if LINUX:
-        # /proc supplies user and system CPU (including all process threads) in ticks.
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return sum(map(int, fields[11:13])) / os.sysconf("SC_CLK_TCK")
+        return linux_cpu_ticks(Path(f"/proc/{pid}/stat").read_text()) / os.sysconf("SC_CLK_TCK")
     if sys.platform == "darwin":
-        import ctypes
-
-        # rusage_info_v0: a 16-byte UUID followed by ten uint64 fields.
-        # The first two fields after the UUID are user and system nanoseconds.
-        usage = (ctypes.c_uint64 * 12)()
         lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        if lib.proc_pid_rusage(pid, 0, ctypes.byref(usage)) != 0:
-            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
-        return (usage[2] + usage[3]) / 1e9
+        usage = darwin_usage(lib, pid)
+        scale = MachTimebaseInfo()
+        if (error := lib.mach_timebase_info(ctypes.byref(scale))) != 0:
+            raise RuntimeError(f"mach_timebase_info returned {error}")
+        return mach_seconds(usage.user_time + usage.system_time, scale.numer, scale.denom)
     raise NotImplementedError("idle CPU needs Linux /proc or macOS proc_pid_rusage")
 
 
-def bench_idle_cpu(root, runs, exe=RELEASE_BIN, seconds=30):
-    samples = []
-    with stub() as srv:
+def linux_idle_wakeups(task):
+    total = 0
+    for thread in task.iterdir():
         try:
-            for _ in range(runs):
-                with closing(Tui(root, srv, ["--no-session"], exe=exe)) as tui:
-                    tui.wait_for(READY)
-                    tui.drain(1)
-                    before = process_cpu_seconds(tui.pid)
-                    start = time.perf_counter()
-                    tui.drain(seconds)
-                    elapsed = time.perf_counter() - start
-                    after = process_cpu_seconds(tui.pid)
-                    if srv.requests or srv.gets:
-                        raise RuntimeError("model request during the idle CPU sample")
-                    samples.append((after - before) * 1000 / elapsed)
-        finally:
-            srv.shutdown()
-    return stats(samples, "ms CPU/s", {"window_s": seconds})
+            status = (thread / "status").read_text()
+        except FileNotFoundError:  # A disappearing thread may race the snapshot.
+            continue
+        for line in status.splitlines():
+            if line.startswith(("voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:")):
+                total += int(line.split()[1])
+    return total
+
+
+def process_idle_wakeups(pid):
+    if LINUX:
+        return linux_idle_wakeups(Path(f"/proc/{pid}/task"))
+    if sys.platform == "darwin":
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        usage = darwin_usage(lib, pid)
+        return usage.pkg_idle_wkups + usage.interrupt_wkups
+    raise NotImplementedError("idle wakeups need Linux /proc or macOS proc_pid_rusage")
+
+
+def drain_tuis(tuis, seconds):
+    fds = {tui.fd: tui for tui in tuis}
+    end = time.perf_counter() + seconds
+    while (remaining := end - time.perf_counter()) > 0:
+        ready, _, _ = select.select(fds, [], [], remaining)
+        for fd in ready:
+            if not fds[fd].pump(0):
+                raise RuntimeError("TUI exited during the idle window")
+
+
+def bench_idle_wakeups(root, exes, seconds=5):
+    """Sample all the listed executables in the same idle window."""
+    with ExitStack() as stack:
+        srv = stack.enter_context(stub())
+        stack.callback(srv.shutdown)
+        tuis = [stack.enter_context(closing(Tui(root, srv, ["--no-session"], exe=exe))) for exe in exes]
+        for tui in tuis:
+            tui.wait_for(READY)
+        drain_tuis(tuis, 1)
+        starts = [(process_idle_wakeups(tui.pid), time.perf_counter()) for tui in tuis]
+        drain_tuis(tuis, seconds)
+        samples = []
+        for tui, (before, started) in zip(tuis, starts):
+            wakeups = process_idle_wakeups(tui.pid) - before
+            if wakeups < 0:
+                raise RuntimeError("idle counter decreased during the sample")
+            samples.append(wakeups / (time.perf_counter() - started))
+        if srv.requests or srv.gets:
+            raise RuntimeError("model request during the idle wakeups sample")
+    return samples
 
 
 def bench_first_frame(root, runs, exe=RELEASE_BIN):
@@ -903,7 +975,9 @@ def bench_tui(runs, samples, tokens, idle_runs):
             "first_frame": bench_first_frame(root, runs),
             "first_frame_mcp": bench_configured_frame(root, runs),
             "turn": bench_turn(root, runs),
-            **({"idle_cpu": bench_idle_cpu(root, idle_runs)} if LINUX or sys.platform == "darwin" else {}),
+            **({"idle_wakeups": stats([bench_idle_wakeups(root, (RELEASE_BIN,))[0] for _ in range(idle_runs)],
+                                      "wakeups/s", {"window_s": 5})}
+               if LINUX or sys.platform == "darwin" else {}),
             "typing_while_streaming": bench_typing(root, samples, tokens),
             "esc_to_stopped": bench_esc(root, max(5, runs // 2)),
         }
