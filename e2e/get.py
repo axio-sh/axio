@@ -32,7 +32,11 @@ def uninstall(dest, *args, without=(), **more):
     how = list(args) if args else ([] if WIN else ['--uninstall'])
     if WIN and not args: env['AXIO_UNINSTALL'] = '1'
     return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)] + how, env=env, capture_output=True, text=True)
-ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + script + ' ' + name)
+checks = []
+def ok(name, passed):
+    checks.append(passed)
+    print(('PASS ' if passed else 'FAIL ') + script + ' ' + name)
+
 def tool(folder, name, body):
     """An executable shell script, standing in for a program on PATH."""
     os.makedirs(folder, exist_ok=True)
@@ -48,6 +52,12 @@ sums(digest)
 good = os.path.join(HOME, 'good')
 r = run(good, PATH=good + os.pathsep + os.environ['PATH'])
 ok('installs a matching binary', r.returncode == 0 and os.access(os.path.join(good, exe), os.X_OK))
+installed = os.path.join(good, exe)
+if os.path.isfile(installed):
+    version = subprocess.run([installed, '--version'], capture_output=True, text=True, timeout=10)
+    ok('the installed binary runs', version.returncode == 0 and version.stdout.startswith('axio '))
+else:
+    ok('the installed binary runs', False)
 if not WIN:
     ok('adds the short names', all(os.readlink(os.path.join(good, n)) == 'axio' for n in ('ax', 'axio-full', 'axio-min')))
 ok('says what to run next', 'axio --help' in r.stdout)
@@ -124,3 +134,5 @@ if not WIN:
     tool(fake, 'uname', 'case "$1" in -s) echo MINGW64_NT-10.0 ;; -m) echo x86_64 ;; esac\n')
     r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin')
     ok('in a Windows shell, points at the PowerShell installer', r.returncode != 0 and 'install.ps1' in r.stderr)
+
+sys.exit(0 if all(checks) else 1)
