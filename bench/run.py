@@ -8,6 +8,7 @@ release binary in a pseudo-terminal against a local stub provider, with a
 temporary HOME and AXIO_HOME.
 """
 import argparse
+from contextlib import closing
 import datetime
 import http.server
 import json
@@ -35,7 +36,7 @@ if HAS_PTY:
     import struct
     import termios
 
-SECTIONS = ["build", "incremental", "test", "size", "version", "tui", "memory", "ci"]
+SECTIONS = ["build", "incremental", "test", "size", "version", "print", "tui", "memory", "ci"]
 
 # One-line edits for the incremental rebuilds: a comment inserted as the first
 # line, so every span in the file moves, as a real edit near the top would.
@@ -70,10 +71,10 @@ def stats(samples, unit, extra=None):
     return out
 
 
-def run(cmd, env=None, check=True):
+def run(cmd, env=None, check=True, cwd=ROOT):
     """Runs cmd in the repository; returns (wall seconds, combined output)."""
     start = time.perf_counter()
-    p = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     wall = time.perf_counter() - start
     text = p.stdout.decode(errors="replace")
     if check and p.returncode != 0:
@@ -188,6 +189,20 @@ def bench_build(runs):
     return out
 
 
+RELEASE_BUILD = ["cargo", "build", "--release", "--locked"]
+RELEASE_EDIT = "crates/axio/src/main.rs"
+
+
+def release_rebuild(tree, env, sample):
+    path = tree / RELEASE_EDIT
+    original = path.read_bytes()
+    try:
+        path.write_bytes(f"// bench: release rebuild {sample}\n".encode() + original)
+        return run(RELEASE_BUILD, env=env, cwd=tree)[0]
+    finally:
+        path.write_bytes(original)
+
+
 def bench_incremental(runs):
     out = {}
     for cmd in INCREMENTAL.values():
@@ -209,6 +224,9 @@ def bench_incremental(runs):
             path.write_bytes(original)
         for cmd in INCREMENTAL.values():
             run(cmd)
+    run(RELEASE_BUILD)
+    samples = [release_rebuild(ROOT, None, i) for i in range(runs)]
+    out["cli/release"] = stats(samples, "s", {"file": RELEASE_EDIT, "command": " ".join(RELEASE_BUILD)})
     return out
 
 
@@ -309,6 +327,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.server.gets.append(self.path)
         self.send_error(404)
 
+    def parse_request(self):
+        # BaseHTTPRequestHandler has just read the first HTTP line.
+        self.request_at = time.perf_counter()
+        return super().parse_request()
+
     def do_POST(self):
         srv = self.server
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -318,11 +341,14 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
 
-        def event(delta, finish=None):
+        def event(delta, finish=None, first=False):
             choice = {"delta": delta}
             if finish:
                 choice["finish_reason"] = finish
-            self.wfile.write(f"data: {json.dumps({'choices': [choice]})}\n\n".encode())
+            payload = f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+            if first:
+                srv.timings.append((self.request_at, time.perf_counter()))
+            self.wfile.write(payload)
             self.wfile.flush()
 
         try:
@@ -335,18 +361,19 @@ class Model(http.server.BaseHTTPRequestHandler):
                     srv.sent.append((token, sent_at))
                     time.sleep(srv.interval)
             else:
-                event({"content": "ok"})
+                event({"content": srv.reply}, first=True)
             event({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
 
 
-def stub(tokens=0, interval=0.02, handler=Model):
+def stub(tokens=0, interval=0.02, handler=Model, reply="ok"):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     srv.daemon_threads = True
     srv.requests, srv.gets, srv.sent = [], [], []
-    srv.tokens, srv.interval = tokens, interval
+    srv.timings = []
+    srv.tokens, srv.interval, srv.reply = tokens, interval, reply
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return srv
 
@@ -354,22 +381,26 @@ def stub(tokens=0, interval=0.02, handler=Model):
 READY = b"\r\x1b[2C"  # the cursor back on the empty prompt, as e2e/golden_tui.py waits for
 
 
+def fixture_env(root, srv):
+    home = Path(tempfile.mkdtemp(prefix="h", dir=root))
+    for d in ("home", "tmp", "config", "cache", "data", "state", "axio", "work"):
+        (home / d).mkdir()
+    return home, {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(home / "home"), "TMPDIR": str(home / "tmp"),
+        "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_DATA_HOME": str(home / "data"), "XDG_STATE_HOME": str(home / "state"),
+        "AXIO_HOME": str(home / "axio"), "AXIO_MODEL": "stub/test",
+        "STUB_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "TERM": "xterm-256color", "LC_ALL": "C",
+    }
+
+
 class Tui:
     """axio in a 100x30 pseudo-terminal, with every read timestamped."""
 
     def __init__(self, root, srv, args, cwd=None, exe=RELEASE_BIN, *, configure=None, prefix=()):
-        self.home = Path(tempfile.mkdtemp(prefix="h", dir=root))
-        for d in ("home", "tmp", "config", "cache", "data", "state", "axio", "work"):
-            (self.home / d).mkdir()
+        self.home, env = fixture_env(root, srv)
         self.cwd = Path(cwd or self.home / "work")
-        env = {
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": str(self.home / "home"), "TMPDIR": str(self.home / "tmp"),
-            "XDG_CONFIG_HOME": str(self.home / "config"), "XDG_CACHE_HOME": str(self.home / "cache"),
-            "XDG_DATA_HOME": str(self.home / "data"), "XDG_STATE_HOME": str(self.home / "state"),
-            "AXIO_HOME": str(self.home / "axio"), "AXIO_MODEL": "stub/test",
-            "STUB_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "TERM": "xterm-256color", "LC_ALL": "C",
-        }
         if configure is not None:
             configure(self.home, self.cwd, env)
         self.out, self.chunks, self.reaped = bytearray(), [], None
@@ -470,6 +501,121 @@ class Tui:
         # ru_maxrss is bytes on macOS and KiB on Linux.
         peak = hwm or (usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024)
         return {"peak_rss_bytes": peak, "cpu_s": round(usage.ru_utime + usage.ru_stime, 3)}
+
+
+FIRST_TOKEN = "benchfirsttoken5729"
+
+
+def turn_latencies(server, index, started, observed):
+    if len(server.requests) != index + 1 or len(server.timings) != index + 1:
+        raise RuntimeError("expected exactly one new single-token fixture request")
+    received, replied = server.timings[index]
+    if not started <= received <= replied <= observed:
+        raise RuntimeError("turn timestamps are out of order")
+    return (received - started) * 1000, (observed - replied) * 1000
+
+
+def pipe_marker_time(pipe, marker, timeout=15):
+    output = bytearray()
+    deadline = time.perf_counter() + timeout
+    while (remaining := deadline - time.perf_counter()) > 0:
+        ready, _, _ = select.select([pipe], [], [], remaining)
+        if not ready:
+            break
+        chunk = os.read(pipe.fileno(), 65536)
+        observed = time.perf_counter()
+        if not chunk:
+            break
+        output.extend(chunk)
+        if marker in output:
+            return observed
+    raise RuntimeError(f"no {marker!r} in print output: {bytes(output[-600:])!r}")
+
+
+def bench_print(root, runs, exe=RELEASE_BIN):
+    starts, replies = [], []
+    with stub(reply=FIRST_TOKEN) as srv:
+        try:
+            for i in range(runs):
+                home, env = fixture_env(root, srv)
+                args = [str(exe), "--no-session", "-p", "--output-format", "stream-json", "Say hello"]
+                started = time.perf_counter()
+                with subprocess.Popen(args, env=env, cwd=home / "work", stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        observed = pipe_marker_time(child.stdout, f'"text":"{FIRST_TOKEN}","type":"text"'.encode())
+                        _, stderr = child.communicate(timeout=15)
+                        if child.returncode:
+                            raise RuntimeError(f"print exited {child.returncode}: {stderr[-600:]!r}")
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                start, reply = turn_latencies(srv, i, started, observed)
+                starts.append(start)
+                replies.append(reply)
+        finally:
+            srv.shutdown()
+    return {"start_to_request": stats(starts, "ms"), "reply_to_first_token": stats(replies, "ms")}
+
+
+def bench_turn(root, runs, exe=RELEASE_BIN):
+    enters, replies = [], []
+    with stub(reply=FIRST_TOKEN) as srv:
+        try:
+            for i in range(runs):
+                with closing(Tui(root, srv, ["--no-session"], exe=exe)) as tui:
+                    _, ready = tui.wait_for(READY)
+                    tui.send("Say hello")
+                    _, typed = tui.wait_for("Say hello", ready)
+                    started = time.perf_counter()
+                    tui.send("\r")
+                    observed, token = tui.wait_for(FIRST_TOKEN, typed)
+                    tui.wait_for(READY, token)
+                    enter, reply = turn_latencies(srv, i, started, observed)
+                    enters.append(enter)
+                    replies.append(reply)
+        finally:
+            srv.shutdown()
+    return {"enter_to_request": stats(enters, "ms"), "reply_to_first_token": stats(replies, "ms")}
+
+
+def process_cpu_seconds(pid):
+    if LINUX:
+        # /proc supplies user and system CPU (including all process threads) in ticks.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return sum(map(int, fields[11:13])) / os.sysconf("SC_CLK_TCK")
+    if sys.platform == "darwin":
+        import ctypes
+
+        # rusage_info_v0: a 16-byte UUID followed by ten uint64 fields.
+        # The first two fields after the UUID are user and system nanoseconds.
+        usage = (ctypes.c_uint64 * 12)()
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        if lib.proc_pid_rusage(pid, 0, ctypes.byref(usage)) != 0:
+            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
+        return (usage[2] + usage[3]) / 1e9
+    raise NotImplementedError("idle CPU needs Linux /proc or macOS proc_pid_rusage")
+
+
+def bench_idle_cpu(root, runs, exe=RELEASE_BIN, seconds=30):
+    samples = []
+    with stub() as srv:
+        try:
+            for _ in range(runs):
+                with closing(Tui(root, srv, ["--no-session"], exe=exe)) as tui:
+                    tui.wait_for(READY)
+                    tui.drain(1)
+                    before = process_cpu_seconds(tui.pid)
+                    start = time.perf_counter()
+                    tui.drain(seconds)
+                    elapsed = time.perf_counter() - start
+                    after = process_cpu_seconds(tui.pid)
+                    if srv.requests or srv.gets:
+                        raise RuntimeError("model request during the idle CPU sample")
+                    samples.append((after - before) * 1000 / elapsed)
+        finally:
+            srv.shutdown()
+    return stats(samples, "ms CPU/s", {"window_s": seconds})
 
 
 def bench_first_frame(root, runs, exe=RELEASE_BIN):
@@ -749,16 +895,24 @@ def bench_memory(root, runs, sessions, exe=RELEASE_BIN):
     return out
 
 
-def bench_tui(runs, samples, tokens):
+def bench_tui(runs, samples, tokens, idle_runs):
     ensure_release()
     with tempfile.TemporaryDirectory(prefix="axio-bench-") as raw:
         root = Path(raw).resolve()
         return {
             "first_frame": bench_first_frame(root, runs),
             "first_frame_mcp": bench_configured_frame(root, runs),
+            "turn": bench_turn(root, runs),
+            **({"idle_cpu": bench_idle_cpu(root, idle_runs)} if LINUX or sys.platform == "darwin" else {}),
             "typing_while_streaming": bench_typing(root, samples, tokens),
             "esc_to_stopped": bench_esc(root, max(5, runs // 2)),
         }
+
+
+def bench_print_section(runs):
+    ensure_release()
+    with tempfile.TemporaryDirectory(prefix="axio-bench-") as raw:
+        return bench_print(Path(raw).resolve(), runs)
 
 
 def bench_memory_section(runs, long_turns):
@@ -830,7 +984,8 @@ def main():
         "test": lambda: bench_test(runs),
         "size": bench_size,
         "version": lambda: bench_version(20 if a.quick else 300),
-        "tui": lambda: bench_tui(3 if a.quick else 20, 5 if a.quick else 40, 300 if a.quick else 1200),
+        "print": lambda: bench_print_section(runs),
+        "tui": lambda: bench_tui(3 if a.quick else 20, 5 if a.quick else 40, 300 if a.quick else 1200, runs),
         "memory": lambda: bench_memory_section(1 if a.quick else 3, 100 if a.quick else a.session_turns),
         "ci": lambda: bench_ci(5),
     }
@@ -839,8 +994,8 @@ def main():
     for name in SECTIONS:
         if name not in only:
             continue
-        if name in ("tui", "memory") and not HAS_PTY:
-            report["skipped"][name] = "needs a POSIX pseudo-terminal (Python's pty module); not on Windows"
+        if name in ("print", "tui", "memory") and not HAS_PTY:
+            report["skipped"][name] = "needs POSIX selectable pipes or a pseudo-terminal; not on Windows"
             continue
         log(f"section {name}")
         try:

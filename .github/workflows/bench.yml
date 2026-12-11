@@ -21,7 +21,7 @@ on:
         description: Branch to compare the selected ref with
         default: main
       rounds:
-        description: Alternating rounds (about 32 s each)
+        description: Alternating runtime rounds (about 95 s each)
         default: "10"
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
     # Windows lacks), and one job keeps the queue short. Hosted runners are
     # free for this public repository, macOS included.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +59,7 @@ jobs:
       - name: Compare
         env:
           ROUNDS: ${{ inputs.rounds || '10' }}
-        run: python3 bench/compare.py --base-tree "$RUNNER_TEMP/base" --head-tree . --rounds "$ROUNDS" --out "$RUNNER_TEMP/compare.json"
+        run: python3 bench/compare.py --base-tree "$RUNNER_TEMP/base" --head-tree . --rounds "$ROUNDS" --build-runs 5 --out "$RUNNER_TEMP/compare.json"
       # The head against bench/ratchet.json: size and memory may not grow
       # past what is held, and what is held only goes down without a reason.
       - name: Ratchets

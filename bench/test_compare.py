@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import compare
+import run
 
 RULES = {
     "tui.first_frame.prompt_ready": {"level": "block", "unit": "ms", "margin": 0.5, "slack": 5.0},
@@ -105,8 +107,25 @@ class Budgets(unittest.TestCase):
         self.assertEqual(added["margin"], 0.5)
         self.assertEqual(added["slack"], 5.0)
 
+
+    def test_new_rows_have_compare_rules(self):
+        rules = compare.load_rules()
+        expected = {
+            "print.start_to_request": "ms",
+            "print.reply_to_first_token": "ms",
+            "tui.turn.enter_to_request": "ms",
+            "tui.turn.reply_to_first_token": "ms",
+            "tui.idle_cpu": "ms CPU/s",
+            "build.clean_release": "s",
+            "incremental.cli/release": "s",
+        }
+        for key, unit in expected.items():
+            with self.subTest(key=key):
+                rule = compare.rule_for(rules, key)
+                self.assertIsNotNone(rule)
+                self.assertEqual(rule["unit"], unit)
+
     def test_the_delayed_mcp_stub_answers_initialize(self):
-        import run
         srv = run.mcp_http(0)
         try:
             import urllib.request
@@ -122,6 +141,36 @@ class Budgets(unittest.TestCase):
             self.assertEqual(payload["result"]["protocolVersion"], "2025-06-18")
         finally:
             srv.shutdown()
+            srv.server_close()
+
+
+class Measurements(unittest.TestCase):
+    def test_turn_phases_exclude_time_in_the_stub(self):
+        server = SimpleNamespace(requests=[{}], timings=[(1.125, 1.5)])
+        self.assertEqual(run.turn_latencies(server, 0, 1, 1.75), (125, 250))
+        with self.assertRaisesRegex(RuntimeError, "out of order"):
+            run.turn_latencies(server, 0, 1.25, 1.75)
+        server.requests.append({})
+        with self.assertRaisesRegex(RuntimeError, "exactly one"):
+            run.turn_latencies(server, 0, 1, 1.75)
+
+    def test_edited_build_restores_source_on_failure(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tree = Path(raw)
+            path = tree / run.RELEASE_EDIT
+            path.parent.mkdir(parents=True)
+            original = b"fn main() {}\n"
+            path.write_bytes(original)
+
+            def fail(cmd, env, cwd):
+                self.assertEqual(cmd, ["cargo", "build", "--release", "--locked"])
+                self.assertEqual(cwd, tree)
+                self.assertEqual(path.read_bytes(), b"// bench: release rebuild 0\n" + original)
+                raise RuntimeError("build failed")
+
+            with mock.patch("run.run", side_effect=fail), self.assertRaisesRegex(RuntimeError, "build failed"):
+                run.release_rebuild(tree, None, 0)
+            self.assertEqual(path.read_bytes(), original)
 
 
 if __name__ == "__main__":
