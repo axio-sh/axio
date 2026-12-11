@@ -1046,6 +1046,14 @@ pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), St
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({"projects": {}}),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    // Valid JSON of another shape is still someone's file: indexing it to
+    // add a rule would abort, and replacing it would lose what is there.
+    if !doc.is_object() {
+        return Err(format!(
+            "{} is not a JSON object; fix it and the rule will be saved",
+            path.display()
+        ));
+    }
     if !doc["projects"].is_object() {
         doc["projects"] = serde_json::json!({});
     }
