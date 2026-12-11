@@ -359,13 +359,7 @@ impl Agent {
     /// servers that have connected so far.
     fn sync_held(&mut self) {
         let specs = self.mcp.specs.clone();
-        if self.held.len() == specs.len()
-            && self
-                .held
-                .iter()
-                .zip(&specs)
-                .all(|(a, b)| a.name == b.name && a.description == b.description)
-        {
+        if self.held == specs {
             return;
         }
         const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
@@ -1189,6 +1183,9 @@ impl Agent {
             // Servers that are still connecting are joined here, once, up to
             // the cap. Later rounds only take what has finished since.
             self.settle_mcp(ui, true);
+            if rounds == 0 && Arc::get_mut(&mut self.mcp).is_some_and(Mcp::refresh) {
+                self.sync_held();
+            }
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -3161,6 +3158,9 @@ mod tests {
                 1 | 2 => {
                     assert!(req.system.contains(old));
                     assert!(!req.system.contains(new));
+                    if requests == 2 {
+                        assert_eq!(results(req), ["changed"]);
+                    }
                 }
                 _ => {
                     assert!(!req.system.contains(old), "{}", req.system);
