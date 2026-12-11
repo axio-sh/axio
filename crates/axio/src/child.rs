@@ -1,109 +1,42 @@
 //! `axio agent`: one sub-agent's process. A JSON task spec arrives on stdin;
 //! progress and the result leave as JSON lines on stdout. The child runs with
 //! no hooks, plugins, MCP servers or imports, and only the tools it is given.
+//! The spec itself is in axio-core, with the rest of the protocol types.
 
 use crate::agent::{Agent, Ui};
 use crate::provider::{Delta, Model, Stop, Usage};
 use crate::tools::Modules;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+pub use axio_core::child::{Confine, PermSpec, Sees, Spec};
+
 pub const RESULT_LIMIT: usize = 8000;
 pub const MAX_TURNS: usize = 50;
 
-#[derive(Clone, Deserialize, serde::Serialize, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Spec {
-    /// The brief: everything the sub-agent knows about its work.
-    pub task: String,
-    pub tools: Vec<String>,
-    /// The role's instructions.
-    #[serde(default)]
-    pub instructions: String,
-    pub cwd: Option<PathBuf>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub context: Sees,
-    pub max_turns: Option<usize>,
-    /// Characters of the final answer returned; the session keeps it all.
-    pub result_limit: Option<usize>,
-    pub session_dir: Option<PathBuf>,
-    /// Limits on the child's commands, tighter than none.
-    pub sandbox: Option<Confine>,
-    /// For `context: fork`, a transcript of the main agent's conversation.
-    pub history: Option<String>,
-    /// MCP tools the main agent runs for this child, which asks for each
-    /// call on stdout and reads the result on stdin.
-    #[serde(default)]
-    pub mcp: Vec<crate::tools::ToolSpec>,
-    /// Continue this saved session instead of starting a new one.
-    pub resume: Option<PathBuf>,
-    /// Fast mode, on models that have it.
-    #[serde(default)]
-    pub fast: bool,
-    /// The main agent's permission mode and rules; none means never ask.
-    pub permissions: Option<PermSpec>,
-    /// Whether the main agent can put a question to a person.
-    #[serde(default)]
-    pub can_ask: bool,
-}
-
-#[derive(Clone, Deserialize, serde::Serialize, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PermSpec {
-    pub mode: String,
-    #[serde(default)]
-    pub allow: Vec<String>,
-    #[serde(default)]
-    pub deny: Vec<String>,
-}
-
-impl PermSpec {
-    pub fn of(p: &crate::permissions::Permissions) -> PermSpec {
-        PermSpec {
-            mode: p.mode.name().into(),
-            allow: p.allow.iter().map(|r| r.to_string()).collect(),
-            deny: p.deny.iter().map(|r| r.to_string()).collect(),
-        }
-    }
-
-    fn permissions(&self) -> crate::permissions::Permissions {
-        let rules = |l: &[String]| {
-            l.iter()
-                .filter_map(|r| crate::permissions::Rule::parse(r))
-                .collect()
-        };
-        crate::permissions::Permissions {
-            mode: crate::permissions::Mode::parse(&self.mode).unwrap_or_default(),
-            allow: rules(&self.allow),
-            deny: rules(&self.deny),
-        }
+/// The main agent's permissions as the spec carries them. The conversion
+/// lives here while the rules themselves are the binary's.
+pub fn perm_spec(p: &crate::permissions::Permissions) -> PermSpec {
+    PermSpec {
+        mode: p.mode.name().into(),
+        allow: p.allow.iter().map(|r| r.to_string()).collect(),
+        deny: p.deny.iter().map(|r| r.to_string()).collect(),
     }
 }
 
-/// A sandbox for a sub-agent's Bash, Write and Edit.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Confine {
-    /// Writes only in temporary folders, no network.
-    ReadOnly,
-    /// Writes in the project and temporary folders, no network.
-    Project,
-}
-
-/// What the sub-agent sees besides its brief.
-#[derive(Clone, Copy, Deserialize, serde::Serialize, Debug, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Sees {
-    #[default]
-    Brief,
-    /// The brief plus AGENTS.md / CLAUDE.md.
-    Rules,
-    /// The rules plus a copy of the main agent's conversation.
-    Fork,
+/// The permissions a spec carries, read back into the rules.
+pub fn permissions_of(spec: &PermSpec) -> crate::permissions::Permissions {
+    let rules = |l: &[String]| {
+        l.iter()
+            .filter_map(|r| crate::permissions::Rule::parse(r))
+            .collect()
+    };
+    crate::permissions::Permissions {
+        mode: crate::permissions::Mode::parse(&spec.mode).unwrap_or_default(),
+        allow: rules(&spec.allow),
+        deny: rules(&spec.deny),
+    }
 }
 
 /// The modules a tool list needs. Background tasks would outlive the child,
@@ -143,7 +76,7 @@ pub fn agent(
     let mut a = Agent::new(Model::parse(model), cwd.clone(), system);
     a.effort = spec.effort.clone();
     if let Some(p) = &spec.permissions {
-        a.set_permissions(p.permissions());
+        a.set_permissions(permissions_of(p));
         a.rules_home = Some((home.to_path_buf(), crate::settings::project_root(&cwd)));
     }
     a.fast = spec.fast;
@@ -378,15 +311,13 @@ pub fn main(args: &[String]) -> Result<bool, String> {
     crate::auth::set_home(&home);
     crate::private::set_logs(home.join("logs"));
     if let Some(c) = spec.sandbox.filter(|_| !crate::sandbox::available()) {
-        let p = spec
-            .permissions
-            .as_ref()
-            .map(PermSpec::permissions)
-            .unwrap_or(crate::permissions::Permissions {
+        let p = spec.permissions.as_ref().map(permissions_of).unwrap_or(
+            crate::permissions::Permissions {
                 mode: crate::permissions::Mode::Bypass,
                 ..Default::default()
-            });
-        spec.permissions = Some(PermSpec::of(&without_sandbox(p, c)));
+            },
+        );
+        spec.permissions = Some(perm_spec(&without_sandbox(p, c)));
         spec.sandbox = None;
         eprintln!(
             "axio: no working sandbox here (Linux needs bubblewrap); permission rules stand in for it"
