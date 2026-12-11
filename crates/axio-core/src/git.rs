@@ -3,8 +3,8 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const SECTION_BYTES: usize = 300;
 const COMMAND_BYTES: usize = 256 * 1024;
@@ -30,7 +30,7 @@ pub(crate) fn summary(cwd: &Path, trusted: bool) -> Option<String> {
     }
     let mut section = format!("\n\nGit: {}", label.trim());
     if trusted && let Some(output) = git_output(cwd, &["status", "--porcelain=v1", "-z"]) {
-        let (modified, untracked) = dirty_counts(&output);
+        let (modified, untracked) = dirty_counts(output.as_bytes());
         if modified == 0 && untracked == 0 {
             section.push_str(", clean");
         } else {
@@ -44,7 +44,6 @@ pub(crate) fn summary(cwd: &Path, trusted: bool) -> Option<String> {
     if let Some(tip) = tip {
         let subjects = if trusted {
             git_output(cwd, &["log", "-3", "--format=%s", "--no-notes", &tip])
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         } else {
             None
         };
@@ -119,6 +118,7 @@ fn ref_tip(git: &Path, common: &Path, name: &str) -> Option<String> {
 
 // Reflogs record local ref updates, so use only consecutive commit entries
 // ending at the current tip. Fetches, resets and missing entries can shorten it.
+#[inline(never)]
 fn reflog_subjects(git: &Path, common: &Path, name: &str, tip: &str, section: &mut String) {
     let logs = common.join("logs");
     let paths = [logs.join(name), git.join("logs/HEAD"), logs.join("HEAD")];
@@ -157,6 +157,7 @@ fn reflog_subjects(git: &Path, common: &Path, name: &str, tip: &str, section: &m
     }
 }
 
+#[inline(never)]
 fn read_text(path: &Path, max: usize) -> Option<String> {
     if !path.metadata().ok()?.is_file() {
         return None;
@@ -187,73 +188,30 @@ fn read_log_tail(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+#[inline(never)]
+fn git_output(cwd: &Path, args: &[&str]) -> Option<String> {
     #[cfg(test)]
     crate::context::note_git_spawn();
+    let mut cmd = Command::new("git");
+    cmd.args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(test)]
-    let stub = (args[0] == "status")
-        .then(crate::context::take_status_child)
-        .flatten();
-    #[cfg(not(test))]
-    let stub = None;
-    let mut child = if let Some(child) = stub {
-        child
-    } else {
-        let mut cmd = Command::new("git");
-        cmd.args(["--no-pager", "-c", "core.fsmonitor=false"])
-            .args(args)
-            .current_dir(cwd)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        cmd.spawn().ok()?
-    };
-    let out = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if out
-            .take((COMMAND_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .is_ok()
-            && bytes.len() <= COMMAND_BYTES
-        {
-            let _ = tx.send(bytes);
-        }
-    });
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) if !status.success() => return None,
-            Ok(Some(_)) => {
-                if let Ok(output) =
-                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                {
-                    return Some(output);
-                }
-                break;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(_) => break,
-        }
+    if args[0] == "status"
+        && let Some(stub) = crate::context::take_status_command()
+    {
+        cmd = stub;
     }
-    #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stderr(Stdio::null())
-        .status();
-    #[cfg(windows)]
-    crate::process::kill_tree(child.id());
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+    crate::tools::run_command(
+        cmd,
+        cwd,
+        Duration::from_millis(300),
+        &mut |_| false,
+        &mut |_| {},
+        Some(COMMAND_BYTES),
+    )
+    .ok()
 }
 
 fn dirty_counts(output: &[u8]) -> (usize, usize) {

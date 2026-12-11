@@ -242,14 +242,14 @@ pub(crate) fn note_git_spawn() {
 }
 
 #[cfg(test)]
-pub(crate) fn take_status_child() -> Option<std::process::Child> {
-    STATUS_CHILD.with(|slot| slot.borrow_mut().take())
+pub(crate) fn take_status_command() -> Option<std::process::Command> {
+    STATUS_COMMAND.with(|slot| slot.borrow_mut().take())
 }
 
 #[cfg(test)]
 thread_local! {
     static GIT_SPAWNS: Cell<u32> = const { Cell::new(0) };
-    static STATUS_CHILD: RefCell<Option<std::process::Child>> = const { RefCell::new(None) };
+    static STATUS_COMMAND: RefCell<Option<std::process::Command>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -263,16 +263,8 @@ pub(crate) fn git_spawns() -> u32 {
 }
 
 #[cfg(test)]
-fn set_status_child(child: std::process::Child) {
-    STATUS_CHILD.with(|slot| *slot.borrow_mut() = Some(child));
-}
-
-#[cfg(test)]
-fn clear_status_child() {
-    if let Some(mut child) = STATUS_CHILD.with(|slot| slot.borrow_mut().take()) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+fn clear_status_command() {
+    STATUS_COMMAND.with(|slot| slot.borrow_mut().take());
 }
 
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
@@ -606,7 +598,7 @@ mod tests {
     fn git_context_lists_branch_commits_and_dirty_files() {
         let dir = sample_repo("on");
         reset_git_spawns();
-        clear_status_child();
+        clear_status_command();
         let prompt = prompt_with_git(&dir, true);
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
@@ -639,7 +631,7 @@ mod tests {
     fn untrusted_project_spawns_no_git() {
         let dir = sample_repo("untrusted");
         reset_git_spawns();
-        clear_status_child();
+        clear_status_command();
         let prompt = prompt_with_git(&dir, false);
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
@@ -713,8 +705,8 @@ mod tests {
     fn git_status_timeout_leaves_dirty_state_out() {
         let dir = sample_repo("timeout");
         reset_git_spawns();
-        clear_status_child();
-        let mut cmd = if cfg!(windows) {
+        clear_status_command();
+        let cmd = if cfg!(windows) {
             let mut c = std::process::Command::new("ping");
             c.args(["-n", "8", "127.0.0.1"]);
             c
@@ -723,17 +715,11 @@ mod tests {
             c.arg("5");
             c
         };
-        let child = cmd
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        set_status_child(child);
+        STATUS_COMMAND.with(|slot| *slot.borrow_mut() = Some(cmd));
         let started = std::time::Instant::now();
         let prompt = prompt_with_git(&dir, true);
         let elapsed = started.elapsed();
-        clear_status_child();
+        clear_status_command();
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
