@@ -177,47 +177,58 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn signed_in_anywhere_is_a_stat_and_the_environment() {
-        let dir = std::env::temp_dir().join(format!("axio-first-run-{}", std::process::id()));
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("axio-first-run-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let auth = dir.join("auth.json");
-        assert!(!anything_signed_in(&auth, vars(&[("PATH", "/bin")])));
-        // A known provider's address alone is no sign-in.
-        assert!(!anything_signed_in(
-            &auth,
-            vars(&[("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")])
-        ));
-        assert!(!anything_signed_in(&auth, vars(&[("OPENAI_API_KEY", "")])));
-        assert!(anything_signed_in(&auth, vars(&[("OPENAI_API_KEY", "k")])));
-        assert!(anything_signed_in(
-            &auth,
-            vars(&[("ANTHROPIC_AUTH_TOKEN", "t")])
-        ));
-        assert!(anything_signed_in(
-            &auth,
-            vars(&[("OPENCODE_API_KEY", "k")])
-        ));
-        assert!(anything_signed_in(
-            &auth,
-            vars(&[("STUB_BASE_URL", "http://127.0.0.1:1")])
-        ));
-        std::fs::write(&auth, "{}").unwrap();
-        assert!(anything_signed_in(&auth, vars(&[])));
-        std::fs::remove_dir_all(dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn setup_runs_until_it_finishes_and_then_costs_a_stat() {
+        let home = scratch("markers");
+        // Never set up and nothing usable: set up.
+        assert!(needed(&home, || false));
+        // Never set up but the model's provider works (an older install,
+        // or a key in the environment): no setup, and never asked again.
+        assert!(!needed(&home, || true));
+        assert!(!needed(&home, || panic!("only the done file is looked at")));
+        // Setup that began and did not finish resumes even once signed in,
+        // which is what a sign-in in its first step does.
+        let fresh = scratch("markers-fresh");
+        begin(&fresh).unwrap();
+        assert!(needed(&fresh, || true));
+        finish(&fresh).unwrap();
+        assert!(!needed(&fresh, || panic!(
+            "only the done file is looked at"
+        )));
+        std::fs::remove_dir_all(home).unwrap();
+        std::fs::remove_dir_all(fresh).unwrap();
     }
 
     #[test]
     fn answers_on_disk_are_not_asked_again() {
         let none = Settings::default();
-        assert_eq!(unanswered(&none, &serde_json::json!({})), Step::ALL);
+        assert_eq!(unanswered(&none, &serde_json::json!({}), false), Step::ALL);
         let set: Settings =
-            serde_json::from_str(r#"{"model": "openai/x", "theme": "light"}"#).unwrap();
+            serde_json::from_str(r#"{"model": "openai/x", "theme": "light", "profile": "full"}"#)
+                .unwrap();
         let installer = serde_json::json!({"preset": "full", "pieces": ["gui"]});
-        assert_eq!(unanswered(&set, &installer), [Step::SignIn, Step::Import]);
+        assert_eq!(
+            unanswered(&set, &installer, false),
+            [Step::SignIn, Step::Import]
+        );
+        // The installer's preset alone is no profile: it is still asked.
+        let preset_only: Settings = serde_json::from_str(r#"{"model": "openai/x"}"#).unwrap();
+        assert!(unanswered(&preset_only, &installer, false).contains(&Step::Profile));
         let profile: Settings = serde_json::from_str(r#"{"profile": "minimal"}"#).unwrap();
-        assert!(!unanswered(&profile, &serde_json::json!({})).contains(&Step::Profile));
+        assert!(!unanswered(&profile, &serde_json::json!({}), false).contains(&Step::Profile));
+        // Resuming once a provider works starts after the sign-in.
+        assert_eq!(
+            unanswered(&none, &serde_json::json!({}), true),
+            Step::ALL[1..]
+        );
     }
 
     #[test]
@@ -247,6 +258,27 @@ mod tests {
         std::fs::write(&file, "[").unwrap();
         assert!(save_piece(&file, "pieces", serde_json::json!([])).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pieces_writers_keep_each_others_answers() {
+        let dir = scratch("pieces-race");
+        let file = dir.join("pieces.json");
+        let writers: Vec<_> = (0..8)
+            .map(|t| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        save_piece(&file, &format!("k{t}x{i}"), serde_json::json!(i)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        assert_eq!(pieces(&file).as_object().unwrap().len(), 80);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

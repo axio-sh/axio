@@ -1,14 +1,31 @@
 """First run asks the setup questions in order, each with a default and
 skippable with Esc, saving each answer as it is given. Answers already on
 disk are not asked again, `axio setup <step>` asks one, and with CI set
-nothing is asked."""
-import http.server, json, os, pty, select, sys, threading, time
+nothing is asked. Setup cut short resumes, and the answers govern the first
+session."""
+import http.server, json, os, pty, select, shutil, signal, sys, threading, time
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 
+EVENTS = [
+    {"type": "message_start", "message": {"usage": {"input_tokens": 1, "output_tokens": 0}}},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+    {"type": "message_stop"},
+]
+posted = []
+
 class Models(http.server.BaseHTTPRequestHandler):
-    """Stands in for the provider's model list, so nothing leaves the machine."""
+    """Stands in for the provider: its model list, and one short reply to
+    each turn, so nothing leaves the machine."""
     protocol_version = 'HTTP/1.0'
+    def do_POST(self):
+        posted.append(json.loads(self.rfile.read(int(self.headers['content-length']))))
+        self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
+        for e in EVENTS:
+            self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
     def do_GET(self):
         ids = ['claude-haiku-5-5', 'claude-opus-5-5']
         body = json.dumps({'data': [{'id': i, 'display_name': i} for i in ids], 'has_more': False}).encode()
@@ -25,12 +42,15 @@ env.update(NO_COLOR='1', TERM='xterm', COLUMNS='120',
            ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}')
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
 
-def run(home, args=('--no-session',), extra=None):
+def run(home, args=('--no-session',), extra=None, piped_stdout=False):
     os.makedirs(os.path.join(home, 'user'), exist_ok=True)
+    pipe = os.pipe() if piped_stdout else None
     pid, fd = pty.fork()
     if pid == 0:
+        if pipe:
+            os.dup2(pipe[1], 1)
         os.execve(BIN, [BIN, *args], dict(env, AXIO_HOME=home, HOME=os.path.join(home, 'user'), **(extra or {})))
-    state = {'out': b''}
+    state = {'out': b'', 'pid': pid}
     def read(timeout):
         r, _, _ = select.select([fd], [], [], timeout)
         if r:
@@ -60,7 +80,7 @@ def run(home, args=('--no-session',), extra=None):
         """The prompt takes /help: no question is open any more."""
         mark = len(state['out'])
         os.write(fd, b'/help\r')
-        return since(mark, 'Esc stops a turn')
+        return since(mark, '!command runs in your shell')
     return fd, state, seen, since, exited, prompt
 
 def load(home, name):
@@ -110,14 +130,14 @@ ok('the answer is saved', load(H, 'settings.json').get('theme') == 'light')
 H2 = os.path.join(HOME, 'installed')
 os.makedirs(H2)
 json.dump({'preset': 'full', 'pieces': []}, open(os.path.join(H2, 'pieces.json'), 'w'))
-json.dump({'theme': 'dark'}, open(os.path.join(H2, 'settings.json'), 'w'))
+json.dump({'theme': 'dark', 'profile': 'minimal'}, open(os.path.join(H2, 'settings.json'), 'w'))
 fd, state, seen, since, exited, prompt = run(H2)
 ok('sign-in is asked', seen('Sign in to'))
 os.write(fd, b'\x1b')
 ok('Esc says how to sign in later', seen('/login'))
 ok('and reaches the prompt', prompt())
 ok('answered questions are skipped', not any(t in state['out'] for t in (b'Default model', b'Profile', b'Theme', b'Pieces')))
-ok('nothing was saved', not os.path.exists(os.path.join(H2, 'auth.json')) and load(H2, 'settings.json') == {'theme': 'dark'})
+ok('nothing was saved', not os.path.exists(os.path.join(H2, 'auth.json')) and load(H2, 'settings.json') == {'theme': 'dark', 'profile': 'minimal'})
 os.write(fd, b'\x04'); exited()
 
 # CI set: one line naming the command, and nothing asked.
@@ -125,3 +145,73 @@ fd, state, seen, since, exited, prompt = run(os.path.join(HOME, 'ci'), extra={'C
 code = exited()
 ok('CI exits non-zero', code not in (0, None))
 ok('CI names ax setup', b'not signed in; run ax setup' in state['out'] and b'Sign in to' not in state['out'])
+
+def kill(state):
+    os.kill(state['pid'], signal.SIGKILL); os.waitpid(state['pid'], 0)
+
+def sign_in(fd, seen):
+    """Picks Anthropic and gives it a key; True once the model is asked."""
+    if not seen('Sign in to'): return False
+    os.write(fd, b'\r')
+    if not seen('API key for Anthropic'): return False
+    os.write(fd, b'sk-test-0000\r')
+    return seen('Default model') and seen('claude-haiku-5-5')
+
+# Cut short right after signing in: the next start picks up at the model.
+H3 = os.path.join(HOME, 'resume')
+fd, state, seen, since, exited, prompt = run(H3)
+ok('resume: signed in, then cut short', sign_in(fd, seen))
+kill(state)
+fd, state, seen, since, exited, prompt = run(H3)
+ok('resume: picks up at the model', seen('Default model') and b'Sign in to' not in state['out'])
+os.write(fd, b'\r')
+for title in ('Profile', 'Theme', 'Pieces'):
+    seen(title); os.write(fd, b'\x1b')
+ok('resume: the rest is asked once', prompt() and load(H3, 'settings.json').get('model') == 'anthropic/claude-opus-5-5')
+os.write(fd, b'\x04'); exited()
+fd, state, seen, since, exited, prompt = run(H3)
+ok('resume: then a normal start', prompt() and b'Default model' not in state['out'])
+os.write(fd, b'\x04'); exited()
+
+# auth.json with no provider in it, and another provider's base URL: still
+# no sign-in for the model axio would use.
+H4 = os.path.join(HOME, 'mcp-only')
+os.makedirs(H4)
+json.dump({'mcp': {'srv': {'accessToken': 'x'}}}, open(os.path.join(H4, 'auth.json'), 'w'))
+fd, state, seen, since, exited, prompt = run(H4, extra={'UNRELATED_BASE_URL': 'http://127.0.0.1:1'})
+ok('an MCP-only auth.json is no sign-in', seen('a few questions first') and seen('Sign in to'))
+kill(state)
+
+# CI, or stdout not a terminal: nothing asked, even with an auth.json.
+fd, state, seen, since, exited, prompt = run(H4, extra={'CI': 'true'})
+code = exited()
+ok('CI with an MCP-only auth.json names ax setup', code not in (0, None)
+   and b'not signed in; run ax setup' in state['out'] and b'Sign in to' not in state['out'])
+for home in (H4, os.path.join(HOME, 'piped')):
+    fd, state, seen, since, exited, prompt = run(home, piped_stdout=True)
+    code = exited()
+    ok(f'stdout not a terminal names ax setup ({os.path.basename(home)})', code not in (0, None)
+       and b'not signed in; run ax setup' in state['out'] and b'Sign in to' not in state['out'])
+
+# The profile picked governs the first session: Full's tools on the first
+# turn. Full sandboxes Bash, which needs bubblewrap on Linux.
+H5 = os.path.join(HOME, 'full')
+fd, state, seen, since, exited, prompt = run(H5)
+ok('full: signed in', sign_in(fd, seen))
+os.write(fd, b'\r')
+ok('full: profiles offered', seen('Profile'))
+os.write(fd, b'\x1b[B\r')
+ok('full: chosen', seen('profile: full') and load(H5, 'settings.json').get('profile') == 'full')
+for title in ('Theme', 'Pieces'):
+    seen(title); os.write(fd, b'\x1b')
+if sys.platform == 'darwin' or shutil.which('bwrap'):
+    ok('full: then the prompt', prompt())
+    posted.clear()
+    os.write(fd, b'hello\r')
+    end = time.time() + 10
+    while not posted and time.time() < end: seen('\0', 0.1)
+    tools = [t['name'] for t in posted[0].get('tools', [])] if posted else []
+    ok('full: the first turn has WebFetch', 'WebFetch' in tools)
+    os.write(fd, b'\x04'); exited()
+else:
+    ok('full: the first session needs the sandbox', exited() not in (0, None) and seen('bubblewrap'))

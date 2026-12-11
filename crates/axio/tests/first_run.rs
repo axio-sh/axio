@@ -3,11 +3,12 @@
 //! non-zero, without asking, reading a key or making a network call.
 //! `CI` at a terminal is checked in e2e/setup.py.
 
+use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 const HINT: &str = "axio: not signed in; run ax setup or set ANTHROPIC_API_KEY\n";
 
@@ -31,6 +32,15 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Output {
+        let mut child = self.spawn(args, env, stdin.is_some());
+        if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
+            // axio may exit before it reads its input.
+            let _ = input.write_all(text.as_bytes());
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    fn spawn(&self, args: &[&str], env: &[(&str, &str)], stdin: bool) -> Child {
         let proxy = format!("http://{}", self.proxy.local_addr().unwrap());
         let mut axio = Command::new(env!("CARGO_BIN_EXE_axio"));
         axio.args(args)
@@ -45,11 +55,7 @@ impl Fixture {
             .env("NO_COLOR", "1")
             .env("LC_ALL", "C")
             .envs(env.iter().copied())
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
@@ -60,12 +66,7 @@ impl Fixture {
                 axio.env(name, value);
             }
         }
-        let mut child = axio.spawn().unwrap();
-        if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
-            // axio may exit before it reads its input.
-            let _ = input.write_all(text.as_bytes());
-        }
-        child.wait_with_output().unwrap()
+        axio.spawn().unwrap()
     }
 
     /// The run printed the hint alone on stderr, asked nothing and exited
@@ -124,4 +125,93 @@ fn setup_asks_only_at_a_terminal() {
     assert!(!out.status.success());
     assert!(stderr.contains("no setup step colours"), "{stderr}");
     assert!(stderr.contains("theme"), "names the steps: {stderr}");
+}
+
+#[test]
+fn print_resume_names_ax_setup_before_any_session_is_picked() {
+    let f = Fixture::new("resume");
+    // The pick would read "1" from stdin; the hint comes before it.
+    f.hinted("-p -r", &f.run(&["-p", "-r", "hello"], &[], Some("1\n")));
+    f.hinted("-p -c", &f.run(&["-p", "-c", "hello"], &[], None));
+}
+
+#[test]
+fn json_formats_with_no_sign_in_end_in_their_error_record() {
+    let f = Fixture::new("json");
+    for format in ["json", "stream-json"] {
+        let out = f.run(&["-p", "--output-format", format, "hello"], &[], None);
+        assert!(!out.status.success(), "{format} succeeded");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let last: Value = serde_json::from_str(stdout.lines().last().unwrap_or_default())
+            .unwrap_or_else(|e| panic!("{format}: {e}: {stdout:?}"));
+        assert_eq!(last["type"], "error", "{format}: {last}");
+        assert_eq!(
+            last["message"], "not signed in; run ax setup or set ANTHROPIC_API_KEY",
+            "{format}: {last}"
+        );
+        assert!(
+            !f.root.join("home/.axio/agent/auth.json").exists(),
+            "{format} saved a sign-in"
+        );
+    }
+}
+
+#[test]
+fn listings_need_no_sign_in() {
+    let f = Fixture::new("listings");
+    let out = f.run(&["agents"], &[], None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn acp_answers_a_prompt_with_no_sign_in_with_an_error_naming_ax_setup() {
+    let f = Fixture::new("acp");
+    let mut child = f.spawn(&["acp"], &[], true);
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut call = |id: u64, method: &str, params: Value| -> Value {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{line}").unwrap();
+        input.flush().unwrap();
+        loop {
+            let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    };
+    // The handshake and a new session need no sign-in, so a client can
+    // list and load sessions.
+    let init = call(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+    let new = call(
+        2,
+        "session/new",
+        json!({"cwd": f.root.join("work"), "mcpServers": []}),
+    );
+    let sid = new["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{new}"))
+        .to_string();
+    let prompt = call(
+        3,
+        "session/prompt",
+        json!({"sessionId": sid, "prompt": [{"type": "text", "text": "hello"}]}),
+    );
+    assert_eq!(prompt["error"]["code"], -32000, "{prompt}");
+    assert_eq!(
+        prompt["error"]["message"], "not signed in; run ax setup or set ANTHROPIC_API_KEY",
+        "{prompt}"
+    );
+    drop(call);
+    child.kill().unwrap();
+    child.wait().unwrap();
 }

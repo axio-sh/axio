@@ -931,6 +931,7 @@ mod tests {
             ("permissions.allow", serde_json::json!(["Bash(echo"])),
             ("profile", serde_json::json!("no-such-profile")),
             ("importFromOtherHarnesses", serde_json::json!("maybe")),
+            ("theme", serde_json::json!("blue")),
             (
                 "hooks.Stop",
                 serde_json::json!([{"hooks": [{"type": "prompt", "prompt": "x"}]}]),
@@ -944,6 +945,9 @@ mod tests {
             ("permissions.defaultMode", serde_json::json!("acceptEdits")),
             ("permissions.allow", serde_json::json!(["Bash(echo:*)"])),
             ("profile", serde_json::json!("full")),
+            ("theme", serde_json::json!("dark")),
+            ("theme", serde_json::json!("light")),
+            ("theme", serde_json::json!("none")),
             (
                 "hooks.Stop",
                 serde_json::json!([{"hooks": [{"type": "command", "command": "true"}]}]),

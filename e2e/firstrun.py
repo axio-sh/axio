@@ -16,8 +16,11 @@ class Models(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(('127.0.0.1', 0), Models)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
+# Hosted runners set CI, which makes axio name ax setup instead of asking;
+# e2e/setup.py sets it on purpose. Keys and base URLs would sign in.
 env = {k: v for k, v in os.environ.items()
-       if not k.startswith(('ANTHROPIC_', 'AXIO_', 'OPENAI_', 'OPENROUTER_', 'OLLAMA_', 'OPENCODE_'))}
+       if not k.startswith(('ANTHROPIC_', 'AXIO_', 'OPENAI_', 'OPENROUTER_', 'OLLAMA_', 'OPENCODE_'))
+       and k != 'CI' and not k.endswith(('_API_KEY', '_BASE_URL'))}
 env.update(AXIO_MODEL='anthropic/claude-opus-5-5', NO_COLOR='1', TERM='xterm',
            ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}')
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
@@ -68,14 +71,14 @@ os.write(fd, b'\x1b')
 ok('the other questions can be skipped', skip_rest()); time.sleep(0.3)
 ok('prompt shown', until('\xe2\x80\xba '.encode('latin1').decode('utf8')))
 os.write(fd, b'/help\r')
-ok('help listed', until('Esc stops a turn'))
+ok('help listed', until('!command runs in your shell'))
 os.write(fd, b'\x04'); until('zzz', 1)
 
 # Leaving the list without signing in.
 fd, state, until, seen, skip_rest = run(HOME + '-esc')
 ok('the list opens again in a new home', until('Sign in to'))
 os.write(fd, b'\x1b')
-ok('says how to sign in later', seen('/login'))
+ok('says how to sign in later', until('/login'))
 ok('the other questions can be skipped', skip_rest()); time.sleep(0.3)
 ok('still gets a prompt', seen('\xe2\x80\xba '.encode('latin1').decode('utf8')))
 ok('nothing was saved', not os.path.exists(os.path.join(HOME + '-esc', 'auth.json')))
