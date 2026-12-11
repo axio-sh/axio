@@ -113,10 +113,9 @@ echo "consistency: no file outside CHANGELOG.md names the old repository"
 
 # 5. e2e stub servers skip the reverse lookup http.server does on bind: on
 #    hosted macOS it waits 35 s per script for a DNS answer that never comes.
-#    e2e/loopback.py does that; every script that starts a server imports it.
-slow=$(grep -l 'HTTPServer(' e2e/*.py | while read -r f; do
-  grep -q '^import loopback' "$f" || printf '%s ' "$f"
-done)
+#    e2e/loopback.py does that; every script that uses a server class
+#    imports it first (scripts/check-e2e-loopback.py resolves aliases).
+slow=$(python3 -I scripts/check-e2e-loopback.py e2e) || fail "scripts/check-e2e-loopback.py failed"
 [ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
 echo "consistency: every e2e stub server skips the reverse lookup"
 
