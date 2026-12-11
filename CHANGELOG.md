@@ -2,15 +2,41 @@
 
 Notable changes to axio. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); numbers are pull
-requests in `umbra-me/axio`. Versions follow
+requests in `axio-sh/axio` (formerly `umbra-me/axio`). Versions follow
 [Semantic Versioning](https://semver.org); see `docs/releasing.md`.
 
 ## Unreleased
 
-- The developer tool `ax-dev` is now `axd`; install it again with the
-  command in the README.
-- `--dev` from axio.sh needs the site update; until then, install `axd`
-  with `cargo install --git https://github.com/axio-sh/axio --locked axio-dev`.
+## [0.14.0] - 2026-12-11
+
+### Added
+
+- Ollama Cloud and OpenCode Go as providers; their live model lists fill
+  the model picker (#183).
+- A build without the terminal UI: `cargo build --release --locked
+  --no-default-features` makes an `axio` for `-p`, piped prompts, JSON
+  output, ACP and sub-agents (#191).
+
+### Changed
+
+- axio is split into crates: `axio-core` (the agent without a front end),
+  `axio-tui` (the terminal UI) and the `axio` binary. The release is
+  still one `axio` binary, and it runs as before (#170, #171, #174, #175,
+  #179, #182, #187).
+- Esc and a queued message during a reply take effect without waiting for
+  the next input poll (#184).
+- **Breaking:** the development tool `ax-dev` is renamed `axd` (#199).
+
+### Fixed
+
+- Signing in with ChatGPT no longer fails when a token refresh reply has
+  no scope, and a failed sign-in is logged (#173).
+- `--help` on any subcommand prints its help instead of running the
+  command (#189).
+- Installing from source names the `axio` package, in the README's
+  `cargo install --git … --locked axio` and in the installer's build for
+  a platform with no release binary; both failed once the repository
+  held a second binary (#214).
 
 ## [0.13.1] - 2026-12-11
 
