@@ -650,7 +650,9 @@ Commands:
   source, `/plugins` what each plugin provides, and `/status` the model,
   profile, project, session, context and servers at a glance.
 - `/new`, `/undo [path]` (put back the files the last turn wrote or edited,
-  or one of them; a file changed since the turn is refused and named),
+  or one of them; a file changed or replaced since the turn is refused and
+  named; a file put back keeps its permissions but not its owner or
+  group),
   `/output` (the last tool call's full result), `/compact`, `/profile`,
   `/session`, `/help`, `/quit`, plus plugin commands and skills.
 

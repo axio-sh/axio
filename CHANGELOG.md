@@ -21,9 +21,11 @@ requests in `axio-sh/axio` (formerly `umbra-me/axio`). Versions follow
 - `/undo` and `/rewind` no longer write over a file that changed since the
   turn: they refuse it and name it, and a rewind then changes nothing.
   Before, they wrote the old contents over whatever the file held. They
-  write through a temporary file and a rename, keep the file's
-  permissions, and refuse symbolic links, hard-linked and read-only files,
-  and files outside the working folder (#284).
+  write only the paths the session's change records list, and refuse one
+  that another file replaced since, even with the same bytes. They write
+  through a temporary file and a rename, keeping the file's permissions
+  but not its owner or group, and refuse symbolic links, hard-linked and
+  read-only files (#284).
 
 - Axio opens before its MCP servers have connected. A server that takes
   more than 30 seconds in total to connect is left out of the first turn

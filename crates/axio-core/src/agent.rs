@@ -654,8 +654,8 @@ impl Agent {
         self.subagents = Some(Arc::new(host));
     }
 
-    /// Replaces the model call: front ends' tests script turns with it.
-    pub fn set_complete(
+    #[cfg(test)]
+    pub(crate) fn set_complete(
         &mut self,
         f: impl Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, String> + Send + Sync + 'static,
     ) {
@@ -1463,9 +1463,9 @@ impl Agent {
             for write in [false, true] {
                 let refused: Vec<String> = (groups.iter())
                     .filter_map(|g| {
-                        let put = g
-                            .bytes()
-                            .and_then(|b| self.put(&g.path, g.expected, b, write));
+                        let put = (g.bytes()).and_then(|b| {
+                            crate::changes::replace(&g.path, g.expected, g.file, b, write)
+                        });
                         Some(format!("{} {}", g.path.display(), put.err()?))
                     })
                     .collect();
@@ -1506,19 +1506,16 @@ impl Agent {
         path: &Path,
     ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Refusal> {
         let g = self.log().turn(at).into_iter().find(|g| g.path == path);
-        let before = match g.map(|g| g.before) {
-            Some(Base::Absent) => None,
-            Some(Base::Kept(_, b)) => Some(b.to_vec()),
-            _ => return Err(Refusal::NotKept),
-        };
+        let before = g.ok_or(Refusal::NotKept)?.old()?.map(<[u8]>::to_vec);
         Ok((before, std::fs::read(path).ok()))
     }
 
     /// The one write path for a review: puts `bytes` in `path` (`None`
-    /// removes it), a file turn `of` changed, only while it still hashes to
-    /// `expected`, its `TurnFile::expected`. Already holding `bytes` is not
-    /// an error. A write is recorded, so a rewind past it still puts back
-    /// what it replaced. Returns the file's new hash.
+    /// removes it), a file turn `of` changed, only while it is still the
+    /// file the turn left and hashes to `expected`, its
+    /// `TurnFile::expected`. A path no record lists is refused. Already
+    /// holding `bytes` is not an error. A write is recorded, so a rewind past
+    /// it still puts back what it replaced. Returns the file's new hash.
     pub fn put_file(
         &mut self,
         of: usize,
@@ -1538,41 +1535,18 @@ impl Agent {
         expected: Option<Hash>,
         bytes: Option<&[u8]>,
     ) -> Result<bool, Refusal> {
-        match self.log().turn(of).iter().find(|g| g.path == path) {
+        let file = match self.log().turn(of).iter().find(|g| g.path == path) {
             None => return Err(Refusal::NotInTurn),
             Some(g) if g.remote => return Err(Refusal::Remote),
-            Some(_) => {}
-        }
-        let Some(old) = self.put(path, expected, bytes, true)? else {
+            Some(g) => g.file,
+        };
+        let Some(old) = crate::changes::replace(path, expected, file, bytes, true)? else {
             return Ok(false);
         };
         let at = self.messages.len().saturating_sub(1);
         self.log().review(of, at, path, old, bytes);
         self.save_changes().map_err(Refusal::Io)?;
         Ok(true)
-    }
-
-    /// `changes::replace`, for a path inside the folders this session may
-    /// write: the working folder, and the sandbox's and `axio work`'s
-    /// limits within it.
-    fn put(
-        &self,
-        path: &Path,
-        expected: Option<Hash>,
-        bytes: Option<&[u8]>,
-        write: bool,
-    ) -> Result<Option<Option<Vec<u8>>>, Refusal> {
-        let real = crate::sandbox::resolve;
-        let inside =
-            matches!((real(path), real(&self.cwd)), (Some(p), Some(cwd)) if p.starts_with(&cwd));
-        let scoped = self.scope.as_ref().is_none_or(|s| {
-            let input = json!({"file_path": path.display().to_string()});
-            s.refuse("Write", &input, &self.cwd).is_none()
-        });
-        if !inside || !scoped || crate::sandbox::check_write(path).is_err() {
-            return Err(Refusal::OutsideRoots);
-        }
-        crate::changes::replace(path, expected, bytes, write)
     }
 
     /// Continues the session in `path`: its history, its file changes, and

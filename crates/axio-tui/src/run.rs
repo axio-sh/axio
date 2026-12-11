@@ -968,61 +968,27 @@ fn undo(agent: &mut Agent, path: &str, cwd: &std::path::Path) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// `/undo src/a.rs` puts back that file alone, and refuses it once the
-    /// user has changed it since the turn.
+    /// `/undo src/a.rs` asks for that file, found from the working folder.
+    /// e2e/undo.py runs it after a turn: that file alone is put back, and
+    /// refused once the user has changed it.
     #[test]
-    fn undo_with_a_path_puts_back_that_file() {
-        use axio_core::message::{Block, Message};
-        use axio_core::provider::{Reply, Stop, Usage};
-        let dir = std::env::temp_dir().join(format!("axio-tui-undo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        let (a, b) = (dir.join("src/a.rs"), dir.join("b.rs"));
-        std::fs::write(&a, "a1\n").unwrap();
-        std::fs::write(&b, "b1\n").unwrap();
+    fn undo_with_a_path_asks_for_that_file() {
+        let dir = std::env::temp_dir();
         let mut agent = Agent::new(Model::parse("claude-test"), dir.clone(), String::new());
-        agent.set_complete(|req, _| {
-            let done = matches!(req.messages.last(), Some(Message::User { content })
-                if content.iter().any(|b| matches!(b, Block::ToolResult { .. })));
-            let content = if done {
-                vec![Block::Text { text: "ok".into() }]
-            } else {
-                ["src/a.rs", "b.rs"]
-                    .iter()
-                    .map(|p| Block::ToolCall {
-                        id: format!("w{p}"),
-                        name: "Write".into(),
-                        input: serde_json::json!({"file_path": p, "content": "new\n"}),
-                    })
-                    .collect()
-            };
-            Ok(Reply {
-                content,
-                stop: if done { Stop::EndTurn } else { Stop::ToolUse },
-                usage: Usage::default(),
-            })
-        });
-        struct Quiet;
-        impl FrontEnd for Quiet {
-            fn event(&mut self, _: Event<'_>) {}
-        }
-        agent.prompt("change both", &mut Quiet).unwrap();
-        assert_eq!(undo(&mut agent, "src/a.rs", &dir), ["restored src/a.rs"]);
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1\n");
         assert_eq!(
-            std::fs::read_to_string(&b).unwrap(),
-            "new\n",
-            "not asked for"
+            undo(&mut agent, "", &dir),
+            ["nothing to undo: the last turn wrote or edited no files"]
         );
-        std::fs::write(&b, "new\nmine\n").unwrap();
-        let refused = undo(&mut agent, "b.rs", &dir);
-        assert_eq!(refused.len(), 1);
-        assert!(
-            refused[0].ends_with("b.rs changed since the turn; not undone"),
-            "{refused:?}"
+        let asked = undo(&mut agent, "src/a.rs", &dir);
+        let want = tools::resolve(&dir, "src/a.rs");
+        assert_eq!(
+            asked,
+            [format!(
+                "nothing to undo: the last turn did not write or edit {}",
+                want.display()
+            )]
         );
-        assert_eq!(std::fs::read_to_string(&b).unwrap(), "new\nmine\n");
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(want.starts_with(&dir));
     }
 
     #[test]

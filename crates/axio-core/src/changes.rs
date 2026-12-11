@@ -13,6 +13,9 @@ use std::sync::Arc;
 
 pub type Hash = [u8; 32];
 
+/// A file's identity: its device or volume, and its number there.
+pub type FileId = (u64, u64);
+
 /// The most bytes of one file's old contents a session line keeps, and of
 /// all of them in one session file. Past either, a line keeps only the hash;
 /// the live session still has the bytes.
@@ -43,6 +46,8 @@ pub struct FileChange {
     pub before: Base,
     /// The SHA-256 the path had after it; `None`: absent.
     pub after: Option<Hash>,
+    /// The file the path named after it.
+    pub file: Option<FileId>,
     /// Written through an ACP client's buffers: that client owns its undo.
     pub remote: bool,
     /// For a write back: the turn it put back.
@@ -74,6 +79,8 @@ pub(crate) struct Group {
     pub path: PathBuf,
     pub before: Base,
     pub expected: Option<Hash>,
+    /// The file the last record left at the path.
+    pub file: Option<FileId>,
     pub remote: bool,
     pub calls: Vec<String>,
 }
@@ -88,8 +95,8 @@ pub enum Refusal {
     },
     Symlink,
     HardLinked,
-    /// Outside the working folder, the sandbox's or `axio work`'s.
-    OutsideRoots,
+    /// Another file is at the path now, even with the same bytes.
+    Replaced,
     /// Only the hash of what it held was kept.
     NotKept,
     /// An editor wrote it through its buffers.
@@ -106,6 +113,8 @@ pub enum Now {
     Changed,
     Gone,
     Symlink,
+    /// Another file with the same bytes.
+    Replaced,
 }
 
 /// A file one turn changed, for a front end's review.
@@ -143,14 +152,21 @@ impl Base {
 }
 
 impl Group {
-    /// What to write back: `None` removes the file.
-    pub(crate) fn bytes(&self) -> Result<Option<&[u8]>, Refusal> {
+    /// What the path held before the first record (`None`: absent).
+    pub(crate) fn old(&self) -> Result<Option<&[u8]>, Refusal> {
         match &self.before {
-            _ if self.remote => Err(Refusal::Remote),
             Base::Absent => Ok(None),
             Base::Kept(_, b) => Ok(Some(b)),
             Base::Hashed(_) => Err(Refusal::NotKept),
         }
+    }
+
+    /// What to write back: `None` removes the file.
+    pub(crate) fn bytes(&self) -> Result<Option<&[u8]>, Refusal> {
+        if self.remote {
+            return Err(Refusal::Remote);
+        }
+        self.old()
     }
 
     /// The row a front end lists, with the disk as it is now.
@@ -158,9 +174,10 @@ impl Group {
         let now = match std::fs::symlink_metadata(&self.path) {
             Ok(m) if m.file_type().is_symlink() => Now::Symlink,
             _ => match std::fs::read(&self.path).ok().map(|b| sha256(&b)) {
-                h if h == self.expected => Now::Same,
-                None => Now::Gone,
-                Some(_) => Now::Changed,
+                None if self.expected.is_some() => Now::Gone,
+                h if h != self.expected => Now::Changed,
+                Some(_) if identity(&self.path) != self.file => Now::Replaced,
+                _ => Now::Same,
             },
         };
         TurnFile {
@@ -168,7 +185,7 @@ impl Group {
                 .find(|d| d.join(".git").exists())
                 .map(Path::to_path_buf),
             created: self.before == Base::Absent,
-            restorable: self.bytes().is_ok(),
+            restorable: !self.remote && !matches!(self.before, Base::Hashed(_)),
             expected: self.expected,
             now,
             calls: self.calls,
@@ -183,7 +200,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Changed { .. } => "changed since the turn",
             Refusal::Symlink => "is a symbolic link",
             Refusal::HardLinked => "has other hard links",
-            Refusal::OutsideRoots => "is outside the working folder",
+            Refusal::Replaced => "was replaced by another file since the turn",
             Refusal::NotKept => "cannot be put back: only its hash was kept",
             Refusal::Remote => "was written through the editor; undo it there",
             Refusal::NotInTurn => "was not changed by that turn",
@@ -220,6 +237,7 @@ impl Log {
                 n: 0,
                 at: self.at,
                 call: call.into(),
+                file: identity(&path),
                 path,
                 before,
                 after,
@@ -247,6 +265,7 @@ impl Log {
             path: path.into(),
             before: Base::of(old, true),
             after: bytes.map(sha256),
+            file: identity(path),
             remote: false,
             of: Some(of),
         });
@@ -280,6 +299,7 @@ impl Log {
             match out.iter_mut().find(|g| g.path == c.path) {
                 Some(g) => {
                     g.expected = c.after;
+                    g.file = c.file;
                     g.remote |= c.remote;
                     g.calls.push(c.call.clone());
                 }
@@ -287,6 +307,7 @@ impl Log {
                     path: c.path.clone(),
                     before: c.before.clone(),
                     expected: c.after,
+                    file: c.file,
                     remote: c.remote,
                     calls: vec![c.call.clone()],
                 }),
@@ -354,6 +375,8 @@ impl Log {
             path: path.into(),
             before,
             after: hash(&v["after"]),
+            file: (v["file"].as_array())
+                .and_then(|f| Some((f.first()?.as_u64()?, f.get(1)?.as_u64()?))),
             remote: v["remote"] == true,
             of: v["of"].as_u64().map(|o| o as usize),
         });
@@ -392,26 +415,39 @@ fn line(c: &FileChange, kept: &mut usize) -> Value {
     };
     let mut v = json!({"type": "change", "n": c.n, "at": c.at, "call": c.call,
         "path": c.path.display().to_string(), "before": before,
-        "after": c.after.as_ref().map(hex), "remote": c.remote});
+        "after": c.after.as_ref().map(hex), "file": c.file.map(|(d, i)| [d, i]),
+        "remote": c.remote});
     if let Some(of) = c.of {
         v["of"] = of.into();
     }
     v
 }
 
-/// A file's identity: its device or volume, its number, and its link count.
+/// A file's identity, and its link count.
 type Id = (u64, u64, u64);
 
+/// The file `path` names now, if any.
+fn identity(path: &Path) -> Option<FileId> {
+    let i = File::open(path).and_then(|f| id(&f)).ok()?;
+    Some((i.0, i.1))
+}
+
 /// The one way core writes a file back: `bytes` replace `path` (`None`
-/// removes it) only while it still hashes to `expected`. The bytes go to a
-/// temporary file in the same folder, with the old file's permissions, and
-/// a rename puts it in place, so a failure leaves the old file whole.
-/// Symbolic links, hard-linked and read-only files are refused. With
-/// `write` false it only checks. `Ok(None)`: the path already holds
-/// `bytes`; otherwise what it held (`None`: nothing).
+/// removes it) only while it is still the file a record left, `file`,
+/// holding `expected`. The bytes go to a temporary file in the same folder,
+/// with the old file's permissions but not its owner or group, and a rename
+/// puts it in place, so a failure leaves the old file whole. Symbolic links,
+/// hard-linked and read-only files are refused. With `write` false it only
+/// checks. `Ok(None)`: the path already holds `bytes`; otherwise what it
+/// held (`None`: nothing).
+///
+/// The identity and hash are checked again just before the rename, but
+/// not atomically with it: a process of the same user that writes the file
+/// in that window, a few system calls wide, is written over.
 pub(crate) fn replace(
     path: &Path,
     expected: Option<Hash>,
+    file: Option<FileId>,
     bytes: Option<&[u8]>,
     write: bool,
 ) -> Result<Option<Option<Vec<u8>>>, Refusal> {
@@ -438,10 +474,13 @@ pub(crate) fn replace(
     if found != expected {
         return Err(Refusal::Changed { expected, found });
     }
-    if let Some((_, f)) = &open
-        && f.metadata().map_err(io)?.permissions().readonly()
-    {
-        return Err(io(std::io::ErrorKind::PermissionDenied.into()));
+    if let Some((id, f)) = &open {
+        if file != Some((id.0, id.1)) {
+            return Err(Refusal::Replaced);
+        }
+        if f.metadata().map_err(io)?.permissions().readonly() {
+            return Err(io(std::io::ErrorKind::PermissionDenied.into()));
+        }
     }
     if !write {
         return Ok(Some(old));
@@ -523,10 +562,11 @@ fn recheck(path: &Path, open: Option<(Id, File)>, expected: Option<Hash>) -> Res
         return Err(Refusal::Symlink);
     }
     let found = match open {
-        Some((id, mut f)) if same(path, id) => (f.seek(std::io::SeekFrom::Start(0)).ok())
+        Some((id, _)) if !same(path, id) => return Err(Refusal::Replaced),
+        Some((_, mut f)) => (f.seek(std::io::SeekFrom::Start(0)).ok())
             .and_then(|_| contents(&mut f).ok())
             .map(|b| sha256(&b)),
-        _ => std::fs::read(path).ok().map(|b| sha256(&b)),
+        None => std::fs::read(path).ok().map(|b| sha256(&b)),
     };
     if found == expected {
         Ok(())
@@ -701,7 +741,7 @@ mod tests {
         let f = d.join("a.sh");
         std::fs::write(&f, "new").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
-        let old = replace(&f, Some(sha256(b"new")), Some(b"old"), true).unwrap();
+        let old = replace(&f, Some(sha256(b"new")), identity(&f), Some(b"old"), true).unwrap();
         assert_eq!(old, Some(Some(b"new".to_vec())), "what it replaced");
         assert_eq!(std::fs::read(&f).unwrap(), b"old");
         let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
@@ -710,7 +750,7 @@ mod tests {
         // A failure before the rename leaves the file as it was and no
         // temporary file: here the folder refuses the new file.
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let failed = replace(&f, Some(sha256(b"old")), Some(b"other"), true);
+        let failed = replace(&f, Some(sha256(b"old")), identity(&f), Some(b"other"), true);
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(failed, Err(Refusal::Io(_))), "{failed:?}");
         assert_eq!(std::fs::read(&f).unwrap(), b"old");
@@ -759,16 +799,16 @@ mod tests {
                 found: Some(sha256(b"two"))
             })
         );
-        // Replaced by a new file, as editors save.
+        // Replaced by a new file, as editors save, even with the same bytes.
         std::fs::write(&f, "one").unwrap();
         let open = opened(&f);
-        std::fs::write(d.join("b.txt"), "three").unwrap();
+        std::fs::write(d.join("b.txt"), "one").unwrap();
         // Windows may refuse to replace a file this process holds open.
         match std::fs::rename(d.join("b.txt"), &f) {
-            Ok(()) => assert!(matches!(
+            Ok(()) => assert_eq!(
                 recheck(&f, open, Some(sha256(b"one"))),
-                Err(Refusal::Changed { .. })
-            )),
+                Err(Refusal::Replaced)
+            ),
             Err(e) => eprintln!("no rename over an open file here: {e}"),
         }
         // Removed, or appeared where nothing was.
@@ -787,7 +827,8 @@ mod tests {
         let d = dir("expected");
         let f = d.join("a.txt");
         std::fs::write(&f, "theirs").unwrap();
-        let r = replace(&f, Some(sha256(b"mine")), Some(b"old"), true);
+        let id = identity(&f);
+        let r = replace(&f, Some(sha256(b"mine")), id, Some(b"old"), true);
         assert_eq!(
             r,
             Err(Refusal::Changed {
@@ -797,15 +838,20 @@ mod tests {
         );
         assert_eq!(std::fs::read(&f).unwrap(), b"theirs");
         // Already what was asked for: nothing to do, and no error.
-        assert_eq!(replace(&f, None, Some(b"theirs"), true), Ok(None));
+        assert_eq!(replace(&f, None, None, Some(b"theirs"), true), Ok(None));
+        // The same bytes in another file than the record's.
+        assert_eq!(
+            replace(&f, Some(sha256(b"theirs")), Some((0, 0)), None, true),
+            Err(Refusal::Replaced)
+        );
         // A check alone writes nothing.
         assert_eq!(
-            replace(&f, Some(sha256(b"theirs")), None, false),
+            replace(&f, Some(sha256(b"theirs")), id, None, false),
             Ok(Some(Some(b"theirs".to_vec())))
         );
         assert!(f.exists());
         assert_eq!(
-            replace(&f, Some(sha256(b"theirs")), None, true),
+            replace(&f, Some(sha256(b"theirs")), id, None, true),
             Ok(Some(Some(b"theirs".to_vec())))
         );
         assert!(!f.exists(), "None removes it");
@@ -821,7 +867,7 @@ mod tests {
         let hard = d.join("hard.txt");
         std::fs::hard_link(&f, &hard).unwrap();
         assert_eq!(
-            replace(&hard, Some(sha256(b"x")), Some(b"y"), true),
+            replace(&hard, Some(sha256(b"x")), identity(&f), Some(b"y"), true),
             Err(Refusal::HardLinked)
         );
         std::fs::remove_file(&hard).unwrap();
@@ -834,11 +880,11 @@ mod tests {
         // administrator.
         if made.is_ok() {
             assert_eq!(
-                replace(&link, Some(sha256(b"x")), Some(b"y"), true),
+                replace(&link, Some(sha256(b"x")), identity(&f), Some(b"y"), true),
                 Err(Refusal::Symlink)
             );
             assert_eq!(
-                replace(&link, Some(sha256(b"x")), None, true),
+                replace(&link, Some(sha256(b"x")), identity(&f), None, true),
                 Err(Refusal::Symlink)
             );
         } else {
@@ -857,6 +903,7 @@ mod tests {
             path: path.into(),
             before,
             after: Some(sha256(after)),
+            file: None,
             remote: false,
             of: None,
         }
@@ -1097,20 +1144,34 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// Only paths the records list can be written: not one no turn
+    /// changed, wherever it is, nor one another turn changed.
     #[test]
-    fn discard_refuses_a_path_the_turn_did_not_change() {
-        let d = dir("not-in-turn");
-        let (f, other) = (d.join("a.txt"), d.join("other.txt"));
+    fn put_file_refuses_a_path_with_no_record() {
+        let (d, out) = (dir("not-in-turn"), dir("not-in-turn-out"));
+        let (f, other, outside) = (d.join("a.txt"), d.join("other.txt"), out.join("c.txt"));
         std::fs::write(&f, "one\n").unwrap();
         std::fs::write(&other, "theirs\n").unwrap();
-        let g = f.clone();
-        let mut a = scripted(&d, move |_| vec![edit(&g, "one", "two")]);
-        a.prompt("go", &mut Quiet).unwrap();
-        let at = last_turn(&a);
-        let r = a.put_file(at, &other, Some(sha256(b"theirs\n")), Some(b"x"));
-        assert_eq!(r, Err(Refusal::NotInTurn));
-        assert_eq!(read(&other), "theirs\n");
+        std::fs::write(&outside, "theirs\n").unwrap();
+        let (g, o) = (f.clone(), other.clone());
+        let mut a = scripted(&d, move |t| match t {
+            t if t.contains("one") => vec![edit(&g, "one", "two")],
+            _ => vec![edit(&o, "theirs", "mine")],
+        });
+        a.prompt("one", &mut Quiet).unwrap();
+        let first = last_turn(&a);
+        a.prompt("two", &mut Quiet).unwrap();
+        for p in [&outside, &d.join("absent.txt")] {
+            let r = a.put_file(first, p, Some(sha256(b"theirs\n")), Some(b"x"));
+            assert_eq!(r, Err(Refusal::NotInTurn), "{}", p.display());
+        }
+        let r = a.put_file(first, &other, Some(sha256(b"mine\n")), Some(b"x"));
+        assert_eq!(r, Err(Refusal::NotInTurn), "another turn's file");
+        assert_eq!(read(&outside), "theirs\n");
+        assert!(!d.join("absent.txt").exists());
+        assert_eq!(read(&other), "mine\n");
         std::fs::remove_dir_all(d).unwrap();
+        std::fs::remove_dir_all(out).unwrap();
     }
 
     #[test]
@@ -1220,25 +1281,71 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// The allowed paths are the ones the records list, wherever they are:
+    /// a file the agent was allowed to change outside the working folder
+    /// can be put back.
     #[test]
-    fn discard_refuses_a_file_outside_the_working_folder() {
+    fn undo_of_a_recorded_file_outside_the_working_folder_works() {
         let (d, out) = (dir("roots"), dir("roots-out"));
         let f = out.join("a.txt");
         std::fs::write(&f, "one\n").unwrap();
         let g = f.clone();
         let mut a = scripted(&d, move |_| vec![edit(&g, "one", "two")]);
         a.prompt("go", &mut Quiet).unwrap();
-        let at = last_turn(&a);
-        let expected = a.turn_changes(at)[0].expected;
-        assert_eq!(
-            a.put_file(at, &f, expected, Some(b"one\n")),
-            Err(Refusal::OutsideRoots)
-        );
-        let err = a.undo(None).unwrap_err();
-        assert!(err.contains("a.txt") && err.contains("outside"), "{err}");
         assert_eq!(read(&f), "two\n");
+        assert_eq!(a.undo(None).unwrap(), [(f.clone(), true)]);
+        assert_eq!(read(&f), "one\n");
         std::fs::remove_dir_all(d).unwrap();
         std::fs::remove_dir_all(out).unwrap();
+    }
+
+    /// A path that was replaced by another file, even one with the same
+    /// bytes, is not the file the turn left.
+    #[test]
+    fn a_recorded_path_whose_identity_changed_is_refused() {
+        let d = dir("identity");
+        let f = d.join("a.txt");
+        std::fs::write(&f, "one\n").unwrap();
+        let g = f.clone();
+        let mut a = scripted(&d, move |_| vec![edit(&g, "one", "two")]);
+        a.prompt("go", &mut Quiet).unwrap();
+        std::fs::write(d.join("copy.txt"), "two\n").unwrap();
+        std::fs::rename(d.join("copy.txt"), &f).unwrap();
+        let at = last_turn(&a);
+        let listed = a.turn_changes(at);
+        assert_eq!(listed[0].now, Now::Replaced);
+        let expected = listed[0].expected;
+        assert_eq!(expected, Some(sha256(b"two\n")), "the same bytes");
+        assert_eq!(
+            a.put_file(at, &f, expected, Some(b"one\n")),
+            Err(Refusal::Replaced)
+        );
+        let err = a.undo(None).unwrap_err();
+        assert!(err.contains("a.txt") && err.contains("replaced"), "{err}");
+        let err = a.rewind(at, true).unwrap_err();
+        assert!(err.contains("a.txt") && err.contains("replaced"), "{err}");
+        assert_eq!(read(&f), "two\n");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The session file keeps only the hash of bytes that are not UTF-8;
+    /// the live session still has them.
+    #[test]
+    fn live_undo_restores_a_binary_file_byte_for_byte() {
+        let d = dir("binary");
+        let f = d.join("logo.bin");
+        let binary = b"\x89PNG\r\n\x1a\n\0\xff\xfe\rlast".to_vec();
+        std::fs::write(&f, &binary).unwrap();
+        let g = f.clone();
+        let mut a = scripted(&d, move |_| vec![write(&g, "text now\n")]);
+        a.session = Some(crate::session::Session::create(&d.join("s"), &d).unwrap());
+        a.prompt("go", &mut Quiet).unwrap();
+        assert_eq!(read(&f), "text now\n");
+        let path = a.session.as_ref().unwrap().path.clone();
+        assert!(read(&path).contains("\"not_kept\":\"not UTF-8\""));
+        assert_eq!(a.undo(None).unwrap(), [(f.clone(), true)]);
+        assert_eq!(std::fs::read(&f).unwrap(), binary);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
