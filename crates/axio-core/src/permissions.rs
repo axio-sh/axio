@@ -2,6 +2,7 @@
 //! and deny rules in Claude Code's syntax (`Bash(git log:*)`, `Edit(src/**)`,
 //! `WebFetch(domain:docs.rs)`, `mcp__github`).
 
+use crate::tool_status::{PLAN_MODE_DENIAL, tool_status_text};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -849,7 +850,10 @@ pub struct Permissions {
 impl Permissions {
     pub fn decide(&self, tool: &str, input: &Value, cwd: &Path) -> Verdict {
         if let Some(r) = self.deny.iter().find(|r| denies(r, tool, input, cwd)) {
-            return Verdict::Deny(format!("denied by the rule {r}"));
+            return Verdict::Deny(format!(
+                concat!(tool_status_text!(DENY_RULE_PREFIX), "{}"),
+                r
+            ));
         }
         if matches!(
             tool,
@@ -859,10 +863,7 @@ impl Permissions {
         }
         let changes = matches!(tool, "Write" | "Edit" | "Bash");
         if self.mode == Mode::Plan && changes {
-            return Verdict::Deny(
-                "plan mode: files and commands are read-only; propose a plan instead, and the user will switch modes to carry it out"
-                    .into(),
-            );
+            return Verdict::Deny(PLAN_MODE_DENIAL.into());
         }
         // Deny rules hold in every mode, so a command they cannot be checked
         // against asks first, even when bypassing permissions.
