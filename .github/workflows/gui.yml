@@ -33,6 +33,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # GPUI tracks the latest stable Rust: 0.3.0 needs 1.100 (str::trim_prefix),
+  # past the 1.98.1 that rust-toolchain.toml pins for every other build. This
+  # overrides that pin for this workflow only, at Zed's own pin, so the
+  # default, CLI-only and `axio work` builds keep their compiler.
+  RUSTUP_TOOLCHAIN: "1.100.0"
   # What GPUI needs to build on Linux: keyboard maps, fonts, Wayland and X11.
   LINUX_BUILD: libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
 
@@ -45,7 +50,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $LINUX_BUILD
       # Restores what main saved; only main saves.
@@ -91,7 +96,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: rustup toolchain install
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $LINUX_BUILD xvfb xauth mesa-vulkan-drivers libegl1 libgl1-mesa-dri imagemagick
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

@@ -21,14 +21,14 @@ all-features = true
 # 1.0.230 is in Cargo.lock.
 yanked = "warn"
 
-# Known advisories in Cargo.lock that are not in the built tree yet, because
-# the feature that pulls them in is off (ureq's "cookies" feature brings
-# cookie 0.18.2 and url 2.5.8 in). They are not ignored: the day that
-# feature is switched on, these two advisories fail the check and the
-# versions have to be bumped to cookie 0.18.3 and url 2.5.9.
+# A known advisory in Cargo.lock that is not in the built tree yet, because
+# the feature that pulls it in is off (ureq's "cookies" feature brings
+# cookie 0.18.2 in). It is not ignored: the day that feature is switched
+# on, this advisory fails the check and cookie has to be bumped to 0.18.3.
+# url had the same note until GPUI (the `gui` feature) brought it into the
+# tree; it is now 2.5.9, past RUSTSEC-2026-0592.
 #
 #   RUSTSEC-2026-0594  cookie 0.18.2  fixed in cookie 0.18.3
-#   RUSTSEC-2026-0592  url 2.5.8      fixed in url 2.5.9
 ignore = []
 
 [licenses]
@@ -62,7 +62,7 @@ allow = [
 # A licence that cannot be read with this much confidence is a failure.
 confidence-threshold = 0.8
 
-# GPUI (crates/axio-gui, the `gui` feature only) brings four more licences,
+# GPUI (crates/axio-gui, the `gui` feature only) brings three more licences,
 # each allowed for the crates that carry it and nowhere else, so a new crate
 # with one of them still fails the check. None reaches the default,
 # CLI-only or `axio work` builds.
@@ -74,18 +74,11 @@ exceptions = [
   { crate = "dwrote", allow = ["MPL-2.0"] },
   { crate = "option-ext", allow = ["MPL-2.0"] },
   # BSD-2-Clause: permissive. arrayref is under GPUI's path drawing
-  # (tiny-skia); rav1e, av1-grain and v_frame are the AVIF encoder that the
-  # image crate brings in on Windows.
+  # (tiny-skia).
   { crate = "arrayref", allow = ["BSD-2-Clause"] },
-  { crate = "rav1e", allow = ["BSD-2-Clause"] },
-  { crate = "av1-grain", allow = ["BSD-2-Clause"] },
-  { crate = "v_frame", allow = ["BSD-2-Clause"] },
   # CC0-1.0: public domain. tiny-keccak is a build-time macro's hash, under
   # the X input method on Linux (zed-xim, through ahash and const-random).
   { crate = "tiny-keccak", allow = ["CC0-1.0"] },
-  # NCSA: permissive (LLVM's old licence), for the libFuzzer sources that
-  # rav1e carries.
-  { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 
 [bans]

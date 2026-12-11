@@ -271,7 +271,7 @@ on `ubuntu-latest` under Xvfb (960×720) with Mesa's software renderer,
 whenever the app or the core interface it reads changes.
 
 ```sh
-cargo build --release -p axio --features gui --locked
+cargo +1.100.0 build --release -p axio --features gui --locked
 xvfb-run -a -s "-screen 0 960x720x24" python3 bench/gui.py --head target/release/axio [--base main/axio]
 ```
 

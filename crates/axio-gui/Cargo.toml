@@ -2,7 +2,10 @@
 name = "axio-gui"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# GPUI tracks the latest stable Rust; 0.3.0 needs 1.100, past the
+# workspace's 1.98 (rust-toolchain.toml). Build `--features gui` with
+# `cargo +1.100.0`, as the gui workflow does.
+rust-version = "1.100"
 description = "The desktop front end of axio, in GPUI, over axio-core"
 license.workspace = true
 repository.workspace = true
