@@ -1032,6 +1032,23 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_name_cannot_write_escape_codes() {
+        let root = std::env::temp_dir().join(format!("axio-branch-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/\u{1b}]0;x\u{7}evil\n").unwrap();
+        let name = git_branch(&proj).unwrap_or_default();
+        assert!(
+            !name.contains('\u{1b}') && name.chars().all(|c| !c.is_control()),
+            "header branch {name:?}"
+        );
+        assert!(name.chars().count() <= 80);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn status_counts_one_turn_in_the_singular() {
         let tmp = std::env::temp_dir();
         let a = Agent::new(
