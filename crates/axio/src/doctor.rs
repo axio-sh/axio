@@ -4,10 +4,9 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{IsTerminal, Read, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
 
 pub const USAGE: &str = "Usage: axio doctor [--json] [--online]
 
@@ -461,7 +460,9 @@ fn terminal_check() -> Check {
 
 #[cfg(unix)]
 fn probe_terminal() -> Option<(Option<bool>, Option<bool>)> {
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -582,22 +583,28 @@ fn command_exists(command: &str) -> bool {
     let Some(paths) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&paths).any(|dir| {
-        let candidate = dir.join(command);
-        if candidate.is_file() {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            return std::env::var_os("PATHEXT")
-                .unwrap_or_else(|| ".EXE;.CMD;.BAT;.COM".into())
-                .to_string_lossy()
-                .split(';')
-                .any(|extension| dir.join(format!("{command}{extension}")).is_file());
-        }
-        #[cfg(not(windows))]
-        false
-    })
+    std::env::split_paths(&paths).any(|dir| executable_in(&dir, command))
+}
+
+fn executable_in(dir: &Path, command: &str) -> bool {
+    if dir.join(command).is_file() {
+        return true;
+    }
+    windows_pathext(dir, command)
+}
+
+#[cfg(windows)]
+fn windows_pathext(dir: &Path, command: &str) -> bool {
+    std::env::var_os("PATHEXT")
+        .unwrap_or_else(|| ".EXE;.CMD;.BAT;.COM".into())
+        .to_string_lossy()
+        .split(';')
+        .any(|extension| dir.join(format!("{command}{extension}")).is_file())
+}
+
+#[cfg(not(windows))]
+fn windows_pathext(_dir: &Path, _command: &str) -> bool {
+    false
 }
 
 fn sandbox_check() -> Check {
