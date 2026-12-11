@@ -1,5 +1,4 @@
 mod acp;
-mod agent;
 mod auth;
 mod child;
 mod editor;
@@ -9,20 +8,17 @@ mod markdown;
 mod menu;
 mod oauth;
 mod panels;
-mod permissions;
 mod plugin_cli;
 mod print;
-mod subagent;
 mod term;
-mod tools;
 mod ui;
 mod update;
 
-// The core crate holds the leaves; the binary keeps their old paths.
+// The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message, plan,
-    plugins, private, profile, provider, roles, sandbox, search, session, settings, skills, sse,
-    toml_lite, web,
+    agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
+    permissions, plan, plugins, private, profile, provider, roles, sandbox, search, session,
+    settings, skills, sse, subagent, toml_lite, tools, web,
 };
 
 use agent::Agent;
@@ -111,6 +107,11 @@ struct Args {
     /// MCP servers an ACP client adds, in `mcp.json` form.
     client_mcp: Option<serde_json::Value>,
     prompt: Vec<String>,
+}
+
+/// This executable, which sub-agents run as `axio agent --attached`.
+fn axio_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -1410,7 +1411,12 @@ fn prepare(
     }
     let role_list = roles.clone();
     if profile.modules.agents && subagent::depth() == 0 {
-        agent.set_subagents(subagent::Host::new(roles, config.subagents.clone(), 0)?);
+        agent.set_subagents(subagent::Host::new(
+            axio_exe()?,
+            roles,
+            config.subagents.clone(),
+            0,
+        ));
     }
     if !agent.messages.is_empty() {
         // No reply has measured the context yet; estimate it so a long

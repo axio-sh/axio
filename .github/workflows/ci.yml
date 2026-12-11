@@ -68,7 +68,7 @@ jobs:
       - run: python3 e2e/golden_tui.py
       - run: sh e2e/all.sh target/release/axio
       # Deny-rule checker against the real bash on this runner.
-      - run: cargo test --locked --bin axio -- --ignored allowed_lines_never_run_a_denied_program
+      - run: cargo test --locked -p axio-core --lib -- --ignored allowed_lines_never_run_a_denied_program
 
   supply-chain:
     # What the dependency tree may contain: advisories, bans, licences and
