@@ -4,9 +4,12 @@ name: ci
 # config-only changes skip the build jobs: nothing here builds from them.
 # Pull requests skip macOS only when scripts/ci-scope.sh (the base branch's
 # copy) finds nothing but macOS-neutral files, and no ci:macos label. Main, the
-# nightly run and a run by hand always run everything.
+# nightly run and a run by hand always run everything. A draft pull request
+# runs only the Linux check and supply-chain; the rest of the matrix runs when
+# it is marked ready, or at once with the full-ci (or ci:macos) label.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -29,6 +32,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       macos: ${{ steps.scope.outputs.macos }}
+      full: ${{ steps.full.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +58,15 @@ jobs:
             done <<< "$files"
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+      - id: full
+        shell: bash
+        env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          ASKED: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
+        run: |
+          full=true
+          if [ "$DRAFT" = true ] && [ "$ASKED" != true ]; then full=false; fi
+          echo "full=$full" | tee -a "$GITHUB_OUTPUT"
       # Fails, rather than skipping macOS, when it cannot read the change.
       - id: scope
         shell: bash
@@ -133,21 +146,21 @@ jobs:
   check-macos:
     name: check (macos-latest)
     needs: [changes, check-ubuntu]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false' && needs.changes.outputs.full == 'true'
     runs-on: macos-latest
     steps: *check-steps
 
   check-windows:
     name: check (windows-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: windows-latest
     steps: *check-steps
 
   terminal-ubuntu:
     name: terminal (ubuntu-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     steps: &terminal-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,7 +189,7 @@ jobs:
   terminal-macos:
     name: terminal (macos-latest)
     needs: [changes, check-ubuntu]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false' && needs.changes.outputs.full == 'true'
     runs-on: macos-latest
     steps: *terminal-steps
 
@@ -237,21 +250,41 @@ jobs:
           RUN: ${{ github.run_id }}
           CODE: ${{ needs.changes.outputs.code }}
           MACOS: ${{ needs.changes.outputs.macos }}
+          FULL: ${{ needs.changes.outputs.full }}
           CHANGES: ${{ needs.changes.result }}
           RESULTS: >-
-            ${{ needs.check-ubuntu.result }} ${{ needs.check-windows.result }}
-            ${{ needs.terminal-ubuntu.result }} ${{ needs.supply-chain.result }}
+            ${{ needs.check-ubuntu.result }} ${{ needs.supply-chain.result }}
+          FULL_RESULTS: >-
+            ${{ needs.check-windows.result }} ${{ needs.terminal-ubuntu.result }}
           MACOS_RESULTS: >-
             ${{ needs.check-macos.result }} ${{ needs.terminal-macos.result }}
         run: |
-          echo "changes=$CHANGES code=$CODE macos=$MACOS jobs: $RESULTS macOS: $MACOS_RESULTS"
+          echo "changes=$CHANGES code=$CODE macos=$MACOS full=$FULL jobs: $RESULTS $FULL_RESULTS macOS: $MACOS_RESULTS"
           [ "$CHANGES" = success ] || exit 1
+          # Only a draft pull request may leave out the full matrix.
+          case $EVENT/$FULL in
+            */true|pull_request/false) ;;
+            *) exit 1 ;;
+          esac
           for r in $RESULTS; do
             case $CODE/$r in
               */success|false/skipped) ;;
               *) exit 1 ;;
             esac
           done
+          for r in $FULL_RESULTS; do
+            case $CODE/$FULL/$r in
+              */*/success|false/*/skipped|*/false/skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
+          if [ "$FULL" = false ]; then
+            for r in $MACOS_RESULTS; do
+              [ "$r" = skipped ] || exit 1
+            done
+            echo "a draft: the full matrix runs when it is marked ready"
+            exit 0
+          fi
           # macOS may be skipped only when changes said so in as many words.
           missed=false
           for r in $MACOS_RESULTS; do
