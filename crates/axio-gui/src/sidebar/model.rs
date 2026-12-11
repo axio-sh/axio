@@ -684,7 +684,7 @@ mod tests {
     }
 
     fn thread(cwd: &str, name: &str, title: &str, secs: u64) -> Thread {
-        let folder = format!("/home/.axio/sessions/{}", cwd.replace('/', "-"));
+        let folder = format!("/fixture/.axio/sessions/{}", cwd.replace('/', "-"));
         Thread::new(
             PathBuf::from(format!("{folder}/{name}.jsonl")),
             Some(PathBuf::from(cwd)),
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(
             m.activate(),
             Some(Action::Open(PathBuf::from(
-                "/home/.axio/sessions/-w-app/a2.jsonl"
+                "/fixture/.axio/sessions/-w-app/a2.jsonl"
             )))
         );
         m.select(1);
