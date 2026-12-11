@@ -182,40 +182,25 @@ pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<
         .get(*first)
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
-    let nested = |keys: &[&str]| {
-        format!(
-            "settings.json: {} is not an object, so it cannot hold a nested setting",
-            keys.join(".")
-        )
-    };
-    // Index assignment aborts when the value is a string, number, or array.
-    // A missing key or null can become an object; anything else is the user's
-    // setting and is left as it is.
+    // Index assignment aborts on a string, number, or array. Null and a
+    // missing key can become an object; anything else is left unchanged.
     let mut at = &mut section;
-    let mut walked = vec![*first];
-    for key in &rest[..rest.len() - 1] {
+    for (i, key) in rest.iter().enumerate() {
         if !(at.is_object() || at.is_null()) {
-            return Err(nested(&walked));
+            return Err("not an object".into());
         }
-        let child = at.get(*key);
-        if !matches!(child, None | Some(serde_json::Value::Null))
-            && !child.is_some_and(serde_json::Value::is_object)
-        {
-            walked.push(*key);
-            return Err(nested(&walked));
+        if i + 1 == rest.len() {
+            at[*key] = value;
+            break;
         }
-        if !at.get(*key).is_some_and(serde_json::Value::is_object) {
+        if at.get(*key).is_some_and(|v| !v.is_object() && !v.is_null()) {
+            return Err("not an object".into());
+        }
+        if !at.get(*key).is_some_and(|v| v.is_object()) {
             at[*key] = serde_json::json!({});
         }
-        at = at
-            .get_mut(*key)
-            .ok_or_else(|| format!("settings.json: {first}.{key} could not be stored"))?;
-        walked.push(*key);
+        at = at.get_mut(*key).ok_or("not an object")?;
     }
-    if !(at.is_object() || at.is_null()) {
-        return Err(nested(&walked));
-    }
-    at[rest[rest.len() - 1]] = value;
     set(home, first, section)
 }
 
