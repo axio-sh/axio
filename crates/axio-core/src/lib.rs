@@ -49,8 +49,8 @@ pub mod import;
 pub mod mcp;
 /// The messages of a conversation, and the blocks they are made of.
 pub mod message;
-/// OAuth sign-in for remote MCP servers. Opening the user's browser is the
-/// binary's.
+/// OAuth sign-in for remote MCP servers, and opening the user's browser for
+/// it. Saying that the browser is opening is each front end's.
 pub mod oauth;
 /// Tool output too long to hand over whole.
 pub mod output;
