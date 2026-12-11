@@ -302,6 +302,8 @@ and ends the app.
 and are compared as `compare.py` compares the terminal (head minus base
 against `max(base × margin, slack)`); while the base branch has no app, head
 is compared with itself, which shows the runner's noise. Idle CPU and idle
-frames are held absolutely. `baseline/gui-ubuntu-latest.json` is the first
+frames are held absolutely, and so are ceilings on time, frames and peak
+memory at about 1.5 times the first hosted run, so small regressions that
+each pass the comparison cannot add up unseen. `baseline/gui-ubuntu-latest.json` is the first
 hosted run the budgets were set from. The screenshots of each run (light,
 dark, and the long session) and the report are the `gui-speed-kit` artifact.

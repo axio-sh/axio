@@ -5,21 +5,27 @@
   "compare": {
     "rule": "bench/gui.py runs base and head alternately on one runner and compares medians: over budget when head - base > max(base * margin, slack). 'block' fails the check; 'warn' only reports. Keys with * match any input.",
     "measures": {
-      "*.window_ms": {"level": "block", "unit": "ms", "margin": 0.5, "slack": 50.0, "what": "spawn to the window's first frame"},
-      "*.shown_ms": {"level": "block", "unit": "ms", "margin": 0.5, "slack": 50.0, "what": "spawn to the session's first frame"},
-      "*.scroll_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.3, "slack": 2.0, "what": "median frame while scrolling"},
-      "*.scroll_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.5, "slack": 4.0, "what": "95th-percentile frame while scrolling"},
-      "*.stream_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.3, "slack": 2.0, "what": "median frame while a reply streams"},
-      "*.stream_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.5, "slack": 4.0, "what": "95th-percentile frame while a reply streams"},
-      "*.rss_mib": {"level": "block", "unit": "MiB", "margin": 0.15, "slack": 4.0, "what": "resident size once idle"},
-      "*.peak_rss_mib": {"level": "block", "unit": "MiB", "margin": 0.15, "slack": 8.0, "what": "peak resident size"}
-    }
+      "*.window_ms": {"level": "block", "unit": "ms", "margin": 0.1, "slack": 20.0, "what": "spawn to the window's first frame"},
+      "*.shown_ms": {"level": "block", "unit": "ms", "margin": 0.1, "slack": 20.0, "what": "spawn to the session's first frame"},
+      "*.scroll_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.1, "slack": 0.5, "what": "median frame while scrolling"},
+      "*.scroll_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.2, "slack": 1.0, "what": "95th-percentile frame while scrolling"},
+      "*.stream_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.1, "slack": 0.5, "what": "median frame while a reply streams"},
+      "*.stream_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.2, "slack": 1.0, "what": "95th-percentile frame while a reply streams"},
+      "*.rss_mib": {"level": "block", "unit": "MiB", "margin": 0.05, "slack": 4.0, "what": "resident size once idle"},
+      "*.peak_rss_mib": {"level": "block", "unit": "MiB", "margin": 0.05, "slack": 4.0, "what": "peak resident size"}
+    },
+    "set_from": "bench/baseline/gui-ubuntu-latest.json: base against the same binary moved medians by at most 2.6% (window and shown 2.5 ms, frames 0.13 ms, resident size 1.3 MiB). Each margin is several times that noise."
   },
   "absolute": {
-    "rule": "Held on head alone, base or not: the worst run may not pass 'max'.",
+    "rule": "Held on head alone, base or not: the worst run may not pass 'max'. The time, frame and memory ceilings are about 1.5 times the first hosted run, so small regressions that each pass the comparison cannot add up unseen.",
     "measures": {
       "*.idle_cpu_pct": {"unit": "%", "max": 2.0, "what": "CPU while idle, over 3 s after a 1 s settle"},
-      "*.idle_frames": {"unit": "frames", "max": 0, "what": "frames drawn while idle"}
+      "*.idle_frames": {"unit": "frames", "max": 0, "what": "frames drawn while idle"},
+      "*.window_ms": {"unit": "ms", "max": 300.0, "what": "spawn to the window's first frame; the first run's worst was 156"},
+      "*.shown_ms": {"unit": "ms", "max": 450.0, "what": "spawn to the session's first frame; the first run's worst was 300 (long)"},
+      "*.scroll_frame_p50_ms": {"unit": "ms", "max": 8.0, "what": "median frame while scrolling; the first run's worst was 4.8 (long)"},
+      "*.stream_frame_p50_ms": {"unit": "ms", "max": 16.0, "what": "median frame while a reply streams, within a 60 Hz frame; the first run's worst was 10"},
+      "*.peak_rss_mib": {"unit": "MiB", "max": 256.0, "what": "peak resident size; the first run's worst was 192 (long)"}
     }
   }
 }
