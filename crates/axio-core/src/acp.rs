@@ -1413,7 +1413,7 @@ fn list(home: &Path, params: &Value) -> Value {
                 continue;
             };
             let title: String = s
-                .first_prompt
+                .label()
                 .lines()
                 .next()
                 .unwrap_or("")

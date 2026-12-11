@@ -51,6 +51,8 @@ pub struct Options {
     pub ultra: bool,
     pub permission_mode: Option<String>,
     pub resume: Resume,
+    /// A display name for the session this run opens.
+    pub name: Option<String>,
     pub no_session: bool,
     /// Only what a new session would offer: no session file, MCP servers
     /// or sandbox.
@@ -512,6 +514,12 @@ pub fn prepare(
         agent.session = Some(session::Session::open(path)?);
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
+    }
+    if let Some(name) = &options.name {
+        let Some(session) = agent.session.as_mut() else {
+            return Err("--name needs a saved session; leave off --no-session".into());
+        };
+        session.set_title(name)?;
     }
     agent.hooks = sources.hooks(cwd)?;
     for skipped in &agent.hooks.skipped {

@@ -65,7 +65,7 @@ impl SetupHost for Console {
                 _ => format!("{}d ago", secs / 86_400),
             };
             let first: String = s
-                .first_prompt
+                .label()
                 .lines()
                 .next()
                 .unwrap_or("")

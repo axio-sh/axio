@@ -612,7 +612,7 @@ pub fn resume(agent: &mut Agent, term: &mut ui::Term, dir: &Path) {
         .map(|s| {
             let secs = now.duration_since(s.modified).map_or(0, |d| d.as_secs());
             Choice::new(
-                s.first_prompt.lines().next().unwrap_or("").to_string(),
+                s.label().lines().next().unwrap_or("").to_string(),
                 format!("{} · {} messages", age(secs), s.messages),
             )
         })
@@ -634,6 +634,87 @@ pub fn resume(agent: &mut Agent, term: &mut ui::Term, dir: &Path) {
             }
         }
         Err(e) => note(term, &format!("axio: {e}")),
+    }
+}
+
+/// `/name`: show the session's title, or store one on its header.
+pub fn name(agent: &mut Agent, term: &ui::Term, title: &str) {
+    let Some(session) = agent.session.as_mut() else {
+        return note(term, "not saved");
+    };
+    if title.is_empty() {
+        return match session::title(&session.path) {
+            Ok(Some(name)) => note(term, &format!("session name: {name}")),
+            Ok(None) => note(term, "usage: /name <title>"),
+            Err(e) => note(term, &format!("axio: {e}")),
+        };
+    }
+    match session.set_title(title) {
+        Ok(()) => {
+            let shown = session::title(&session.path)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| title.to_string());
+            note(term, &format!("session name: {shown}"));
+        }
+        Err(e) => note(term, &format!("axio: {e}")),
+    }
+}
+
+/// `/fork`: copy the session so far into a new file and continue there.
+pub fn fork(agent: &mut Agent, term: &ui::Term, home: &Path, cwd: &Path) {
+    let Some(parent) = agent.session.as_ref().map(|s| s.path.clone()) else {
+        return note(term, "not saved");
+    };
+    let path = match session::fork(home, &parent, cwd) {
+        Ok(path) => path,
+        Err(e) => return note(term, &format!("axio: {e}")),
+    };
+    match session::load(&path)
+        .and_then(|messages| session::Session::open(path).map(|session| (messages, session)))
+    {
+        Ok((messages, session)) => {
+            let label = session::title(&session.path).ok().flatten();
+            agent.messages = messages;
+            agent.context = agent.estimated_context();
+            agent.session = Some(session);
+            match label {
+                Some(name) => note(term, &format!("forked: {name}")),
+                None => note(term, "forked"),
+            }
+        }
+        Err(e) => note(term, &format!("axio: {e}")),
+    }
+}
+
+/// `/sessions`: list this directory's sessions, or those matching `query`.
+pub fn sessions(term: &ui::Term, dir: &Path, query: &str) {
+    let rows = if query.is_empty() {
+        session::recent(dir, 50)
+    } else {
+        session::search(dir, query)
+    };
+    if rows.is_empty() {
+        return note(
+            term,
+            if query.is_empty() {
+                "no saved sessions here"
+            } else {
+                "no matching sessions"
+            },
+        );
+    }
+    for s in &rows {
+        let label: String = s
+            .label()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(70)
+            .collect();
+        let id = s.path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+        note(term, &format!("{id}  {label}"));
     }
 }
 

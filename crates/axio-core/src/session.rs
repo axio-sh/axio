@@ -17,11 +17,24 @@ impl Session {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let path = dir.join(format!(
-            "{:013}-{}.jsonl",
-            now.as_millis(),
-            std::process::id()
-        ));
+        let millis = now.as_millis();
+        let pid = std::process::id();
+        let mut n = 0u32;
+        let path = loop {
+            let name = if n == 0 {
+                format!("{millis:013}-{pid}.jsonl")
+            } else {
+                format!("{millis:013}-{pid}-{n}.jsonl")
+            };
+            let path = dir.join(name);
+            if !path.exists() {
+                break path;
+            }
+            n += 1;
+            if n > 1000 {
+                return Err(format!("{}: could not name a new session", dir.display()));
+            }
+        };
         let mut session = Session::open(path)?;
         session.write_line(&json!({
             "type": "session",
@@ -54,6 +67,50 @@ impl Session {
 
     pub fn compaction(&mut self, summary: &str) -> Result<(), String> {
         self.write_line(&json!({"type": "compaction", "summary": summary}))
+    }
+
+    /// Stores `title` on the header. The field is new, so a reader that only
+    /// knows messages, compaction and rewind leaves it alone. The lines after
+    /// the header are copied unchanged: a title is not a change to history.
+    pub fn set_title(&mut self, title: &str) -> Result<(), String> {
+        let title = sanitize_title(title);
+        if title.is_empty() {
+            return Err("a session name cannot be empty".into());
+        }
+        let path = self.path.clone();
+        self.file
+            .flush()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // Drop the transcript fd before replacing the file. Windows will not
+        // rename over an open file, and an append fd would keep writing to
+        // the inode this path used to name.
+        let hold_path = std::env::temp_dir().join(format!(
+            "axio-session-hold-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let hold = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&hold_path)
+            .map_err(|e| format!("{}: {e}", hold_path.display()))?;
+        drop(std::mem::replace(&mut self.file, hold));
+        let result = rewrite_title(&path, &title);
+        match crate::private::append(&path) {
+            Ok(file) => {
+                drop(std::mem::replace(&mut self.file, file));
+                let _ = std::fs::remove_file(&hold_path);
+                result
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&hold_path);
+                Err(format!("{}: {e}", path.display()))
+            }
+        }
     }
 
     fn write_line(&mut self, v: &Value) -> Result<(), String> {
@@ -195,9 +252,12 @@ pub fn named(home: &Path, given: &Path) -> Result<PathBuf, String> {
 
 /// A new session for `cwd` that starts with `parent`'s history: its own
 /// header, then the parent's lines as they are. The parent is only read.
+/// The copy is titled `<title> (fork)`, or the first prompt when the parent
+/// was never named.
 pub fn fork(home: &Path, parent: &Path, cwd: &Path) -> Result<PathBuf, String> {
-    let lines =
-        std::fs::read_to_string(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let original = std::fs::read(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let lines = std::str::from_utf8(&original)
+        .map_err(|_| format!("{}: session is not utf-8", parent.display()))?;
     let mut session = Session::create(&dir_for(home, cwd), cwd)?;
     if session.path == parent {
         return Err("the fork would write over its parent".into());
@@ -205,7 +265,22 @@ pub fn fork(home: &Path, parent: &Path, cwd: &Path) -> Result<PathBuf, String> {
     for line in lines.lines().skip(1).filter(|l| !l.trim().is_empty()) {
         writeln!(session.file, "{line}").map_err(|e| format!("{}: {e}", session.path.display()))?;
     }
+    session.set_title(&fork_title(lines))?;
+    let after = std::fs::read(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if after != original {
+        return Err("fork changed the original session".into());
+    }
     Ok(session.path)
+}
+
+/// The title stored on a session's header, if it has one.
+pub fn title(path: &Path) -> Result<Option<String>, String> {
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut first = String::new();
+    BufReader::new(file)
+        .read_line(&mut first)
+        .map_err(|e| e.to_string())?;
+    Ok(header_title(&first))
 }
 
 /// Sessions are grouped by working directory, like `--Users-me-project--`.
@@ -251,38 +326,393 @@ fn last_byte(path: &Path) -> Option<u8> {
 pub struct Summary {
     pub path: PathBuf,
     pub modified: std::time::SystemTime,
+    /// Set with `/name` or `--name`. Absent on sessions written before titles.
+    pub title: Option<String>,
     pub first_prompt: String,
     pub messages: usize,
 }
 
+impl Summary {
+    /// The title, or the first prompt when this session was never named.
+    pub fn label(&self) -> &str {
+        self.title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.first_prompt)
+    }
+}
+
 /// The sessions in `dir`, most recently used first.
 pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
-    // Only the newest few are read, however many sessions there are.
+    // Only the newest few are opened, however many sessions there are.
+    // A short list can count messages from a prefix. Listing every session
+    // stops once the title and the first prompt are known.
+    let count_rest = limit <= 64;
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| {
-            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-            let messages = load(&path).ok()?;
-            let first_prompt = messages
-                .iter()
-                .find_map(|m| match m {
-                    Message::User { content } => content.iter().find_map(|b| match b {
-                        Block::Text { text } if !text.starts_with('[') => Some(text.clone()),
-                        _ => None,
-                    }),
-                    Message::Assistant { .. } => None,
-                })
-                .unwrap_or_default();
-            Some(Summary {
-                path,
-                modified,
-                first_prompt,
-                messages: messages.len(),
-            })
-        })
-        .filter(|s| s.messages > 0)
+        .filter_map(|path| preview(&path, count_rest))
         .take(limit)
         .collect()
+}
+
+/// Sessions in `dir` whose title or first prompt contains `query`,
+/// case-insensitively. Later messages are not searched, and are not read.
+pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    by_last_use(dir)
+        .into_iter()
+        .filter_map(|path| preview(&path, false))
+        .filter(|s| {
+            s.title.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || s.first_prompt.to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+/// Newlines become a single space, then the ends are trimmed. A title stays
+/// one line in the picker.
+fn sanitize_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut gap = false;
+    for c in title.chars() {
+        if c == '\n' || c == '\r' {
+            gap = true;
+            continue;
+        }
+        if gap {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            gap = false;
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+fn header_title(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v["type"] != "session" {
+        return None;
+    }
+    v["title"]
+        .as_str()
+        .map(sanitize_title)
+        .filter(|t| !t.is_empty())
+}
+
+fn fork_title(transcript: &str) -> String {
+    let mut stored = None;
+    let mut prompt = None;
+    for line in transcript.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["type"] == "session" {
+            stored = v["title"]
+                .as_str()
+                .map(sanitize_title)
+                .filter(|t| !t.is_empty());
+            if stored.is_some() {
+                break;
+            }
+            continue;
+        }
+        if let Some(text) = user_text_of(&v) {
+            prompt = text.lines().next().map(|l| l.trim().to_string());
+            break;
+        }
+    }
+    let base = stored.or(prompt).unwrap_or_default();
+    if base.is_empty() {
+        "(fork)".into()
+    } else {
+        format!("{base} (fork)")
+    }
+}
+
+fn rewrite_title(path: &Path, title: &str) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let bytes = std::fs::read(path).map_err(err)?;
+    let nl = bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(bytes.len());
+    let mut header: Value = serde_json::from_slice(&bytes[..nl]).unwrap_or_else(|_| {
+        json!({
+            "type": "session",
+            "version": 1,
+        })
+    });
+    header["title"] = json!(title);
+    let mut out = Vec::new();
+    writeln!(out, "{header}").map_err(|e| e.to_string())?;
+    if nl < bytes.len() {
+        out.extend_from_slice(&bytes[nl + 1..]);
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session.jsonl");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(e) = crate::private::write(&tmp, &out) {
+        return Err(format!("{}: {e}", tmp.display()));
+    }
+    let replaced = replace_file(&tmp, path);
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    replaced
+}
+
+/// Moves `tmp` onto `dest`. Unix rename replaces `dest`. Windows will not,
+/// so the previous file steps aside and comes back if the move fails.
+fn replace_file(tmp: &Path, dest: &Path) -> Result<(), String> {
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let aside = dest.with_extension("jsonl.aside");
+            std::fs::rename(dest, &aside).map_err(|e| format!("{}: {e}", dest.display()))?;
+            if let Err(e) = std::fs::rename(tmp, dest) {
+                let _ = std::fs::rename(&aside, dest);
+                return Err(format!("{}: {e}", dest.display()));
+            }
+            let _ = std::fs::remove_file(&aside);
+            Ok(())
+        }
+        Err(err) => Err(format!("{}: {err}", dest.display())),
+    }
+}
+
+/// A line, or just its ends when the middle is not needed. JSON objects
+/// written here sort their keys, so `"type"` is at the end; other writers
+/// put it first. The ends are enough to tell those apart.
+struct Snip {
+    head: String,
+    tail: String,
+}
+
+impl Snip {
+    fn whole(&self) -> bool {
+        self.tail.is_empty()
+    }
+}
+
+/// Title and first prompt from the start of the file. When `count_rest`,
+/// later lines contribute only a message count: a long tool result is not
+/// parsed and not kept. Otherwise reading stops at the first prompt.
+fn preview(path: &Path, count_rest: bool) -> Option<Summary> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut title = None;
+    let mut first_prompt = String::new();
+    let mut messages = 0usize;
+    let mut last_user = false;
+    let mut prompted = false;
+    loop {
+        if prompted && !count_rest {
+            break;
+        }
+        let Some(snip) = next_line(&mut reader, !prompted).ok()? else {
+            break;
+        };
+        if snip.head.is_empty() {
+            continue;
+        }
+        if snip.whole() {
+            let Ok(v) = serde_json::from_str::<Value>(&snip.head) else {
+                continue;
+            };
+            if v["type"] == "session" {
+                title = v["title"]
+                    .as_str()
+                    .map(sanitize_title)
+                    .filter(|t| !t.is_empty());
+                continue;
+            }
+            if !prompted && let Some(text) = user_text_of(&v) {
+                first_prompt = text;
+                prompted = true;
+            }
+            note_value(&v, &mut messages, &mut last_user);
+        } else {
+            note_snip(&snip, &mut messages, &mut last_user);
+        }
+    }
+    if messages == 0 && title.is_none() {
+        return None;
+    }
+    Some(Summary {
+        path: path.to_path_buf(),
+        modified,
+        title,
+        first_prompt,
+        messages,
+    })
+}
+
+const SNIP: usize = 160;
+
+/// The next line, without its newline. `full` keeps every byte. Otherwise
+/// only the first and last [`SNIP`] bytes are kept, and the middle is discarded.
+fn next_line(reader: &mut BufReader<File>, full: bool) -> std::io::Result<Option<Snip>> {
+    let mut head = Vec::new();
+    let mut tail = Vec::new();
+    let mut len = 0usize;
+    let mut saw = false;
+    loop {
+        let (end, n) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            saw = true;
+            let end = available.iter().position(|b| *b == b'\n');
+            let chunk = if let Some(i) = end {
+                &available[..i]
+            } else {
+                available
+            };
+            if full {
+                head.extend_from_slice(chunk);
+            } else {
+                let room = SNIP.saturating_sub(head.len());
+                if room > 0 {
+                    let take = room.min(chunk.len());
+                    head.extend_from_slice(&chunk[..take]);
+                }
+                if chunk.len() >= SNIP {
+                    tail.clear();
+                    tail.extend_from_slice(&chunk[chunk.len() - SNIP..]);
+                } else if tail.len() + chunk.len() <= SNIP {
+                    tail.extend_from_slice(chunk);
+                } else {
+                    let keep = SNIP - chunk.len();
+                    tail.drain(..tail.len() - keep);
+                    tail.extend_from_slice(chunk);
+                }
+                len += chunk.len();
+            }
+            (end, available.len())
+        };
+        if let Some(i) = end {
+            reader.consume(i + 1);
+            break;
+        }
+        reader.consume(n);
+    }
+    if !saw && head.is_empty() {
+        return Ok(None);
+    }
+    if head.last() == Some(&b'\r') {
+        head.pop();
+    }
+    if tail.last() == Some(&b'\r') {
+        tail.pop();
+    }
+    if full || len <= SNIP {
+        tail.clear();
+    }
+    Ok(Some(Snip {
+        head: String::from_utf8_lossy(&head).into_owned(),
+        tail: String::from_utf8_lossy(&tail).into_owned(),
+    }))
+}
+
+fn note_value(v: &Value, messages: &mut usize, last_user: &mut bool) {
+    match v["type"].as_str() {
+        Some("message") => {
+            let user = v["message"]["role"] == "user";
+            if !(user && *last_user) {
+                *messages += 1;
+            }
+            *last_user = user;
+        }
+        Some("compaction") => {
+            *messages = 1;
+            *last_user = true;
+        }
+        Some("rewind") => {
+            if let Some(keep) = v["keep"].as_u64() {
+                *messages = (keep as usize).min(*messages);
+                *last_user = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A long line's kind, from whichever end holds `"type"`.
+fn note_snip(snip: &Snip, messages: &mut usize, last_user: &mut bool) {
+    let kind = outer_type(&snip.head).or_else(|| outer_type(&snip.tail));
+    match kind {
+        Some("message") => {
+            let user = snip.tail.contains(r#""role":"user""#)
+                || (snip.tail.is_empty() && snip.head.contains(r#""role":"user""#));
+            if !(user && *last_user) {
+                *messages += 1;
+            }
+            *last_user = user;
+        }
+        Some("compaction") => {
+            *messages = 1;
+            *last_user = true;
+        }
+        Some("rewind") => {
+            let line = if snip.tail.is_empty() {
+                snip.head.as_str()
+            } else {
+                snip.tail.as_str()
+            };
+            if let Some(keep) = line
+                .split("\"keep\":")
+                .nth(1)
+                .and_then(|s| s.split([',', '}']).next())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                *messages = keep.min(*messages);
+                *last_user = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn outer_type(part: &str) -> Option<&'static str> {
+    const KINDS: [&str; 4] = ["message", "session", "compaction", "rewind"];
+    let part = part.trim();
+    for kind in KINDS {
+        if part.starts_with(&format!(r#"{{"type":"{kind}""#))
+            || part.ends_with(&format!(r#""type":"{kind}"}}"#))
+        {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+fn user_text_of(v: &Value) -> Option<String> {
+    if v["type"] != "message" || v["message"]["role"] != "user" {
+        return None;
+    }
+    let content = v["message"]["content"].as_array()?;
+    for block in content {
+        if block["type"] == "text" {
+            let text = block["text"].as_str()?;
+            if !text.is_empty() && !text.starts_with('[') {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -523,12 +953,14 @@ mod tests {
         named.append(&Message::user_text("hello")).unwrap();
         let named_path = named.path.clone();
         let mut prompted = Session::create(&dir, Path::new("/w")).unwrap();
-        prompted.append(&Message::user_text("Fix the parser")).unwrap();
+        prompted
+            .append(&Message::user_text("Fix the parser"))
+            .unwrap();
         let mut other = Session::create(&dir, Path::new("/w")).unwrap();
         other.set_title("Notes").unwrap();
         other.append(&Message::user_text("goodbye")).unwrap();
         let mut later = Session::create(&dir, Path::new("/w")).unwrap();
-        later.append(&Message::user_text("hello there")).unwrap();
+        later.append(&Message::user_text("carry on")).unwrap();
         later
             .append(&Message::Assistant {
                 content: vec![Block::Text {
