@@ -178,8 +178,14 @@ pub struct Agent {
     /// Images MCP tools returned in this round, sent after the results.
     tool_images: std::sync::Mutex<Vec<Block>>,
     mcp: Arc<Mcp>,
+    /// Servers still starting. Empty once they have all reported.
+    connecting: Option<crate::mcp::Connecting>,
+    /// The first join before a model request has already waited out its cap.
+    mcp_waited: bool,
     subagents: Option<Arc<crate::subagent::Host>>,
     tools: Vec<ToolSpec>,
+    /// What `axio work --read/--write` lets the file tools touch.
+    pub scope: Option<Arc<crate::scope::Scope>>,
     /// MCP tools held back until the model loads them (see `set_tools`).
     held: Vec<ToolSpec>,
     complete: Arc<Complete>,
@@ -223,6 +229,8 @@ impl Agent {
             modules: Modules::default(),
             compact_ratio: 0.85,
             mcp: Arc::default(),
+            connecting: None,
+            mcp_waited: false,
             subagents: None,
             tools: tools::specs(),
             held: Vec::new(),
@@ -230,6 +238,7 @@ impl Agent {
             max_retries: 4,
             retry_unit: Duration::from_secs(1),
             max_turns: None,
+            scope: None,
             compact_model: None,
             fast_model: None,
             fast: false,
@@ -265,6 +274,115 @@ impl Agent {
             self.system.push_str(&held_section(&self.held));
         }
         self.mcp = Arc::new(mcp);
+    }
+
+    /// Holds servers that are still starting. The first request joins them.
+    pub(crate) fn defer_mcp(&mut self, connecting: crate::mcp::Connecting) {
+        self.connecting = Some(connecting);
+    }
+
+    /// The non-interactive open already waited out the join cap.
+    pub(crate) fn note_mcp_waited(&mut self) {
+        self.mcp_waited = true;
+    }
+
+    /// Joins MCP servers before something that needs their tools. The first
+    /// blocking join waits at most [`crate::mcp::join_cap`]; later calls only
+    /// take servers that have finished since.
+    pub fn join_mcp(&mut self, ui: &mut dyn FrontEnd) {
+        self.settle_mcp(ui, true);
+    }
+
+    /// Servers that finished in the background, without waiting. `true` while
+    /// any are still connecting.
+    pub fn poll_mcp(&mut self) -> (Vec<String>, bool) {
+        let mut lines = Vec::new();
+        self.collect_mcp(None, &mut || {}, &mut lines);
+        let pending = self.connecting.as_ref().is_some_and(|c| c.pending());
+        if !pending {
+            self.connecting = None;
+        }
+        (lines, pending)
+    }
+
+    fn settle_mcp(&mut self, ui: &mut dyn FrontEnd, block: bool) {
+        let cap = if block && !self.mcp_waited {
+            self.mcp_waited = true;
+            Some(crate::mcp::join_cap())
+        } else {
+            None
+        };
+        let mut lines = Vec::new();
+        self.collect_mcp(
+            cap,
+            &mut || ui.event(Event::Notice("connecting MCP servers…")),
+            &mut lines,
+        );
+        for line in &lines {
+            ui.event(Event::Notice(line));
+        }
+        if self.connecting.as_ref().is_some_and(|c| !c.pending()) {
+            self.connecting = None;
+        }
+    }
+
+    fn collect_mcp(
+        &mut self,
+        cap: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+        lines: &mut Vec<String>,
+    ) {
+        let Some(mut connecting) = self.connecting.take() else {
+            return;
+        };
+        let before = self.mcp.failed.len();
+        let waiting = match Arc::get_mut(&mut self.mcp) {
+            Some(mcp) => connecting.take(mcp, cap, on_wait),
+            None => {
+                self.connecting = Some(connecting);
+                return;
+            }
+        };
+        self.connecting = Some(connecting);
+        let failed: Vec<String> = self.mcp.failed[before..].to_vec();
+        for why in failed {
+            lines.push(format!(
+                "MCP server failed to start: {}",
+                crate::text::clean(&why)
+            ));
+        }
+        lines.extend(waiting);
+        self.sync_held();
+    }
+
+    /// Rebuilds the held-tool list and its system-prompt section from the
+    /// servers that have connected so far.
+    fn sync_held(&mut self) {
+        let specs = self.mcp.specs.clone();
+        if self.held.len() == specs.len()
+            && self
+                .held
+                .iter()
+                .zip(&specs)
+                .all(|(a, b)| a.name == b.name && a.description == b.description)
+        {
+            return;
+        }
+        const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
+        if let Some(i) = self.system.find(MARK) {
+            self.system.truncate(i);
+        }
+        self.tools.retain(|t| t.name != LOAD_TOOLS);
+        self.held = specs;
+        if !self.held.is_empty() {
+            let spec = load_tools_spec();
+            match self.tools.iter().position(|t| t.name == "Agent") {
+                Some(i) => self.tools.insert(i, spec),
+                None => self.tools.push(spec),
+            }
+            self.system.push_str("\n\n");
+            self.system.push_str(&held_section(&self.held));
+        }
     }
 
     /// The held-back MCP tools the conversation has loaded or called,
@@ -615,6 +733,17 @@ impl Agent {
         }
         self.tools.retain(|t| names.contains(&t.name));
         Ok(())
+    }
+
+    /// Changes the offered tools in place, as `axio work` slims their text.
+    pub fn map_tools(&mut self, f: impl FnMut(&mut ToolSpec)) {
+        self.tools.iter_mut().for_each(f);
+    }
+
+    /// The files the latest turn wrote or edited, with what they held
+    /// before (`None`: the turn created them).
+    pub fn changed_files(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        self.changed.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
@@ -1024,7 +1153,14 @@ impl Agent {
         }
         let mut content = vec![Block::Text { text: text.into() }];
         content.extend(attached);
-        for (block, note) in crate::context::mentions(text, &self.cwd) {
+        // A scoped worker's brief holds file contents, and an @path read
+        // here would skip the scope.
+        let mentions = if self.scope.is_some() {
+            Vec::new()
+        } else {
+            crate::context::mentions(text, &self.cwd)
+        };
+        for (block, note) in mentions {
             ui.event(Event::Notice(&note));
             content.push(block);
         }
@@ -1050,6 +1186,9 @@ impl Agent {
         let mut pauses = 0;
         let mut resuming = false;
         loop {
+            // Servers that are still connecting are joined here, once, up to
+            // the cap. Later rounds only take what has finished since.
+            self.settle_mcp(ui, true);
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -1603,6 +1742,11 @@ impl Agent {
             Ok(x) => x,
             Err(done) => return done,
         };
+        let refusal = refusal.or_else(|| {
+            self.scope
+                .as_ref()
+                .and_then(|s| s.refuse(name, &input, &self.cwd))
+        });
         let result = match refusal {
             Some(r) => {
                 // Show refused calls too, so the user sees what was asked.
@@ -3620,6 +3764,71 @@ mod tests {
             matches!((at("tool WebSearch"), at("ok false")), (Some(a), Some(b)) if a < b),
             "{:?}",
             ui.events
+        );
+    }
+
+    /// A server that accepts the connection and never replies. The first
+    /// request has to leave within the test cap, without that server's tools,
+    /// and the user sees that it is still connecting.
+    #[test]
+    fn a_silent_mcp_server_does_not_hold_the_first_request() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::mcp::set_join_cap_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        crate::mcp::set_join_cap_for_test(Some(Duration::from_millis(200)));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for incoming in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match std::io::Read::read(&mut &incoming, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"silent": {"type": "http", "url": url}}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let connecting = crate::mcp::Connecting::spawn(&config.servers, std::path::Path::new("."));
+        let seen = Arc::new(Mutex::new(String::new()));
+        let record = seen.clone();
+        let mut agent = agent(move |req, _| {
+            *record.lock().unwrap() = req.system.to_string();
+            reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+        });
+        agent.set_tools(Modules::default(), crate::mcp::Mcp::default());
+        agent.defer_mcp(connecting);
+        let mut ui = Log::default();
+        let started = std::time::Instant::now();
+        agent.prompt("go", &mut ui).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the first request took {elapsed:?}; a silent server must not hold it past the join cap"
+        );
+        assert!(
+            ui.events
+                .iter()
+                .any(|e| e.contains("silent is still connecting")),
+            "missing the still-connecting line: {:?}",
+            ui.events
+        );
+        let system = seen.lock().unwrap().clone();
+        assert!(
+            !system.contains("mcp__silent"),
+            "the silent server's tools were offered: {system}"
         );
     }
 }

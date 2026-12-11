@@ -11,8 +11,12 @@ publish = false
 [features]
 default = ["tui"]
 tui = ["dep:axio-tui"]
+# The desktop app, `axio gui`. Off by default: the default, CLI-only and
+# worker builds never compile GPUI.
+gui = ["dep:axio-gui"]
 
 [dependencies]
 axio-core = { path = "../axio-core" }
 axio-tui = { path = "../axio-tui", optional = true }
+axio-gui = { path = "../axio-gui", optional = true }
 serde_json = "1.0.149"

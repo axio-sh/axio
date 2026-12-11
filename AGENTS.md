@@ -38,8 +38,8 @@ Its desktop app is `axio-sh/desktop`; see "With the desktop" below.
 - Keep it small. A feature earns its place only when it cannot live in a
   prompt, an AGENTS.md file or a shell command. Prefer deleting code to adding
   options.
-- Dependencies: serde, serde_json and ureq only. Adding a crate needs the
-  owner's approval and a line in README.md saying why.
+- Dependencies: serde, serde_json and ureq only, and GPUI in `axio-gui`.
+  Adding a crate needs the owner's approval and a line in README.md saying why.
 - No async runtime. Blocking I/O and threads are enough for one agent.
 - Never edit history in place: Anthropic binds thinking blocks to the exact
   prefix. Append, or compact between prompts through `compact::apply`.
@@ -69,8 +69,8 @@ The rule and its backlog are in the [desktop roadmap](https://github.com/axio-sh
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
+cargo test --workspace --exclude axio-gui --locked
 ```
 
 For binary changes, repeat Clippy and tests with `-p axio --no-default-features`.
@@ -88,22 +88,23 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 
 - `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, startup, the ACP and JSON protocols, the built-in modules, the providers, the credential store, MCP, and the roles and skills
 - `crates/axio-dev/`: the `axd` binary, which builds and runs a dev copy of axio and updates itself on `--update`. Not a default member, so release builds leave it out
-- `crates/axio/src/main.rs`, `crates/axio/src/stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
+- `crates/axio/src/main.rs`, `stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
+- `crates/axio-gui/`: the GPUI app behind the `gui` feature (`axio gui`), checked by the `gui` workflow; `bench/gui.py` measures it
 - `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
 - `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
-- `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
+- `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through termios, the prompt editor and its slash-command menu
 - `crates/axio-tui/src/ui.rs`, `markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
 - `crates/axio-tui/src/menu.rs`, `panels.rs`: pickers, the model browser and the effort slider; the panels' rows
 - `crates/axio-tui/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort`, `/resume`, `/name`, `/sessions` and `/fork`
-- `crates/axio-core/src/import.rs`, `crates/axio-core/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
+- `crates/axio-core/src/import.rs`, `toml_lite.rs`: offers from other harnesses, and the TOML subset they need
 - `crates/axio/src/plugin_cli.rs`, `crates/axio-core/src/plugin_cli.rs`: `axio plugin install | list | update | remove`; the plugin management itself is in core
-- `crates/axio-core/src/profile.rs`, `crates/axio-core/src/plugins.rs`: profiles and plugin folders
+- `crates/axio-core/src/profile.rs`, `plugins.rs`: profiles and plugin folders
 - `crates/axio-core/src/search.rs`, `crates/axio-core/src/plan.rs`, `crates/axio-core/src/background.rs`, `crates/axio-core/src/sandbox.rs`: the built-in modules
 - `crates/axio-core/src/web.rs`: the built-in module that fetches a page
 - `crates/axio-core/src/skills.rs`: skills, slash commands and the small frontmatter reader
 - `crates/axio-core/src/auth.rs`: the `auth.json` store (keys, tokens, the lock); `crates/axio/src/auth.rs` is `axio auth`, which reads secrets from the terminal
-- `crates/axio-core/src/oauth.rs`, `crates/axio-core/src/crypto.rs`: MCP sign-in, opening the browser, and the SHA-256/base64url/random it needs; each front end says it is opening
+- `crates/axio-core/src/oauth.rs`, `crypto.rs`: MCP sign-in, opening the browser, and the SHA-256/base64url/random it needs; each front end says it is opening
 - `crates/axio-core/src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
 - `crates/axio-core/src/mcp.rs`: MCP stdio client (tests run the test binary as a stub server)
 - `crates/axio-core/src/hooks.rs`: hook loading, matching, running and merging replies
@@ -114,10 +115,10 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-core/src/acp.rs`: `axio acp`, the Agent Client Protocol; the binary reads stdin into it and gives it stdout
 - `crates/axio-core/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on the writer the binary gives it
 - `crates/axio/src/child.rs`, `crates/axio-core/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout); the binary reads stdin and writes stdout, core holds the spec, the agent and its lines
-- `crates/axio-core/src/subagent.rs`, `crates/axio-core/src/roles.rs`, `crates/axio-core/agents/`: the Agent tool, role files and the four built-in roles; the binary passes in its own path for the children
-- `crates/axio-core/src/provider.rs`, `crates/axio-core/src/provider/`: model names, what model lists report (context, effort levels), retries; Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins; Ollama Cloud and OpenCode Go, whose live model lists fill the picker
-- `crates/axio-core/src/message.rs`, `crates/axio-core/src/sse.rs`: message and block types; the server-sent events reader
-- `crates/axio-core/src/tools.rs`, `crates/axio-core/src/permissions.rs`: read, write, edit, bash; permission modes and rules
+- `crates/axio-core/src/subagent.rs`, `roles.rs`, `crates/axio-core/agents/`: the Agent tool, role files and the four built-in roles; the binary passes in its own path for the children
+- `crates/axio-core/src/provider.rs`, `provider/`: model names, what model lists report (context, effort levels), retries; Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins; Ollama Cloud and OpenCode Go, whose live model lists fill the picker
+- `crates/axio-core/src/message.rs`, `sse.rs`: message and block types; the server-sent events reader
+- `crates/axio-core/src/tools.rs`, `permissions.rs`: read, write, edit, bash; permission modes and rules
 - `crates/axio-core/src/session.rs`: append-only JSONL transcripts
 - `crates/axio-core/src/export.rs`, with `crates/axio/src/export.rs` parsing `axio export`'s arguments: a saved session as Markdown
 - `crates/axio-core/src/context.rs`: system prompt, AGENTS.md discovery and what fills the context window

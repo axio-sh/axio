@@ -111,6 +111,8 @@ def measure_round(exe, into, a):
         root = Path(raw).resolve()
         frame = bench.bench_first_frame(root, a.frame_runs, exe)
         add(into, "tui.first_frame.prompt_ready", frame["prompt_ready"]["samples"])
+        mcp_frame = bench.bench_configured_frame(root, a.frame_runs, exe)
+        add(into, "tui.first_frame_mcp.prompt_ready", mcp_frame["prompt_ready"]["samples"])
         typing = bench.bench_typing(root, a.queue_samples, a.tokens, exe)
         for k in ("enter_to_queued_notice", "stream_token_to_screen"):
             add(into, f"tui.typing_while_streaming.{k}", typing[k]["samples"])

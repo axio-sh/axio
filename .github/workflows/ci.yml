@@ -97,8 +97,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # axio-gui (GPUI) has its own workflow, gui.yml: it would slow every
+      # check here, and Linux needs system libraries for it.
+      - run: cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --exclude axio-gui --locked
       # The PowerShell installer, against a release served from a local folder.
       - if: runner.os == 'Windows'
         shell: bash
@@ -114,6 +116,14 @@ jobs:
         run: |
           cargo tree -p axio --no-default-features --locked -e features > "$RUNNER_TEMP/axio-cli-tree.txt"
           ! grep -F axio-tui "$RUNNER_TEMP/axio-cli-tree.txt"
+      # GPUI is the `gui` feature's alone: the default build (and `axio
+      # work`, which is the same binary) and the CLI-only build never have it.
+      - name: Check that default and CLI-only axio have no GPUI
+        shell: bash
+        run: |
+          cargo tree -p axio --locked -e normal,build > "$RUNNER_TEMP/axio-trees.txt"
+          cargo tree -p axio --no-default-features --locked -e normal,build >> "$RUNNER_TEMP/axio-trees.txt"
+          ! grep -F -e gpui -e axio-gui "$RUNNER_TEMP/axio-trees.txt"
 
   # The macOS jobs wait for the Linux check: a run that a newer push replaces,
   # or that fails on Linux, never takes one of the few macOS runners.

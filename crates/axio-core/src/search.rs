@@ -115,7 +115,8 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name();
-        if path.is_dir() {
+        // As ripgrep without -L: a symlinked folder may lead out of the search.
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
             if !SKIP.iter().any(|s| name == *s) {
                 walk(&path, root, out);
             }
@@ -331,5 +332,25 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Without ripgrep, the walk does not follow a symlinked folder out of
+    /// the search, as ripgrep does not without -L.
+    #[cfg(unix)]
+    #[test]
+    fn the_fallback_walk_does_not_follow_symlinked_folders() {
+        let root = tree();
+        let outside = root.with_extension("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.rs"), "hello\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("src/link")).unwrap();
+        for rg in [false, true] {
+            let found = glob(&root, &json!({"pattern": "**/*.rs"}), rg).unwrap();
+            assert!(!found.contains("secret"), "rg={rg}: {found}");
+            let files = grep(&root, &json!({"pattern": "hello"}), rg).unwrap();
+            assert!(!files.contains("secret"), "rg={rg}: {files}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 }

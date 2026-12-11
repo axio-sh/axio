@@ -764,6 +764,11 @@ matters.
 
 - `serde`, `serde_json`: messages and provider JSON
 - `ureq`: blocking HTTPS with rustls, so there is no async runtime
+- `gpui` and `gpui_platform` 0.3.0 (Apache-2.0), only in a build with the
+  `gui` feature: the desktop app (`axio gui`), drawn on the GPU in Rust like
+  the rest of axio. The default, CLI-only and `axio work` builds never
+  compile them. GPUI tracks the latest stable Rust, so that build needs Rust
+  1.100 (`cargo +1.100.0 build --features gui`).
 
 Axio started as a Rust CLI agent in 2026. This repository is a fresh start on
 that idea; the desktop app that grew out of it is Axio Atrium.

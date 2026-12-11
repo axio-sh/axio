@@ -39,28 +39,44 @@ def pump(t):
         if r:
             try: out += os.read(fd, 65536)
             except OSError: return
-def settle(requests, limit=30):
-    """Wait until the stub has answered `requests` calls and the screen has
-    gone quiet, so Esc lands on an idle prompt rather than stopping a turn."""
+# The editor draws this when it is ready for a key. The byte count only
+# grows, so a new one after the stub has answered means the prompt is back.
+PROMPT = '› '.encode()
+def line(keys, requests, limit=30):
+    """Send one line and wait until the prompt is drawn after that answer.
+
+    A quiet pty is not idle: on a slow runner the turn can be silent for
+    half a second before the prompt, and Esc then misses the rewind picker.
+    The prompt counted before the answer includes the typing redraws, so
+    the one that matters is a prompt drawn once the stub has answered.
+    """
     end = time.time() + limit
-    while len(answered) < requests and time.time() < end:
-        pump(0.1)
+    os.write(fd, keys)
+    armed = None
     while time.time() < end:
-        before = len(out)
-        pump(0.5)
-        if len(out) == before:
+        prompts = out.count(PROMPT)
+        pump(0.1)
+        if armed is None and len(answered) >= requests:
+            if out.count(PROMPT) > prompts:
+                return
+            armed = out.count(PROMPT)
+        elif armed is not None and out.count(PROMPT) > armed:
             return
-def step(keys, t=1.0, gap=0.3):
+def step(keys, t=1.0, gap=0.3, until=None):
     start = len(out)
     for k in keys:
         os.write(fd, k); pump(gap)
-    pump(t)
+    end = time.time() + t
+    while time.time() < end:
+        if until is not None and until.encode() in out[start:]:
+            break
+        pump(0.1)
     return out[start:].decode(errors='replace')
 pump(2)
-step([b'make a file\r'], 0); settle(2)
+line(b'make a file\r', 2)
 wrote = os.path.exists(note)
-step([b'second message\r'], 0); settle(3)
-picker = step([b'\x1b', b'\x1b'], 1, gap=0.1)
+line(b'second message\r', 3)
+picker = step([b'\x1b', b'\x1b'], 1, gap=0.1, until='Rewind to before')
 actions = step([b'\x1b[B', b'\r'], 1)
 rewound = step([b'\x1b[B', b'\r'], 1)
 removed = not os.path.exists(note)
