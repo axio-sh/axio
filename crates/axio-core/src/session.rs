@@ -2,35 +2,43 @@ use crate::compact;
 use crate::message::{Block, Message};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_JSONL_RECORD: usize = 16 * 1024 * 1024;
 
-/// Reads one newline-terminated record without allocating past its limit.
+/// Reads one bounded record, discarding an incomplete final append.
 pub(crate) fn read_record(reader: &mut impl BufRead, record: &mut Vec<u8>) -> Result<bool, String> {
     record.clear();
     let n = reader
         .take((MAX_JSONL_RECORD + 1) as u64)
         .read_until(b'\n', record)
         .map_err(|e| e.to_string())?;
-    if n > MAX_JSONL_RECORD {
+    let terminated = record.last() == Some(&b'\n');
+    if n - usize::from(terminated) > MAX_JSONL_RECORD {
         return Err("session record exceeds 16 MiB".into());
     }
-    if n != 0 && record.last() != Some(&b'\n') {
-        return Err("unterminated session record".into());
+    if !terminated {
+        record.clear();
+        return Ok(false);
     }
-    Ok(n != 0)
+    Ok(true)
 }
 
 #[cfg(test)]
 #[test]
-fn jsonl_reader_rejects_unterminated_and_oversized_records() {
+fn jsonl_reader_skips_crash_cut_and_rejects_oversized_records() {
     let mut record = Vec::new();
-    assert!(read_record(&mut &b"{}"[..], &mut record).is_err());
+    assert!(!read_record(&mut &b"{}"[..], &mut record).unwrap());
+    assert!(record.is_empty());
     let mut large = vec![b' '; MAX_JSONL_RECORD + 1];
+    assert!(read_record(&mut large.as_slice(), &mut record).is_err());
     large.push(b'\n');
     assert!(read_record(&mut large.as_slice(), &mut record).is_err());
+    large.truncate(MAX_JSONL_RECORD);
+    assert!(!read_record(&mut large.as_slice(), &mut record).unwrap());
+    large.push(b'\n');
+    assert!(read_record(&mut large.as_slice(), &mut record).unwrap());
     assert!(read_record(&mut &b"{}\n"[..], &mut record).unwrap());
     assert_eq!(record, b"{}\n");
 }
@@ -42,8 +50,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub(crate) fn from_open_file(path: PathBuf, file: File) -> Session {
-        Session { path, file }
+    pub(crate) fn from_open_file(path: PathBuf, mut file: File) -> Result<Session, String> {
+        let last = last_file_byte(&mut file).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::finish_open(path, file, last != b'\n')
     }
 
     pub fn create(dir: &Path, cwd: &Path) -> Result<Session, String> {
@@ -68,11 +77,16 @@ impl Session {
 
     pub fn open(path: PathBuf) -> Result<Session, String> {
         let err = |e: std::io::Error| format!("{}: {e}", path.display());
-        // A crash can leave a half-written last line; start ours on a fresh one.
         let torn = last_byte(&path).is_some_and(|c| c != b'\n');
-        let mut file = crate::private::append(&path).map_err(err)?;
+        let file = crate::private::append(&path).map_err(err)?;
+        Self::finish_open(path, file, torn)
+    }
+
+    fn finish_open(path: PathBuf, mut file: File, torn: bool) -> Result<Session, String> {
+        // Keep the next append separate from the crash-cut record.
         if torn {
-            file.write_all(b"\n").map_err(err)?;
+            file.write_all(b"\n")
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(Session { path, file })
     }
@@ -125,10 +139,9 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
     let mut reader = BufReader::new(file);
     // Terminal resume repairs interrupted appends after replaying the last line.
     replay_records(keep_said, |line| {
-        reader
-            .read_until(b'\n', line)
-            .map(|bytes| bytes != 0)
-            .map_err(|error| error.to_string())
+        let n = reader.read_until(b'\n', line).map_err(|e| e.to_string())?;
+        std::str::from_utf8(line).map_err(|e| e.to_string())?;
+        Ok(n != 0)
     })
     .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -156,8 +169,7 @@ fn replay_records(
         if !read(&mut line)? {
             break;
         }
-        let line_text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
-        let Ok(v) = serde_json::from_str::<Value>(line_text) else {
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
             continue; // A crash can leave a partial record.
         };
         match v["type"].as_str() {
@@ -302,12 +314,14 @@ fn by_last_use(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn last_byte(path: &Path) -> Option<u8> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::End(-1)).ok()?;
+    last_file_byte(&mut File::open(path).ok()?).ok()
+}
+
+fn last_file_byte(file: &mut File) -> std::io::Result<u8> {
+    file.seek(SeekFrom::End(-1))?;
     let mut b = [0u8];
-    f.read_exact(&mut b).ok()?;
-    Some(b[0])
+    file.read_exact(&mut b)?;
+    Ok(b[0])
 }
 
 /// A saved session, for choosing one to continue.
@@ -420,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_and_repairs_interrupted_tool_calls() {
+    fn crash_cut_last_line_is_skipped_and_earlier_records_replay() {
         let dir = std::env::temp_dir().join(format!("axio-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = Session::create(&dir, Path::new("/w")).unwrap();
@@ -442,18 +456,26 @@ mod tests {
             .write_all(b"{\"type\":\"mess")
             .unwrap();
 
-        let file = File::open(&path).unwrap();
-        assert_eq!(
-            replay_reader(BufReader::new(file), false).err().as_deref(),
-            Some("unterminated session record")
-        );
-        let loaded = load(&path).unwrap();
+        let (loaded, _) = replay_reader(BufReader::new(File::open(&path).unwrap()), false).unwrap();
+        assert_eq!(loaded, load(&path).unwrap());
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0], Message::user_text("hi"));
         assert!(matches!(
             &loaded[2],
             Message::User { content } if matches!(&content[0], Block::ToolResult { id, is_error: true, .. } if id == "t1")
         ));
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        // A crash can also split a UTF-8 character within that last record.
+        file.write_all(b"age\",\"message\":\"\xc3").unwrap();
+        let mut resumed = Session::from_open_file(path.clone(), file).unwrap();
+        resumed.append(&Message::user_text("continued")).unwrap();
+        drop(resumed);
+        let (loaded, _) = replay_reader(BufReader::new(File::open(&path).unwrap()), false).unwrap();
+        assert_eq!(loaded.last().unwrap().text(), "continued");
         assert_eq!(latest(&dir), Some(path));
         std::fs::remove_dir_all(dir).unwrap();
     }

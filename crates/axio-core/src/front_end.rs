@@ -252,7 +252,7 @@ impl Session {
             .file
             .try_clone()
             .map_err(|e| format!("{}: {e}", info.path.display()))?;
-        let transcript = session::Session::from_open_file(info.path.clone(), file);
+        let transcript = session::Session::from_open_file(info.path.clone(), file)?;
         let Opened::Ready(prepared) = workspace::prepare_with_session(
             &saved.home,
             &info.cwd,
