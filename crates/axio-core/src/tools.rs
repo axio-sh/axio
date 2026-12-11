@@ -1,9 +1,9 @@
-pub use axio_core::output::shorten;
-use axio_core::output::{MAX_BYTES, MAX_LINES};
-pub use axio_core::path::resolve;
-pub use axio_core::process::kill;
-pub use axio_core::text::strip_ansi;
-pub use axio_core::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
+pub use crate::output::shorten;
+use crate::output::{MAX_BYTES, MAX_LINES};
+pub use crate::path::resolve;
+pub use crate::process::kill;
+pub use crate::text::strip_ansi;
+pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
@@ -34,13 +34,14 @@ pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
     v
 }
 
-/// Runs a core or module tool.
+/// Runs a core or module tool. `poll` is called while a command runs, with
+/// the newest line it has printed (if any), and says whether to stop.
 pub fn run_with(
     m: Modules,
     name: &str,
     input: &Value,
     cwd: &Path,
-    stop: &mut dyn FnMut() -> bool,
+    poll: &mut dyn FnMut(Option<&str>) -> bool,
 ) -> Result<String, String> {
     match name {
         "Grep" if m.search => crate::search::grep(cwd, input, true),
@@ -51,7 +52,7 @@ pub fn run_with(
         }
         "TaskStop" if m.background => crate::background::stop(input),
         "WebFetch" if m.web => crate::web::fetch(input),
-        _ => run(name, input, cwd, stop),
+        _ => run_polled(name, input, cwd, poll),
     }
 }
 
@@ -123,12 +124,21 @@ pub fn run(
     cwd: &Path,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<String, String> {
+    run_polled(name, input, cwd, &mut |_| stop())
+}
+
+fn run_polled(
+    name: &str,
+    input: &Value,
+    cwd: &Path,
+    poll: &mut dyn FnMut(Option<&str>) -> bool,
+) -> Result<String, String> {
     if let Value::String(raw) = input {
         return Err(format!("tool input was not valid JSON: {raw}"));
     }
     match name {
         "Read" | "Write" | "Edit" => run_files(name, input, cwd, &mut Disk),
-        "Bash" => bash(cwd, input, stop),
+        "Bash" => bash(cwd, input, poll),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -289,28 +299,23 @@ fn edit(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, Stri
     }
 }
 
-thread_local! {
-    /// The newest line a running command printed, for the interface to show.
-    /// Per thread: the command and the interface's polling share one.
-    static LATEST_LINE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-
-pub fn latest_output_line() -> Option<String> {
-    LATEST_LINE.with_borrow(|line| (!line.is_empty()).then(|| line.clone()))
-}
-
-fn set_latest_line(out: &[u8]) {
+/// The newest line in a command's output so far, for the interface to show:
+/// the last non-blank line of its last 512 bytes, cleaned. Empty if none.
+fn newest_line(out: &[u8]) -> String {
     let tail = &out[out.len().saturating_sub(512)..];
     let text = strip_ansi(&String::from_utf8_lossy(tail));
-    let line = text
-        .split(['\n', '\r'])
+    text.split(['\n', '\r'])
         .map(str::trim)
         .rfind(|l| !l.is_empty())
-        .unwrap_or("");
-    LATEST_LINE.with_borrow_mut(|latest| line.clone_into(latest));
+        .unwrap_or("")
+        .to_string()
 }
 
-fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<String, String> {
+fn bash(
+    cwd: &Path,
+    input: &Value,
+    poll: &mut dyn FnMut(Option<&str>) -> bool,
+) -> Result<String, String> {
     let command = str_arg(input, "command")?;
     let timeout = Duration::from_millis(
         input["timeout"]
@@ -322,7 +327,7 @@ fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<Str
         crate::sandbox::bash(command),
         cwd,
         timeout,
-        stop,
+        poll,
         &mut |_| {},
     )
 }
@@ -338,14 +343,16 @@ pub fn shell(
     let mut cmd = std::process::Command::new(crate::sandbox::bash_program());
     cmd.args(["-c", command]);
     let timeout = Duration::from_millis(MAX_TIMEOUT_MS);
-    run_command(cmd, cwd, timeout, stop, output)
+    run_command(cmd, cwd, timeout, &mut |_| stop(), output)
 }
 
+/// Runs `cmd`, calling `poll` with the newest line of its output until it
+/// ends or `poll` says stop. The line belongs to this command alone.
 fn run_command(
     mut cmd: std::process::Command,
     cwd: &Path,
     timeout: Duration,
-    stop: &mut dyn FnMut() -> bool,
+    poll: &mut dyn FnMut(Option<&str>) -> bool,
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<String, String> {
     cmd.current_dir(cwd)
@@ -383,7 +390,7 @@ fn run_command(
     let mut out = Vec::new();
     let mut timed_out = false;
     let mut stopped = false;
-    set_latest_line(b"");
+    let mut line = String::new();
     let status = loop {
         let before = out.len();
         while let Ok(chunk) = rx.try_recv() {
@@ -391,12 +398,12 @@ fn run_command(
             out.extend_from_slice(&chunk);
         }
         if out.len() != before {
-            set_latest_line(&out);
+            line = newest_line(&out);
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(status);
         }
-        if started.elapsed() >= timeout || stop() {
+        if started.elapsed() >= timeout || poll(Some(line.as_str()).filter(|l| !l.is_empty())) {
             timed_out = started.elapsed() >= timeout;
             stopped = !timed_out;
             kill(&mut child);
@@ -411,7 +418,6 @@ fn run_command(
         out.extend_from_slice(&chunk);
     }
 
-    set_latest_line(b"");
     let mut text = shorten(&String::from_utf8_lossy(&out));
     if stopped {
         return Err(format!("{text}\n{STOPPED}"));
@@ -527,22 +533,36 @@ mod tests {
 
     #[test]
     fn running_commands_report_their_newest_line() {
-        let mut seen = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         bash(
             &std::env::temp_dir(),
             &json!({"command": "printf 'one\\n\\033[32mtwo\\033[0m\\n'; sleep 0.3; printf 'three\\r'; sleep 0.3"}),
-            &mut || {
-                if let Some(l) = latest_output_line()
-                    && seen.last() != Some(&l)
+            &mut |line| {
+                if let Some(l) = line
+                    && seen.last().map(String::as_str) != Some(l)
                 {
-                    seen.push(l);
+                    seen.push(l.into());
                 }
                 false
             },
         )
         .unwrap();
         assert_eq!(seen, ["two", "three"]);
-        assert_eq!(latest_output_line(), None, "cleared when the command ends");
+        // The line is the command's own: the next command starts without it.
+        let mut next = Vec::new();
+        bash(
+            &std::env::temp_dir(),
+            &json!({"command": "sleep 0.1"}),
+            &mut |line| {
+                next.push(line.map(String::from));
+                false
+            },
+        )
+        .unwrap();
+        assert!(
+            !next.is_empty() && next.iter().all(Option::is_none),
+            "{next:?}"
+        );
     }
 
     #[test]
@@ -645,7 +665,7 @@ mod tests {
             "Grep",
             &json!({"pattern": "x"}),
             Path::new("."),
-            &mut || false,
+            &mut |_| false,
         );
         assert_eq!(off, Err("unknown tool: Grep".into()));
     }

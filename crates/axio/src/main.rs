@@ -1,5 +1,4 @@
 mod acp;
-mod agent;
 mod auth;
 mod child;
 mod editor;
@@ -9,20 +8,17 @@ mod markdown;
 mod menu;
 mod oauth;
 mod panels;
-mod permissions;
 mod plugin_cli;
 mod print;
-mod subagent;
 mod term;
-mod tools;
 mod ui;
 mod update;
 
-// The core crate holds the leaves; the binary keeps their old paths.
+// The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    authlog, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
-    plan, plugins, private, profile, provider, roles, sandbox, search, session, settings, skills,
-    sse, toml_lite, web,
+    agent, authlog, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp,
+    message, permissions, plan, plugins, private, profile, provider, roles, sandbox, search,
+    session, settings, skills, sse, subagent, toml_lite, tools, web,
 };
 
 use agent::Agent;
@@ -113,6 +109,18 @@ struct Args {
     prompt: Vec<String>,
 }
 
+fn version_line(release: &str, dev: Option<(&str, &str, &str)>) -> String {
+    match dev {
+        Some((version, source, built)) => format!("axio {version} ({source}, built {built})"),
+        None => format!("axio {release}"),
+    }
+}
+
+/// This executable, which sub-agents run as `axio agent --attached`.
+fn axio_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))
+}
+
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args::default();
     let mut it = std::env::args().skip(1);
@@ -124,7 +132,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("axio {}", env!("CARGO_PKG_VERSION"));
+                let dev = option_env!("AXIO_DEV").map(|version| {
+                    (
+                        version,
+                        option_env!("AXIO_DEV_FROM").unwrap_or("main"),
+                        option_env!("AXIO_DEV_BUILT").unwrap_or("unknown"),
+                    )
+                });
+                println!("{}", version_line(env!("CARGO_PKG_VERSION"), dev));
                 return Ok(None);
             }
             "-p" | "--print" => a.print = true,
@@ -1417,7 +1432,12 @@ fn prepare(
     }
     let role_list = roles.clone();
     if profile.modules.agents && subagent::depth() == 0 {
-        agent.set_subagents(subagent::Host::new(roles, config.subagents.clone(), 0)?);
+        agent.set_subagents(subagent::Host::new(
+            axio_exe()?,
+            roles,
+            config.subagents.clone(),
+            0,
+        ));
     }
     if !agent.messages.is_empty() {
         // No reply has measured the context yet; estimate it so a long
@@ -2053,6 +2073,20 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_line_distinguishes_release_main_and_pr_builds() {
+        let built = "2026-12-11T04:05:06Z";
+        assert_eq!(version_line("0.13.1", None), "axio 0.13.1");
+        assert_eq!(
+            version_line("0.13.1", Some(("0.13.2-dev.4+ff5c632", "main", built))),
+            "axio 0.13.2-dev.4+ff5c632 (main, built 2026-12-11T04:05:06Z)"
+        );
+        assert_eq!(
+            version_line("0.13.1", Some(("0.13.1-pr.175+ff5c632", "#175", built))),
+            "axio 0.13.1-pr.175+ff5c632 (#175, built 2026-12-11T04:05:06Z)"
+        );
+    }
 
     #[test]
     fn app_opens_the_desktop_app_by_its_identifier() {

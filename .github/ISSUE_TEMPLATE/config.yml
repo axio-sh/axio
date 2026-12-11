@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a vulnerability
-    url: https://github.com/umbra-me/axio/security/advisories/new
+    url: https://github.com/axio-sh/axio/security/advisories/new
     about: Privately, as SECURITY.md describes. Not as a public issue.
