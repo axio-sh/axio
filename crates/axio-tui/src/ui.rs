@@ -585,7 +585,7 @@ impl Term {
         if let Some(start) = self.reply_open.take() {
             self.reply_secs += start.elapsed().as_secs_f64();
             self.reply_tokens += u.output;
-            self.live_rate = live_speed_mark(self.reply_tokens, self.reply_secs);
+            self.live_rate = reply_speed(&[(self.reply_tokens, self.reply_secs)]);
         }
     }
 
