@@ -17,6 +17,9 @@
 
 pub mod bench;
 pub mod components;
+// Not shown yet: the file view that uses it is a later slice.
+#[allow(dead_code)]
+mod render;
 pub mod theme;
 pub mod transcript;
 mod window;
