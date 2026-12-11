@@ -102,13 +102,24 @@ fn installed(name: &str) -> PathBuf {
 }
 
 fn update(exe: &Path, url: &str, args: &[&str]) -> Output {
-    std::process::Command::new(exe)
-        .arg("update")
-        .args(args)
-        .env("AXIO_UPDATE_URL", url)
-        .env("AXIO_HOME", exe.parent().unwrap().join("home"))
-        .output()
-        .unwrap()
+    // On Linux, a child forked by another test while `installed` was copying
+    // keeps the copy open for writing until it execs, and running the copy
+    // meanwhile fails with ETXTBSY. The window is short, so try again.
+    for _ in 0..50 {
+        match std::process::Command::new(exe)
+            .arg("update")
+            .args(args)
+            .env("AXIO_UPDATE_URL", url)
+            .env("AXIO_HOME", exe.parent().unwrap().join("home"))
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    panic!("{} stayed busy", exe.display());
 }
 
 fn text(o: &Output) -> String {
