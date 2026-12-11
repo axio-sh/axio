@@ -41,10 +41,11 @@
     },
     "overhead.standard.tokens": {
       "unit": "tokens",
-      "held": 1863,
+      "held": 1982,
       "slack": 0,
       "source": "cargo test",
-      "what": "system prompt and tool list of a turn, standard profile, empty project"
+      "what": "system prompt and tool list of a turn, standard profile, empty project",
+      "raised": "feat(tools): ask the user to choose mid-turn adds AskUser's schema and description (+119 tokens)"
     },
     "overhead.worker.tokens": {
       "unit": "tokens",

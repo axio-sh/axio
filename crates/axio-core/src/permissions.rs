@@ -853,7 +853,13 @@ impl Permissions {
         }
         if matches!(
             tool,
-            "Read" | "Grep" | "Glob" | "TodoWrite" | "TaskStop" | "Agent"
+            "Read"
+                | "Grep"
+                | "Glob"
+                | "TodoWrite"
+                | "TaskStop"
+                | "Agent"
+                | crate::tool_types::ASK_USER
         ) {
             return Verdict::Allow;
         }

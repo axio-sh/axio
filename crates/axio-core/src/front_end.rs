@@ -5,6 +5,7 @@
 use crate::cost::Spend;
 use crate::message::Block;
 use crate::provider::{Stop, Usage};
+use crate::tool_types::{Answer, NO_USER, Question};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -37,6 +38,11 @@ pub trait FrontEnd {
     /// Chooses a zero-based option. Closing the question returns `None`.
     fn permission(&mut self, _: Permission<'_>) -> Option<usize> {
         None
+    }
+
+    /// Asks a model's multiple-choice question in a front end with a user.
+    fn answer_question(&mut self, _: Question<'_>) -> Result<Answer, &'static str> {
+        Err(NO_USER)
     }
 
     /// Asks a yes/no question. The default answer is no.
