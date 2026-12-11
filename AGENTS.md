@@ -20,6 +20,9 @@ Company rules (all of them: `umbra context`, from `rules/company.md`):
 - Work in a worktree (`just change start <name> <folder>/<repo>`) branched
   from `origin/main`. Conventional Commits, no AI attribution, never
   force-push.
+- Clean up after yourself: tests remove the temp files and folders they
+  create, and agents remove their worktrees, scratch copies and build output
+  when they finish.
 - Never read `vault/people`; secrets never in notes, commits or output.
 - New facts go in the vault; new ideas mid-task go to the inbox.
 <!-- /umbral:header -->
