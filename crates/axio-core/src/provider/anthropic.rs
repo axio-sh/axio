@@ -79,7 +79,7 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
     let reader = post_stream(
         &format!("{base}/v1/messages"),
         &headers,
-        &body(req),
+        &wire_body(req),
         super::ErrorDetails::Provider,
     )?;
     parse_stream(reader, req, on)
@@ -107,11 +107,15 @@ pub fn models() -> Result<Vec<String>, String> {
     super::model_ids(&list)
 }
 
-/// The bytes `post_stream` sends: ureq's `send_json` writes the body
-/// with `serde_json::to_vec_pretty`.
-#[cfg(test)]
+/// The request body, its messages written one at a time.
 pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
-    serde_json::to_vec_pretty(&body(req)).unwrap()
+    let each = |m: &Message, out: &mut Vec<Value>| out.push(message(m));
+    super::json_body(&super::Lazy {
+        head: body(req),
+        key: "messages",
+        messages: req.messages,
+        each: &each,
+    })
 }
 
 fn body(req: &Request) -> Value {
@@ -139,7 +143,8 @@ fn body(req: &Request) -> Value {
         "cache_control": {"type": "ephemeral"},
         "system": req.system,
         "tools": tools,
-        "messages": req.messages.iter().map(message).collect::<Vec<_>>(),
+        // Its place; `wire_body` writes the messages there.
+        "messages": null,
     });
     if let Some(effort) = supported_effort(&req.model.id, req.effort) {
         body["output_config"] = json!({ "effort": effort });

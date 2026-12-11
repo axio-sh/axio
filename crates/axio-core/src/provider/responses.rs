@@ -12,7 +12,7 @@ use std::io::BufRead;
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
     let explained = |e: String| crate::chatgpt::explain(&e).unwrap_or(e);
     let url = format!("{}/responses", crate::chatgpt::API);
-    let body = body(req);
+    let body = wire_body(req);
     let send = |token: &str| {
         post_stream(
             &url,
@@ -31,18 +31,18 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
     parse_stream(reader, req, on).map_err(explained)
 }
 
-/// The bytes `post_stream` sends: ureq's `send_json` writes the body
-/// with `serde_json::to_vec_pretty`.
-#[cfg(test)]
+/// The request body, its input written one message at a time.
 pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
-    serde_json::to_vec_pretty(&body(req)).unwrap()
+    let each = |m: &Message, out: &mut Vec<Value>| push_input(out, m, &req.model.provider);
+    super::json_body(&super::Lazy {
+        head: body(req),
+        key: "input",
+        messages: req.messages,
+        each: &each,
+    })
 }
 
 fn body(req: &Request) -> Value {
-    let mut input = Vec::new();
-    for m in req.messages {
-        push_input(&mut input, m, &req.model.provider);
-    }
     let tools: Vec<Value> = req
         .tools
         .iter()
@@ -59,7 +59,8 @@ fn body(req: &Request) -> Value {
     json!({
         "model": req.model.id,
         "instructions": req.system,
-        "input": input,
+        // Its place; `wire_body` writes the input there.
+        "input": null,
         "tools": tools,
         "tool_choice": "auto",
         "stream": true,

@@ -700,7 +700,7 @@ impl Agent {
         let ask = format!("<page>\n{text}\n</page>\n\nQuestion: {prompt}");
         let reply = self.call(
             DIGEST_SYSTEM,
-            vec![Message::user_text(ask)],
+            &Arc::new(vec![Message::user_text(ask)]),
             Vec::new(),
             false,
             model.as_ref(),
@@ -774,7 +774,7 @@ impl Agent {
     fn call(
         &self,
         system: &str,
-        messages: Vec<Message>,
+        messages: &Arc<Vec<Message>>,
         tools: Vec<ToolSpec>,
         stream: bool,
         side: Option<&Model>,
@@ -785,7 +785,7 @@ impl Agent {
             let mut shown = false;
             let err = match self.call_once(
                 system,
-                messages.clone(),
+                Arc::clone(messages),
                 tools.clone(),
                 stream,
                 side,
@@ -860,7 +860,7 @@ impl Agent {
     fn call_once(
         &self,
         system: &str,
-        messages: Vec<Message>,
+        messages: Arc<Vec<Message>>,
         tools: Vec<ToolSpec>,
         stream: bool,
         side: Option<&Model>,
@@ -923,6 +923,9 @@ impl Agent {
                     }
                 });
             });
+            // The history goes back before the reply arrives, so the turn
+            // can take it back without a copy.
+            drop(messages);
             let _ = tx.send(WorkerEvent::Done(result, first));
         });
         // A search shown as started, whose end has not come.
@@ -1059,17 +1062,14 @@ impl Agent {
             instruction.push_str("\n\n");
             instruction.push_str(&c);
         }
-        let prompt = format!(
-            "<transcript>\n{}</transcript>\n\n{instruction}",
-            compact::transcript(&self.messages),
-        );
+        let prompt = compact::prompt(&self.messages, &instruction);
         let side = self
             .compact_model
             .as_deref()
             .and_then(|m| self.side_model(m));
         let reply = self.call(
             SUMMARY_SYSTEM,
-            vec![Message::user_text(prompt)],
+            &Arc::new(vec![Message::user_text(prompt)]),
             Vec::new(),
             false,
             side.as_ref(),
@@ -1198,14 +1198,13 @@ impl Agent {
                     self.push(Message::user_text(note))?;
                 }
             }
-            let reply = self.call(
-                &self.system,
-                self.messages.clone(),
-                self.offered(),
-                true,
-                None,
-                ui,
-            )?;
+            // The worker borrows the history for the call rather than a
+            // copy of it, and gives it back when the call ends.
+            let tools = self.offered();
+            let history = Arc::new(std::mem::take(&mut self.messages));
+            let reply = self.call(&self.system, &history, tools, true, None, ui);
+            self.messages = Arc::try_unwrap(history).unwrap_or_else(|left| (*left).clone());
+            let reply = reply?;
             let (msg, stop, usage) = reply.into_message();
             self.context = usage.context();
             ui.event(Event::Usage(usage));
