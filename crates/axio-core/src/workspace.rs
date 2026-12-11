@@ -456,6 +456,19 @@ pub fn prepare(
     agent.compact_ratio = profile.compact_at;
     agent.compact_model = config.compact_model.clone();
     agent.fast = config.fast_mode.unwrap_or(false);
+    // Skill notices come before permission-rule notices. An interactive open
+    // defers the reads until the prompt is on screen.
+    let defer = options.interactive && options.inspect.is_none();
+    let world = if defer {
+        None
+    } else {
+        let world = gather(&sources, cwd);
+        for shadowed in &world.library.shadowed {
+            host.notice(Notice::Duplicate(shadowed));
+        }
+        agent.system = context::system_prompt(cwd, world.library.prompt_section().as_deref());
+        Some(world)
+    };
     let mode_name = options
         .permission_mode
         .clone()
@@ -541,16 +554,13 @@ pub fn prepare(
             }),
         })));
     }
-    let library = sources.library();
-    for shadowed in &library.shadowed {
-        host.notice(Notice::Duplicate(shadowed));
-    }
-    agent.system = context::system_prompt(cwd, library.prompt_section().as_deref());
-    agent.hooks = sources.hooks(cwd)?;
+    let world = world.expect("loaded with the open");
+    let library = world.library;
+    agent.hooks = world.hooks?;
     for skipped in &agent.hooks.skipped {
         host.notice(Notice::SkippedHook(skipped));
     }
-    let mut servers = sources.mcp()?;
+    let mut servers = world.servers?;
     if let Some(doc) = &options.client_mcp {
         servers.add(doc, None, std::path::Path::new("the ACP client"));
     }
@@ -602,7 +612,7 @@ pub fn prepare(
     if let Some(connecting) = connecting {
         agent.defer_mcp(connecting);
     }
-    let (roles, role_errors) = sources.roles();
+    let (roles, role_errors) = world.roles;
     for e in &role_errors {
         host.notice(Notice::SkippedRole(e));
     }
@@ -639,6 +649,45 @@ pub fn prepare(
     })))
 }
 
+struct World {
+    library: skills::Library,
+    hooks: Result<hooks::Hooks, String>,
+    servers: Result<mcp::Config, String>,
+    roles: (Vec<roles::Role>, Vec<String>),
+}
+
+/// Reads skills, hooks, MCP configuration and roles. Threads only when the
+/// home has some of that to read, so an empty start does not pay for them.
+fn gather(sources: &Sources, cwd: &Path) -> World {
+    let home = &sources.home;
+    let parallel = home.join("skills").is_dir()
+        || home.join("plugins").is_dir()
+        || home.join("mcp.json").is_file()
+        || home.join("agents").is_dir()
+        || cwd.join("AGENTS.md").is_file()
+        || cwd.join("CLAUDE.md").is_file();
+    if !parallel {
+        return World {
+            library: sources.library(),
+            hooks: sources.hooks(cwd),
+            servers: sources.mcp(),
+            roles: sources.roles(),
+        };
+    }
+    std::thread::scope(|scope| {
+        let library = scope.spawn(|| sources.library());
+        let hooks = scope.spawn(|| sources.hooks(cwd));
+        let servers = scope.spawn(|| sources.mcp());
+        let roles = scope.spawn(|| sources.roles());
+        World {
+            library: library.join().expect("skills"),
+            hooks: hooks.join().expect("hooks"),
+            servers: servers.join().expect("mcp"),
+            roles: roles.join().expect("roles"),
+        }
+    })
+}
+
 /// What an interactive open still has to load after the prompt is drawn.
 struct Later {
     preview: bool,
@@ -658,28 +707,16 @@ impl Prepared {
             return Ok(());
         };
         let cwd = self.agent.cwd.clone();
-        let sources = &self.sources;
-        let (library, hooks, servers, roles) = std::thread::scope(|scope| {
-            let library = scope.spawn(|| sources.library());
-            let hooks = scope.spawn(|| sources.hooks(&cwd));
-            let servers = scope.spawn(|| sources.mcp());
-            let roles = scope.spawn(|| sources.roles());
-            (
-                library.join().expect("skills"),
-                hooks.join().expect("hooks"),
-                servers.join().expect("mcp"),
-                roles.join().expect("roles"),
-            )
-        });
-        for shadowed in &library.shadowed {
+        let world = gather(&self.sources, &cwd);
+        for shadowed in &world.library.shadowed {
             host.notice(Notice::Duplicate(shadowed));
         }
-        self.agent.system = context::system_prompt(&cwd, library.prompt_section().as_deref());
-        self.agent.hooks = hooks?;
+        self.agent.system = context::system_prompt(&cwd, world.library.prompt_section().as_deref());
+        self.agent.hooks = world.hooks?;
         for skipped in &self.agent.hooks.skipped {
             host.notice(Notice::SkippedHook(skipped));
         }
-        let mut servers = servers?;
+        let mut servers = world.servers?;
         if let Some(doc) = &later.client_mcp {
             servers.add(doc, None, Path::new("the ACP client"));
         }
@@ -724,7 +761,7 @@ impl Prepared {
         if let Some(connecting) = connecting {
             self.agent.defer_mcp(connecting);
         }
-        let (roles, role_errors) = roles;
+        let (roles, role_errors) = world.roles;
         for e in &role_errors {
             host.notice(Notice::SkippedRole(e));
         }
@@ -737,7 +774,7 @@ impl Prepared {
                 0,
             ));
         }
-        self.library = library;
+        self.library = world.library;
         self.servers = servers;
         Ok(())
     }
