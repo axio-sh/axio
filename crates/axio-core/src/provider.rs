@@ -899,7 +899,8 @@ mod tests {
             ),
             _ => panic!("unexpected {path}"),
         });
-        // SAFETY: names only these tests read.
+        let _env = crate::testserve::env_lock();
+        // SAFETY: names only these tests read, under the lock.
         unsafe {
             std::env::set_var("OPENCODE_GO_BASE_URL", format!("{}/go", server.base));
             std::env::set_var("OPENCODE_GO_API_KEY", "k-opencode");

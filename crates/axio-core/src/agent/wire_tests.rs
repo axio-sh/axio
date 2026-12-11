@@ -1,10 +1,13 @@
-//! The bytes a fixture session sends to each provider: a turn with the
-//! whole history, the compaction request and the turn after it. They are
-//! checked against recordings in `wire/`; GOLDEN_UPDATE=1 records them again.
+//! The bytes a fixture session sends to each provider over HTTP: a turn
+//! with the whole history, the compaction request and the turn after it.
+//! They are checked against recordings in `wire/sorted/`, or in
+//! `wire/inserted/` when serde_json keeps keys in insertion order (its
+//! `preserve_order` feature, which the GUI build turns on). GOLDEN_UPDATE=1
+//! records the set for the build's order again.
 
 use super::*;
 use crate::provider::Usage;
-use crate::testserve::serve;
+use crate::testserve::{Server, env_lock, serve};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 
@@ -151,11 +154,24 @@ fn run(a: &mut Agent) {
     a.prompt("after", &mut Quiet).unwrap();
 }
 
+/// Where this build's recordings are: serde_json writes object keys sorted
+/// unless `preserve_order` is on.
+fn order() -> &'static str {
+    let mut probe = Map::new();
+    probe.insert("b".into(), Value::Null);
+    probe.insert("a".into(), Value::Null);
+    if probe.keys().next().is_some_and(|k| k == "a") {
+        "sorted"
+    } else {
+        "inserted"
+    }
+}
+
 fn check(name: &str, requests: &[Vec<u8>]) {
-    assert_eq!(requests.len(), 3, "{name}");
     let got = requests.join(&b"\n=====\n"[..]);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/agent/wire")
+        .join(order())
         .join(name);
     if std::env::var("GOLDEN_UPDATE").as_deref() == Ok("1") {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -164,45 +180,87 @@ fn check(name: &str, requests: &[Vec<u8>]) {
     let want = std::fs::read(&path).unwrap();
     assert!(
         got == want,
-        "{name} changed:\n{}",
+        "{} changed:\n{}",
+        path.display(),
         String::from_utf8_lossy(&got)
     );
 }
 
-/// Records each request's body as the provider module would send it.
-fn recorded(model: &str, wire: fn(&Request) -> Vec<u8>, setup: impl FnOnce(&mut Agent)) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let mut a = fixture(model);
-    setup(&mut a);
-    a.complete = Arc::new(move |req, _| {
-        let mut log = log.lock().unwrap();
-        log.push(wire(req));
-        Ok(Reply {
-            content: vec![text(REPLIES[log.len() - 1])],
-            stop: Stop::EndTurn,
-            usage: Usage::default(),
+fn http(status: &str, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A server that gives each request the next of `replies`.
+fn replying(replies: Vec<String>) -> Server {
+    let n = AtomicUsize::new(0);
+    serve(move |_| replies[n.fetch_add(1, Ordering::Relaxed)].clone())
+}
+
+/// What the server received, with what changes from run to run (its port,
+/// OpenCode Go's per-process session id, axio's version) put in words.
+fn received(server: &Server) -> Vec<Vec<u8>> {
+    let port = server.base.rsplit(':').next().unwrap();
+    let raw = server.raw.lock().unwrap();
+    raw.iter()
+        .map(|r| {
+            String::from_utf8(r.clone())
+                .unwrap()
+                .split("\r\n")
+                .map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("x-opencode-session:") {
+                        "x-opencode-session: SESSION".to_string()
+                    } else if lower.starts_with("user-agent: axio/") {
+                        "user-agent: axio/VERSION".to_string()
+                    } else {
+                        line.replace(&format!("127.0.0.1:{port}"), "127.0.0.1:PORT")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n")
+                .into_bytes()
         })
-    });
-    run(&mut a);
-    let name = format!("{}.json", model.split('/').next().unwrap());
-    check(&name, &seen.lock().unwrap());
+        .collect()
+}
+
+fn chat_stream(text: &str) -> String {
+    let event = json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]});
+    http(
+        "200 OK",
+        "text/event-stream",
+        &format!("data: {event}\n\ndata: [DONE]\n\n"),
+    )
+}
+
+fn messages_stream(text: &str) -> String {
+    let events = [
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 1, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ];
+    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    http("200 OK", "text/event-stream", &body)
+}
+
+fn responses_stream(text: &str) -> String {
+    let events = [
+        json!({"type": "response.output_text.delta", "delta": text}),
+        json!({"type": "response.output_item.done", "item": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}),
+        json!({"type": "response.completed", "response": {"usage": {}}}),
+    ];
+    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    http("200 OK", "text/event-stream", &body)
 }
 
 #[test]
 fn chat_completions_requests_are_the_recorded_bytes() {
-    let n = Arc::new(AtomicUsize::new(0));
-    let server = serve(move |_| {
-        let reply = REPLIES[n.fetch_add(1, Ordering::Relaxed)];
-        let stream = format!(
-            "data: {}\n\ndata: [DONE]\n\n",
-            json!({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
-        );
-        format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{stream}",
-            stream.len()
-        )
-    });
+    let server = replying(REPLIES.map(chat_stream).to_vec());
     // SAFETY: names only this test reads.
     unsafe {
         std::env::set_var("WIRE_GOLDEN_BASE_URL", &server.base);
@@ -211,45 +269,123 @@ fn chat_completions_requests_are_the_recorded_bytes() {
     let mut a = fixture("wire-golden/model-1");
     a.effort = Some("high".into());
     run(&mut a);
-    let port = server.base.rsplit(':').next().unwrap().to_string();
-    let requests: Vec<Vec<u8>> = server
-        .raw
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            String::from_utf8(r.clone())
-                .unwrap()
-                .replace(&format!("127.0.0.1:{port}"), "127.0.0.1:PORT")
-                .into_bytes()
-        })
-        .collect();
-    check("chat-completions.http", &requests);
+    check("chat-completions.http", &received(&server));
 }
 
 #[test]
 fn anthropic_requests_are_the_recorded_bytes() {
-    recorded(
-        "anthropic/claude-opus-5-5",
-        provider::anthropic::wire_body,
-        |a| {
-            a.effort = Some("max".into());
-            a.fast = true;
-            a.modules.websearch = true;
-        },
-    );
+    let server = replying(REPLIES.map(messages_stream).to_vec());
+    // SAFETY: names only this test reads.
+    unsafe {
+        std::env::set_var("ANTHROPIC_BASE_URL", &server.base);
+        std::env::set_var("ANTHROPIC_API_KEY", "k-wire");
+    }
+    // Fast mode on a model where it is a preview adds a beta header. Web
+    // search goes only to Anthropic's own API, so it stays out here.
+    let mut a = fixture("anthropic/claude-opus-5");
+    a.effort = Some("max".into());
+    a.fast = true;
+    a.modules.websearch = true;
+    run(&mut a);
+    check("anthropic.http", &received(&server));
+}
+
+/// The search tool, which only Anthropic's own address is offered: the
+/// body as the provider module writes it.
+#[test]
+fn anthropic_search_bodies_are_the_recorded_bytes() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let mut a = fixture("anthropic/claude-opus-5-5");
+    a.effort = Some("max".into());
+    a.fast = true;
+    a.modules.websearch = true;
+    a.complete = Arc::new(move |req, _| {
+        let mut log = log.lock().unwrap();
+        log.push(provider::anthropic::wire_body(req));
+        Ok(Reply {
+            content: vec![text(REPLIES[log.len() - 1])],
+            stop: Stop::EndTurn,
+            usage: Usage::default(),
+        })
+    });
+    run(&mut a);
+    check("anthropic-search.json", &seen.lock().unwrap());
 }
 
 #[test]
 fn responses_requests_are_the_recorded_bytes() {
-    recorded("chatgpt/gpt-5.5", provider::responses::wire_body, |a| {
-        a.effort = Some("max".into());
+    let server = replying(REPLIES.map(responses_stream).to_vec());
+    let base = server.base.clone();
+    let mut a = fixture("chatgpt/gpt-5.5");
+    a.effort = Some("max".into());
+    a.complete = Arc::new(move |req, on| {
+        provider::responses::complete_at(
+            &base,
+            || Ok("t-wire".into()),
+            |_| panic!("the token was not refused"),
+            req,
+            on,
+        )
     });
+    run(&mut a);
+    check("responses.http", &received(&server));
+}
+
+/// A refused token: the request goes again, the same but for the token.
+#[test]
+fn a_responses_retry_sends_the_same_request() {
+    let refused = http(
+        "401 Unauthorized",
+        "application/json",
+        r#"{"error":{"code":"token_expired"}}"#,
+    );
+    let server = replying(vec![refused, responses_stream("done")]);
+    let a = fixture("chatgpt/gpt-5.5");
+    let cancel = AtomicBool::new(false);
+    let reply = provider::responses::complete_at(
+        &server.base,
+        || Ok("t-old".into()),
+        |rejected| {
+            assert_eq!(rejected, "t-old");
+            Ok("t-new".into())
+        },
+        &Request {
+            model: &a.model,
+            system: &a.system,
+            messages: &a.messages,
+            tools: &a.tools,
+            effort: Some("high"),
+            fast: false,
+            web_search: false,
+            cancel: &cancel,
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(reply.content, [text("done")]);
+    let sent = received(&server);
+    assert_eq!(sent.len(), 2);
+    let split = |r: &[u8]| {
+        let at = r.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8(r[..at].to_vec()).unwrap();
+        (head.replace("t-old", "t-new"), r[at..].to_vec())
+    };
+    assert_eq!(split(&sent[0]), split(&sent[1]), "only the token changes");
+    check("responses-retry.http", &sent);
 }
 
 #[test]
 fn opencode_requests_are_the_recorded_bytes() {
-    recorded("opencode-go/glm-5.3", provider::openai::wire_body, |a| {
-        a.effort = Some("low".into());
-    });
+    let server = replying(REPLIES.map(chat_stream).to_vec());
+    let _env = env_lock();
+    // SAFETY: names only these tests read, under the lock.
+    unsafe {
+        std::env::set_var("OPENCODE_GO_BASE_URL", &server.base);
+        std::env::set_var("OPENCODE_GO_API_KEY", "k-wire");
+    }
+    let mut a = fixture("opencode-go/glm-5.3");
+    a.effort = Some("low".into());
+    run(&mut a);
+    check("opencode-go.http", &received(&server));
 }

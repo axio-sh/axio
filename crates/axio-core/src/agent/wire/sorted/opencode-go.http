@@ -1,3 +1,13 @@
+POST /openai/v1/chat/completions HTTP/1.1
+accept-encoding: gzip
+content-length: 6887
+accept: */*
+host: 127.0.0.1:PORT
+authorization: Bearer k-wire
+user-agent: axio/VERSION
+x-opencode-session: SESSION
+content-type: application/json; charset=utf-8
+
 {
   "messages": [
     {
@@ -129,6 +139,16 @@
   ]
 }
 =====
+POST /openai/v1/chat/completions HTTP/1.1
+accept-encoding: gzip
+content-length: 6300
+accept: */*
+host: 127.0.0.1:PORT
+authorization: Bearer k-wire
+user-agent: axio/VERSION
+x-opencode-session: SESSION
+content-type: application/json; charset=utf-8
+
 {
   "messages": [
     {
@@ -149,6 +169,16 @@
   "tools": []
 }
 =====
+POST /openai/v1/chat/completions HTTP/1.1
+accept-encoding: gzip
+content-length: 1322
+accept: */*
+host: 127.0.0.1:PORT
+authorization: Bearer k-wire
+user-agent: axio/VERSION
+x-opencode-session: SESSION
+content-type: application/json; charset=utf-8
+
 {
   "messages": [
     {

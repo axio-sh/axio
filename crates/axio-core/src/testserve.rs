@@ -6,6 +6,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+/// Held by tests that point a provider's environment variables at a
+/// server of their own, when another test sets the same variables.
+pub static ENV: Mutex<()> = Mutex::new(());
+
+pub fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub struct Server {
     pub base: String,
     pub seen: Arc<Mutex<Vec<String>>>,

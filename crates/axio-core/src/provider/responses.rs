@@ -10,8 +10,26 @@ use serde_json::{Value, json};
 use std::io::BufRead;
 
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
+    complete_at(
+        crate::chatgpt::API,
+        crate::chatgpt::bearer,
+        crate::chatgpt::bearer_after_rejection,
+        req,
+        on,
+    )
+}
+
+/// [`complete`] against `api`, with the token `bearer` gives, and the one
+/// `again` gives when the API refuses it.
+pub(crate) fn complete_at(
+    api: &str,
+    bearer: impl FnOnce() -> Result<String, String>,
+    again: impl FnOnce(&str) -> Result<String, String>,
+    req: &Request,
+    on: &mut dyn FnMut(Delta),
+) -> Result<Reply, String> {
     let explained = |e: String| crate::chatgpt::explain(&e).unwrap_or(e);
-    let url = format!("{}/responses", crate::chatgpt::API);
+    let url = format!("{api}/responses");
     let body = wire_body(req);
     let send = |token: &str| {
         post_stream(
@@ -21,13 +39,8 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
             ErrorDetails::ChatGpt,
         )
     };
-    let reader = crate::chatgpt::with_retry(
-        "api-401",
-        crate::chatgpt::bearer()?,
-        &send,
-        crate::chatgpt::bearer_after_rejection,
-    )
-    .map_err(explained)?;
+    let reader =
+        crate::chatgpt::with_retry("api-401", bearer()?, &send, again).map_err(explained)?;
     parse_stream(reader, req, on).map_err(explained)
 }
 
