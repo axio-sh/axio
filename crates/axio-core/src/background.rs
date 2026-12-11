@@ -17,8 +17,8 @@ struct Task {
 
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
 
-pub fn stop_spec() -> crate::tools::ToolSpec {
-    crate::tools::ToolSpec {
+pub fn stop_spec() -> crate::tool_types::ToolSpec {
+    crate::tool_types::ToolSpec {
         name: "TaskStop".into(),
         description: "Stop a background command started with Bash run_in_background.".into(),
         schema: json!({
@@ -31,7 +31,7 @@ pub fn stop_spec() -> crate::tools::ToolSpec {
 }
 
 /// Adds `run_in_background` to the Bash tool.
-pub fn extend_bash(spec: &mut crate::tools::ToolSpec) {
+pub fn extend_bash(spec: &mut crate::tool_types::ToolSpec) {
     spec.schema["properties"]["run_in_background"] = json!({
         "type": "boolean",
         "description": "Start the command and return at once, for dev servers, watchers and long builds"
@@ -93,7 +93,7 @@ pub fn stop(input: &Value) -> Result<String, String> {
             task.log.display()
         ));
     }
-    crate::tools::kill(&mut task.child);
+    crate::process::kill(&mut task.child);
     let _ = task.child.wait();
     task.reported = true;
     Ok(format!("stopped {id}; output: {}", task.log.display()))
@@ -130,7 +130,7 @@ pub fn stop_all() {
     if let Ok(mut tasks) = TASKS.lock() {
         for t in tasks.iter_mut() {
             if matches!(t.child.try_wait(), Ok(None)) {
-                crate::tools::kill(&mut t.child);
+                crate::process::kill(&mut t.child);
                 let _ = t.child.wait();
             }
         }

@@ -1,73 +1,17 @@
+pub use axio_core::output::shorten;
+use axio_core::output::{MAX_BYTES, MAX_LINES};
+pub use axio_core::path::resolve;
+pub use axio_core::process::kill;
+pub use axio_core::text::strip_ansi;
+pub use axio_core::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const MAX_LINES: usize = 2000;
-const MAX_BYTES: usize = 50 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    pub schema: Value,
-}
-
-/// Built-in modules a profile can switch on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modules {
-    pub search: bool,
-    pub plan: bool,
-    pub background: bool,
-    pub web: bool,
-    pub sandbox: bool,
-    /// The Agent tool: sub-agents.
-    pub agents: bool,
-    /// The provider's own web search (Anthropic's), which runs inside a
-    /// reply: no tool of axio's, so nothing here asks before a search.
-    pub websearch: bool,
-}
-
-/// The name rules, roles and the interface know the provider's web search
-/// by.
-pub const WEB_SEARCH: &str = "WebSearch";
-
-impl Modules {
-    pub fn from_names(names: &[&str]) -> Result<Modules, String> {
-        let mut m = Modules::default();
-        for n in names {
-            match *n {
-                "search" => m.search = true,
-                "plan" => m.plan = true,
-                "background" => m.background = true,
-                "agents" => m.agents = true,
-                "websearch" => m.websearch = true,
-                other => {
-                    return Err(format!(
-                        "unknown module {other}: known are search, plan, background, agents, websearch"
-                    ));
-                }
-            }
-        }
-        Ok(m)
-    }
-
-    pub fn names(&self) -> Vec<&'static str> {
-        [
-            ("search", self.search),
-            ("plan", self.plan),
-            ("background", self.background),
-            ("agents", self.agents),
-            ("websearch", self.websearch),
-        ]
-        .into_iter()
-        .filter_map(|(n, on)| on.then_some(n))
-        .collect()
-    }
-}
 
 /// The core tools plus the modules' tools.
 pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
@@ -171,9 +115,6 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
-/// Ends the output of a command the user stopped.
-pub const STOPPED: &str = "[stopped by the user]";
-
 /// Runs a tool call. `Err` becomes an error result the model sees.
 /// `stop` is polled while a command runs.
 pub fn run(
@@ -242,16 +183,6 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
     input[key]
         .as_str()
         .ok_or_else(|| format!("missing string argument: {key}"))
-}
-
-pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
-    let expanded = match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| Path::new(&h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    };
-    cwd.join(expanded)
 }
 
 fn read(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, String> {
@@ -379,11 +310,6 @@ fn set_latest_line(out: &[u8]) {
     LATEST_LINE.with_borrow_mut(|latest| line.clone_into(latest));
 }
 
-/// Text without terminal colour and cursor sequences.
-pub(crate) fn strip_ansi(s: &str) -> String {
-    crate::term::clean(s)
-}
-
 fn bash(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<String, String> {
     let command = str_arg(input, "command")?;
     let timeout = Duration::from_millis(
@@ -501,94 +427,10 @@ fn run_command(
     }
 }
 
-/// SIGTERM to the whole process group, then SIGKILL after a second, so
-/// programs get a chance to clean up.
-pub(crate) fn kill(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        let group = format!("-{}", child.id());
-        let signal = |sig: &str| {
-            let _ = Command::new("kill")
-                .args([sig, "--", &group])
-                .stderr(Stdio::null())
-                .status();
-        };
-        signal("-TERM");
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < deadline && !matches!(child.try_wait(), Ok(Some(_))) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // Children that ignored TERM, or outlived the shell, still hold the group.
-        signal("-KILL");
-    }
-    #[cfg(windows)]
-    kill_tree(child.id());
-    let _ = child.kill();
-}
-
-/// Windows: ends a process and everything it started.
-#[cfg(windows)]
-pub(crate) fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// Long output keeps its first quarter and last three quarters of the budget,
-/// where commands usually say what they ran and how they ended. The full text
-/// goes to a log file the model can read.
-pub(crate) fn shorten(text: &str) -> String {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= MAX_LINES && text.len() <= MAX_BYTES {
-        return text.to_string();
-    }
-    let take = |iter: &mut dyn Iterator<Item = &&str>, max_lines: usize, max_bytes: usize| {
-        let mut kept = 0;
-        let mut bytes = 0;
-        for line in iter {
-            if kept == max_lines || bytes + line.len() + 1 > max_bytes {
-                break;
-            }
-            bytes += line.len() + 1;
-            kept += 1;
-        }
-        kept
-    };
-    let head = take(&mut lines.iter(), MAX_LINES / 4, MAX_BYTES / 4);
-    let tail = take(
-        &mut lines[head..].iter().rev(),
-        MAX_LINES * 3 / 4,
-        MAX_BYTES * 3 / 4,
-    );
-    let omitted = lines.len() - head - tail;
-    let saved = save_output(text).map_or_else(
-        |e| format!("the full output could not be saved: {e}"),
-        |p| format!("full output: {}", p.display()),
-    );
-    format!(
-        "{}\n[… {omitted} lines omitted; {saved} …]\n{}",
-        lines[..head].join("\n"),
-        lines[lines.len() - tail..].join("\n")
-    )
-}
-
-fn save_output(text: &str) -> std::io::Result<PathBuf> {
-    let dir = crate::private::logs()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let path = dir.join(format!("output-{}-{stamp}.log", std::process::id()));
-    crate::private::write(&path, text.as_bytes())?;
-    Ok(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn tmp() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

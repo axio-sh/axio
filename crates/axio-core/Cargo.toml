@@ -1,0 +1,15 @@
+[package]
+name = "axio-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The core of axio: messages, sessions, settings and the built-in modules"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.149"
+# Blocking HTTP with rustls + ring: no async runtime, no CMake or NASM on Windows.
+ureq = { version = "3", features = ["json"] }

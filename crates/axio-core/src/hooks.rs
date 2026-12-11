@@ -279,7 +279,7 @@ fn run_one(hook: &Hook, stdin: &str, project: &Path) -> Reply {
                     .stderr(Stdio::null())
                     .status();
                 #[cfg(windows)]
-                crate::tools::kill_tree(child.id());
+                crate::process::kill_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Reply::failed(&format!(
