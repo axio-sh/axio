@@ -1,14 +1,14 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum Message {
     User { content: Vec<Block> },
     Assistant { content: Vec<Block> },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
     Text {
@@ -22,7 +22,6 @@ pub enum Block {
     ToolResult {
         id: String,
         output: String,
-        #[serde(default)]
         is_error: bool,
     },
     /// An image the user attached, base64-encoded.
@@ -39,6 +38,18 @@ pub enum Block {
 }
 
 impl Message {
+    /// A transcript `message` object. Serde's derived `Deserialize` for this
+    /// enum is a large monomorphization that nothing else needs.
+    pub fn from_stored(v: &Value) -> Option<Self> {
+        let role = v.get("role")?.as_str()?;
+        let content = blocks_from_stored(v.get("content")?)?;
+        match role {
+            "user" => Some(Message::User { content }),
+            "assistant" => Some(Message::Assistant { content }),
+            _ => None,
+        }
+    }
+
     pub fn user_text(text: impl Into<String>) -> Self {
         Message::User {
             content: vec![Block::Text { text: text.into() }],
@@ -86,6 +97,47 @@ impl Message {
     }
 }
 
+/// A JSON array of transcript blocks. `None` when `v` is not that array,
+/// including when one element is not a block.
+pub fn blocks_from_stored(v: &Value) -> Option<Vec<Block>> {
+    v.as_array()?.iter().map(block).collect()
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn block(v: &Value) -> Option<Block> {
+    match field(v, "type")? {
+        "text" => Some(Block::Text {
+            text: field(v, "text")?.to_string(),
+        }),
+        "tool_call" => Some(Block::ToolCall {
+            id: field(v, "id")?.to_string(),
+            name: field(v, "name")?.to_string(),
+            input: v.get("input")?.clone(),
+        }),
+        "tool_result" => Some(Block::ToolResult {
+            id: field(v, "id")?.to_string(),
+            output: field(v, "output")?.to_string(),
+            is_error: match v.get("is_error") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return None,
+            },
+        }),
+        "image" => Some(Block::Image {
+            media_type: field(v, "media_type")?.to_string(),
+            data: field(v, "data")?.to_string(),
+        }),
+        "opaque" => Some(Block::Opaque {
+            provider: field(v, "provider")?.to_string(),
+            value: v.get("value")?.clone(),
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +180,43 @@ mod tests {
             ],
         };
         assert_eq!(bare.text(), "Found.");
+    }
+
+    #[test]
+    fn a_stored_message_round_trips_and_omitted_is_error_is_false() {
+        let original = Message::Assistant {
+            content: vec![
+                Block::Text { text: "hi".into() },
+                Block::ToolCall {
+                    id: "t".into(),
+                    name: "bash".into(),
+                    input: json!({"command": "ls"}),
+                },
+                Block::ToolResult {
+                    id: "t".into(),
+                    output: "ok".into(),
+                    is_error: false,
+                },
+                Block::Image {
+                    media_type: "image/png".into(),
+                    data: "aa".into(),
+                },
+                Block::Opaque {
+                    provider: "anthropic".into(),
+                    value: json!({"type": "thinking"}),
+                },
+            ],
+        };
+        let mut stored = serde_json::to_value(&original).unwrap();
+        stored["content"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("is_error");
+        stored["extra"] = json!(1);
+        assert_eq!(Message::from_stored(&stored), Some(original));
+        assert_eq!(
+            Message::from_stored(&json!({"role": "nope", "content": []})),
+            None
+        );
     }
 }

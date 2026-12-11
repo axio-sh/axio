@@ -235,7 +235,7 @@ impl Inbox {
                 && let Some(id) = v["id"].as_u64()
             {
                 let text = v["text"].as_str().unwrap_or("").to_string();
-                let images = serde_json::from_value(v["images"].clone()).unwrap_or_default();
+                let images = crate::message::blocks_from_stored(&v["images"]).unwrap_or_default();
                 let r = if v["ok"] == true { Ok(text) } else { Err(text) };
                 let _ = self.replies.send((id, r, images));
             }

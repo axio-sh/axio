@@ -99,7 +99,7 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
         };
         match v["type"].as_str() {
             Some("message") => {
-                if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
+                if let Some(m) = Message::from_stored(&v["message"]) {
                     close_open_calls(&mut messages, Some(&m));
                     if keep_said {
                         compact::append(&mut messages, m.clone());
@@ -387,6 +387,29 @@ mod tests {
             Message::User { content } if matches!(&content[0], Block::ToolResult { id, is_error: true, .. } if id == "t1")
         ));
         assert_eq!(latest(&dir), Some(path));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_bad_message_is_skipped_and_a_compaction_still_applies() {
+        let dir = std::env::temp_dir().join(format!("axio-session-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::create(&dir, Path::new("/w")).unwrap();
+        let path = s.path.clone();
+        drop(s);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                b"{\"type\":\"message\",\"message\":1}\n\
+                  {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n\
+                  {\"type\":\"compaction\",\"summary\":\"sum\",\"message\":1}\n",
+            )
+            .unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded[0].text().contains("sum"), "{}", loaded[0].text());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
