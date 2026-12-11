@@ -537,7 +537,7 @@ impl Agent {
                     tool_status_text!(NOT_RUN_PREFIX),
                     " {}",
                     tool_status_text!(PERMISSION_WITHOUT_PROMPT),
-                    "{}"
+                    " the user can allow it with {}"
                 ),
                 name, how
             ));

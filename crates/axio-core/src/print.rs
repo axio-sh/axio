@@ -5,7 +5,7 @@
 use crate::agent::Agent;
 use crate::front_end::{Event, FrontEnd};
 use crate::provider::Usage;
-use crate::tool_status::NOT_RUN_PREFIX;
+use crate::tool_status::NOT_RUN_MARKER;
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -95,7 +95,7 @@ impl Lines<'_> {
         self.step(json!({"type": "tool_end", "ok": ok, "text": text}));
         if let Some((name, input)) = self.call.take()
             && !ok
-            && text.starts_with(NOT_RUN_PREFIX)
+            && text.starts_with(NOT_RUN_MARKER)
         {
             self.refused
                 .push(json!({"name": name, "input": input, "reason": text}));
