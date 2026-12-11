@@ -125,8 +125,20 @@ grep -q "github.event.workflow_run.conclusion == 'success'" "$dev" ||
   fail "$dev does not check that ci passed"
 grep -q "github.event.workflow_run.event == 'push'" "$dev" ||
   fail "$dev does not check that ci ran on a push"
-! grep -q 'GITHUB_SHA\|github.sha' "$dev" ||
-  fail "$dev uses the branch tip instead of the commit ci passed"
+[ "$(grep -l '^name: ci$' .github/workflows/*.yml | wc -l | tr -d ' ')" = 1 ] ||
+  fail "more than one workflow is named ci, so $dev could wait for the wrong one"
+grep -q "github.event.workflow_run.path == '.github/workflows/ci.yml'" "$dev" ||
+  fail "$dev does not check which workflow file passed"
+# The release steps run from the newest main commit's workflow files, so
+# they may only publish that commit (a newer one publishes when it passes).
+grep -q "github.event.workflow_run.head_sha == github.workflow_sha" "$dev" ||
+  fail "$dev can publish a commit older than the workflow it runs"
+grep -q -- '--commit "$commit"' "$dev" ||
+  fail "$dev, run by hand, does not check that ci passed its own commit"
+grep -q -- '--verify-tag' "$dev" ||
+  fail "$dev can attach a release to an existing tag on another commit"
+! grep -q -- '--target "$GITHUB_SHA"' "$dev" ||
+  fail "$dev tags the branch tip instead of the commit ci passed"
 echo "consistency: development releases publish only commits ci passed"
 
 echo "consistency: everything agrees"
