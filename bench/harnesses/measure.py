@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE.parent))
 
 from run import READY, Tui, log, stats, stub
 from replay import KEY, PROMPT, Replay
+from report import slim_report
 
 TOOLS = {
     "axio": ("/opt/axio/axio", [], "axio.env.example", None),
@@ -421,6 +422,7 @@ def main():
     parser.add_argument("--version-runs", type=int, default=30)
     parser.add_argument("--only", choices=TOOLS, nargs="+", default=list(TOOLS))
     parser.add_argument("--quick", action="store_true", help="short functional smoke check")
+    parser.add_argument("--raw", action="store_true", help="include individual chunk timings")
     parser.add_argument("--image-digest", required=True)
     parser.add_argument("--axio-commit", required=True)
     parser.add_argument("--host-cpu", required=True)
@@ -495,6 +497,8 @@ def main():
     for record in out["tools"].values():
         record["summary"] = summarize(record.pop("version_samples"), record["runs"], turns[0])
     out["load_after"] = list(os.getloadavg())
+    if not args.raw:
+        slim_report(out)
     json.dump(out, sys.stdout, indent=2, allow_nan=False)
     print()
     return int(any("error" in run for record in out["tools"].values() for run in record["runs"]))

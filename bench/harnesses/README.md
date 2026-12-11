@@ -1,6 +1,6 @@
 # Coding-agent footprint
 
-Internal comparison from 2026-12-11. The [results](results-2026-12-11.json) contain individual measurements, request counts, run orders and the image digest. The measured image digest is `sha256:401230fd12408cf88c3af4ada1a4fe53c60f0888c047202f558df182287b047c`. This is a terminal benchmark with synthetic replies. The task-quality comparison is a separate experiment.
+Internal comparison from 2026-12-11. The [results](results-2026-12-11.json) contain per-run measurements, pooled latency statistics, request counts, run orders and the image digest. The measured image digest is `sha256:401230fd12408cf88c3af4ada1a4fe53c60f0888c047202f558df182287b047c`. This is a terminal benchmark with synthetic replies. The task-quality comparison is a separate experiment.
 
 ## Installs
 
@@ -58,8 +58,8 @@ The table uses median [minimum–maximum], followed by the number of runs. The l
 | RSS after 10 turns (MiB) | 4.86 [4.70–4.86] (5) | 187.51 [134.44–191.02] (5) | 39.12 [35.29–40.95] (5) | 488.29 [471.39–509.38] (5) | 433.79 [433.18–435.35] (5) |
 | Session peak (MiB) | 5.02 [4.92–5.02] (5) | 194.64 [187.84–197.89] (5) | 39.41 [35.70–41.04] (5) | 570.12 [559.09–581.12] (5) | 662.10 [660.71–662.29] (5) |
 | Idle CPU (ms CPU/s) | 0.00 [0.00–0.00] (5) | 0.00 [0.00–1.00] (5) | 0.00 [0.00–1.00] (5) | 16.00 [11.99–18.99] (5) | 1.00 [1.00–2.00] (5) |
-| Install payload (MiB) | 3.57 [3.57–3.57] (1) | 165.34 [165.34–165.34] (1) | 7.66 [7.66–7.66] (1) | 255.43 [255.43–255.43] (1) | 473.78 [473.78–473.78] (1) |
-| Chunk to PTY median / p95 (ms) | 0.13 / 0.30 [0.10–0.18] (5) | 8.89 / 16.53 [8.46–9.10] (5) | 122.55 / 137.93 [113.64–126.11] (5) | 70.98 / 117.42 [69.80–71.69] (5) | 9.73 / 20.25 [9.02–9.93] (5) |
+| Install payload (MiB, one reading) | 3.57 | 165.34 | 7.66 | 255.43 | 473.78 |
+| Chunk to PTY (ms) | 0.13 / 0.30 [0.10–0.18] (5) | 8.89 / 16.53 [8.46–9.10] (5) | 122.55 / 137.93 [113.64–126.11] (5) | 70.98 / 117.42 [69.80–71.69] (5) | 9.73 / 20.25 [9.02–9.93] (5) |
 
 Every tool has five valid TUI runs and 6,000 matched chunks. One OpenCode differential redraw omitted part of the raw model label. The timeout is retained in the JSON, and a fresh same-image run using the provider label replaced that sample. The additional fx control is recorded separately.
 
@@ -77,8 +77,23 @@ docker buildx build --builder axio-footprint-local --platform linux/arm64 --load
   --file bench/harnesses/Dockerfile .
 bench/harnesses/run.sh --quick
 bench/harnesses/run.sh > bench/harnesses/results-local.json
+python3 bench/harnesses/report.py bench/harnesses/results-local.json
 docker image rm axio-harness-footprint:local
 docker buildx rm axio-footprint-local
 ```
 
 The full run takes about 18 minutes. `--quick` is a wiring check with a shorter workload. `--only`, `--runs` and `--version-runs` change the comparison set and sample counts.
+
+The runner writes a slim JSON report by default. It keeps a latency and chunk-spacing summary for each run and the pooled latency median and p95 for each tool. To retain individual chunk timings, run this before removing the image.
+
+```sh
+raw_dir=$(mktemp -d "${TMPDIR:-/tmp}/axio-harness-raw.XXXXXX")
+bench/harnesses/run.sh --raw > "$raw_dir/results.json"
+python3 bench/harnesses/report.py --slim "$raw_dir/results.json" > bench/harnesses/results-local.json
+```
+
+Print the table from the committed report without Docker.
+
+```sh
+python3 bench/harnesses/report.py bench/harnesses/results-2026-12-11.json
+```
