@@ -71,9 +71,12 @@ impl ClientHandlers for RecordingHandlers {
         Ok("draft".into())
     }
 
-    fn write_text_file(&mut self, request: WriteFile<'_>) -> Result<(), RpcError> {
+    fn write_text_file(&mut self, mut request: WriteFile<'_>) -> Result<(), RpcError> {
         self.files.lock().unwrap().push(request.path.to_path_buf());
         assert_eq!(request.content, "updated");
+        assert_eq!(request.create, request.file.metadata().unwrap().len() == 0);
+        request.file.set_len(0).unwrap();
+        request.file.write_all(request.content.as_bytes()).unwrap();
         Ok(())
     }
 
@@ -341,11 +344,10 @@ fn cancel_replies_to_pending_and_late_permissions_and_keeps_updates() {
         agent.recv()["result"]["outcome"],
         json!({"outcome":"cancelled"})
     );
-    assert!(
-        client
-            .resolve_permission(request.id(), PermissionDecision::Select("yes".into()))
-            .is_err()
-    );
+    assert!(matches!(
+        client.resolve_permission(request.id(), PermissionDecision::Select("yes".into())),
+        Err(Error::UnknownPermission)
+    ));
 
     agent.request(json!("late"), "session/request_permission", permission());
     agent.update(
@@ -578,20 +580,32 @@ fn gates_file_callbacks_by_session_and_canonical_cwd() {
         json!({"sessionId":"s",
         "path":cwd.join("new.txt"), "content":"updated"}),
     );
+    agent.request(
+        json!(67),
+        "fs/write_text_file",
+        json!({"sessionId":"s","path":cwd.join("inside.txt"),"content":"updated"}),
+    );
     agent.reply(request, json!({"stopReason":"end_turn"}));
     assert!(matches!(event(&mut client), Event::PromptFinished { .. }));
-    for id in 61..=64 {
+    for (id, code) in [(61, -1), (62, -1), (63, -1), (64, -32002)] {
         let reply = agent.recv();
         assert_eq!(reply["id"], id);
-        assert!(reply["error"]["code"].is_number());
+        assert_eq!(reply["error"]["code"], code);
     }
     assert_eq!(agent.recv()["result"], json!({"content":"draft"}));
     assert_eq!(agent.recv()["result"], json!({}));
+    assert_eq!(agent.recv()["result"], json!({}));
+    assert_eq!(fs::read_to_string(cwd.join("new.txt")).unwrap(), "updated");
+    assert_eq!(
+        fs::read_to_string(cwd.join("inside.txt")).unwrap(),
+        "updated"
+    );
     assert_eq!(
         *records.lock().unwrap(),
         [
             cwd.join("inside.txt").canonicalize().unwrap(),
             cwd.canonicalize().unwrap().join("new.txt"),
+            cwd.join("inside.txt").canonicalize().unwrap(),
         ]
     );
 }
@@ -636,8 +650,10 @@ fn resolves_symlinks_before_access_including_parent_traversal_and_dangling_links
     );
     agent.reply(prompt, json!({"stopReason":"end_turn"}));
     assert!(matches!(event(&mut client), Event::PromptFinished { .. }));
-    for _ in 71..=74 {
-        assert!(agent.recv()["error"]["code"].is_number());
+    for (id, code) in [(71, -1), (72, -1), (73, -1), (74, -32002)] {
+        let reply = agent.recv();
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["error"]["code"], code);
     }
     assert_eq!(agent.recv()["result"]["content"], "draft");
     assert_eq!(
@@ -694,12 +710,15 @@ fn routes_all_terminal_requests_to_the_opted_in_handler() {
 }
 
 #[test]
-fn oversized_line_is_fatal_without_waiting_for_newline() {
+fn oversized_line_resyncs_and_counts_as_malformed() {
     let (agent, mut client) = ScriptedAgent::connect(DenyAll);
-    client.initialize().unwrap();
+    let init = client.initialize().unwrap();
     let _ = agent.recv();
     agent.raw(vec![b'x'; MAX_LINE_BYTES + 1]);
-    assert!(matches!(client.next_event(WAIT), Err(Error::LineTooLong)));
+    agent.raw(b"\n".to_vec());
+    agent.reply(init, json!({"protocolVersion":1}));
+    assert!(matches!(event(&mut client), Event::Initialized(id) if id == init));
+    assert_eq!(client.stats().malformed, 1);
 }
 
 #[test]
@@ -854,7 +873,7 @@ fn detects_child_crash_when_stdout_remains_open() {
     let _ = agent.recv();
     crashed.store(true, Ordering::Relaxed);
     assert!(matches!(
-        client.next_event(Duration::ZERO),
+        client.next_event(WAIT),
         Err(Error::ChildCrashed(ProcessExit { code: Some(23), .. }))
     ));
 }
@@ -916,34 +935,5 @@ fn deferred_terminal_wait_keeps_cancel_and_other_terminal_requests_live() {
     ));
 }
 
-#[test]
-fn an_expired_prompt_cannot_grant_deferred_permission_before_the_next_poll() {
-    let workspace = Workspace::new();
-    let (agent, reader, writer) = ScriptedAgent::pipes();
-    let clock = ManualClock::new();
-    let mut client = Client::connect(
-        reader,
-        writer,
-        RecordingHandlers::default(),
-        clock.clone(),
-        TIMEOUT,
-    )
-    .unwrap();
-    agent.initialize(&mut client, json!({}));
-    agent.new_session(&mut client, &workspace.cwd(), "s");
-    let prompt = agent.prompt(&mut client, "s");
-    agent.request(
-        json!("permission"),
-        "session/request_permission",
-        permission(),
-    );
-    let Event::PermissionRequested(request) = event(&mut client) else {
-        panic!("expected permission request");
-    };
-    clock.advance(TIMEOUT);
-    assert!(matches!(
-        client.resolve_permission(request.id(), PermissionDecision::Select("yes".into())),
-        Err(Error::Timeout(id)) if id == prompt
-    ));
-    assert!(agent.from_client.try_recv().is_err());
-}
+#[path = "review_tests.rs"]
+mod review_tests;

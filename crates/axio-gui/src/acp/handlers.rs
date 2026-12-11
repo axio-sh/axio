@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
-use std::io;
+use std::fs::File;
+use std::io::Take;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +23,10 @@ impl RpcError {
     pub(super) fn from_wire(value: &Value) -> Option<Self> {
         Some(Self {
             code: value["code"].as_i64()?,
-            message: value["message"].as_str()?.into(),
+            message: value["message"]
+                .as_str()
+                .unwrap_or("agent error without a message")
+                .into(),
             data: value.get("data").cloned(),
         })
     }
@@ -150,12 +154,16 @@ pub struct ReadFile<'a> {
     pub path: &'a Path,
     pub line: Option<u32>,
     pub limit: Option<u32>,
+    pub file: Take<File>,
+    pub max_bytes: u64,
 }
 
 pub struct WriteFile<'a> {
     pub session_id: &'a str,
     pub path: &'a Path,
     pub content: &'a str,
+    pub file: File,
+    pub create: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,16 +214,20 @@ pub trait ClientHandlers: Send {
         Some(PermissionDecision::Deny)
     }
 
-    // A disk-backed adapter must preserve containment when it opens a path
-    // if another process can replace directories after this check.
+    /// `file` is checked against the session directory and limited to `max_bytes`.
+    /// Use the handle for disk reads. The path identifies the file to the editor.
     fn read_text_file(&mut self, _request: ReadFile<'_>) -> Result<String, RpcError> {
         Err(RpcError::missing_method())
     }
 
+    /// Use the verified handle for writes. An existing file is opened without truncation.
     fn write_text_file(&mut self, _request: WriteFile<'_>) -> Result<(), RpcError> {
         Err(RpcError::missing_method())
     }
 
+    /// Terminal execution can reach outside the session directory. The adapter
+    /// owns command approval, working-directory validation and process containment.
+    /// `session_cwd` provides context for those decisions.
     fn terminal(&mut self, _request: &TerminalRequest) -> Option<Result<Value, RpcError>> {
         Some(Err(RpcError::missing_method()))
     }
@@ -225,47 +237,12 @@ pub struct DenyAll;
 
 impl ClientHandlers for DenyAll {}
 
-pub(super) fn file_path(path: &Path, root: &Path, create: bool) -> Result<PathBuf, RpcError> {
-    if !path.is_absolute() {
-        return Err(RpcError::invalid_params());
-    }
-    let outside = || RpcError::new(-1, "file access outside the session directory");
-    let inaccessible = || RpcError::new(-32002, "file unavailable");
-    match path.canonicalize() {
-        Ok(target) if !target.starts_with(root) => Err(outside()),
-        Ok(target) if target.is_file() => Ok(target),
-        Ok(_) => Err(inaccessible()),
-        Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .ok_or_else(inaccessible)?
-                .canonicalize()
-                .map_err(|_| inaccessible())?;
-            if !parent.starts_with(root) {
-                return Err(outside());
-            }
-            let target = parent.join(path.file_name().ok_or_else(inaccessible)?);
-            // Canonicalizing a dangling symlink also returns NotFound.
-            match target.symlink_metadata() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target),
-                _ => Err(inaccessible()),
-            }
-        }
-        Err(_) => Err(inaccessible()),
-    }
-}
-
-pub(super) fn optional_u32(
-    params: &Value,
-    name: &str,
-    minimum: u32,
-) -> Result<Option<u32>, RpcError> {
+pub(super) fn optional_u32(params: &Value, name: &str) -> Result<Option<u32>, RpcError> {
     match &params[name] {
         Value::Null => Ok(None),
         value => value
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
-            .filter(|value| *value >= minimum)
             .map(Some)
             .ok_or_else(RpcError::invalid_params),
     }

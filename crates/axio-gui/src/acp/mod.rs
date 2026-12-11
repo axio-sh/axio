@@ -1,6 +1,8 @@
 //! ACP v1 client over a blocking, newline-delimited JSON-RPC connection.
 
+mod files;
 pub mod handlers;
+mod rpc;
 pub mod wire;
 
 #[cfg(test)]
@@ -10,7 +12,7 @@ use handlers::{
     CallbackId, ClientCapabilities, ClientHandlers, PermissionDecision, PermissionRequest,
     ReadFile, RpcError, TerminalMethod, TerminalRequest, WriteFile,
 };
-use wire::{MAX_PENDING_REQUESTS, ProcessExit, SpawnAgent, Wire};
+use wire::{Inbound, MAX_LINE_BYTES, MAX_PENDING_REQUESTS, ProcessExit, SpawnAgent, Wire};
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -48,6 +50,7 @@ pub enum Error {
     UnsupportedVersion(u64),
     UnsupportedLoad,
     UnsupportedContent(Capability),
+    UnsupportedMcpTransport(Capability),
     InvalidResponse(RequestId),
     InvalidDirectory,
     UnknownSession,
@@ -78,6 +81,9 @@ impl fmt::Display for Error {
             Self::UnsupportedLoad => f.write_str("ACP agent does not support loading sessions"),
             Self::UnsupportedContent(capability) => {
                 write!(f, "unsupported ACP prompt content: {capability:?}")
+            }
+            Self::UnsupportedMcpTransport(capability) => {
+                write!(f, "unsupported ACP MCP transport: {capability:?}")
             }
             Self::InvalidResponse(id) => write!(f, "invalid ACP response to request {}", id.get()),
             Self::InvalidDirectory => {
@@ -149,6 +155,19 @@ impl Initialization {
             .pointer(pointer)
             .and_then(Value::as_bool)
             == Some(true)
+    }
+    fn check_mcp_servers(&self, servers: &[Value]) -> Result<(), Error> {
+        for server in servers {
+            let transport = match server["type"].as_str() {
+                Some("http") => Capability::McpHttp,
+                Some("sse") => Capability::McpSse,
+                _ => continue,
+            };
+            if !self.supports(transport) {
+                return Err(Error::UnsupportedMcpTransport(transport));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -223,6 +242,7 @@ pub enum Event {
     Update(SessionUpdate),
     PermissionRequested(Arc<PermissionRequest>),
     TerminalRequested(TerminalRequest),
+    CallbackCancelled(CallbackId),
     PromptFinished {
         request: RequestId,
         session_id: String,
@@ -250,7 +270,14 @@ enum Request {
 
 struct Pending {
     request: Request,
-    started: Instant,
+    activity: Instant,
+    paused_since: Option<Instant>,
+}
+
+struct PendingTerminal {
+    id: CallbackId,
+    wire_id: Value,
+    session_id: String,
 }
 
 /// Send operations queue their wire messages. Poll `next_event` on a worker to
@@ -264,7 +291,7 @@ pub struct Client {
     next_id: u64,
     pending: HashMap<RequestId, Pending>,
     permissions: Vec<Arc<PermissionRequest>>,
-    terminals: Vec<(CallbackId, Value)>,
+    terminals: Vec<PendingTerminal>,
     initialized: Option<Initialization>,
     sessions: HashMap<String, Session>,
     stats: Stats,
@@ -350,7 +377,10 @@ impl Client {
     }
 
     pub fn new_session(&mut self, cwd: &Path, mcp_servers: &[Value]) -> Result<RequestId, Error> {
-        self.initialized.as_ref().ok_or(Error::NotInitialized)?;
+        self.initialized
+            .as_ref()
+            .ok_or(Error::NotInitialized)?
+            .check_mcp_servers(mcp_servers)?;
         let (path, cwd) = session_directory(cwd)?;
         self.request(
             "session/new",
@@ -372,6 +402,7 @@ impl Client {
         if self.knows_session(id) {
             return Err(Error::SessionInUse);
         }
+        initialized.check_mcp_servers(mcp_servers)?;
         let (path, cwd) = session_directory(cwd)?;
         self.request(
             "session/load",
@@ -422,7 +453,9 @@ impl Client {
         {
             *cancelled = true;
         }
-        self.cancel_permissions(id)
+        self.cancel_permissions(id)?;
+        self.resume_prompt(id);
+        Ok(())
     }
 
     pub fn resolve_permission(
@@ -436,7 +469,9 @@ impl Client {
             .position(|request| request.id() == id)
             .ok_or(Error::UnknownPermission)?;
         let request = self.permissions.remove(index);
-        self.reply(&request.wire_id, request.outcome(decision))
+        self.reply(&request.wire_id, request.outcome(decision))?;
+        self.resume_prompt(&request.session_id);
+        Ok(())
     }
 
     pub fn resolve_terminal(
@@ -447,10 +482,12 @@ impl Client {
         let index = self
             .terminals
             .iter()
-            .position(|(callback, _)| callback == id)
+            .position(|request| &request.id == id)
             .ok_or(Error::UnknownTerminalRequest)?;
-        let (_, wire_id) = self.terminals.remove(index);
-        self.reply(&wire_id, result)
+        let request = self.terminals.remove(index);
+        self.reply(&request.wire_id, result)?;
+        self.resume_prompt(&request.session_id);
+        Ok(())
     }
 
     pub fn next_event(&mut self, max_wait: Duration) -> Result<Option<Event>, Error> {
@@ -465,7 +502,10 @@ impl Client {
                 return Ok(None);
             };
             self.time_left()?;
-            let event = self.route(&frame);
+            let event = match frame {
+                Inbound::Line(frame) => self.route(&frame),
+                Inbound::Oversized => Ok(self.malformed()),
+            };
             if let Some(event) = self.close_on_error(event)? {
                 return Ok(Some(event));
             }
@@ -477,11 +517,12 @@ impl Client {
         let Some((id, elapsed)) = self
             .pending
             .iter()
-            .min_by_key(|(id, p)| (p.started, **id))
+            .filter(|(_, pending)| pending.paused_since.is_none())
+            .min_by_key(|(id, pending)| (pending.activity, **id))
             .map(|(&id, pending)| {
                 (
                     id,
-                    self.clock.now().saturating_duration_since(pending.started),
+                    self.clock.now().saturating_duration_since(pending.activity),
                 )
             })
         else {
@@ -504,8 +545,11 @@ impl Client {
     }
 
     fn send(&mut self, message: &Value) -> Result<(), Error> {
-        self.time_left()?;
-        let result = self.wire.as_mut().ok_or(Error::Closed)?.send(message);
+        let wait = self.time_left()?.min(self.timeout);
+        let result = self.wire.as_mut().ok_or(Error::Closed)?.send(message, wait);
+        if matches!(result, Err(Error::Backpressure)) {
+            self.time_left()?;
+        }
         if matches!(result, Err(Error::Backpressure | Error::LineTooLong)) {
             return result;
         }
@@ -526,10 +570,21 @@ impl Client {
             .next_id
             .checked_add(1)
             .ok_or(Error::RequestIdsExhausted)?;
-        let started = self.clock.now();
         self.send(&json!({"jsonrpc":"2.0","method":method,"id":id.get(),"params":params}))?;
+        let activity = self.clock.now();
+        let paused_since = match &request {
+            Request::Prompt { id, .. } if self.has_deferred_callback(id) => Some(activity),
+            _ => None,
+        };
         self.next_id = next;
-        self.pending.insert(id, Pending { request, started });
+        self.pending.insert(
+            id,
+            Pending {
+                request,
+                activity,
+                paused_since,
+            },
+        );
         Ok(id)
     }
 
@@ -548,25 +603,35 @@ impl Client {
 
     fn route(&mut self, frame: &[u8]) -> Result<Option<Event>, Error> {
         let Ok(mut message) = serde_json::from_slice::<Value>(frame) else {
+            if let Some(id) = rpc::recover_request_id(frame) {
+                self.reply(&id, Err(RpcError::new(-32700, "parse error")))?;
+            }
             return Ok(self.malformed());
         };
-        if message["jsonrpc"] != "2.0" {
+        let method = message.get("method");
+        let id = message.get("id").filter(|id| rpc::is_id(id));
+        let invalid = message["jsonrpc"] != "2.0"
+            || method.is_some_and(|method| {
+                !method.is_string()
+                    || message.get("result").is_some()
+                    || message.get("error").is_some()
+            })
+            || (message.get("id").is_some() && id.is_none());
+        if invalid {
+            if let (Some(_), Some(id)) = (method, id) {
+                self.reply(id, Err(RpcError::new(-32600, "invalid request")))?;
+            }
             return Ok(self.malformed());
         }
-        match message.get("method") {
-            Some(Value::String(method)) => {
-                if message.get("result").is_some() || message.get("error").is_some() {
-                    return Ok(self.malformed());
-                }
-                match message.get("id") {
-                    Some(id) if id.is_string() || id.is_i64() || id.is_u64() => {
-                        self.handle_request(id.clone(), method, &message["params"])
-                    }
-                    Some(_) => Ok(self.malformed()),
-                    None => Ok(self.notification(&mut message)),
-                }
-            }
-            Some(_) => Ok(self.malformed()),
+        match method.and_then(Value::as_str) {
+            Some(method) => match id {
+                Some(id) => self.handle_request(id.clone(), method, &message["params"]),
+                None if method == "$/cancel_request" => match message["params"].get("requestId") {
+                    Some(id) => self.cancel_callback(id),
+                    None => Ok(self.malformed()),
+                },
+                None => Ok(self.notification(&mut message)),
+            },
             None => self.response(&mut message),
         }
     }
@@ -590,6 +655,11 @@ impl Client {
         };
         if !self.knows_session(id) {
             return self.malformed();
+        }
+        if let Some((request, _)) = self.prompt_id(id)
+            && let Some(pending) = self.pending.get_mut(&request)
+        {
+            pending.activity = self.clock.now();
         }
         Some(Event::Update(SessionUpdate {
             session_id: id.into(),
@@ -638,6 +708,11 @@ impl Client {
         result: Value,
     ) -> Result<Event, Error> {
         let invalid = Error::InvalidResponse(request);
+        let result = if result.is_null() && matches!(&pending, Request::Load { .. }) {
+            json!({})
+        } else {
+            result
+        };
         if !result.is_object() {
             return Err(invalid);
         }
@@ -709,7 +784,7 @@ impl Client {
         params: &Value,
     ) -> Result<Option<Event>, Error> {
         if self.permissions.iter().any(|request| request.wire_id == id)
-            || self.terminals.iter().any(|(_, wire_id)| *wire_id == id)
+            || self.terminals.iter().any(|request| request.wire_id == id)
         {
             return Ok(self.malformed());
         }
@@ -718,26 +793,45 @@ impl Client {
                 &id,
                 Err(RpcError::new(-32600, "ACP initialization required")),
             )?;
-        } else if method == "session/request_permission" {
-            return self.permission(id, params);
-        } else if let Some(terminal) = TerminalMethod::from_wire(method) {
-            return self.terminal(id, terminal, params);
-        } else {
-            let answer = self.file_request(method, params);
-            self.reply(&id, answer)?;
+            return Ok(None);
         }
-        Ok(None)
-    }
 
-    fn file_request(&mut self, method: &str, params: &Value) -> Result<Value, RpcError> {
+        let session = params["sessionId"].as_str();
+        let terminal = TerminalMethod::from_wire(method);
         let supported = match method {
+            "session/request_permission" => true,
             "fs/read_text_file" => self.client_capabilities.read_text_file,
             "fs/write_text_file" => self.client_capabilities.write_text_file,
-            _ => false,
+            _ => terminal.is_some() && self.client_capabilities.terminal,
         };
         if !supported {
-            return Err(RpcError::missing_method());
+            self.reply(&id, Err(RpcError::missing_method()))?;
+            return Ok(None);
         }
+        if let Some(session) = session {
+            self.pause_prompt(session);
+        }
+        let event = if method == "session/request_permission" {
+            self.permission(id, params)?
+        } else if let Some(terminal) = terminal {
+            self.terminal(id, terminal, params)?
+        } else {
+            let answer = self.file_request(&id, method, params);
+            self.reply(&id, answer)?;
+            None
+        };
+        if let Some(session) = session {
+            self.resume_prompt(session);
+        }
+        Ok(event)
+    }
+
+    fn file_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
         let session_id = params["sessionId"]
             .as_str()
             .ok_or_else(RpcError::invalid_params)?;
@@ -751,29 +845,102 @@ impl Client {
                 .as_str()
                 .ok_or_else(RpcError::invalid_params)?,
         );
-        let write = method == "fs/write_text_file";
-        let path = handlers::file_path(path, root, write)?;
-        if write {
+        if method == "fs/write_text_file" {
             let content = params["content"]
                 .as_str()
                 .ok_or_else(RpcError::invalid_params)?;
+            let opened = files::Target::resolve(path, root, true)?.open(root)?;
             self.handlers.write_text_file(WriteFile {
                 session_id,
-                path: &path,
+                path: &opened.path,
                 content,
+                file: opened.file,
+                create: opened.created,
             })?;
             Ok(json!({}))
         } else {
-            let line = handlers::optional_u32(params, "line", 1)?;
-            let limit = handlers::optional_u32(params, "limit", 0)?;
+            let line = handlers::optional_u32(params, "line")?.map(|line| line.max(1));
+            let limit = handlers::optional_u32(params, "limit")?;
+            let opened = files::Target::resolve(path, root, false)?.open(root)?;
+            let envelope = json!({"jsonrpc":"2.0","id":id,"result":{"content":""}}).to_string();
+            let max_bytes = MAX_LINE_BYTES.saturating_sub(envelope.len()) as u64;
+            if opened
+                .file
+                .metadata()
+                .map_err(|_| files::unavailable())?
+                .len()
+                > max_bytes
+            {
+                return Err(RpcError::new(-1, "file exceeds the ACP read budget"));
+            }
             let content = self.handlers.read_text_file(ReadFile {
                 session_id,
-                path: &path,
+                path: &opened.path,
                 line,
                 limit,
+                file: opened.file.take(max_bytes),
+                max_bytes,
             })?;
             Ok(json!({"content":content}))
         }
+    }
+
+    fn pause_prompt(&mut self, session: &str) {
+        if let Some((request, _)) = self.prompt_id(session)
+            && let Some(pending) = self.pending.get_mut(&request)
+        {
+            pending.paused_since.get_or_insert_with(|| self.clock.now());
+        }
+    }
+
+    fn resume_prompt(&mut self, session: &str) {
+        if !self.has_deferred_callback(session)
+            && let Some((request, _)) = self.prompt_id(session)
+            && let Some(pending) = self.pending.get_mut(&request)
+            && let Some(paused) = pending.paused_since.take()
+        {
+            let elapsed = self
+                .clock
+                .now()
+                .saturating_duration_since(paused.max(pending.activity));
+            pending.activity += elapsed;
+        }
+    }
+
+    fn has_deferred_callback(&self, session: &str) -> bool {
+        self.permissions
+            .iter()
+            .any(|request| request.session_id == session)
+            || self
+                .terminals
+                .iter()
+                .any(|request| request.session_id == session)
+    }
+
+    fn cancel_callback(&mut self, id: &Value) -> Result<Option<Event>, Error> {
+        if !rpc::is_id(id) {
+            return Ok(self.malformed());
+        }
+        let (callback, session) = if let Some(index) = self
+            .permissions
+            .iter()
+            .position(|request| &request.wire_id == id)
+        {
+            let request = self.permissions.remove(index);
+            (request.id().clone(), request.session_id.clone())
+        } else if let Some(index) = self
+            .terminals
+            .iter()
+            .position(|request| &request.wire_id == id)
+        {
+            let request = self.terminals.remove(index);
+            (request.id, request.session_id)
+        } else {
+            return Ok(None);
+        };
+        self.reply(id, Err(RpcError::new(-32800, "request cancelled")))?;
+        self.resume_prompt(&session);
+        Ok(Some(Event::CallbackCancelled(callback)))
     }
 
     fn permission(&mut self, id: Value, params: &Value) -> Result<Option<Event>, Error> {
@@ -804,9 +971,7 @@ impl Client {
         method: TerminalMethod,
         params: &Value,
     ) -> Result<Option<Event>, Error> {
-        let request = if !self.client_capabilities.terminal {
-            Err(RpcError::missing_method())
-        } else if self.callbacks_full() {
+        let request = if self.callbacks_full() {
             Err(callback_limit())
         } else if let Some(session_id) = params["sessionId"].as_str() {
             self.sessions
@@ -825,7 +990,11 @@ impl Client {
             Ok(request) => match self.handlers.terminal(&request) {
                 Some(result) => result,
                 None => {
-                    self.terminals.push((request.id().clone(), id));
+                    self.terminals.push(PendingTerminal {
+                        id: request.id().clone(),
+                        wire_id: id,
+                        session_id: params["sessionId"].as_str().unwrap_or_default().to_owned(),
+                    });
                     return Ok(Some(Event::TerminalRequested(request)));
                 }
             },
