@@ -179,7 +179,7 @@ pub struct Notice {
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     /// Unique for the lifetime of the host identity, including restarts and epochs.
-    /// Include a fresh epoch in every question ID, or use 64 random bits in hex.
+    /// The host generates 64 random bits and encodes them as 16 hex digits.
     pub question_id: String,
     #[serde(
         serialize_with = "serialize_permission_tool",

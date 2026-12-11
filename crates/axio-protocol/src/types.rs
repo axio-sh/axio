@@ -1,4 +1,5 @@
-use crate::{Question, Update, Usage};
+use crate::{Frame, Question, Update, Usage, method};
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -253,14 +254,55 @@ pub struct SequencedUpdate {
     pub update: Update,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SessionUpdate {
     pub session_id: String,
     pub seq: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
     pub update: Update,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionUpdateParams {
+    session_id: String,
+    update: Update,
+}
+
+impl SessionUpdate {
+    pub fn into_frame(self) -> serde_json::Result<Frame> {
+        let mut frame = Frame::notification(
+            method::UPDATE,
+            SessionUpdateParams {
+                session_id: self.session_id,
+                update: self.update,
+            },
+        )?;
+        if let Frame::Notification { extra, .. } = &mut frame {
+            extra.insert("seq".into(), self.seq.into());
+            if let Some(epoch) = self.epoch {
+                extra.insert("epoch".into(), epoch.into());
+            }
+        }
+        Ok(frame)
+    }
+
+    pub fn from_parts(params: Value, mut envelope: Extras) -> serde_json::Result<Self> {
+        let seq = envelope
+            .remove("seq")
+            .ok_or_else(|| serde_json::Error::missing_field("seq"))?;
+        let epoch = envelope
+            .remove("epoch")
+            .map(serde_json::from_value)
+            .transpose()?;
+        let params: SessionUpdateParams = serde_json::from_value(params)?;
+        Ok(Self {
+            session_id: params.session_id,
+            seq: serde_json::from_value(seq)?,
+            epoch,
+            update: params.update,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

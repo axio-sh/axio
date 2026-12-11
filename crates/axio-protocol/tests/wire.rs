@@ -12,6 +12,7 @@ fn golden_transcripts_round_trip_byte_for_byte() {
         include_str!("../fixtures/initialize.jsonl"),
         include_str!("../fixtures/sessions.jsonl"),
         include_str!("../fixtures/pairing.jsonl"),
+        include_str!("../fixtures/sequenced-update.jsonl"),
     ] {
         let mut reader = Cursor::new(fixture);
         let mut line = Vec::new();
@@ -25,6 +26,16 @@ fn golden_transcripts_round_trip_byte_for_byte() {
                 } => {
                     check_payload(method, params, false);
                     methods.insert(*id, method.clone());
+                }
+                Frame::Notification {
+                    method,
+                    params,
+                    extra,
+                } if method == axio_protocol::method::UPDATE => {
+                    let update =
+                        axio_protocol::SessionUpdate::from_parts(params.clone(), extra.clone())
+                            .unwrap();
+                    assert_eq!(update.into_frame().unwrap(), frame);
                 }
                 Frame::Notification { method, params, .. } => check_payload(method, params, false),
                 Frame::Response { id, result, .. } => check_payload(&methods[id], result, true),
@@ -51,7 +62,6 @@ fn check_payload(method: &str, payload: &Value, response: bool) {
         (method::ATTACH, true) => check::<AttachResult>(payload),
         (method::HISTORY, false) => check::<HistoryParams>(payload),
         (method::HISTORY, true) => check::<HistoryResult>(payload),
-        (method::UPDATE, false) => check::<SessionUpdate>(payload),
         (method::PROMPT, false) => check::<PromptParams>(payload),
         (method::PROMPT, true) => check::<PromptResult>(payload),
         (method::STEER, false) => check::<SteerParams>(payload),
@@ -295,7 +305,7 @@ fn permission_question_requires_a_title_and_cancels_without_no() {
 }
 
 #[test]
-fn axio_fields_are_nested_and_question_ids_include_the_epoch() {
+fn axio_fields_are_nested_and_question_ids_are_hex() {
     use axio_protocol::method;
     let frames: Vec<_> = include_str!("../fixtures/sessions.jsonl")
         .lines()
@@ -311,10 +321,7 @@ fn axio_fields_are_nested_and_question_ids_include_the_epoch() {
     let state = &reset["_meta"]["axio"]["state"];
     let pending = &state["_meta"]["axio"]["pending"];
     assert_eq!(state["_meta"]["axio"]["project"], "app");
-    assert_eq!(
-        pending["questionId"],
-        format!("{}-q19", reset["epoch"].as_str().unwrap())
-    );
+    assert_eq!(pending["questionId"], "6a289cc5baf7b7a5");
     assert!(pending["_meta"]["axio"]["askedAt"].is_string());
     assert_eq!(pending["_meta"]["axio"]["inputTruncated"], false);
     assert!(reset.get("state").is_none());
@@ -325,15 +332,15 @@ fn axio_fields_are_nested_and_question_ids_include_the_epoch() {
             Frame::Notification {
                 method: name,
                 params,
-                ..
+                extra,
             } if name == method::UPDATE && params["update"]["sessionUpdate"] == "_axio/status" => {
-                Some(params)
+                Some((params, extra))
             }
             _ => None,
         })
         .unwrap();
-    assert!(status["seq"].is_number());
-    assert_eq!(status["update"]["_meta"]["axio"]["state"], "thinking");
+    assert!(status.1["seq"].is_number());
+    assert_eq!(status.0["update"]["_meta"]["axio"]["state"], "thinking");
 
     let hello = include_str!("../fixtures/initialize.jsonl")
         .lines()
@@ -346,4 +353,26 @@ fn axio_fields_are_nested_and_question_ids_include_the_epoch() {
         assert!(result["_meta"]["axio"][key].is_object(), "{key}");
         assert!(result.get(key).is_none(), "{key}");
     }
+}
+
+#[test]
+fn sequenced_envelope_fixture_keeps_axio_fields_in_metadata() {
+    use axio_protocol::SessionUpdate;
+    let line = include_str!("../fixtures/sequenced-update.jsonl");
+    let Frame::Notification { params, extra, .. } = decode(line.as_bytes()).unwrap() else {
+        panic!("expected notification");
+    };
+    assert_eq!(extra["seq"], 4183);
+    assert_eq!(extra["epoch"], "6f1c9a2e4b7d8c01");
+    assert!(params.get("seq").is_none() && params.get("epoch").is_none());
+    let update = SessionUpdate::from_parts(params, extra).unwrap();
+    let Update::PermissionRequest(question) = &update.update else {
+        panic!("expected question")
+    };
+    assert_eq!(question.question_id.len(), 16);
+    assert!(question.question_id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(question.meta.axio.asked_at, "2026-12-12T21:04:02Z");
+    let mut bytes = Vec::new();
+    encode(&mut bytes, &update.into_frame().unwrap()).unwrap();
+    assert_eq!(bytes, line.as_bytes());
 }
