@@ -432,7 +432,8 @@ static SAVED: OnceLock<String> = OnceLock::new();
 
 pub enum ProgramStatus {
     Idle,
-    Stopped,
+    Ready,
+    Auth,
     Working,
     Permission,
     Question,
@@ -450,7 +451,8 @@ fn program_report(status: ProgramStatus) -> &'static str {
     use ProgramStatus::*;
     match status {
         Idle => "\x1b]7501;state=idle:app=axio\x1b\\",
-        Stopped => "\x1b]7501;state=idle:app=axio\x1b\\\x1b]9;4;0;0\x1b\\",
+        Ready => "\x1b]7501;state=idle:app=axio\x1b\\\x1b]9;4;0;0\x1b\\",
+        Auth => "\x1b]7501;state=blocked:app=axio:kind=auth\x1b\\",
         Working => "\x1b]7501;state=working:app=axio\x1b\\\x1b]9;4;3;0\x1b\\",
         Permission => "\x1b]7501;state=blocked:app=axio:kind=permission\x1b\\",
         Question => "\x1b]7501;state=blocked:app=axio:kind=question\x1b\\",

@@ -87,7 +87,10 @@ def capture(port, terminal="xterm", tty=True, token=True, turns=False):
                 os.write(master, b"fixture-success\r")
                 offset = wait_for(ready, wait_for(b"fixture-answer", offset))
                 os.write(master, b"fixture-failure\r")
-                wait_for(ready, wait_for(b"axio: ", offset))
+                offset = wait_for(ready, wait_for(b"axio: ", offset))
+                if tty and terminal != "dumb":
+                    os.write(master, b"/new\r")
+                    wait_for(ready, wait_for(b"new session", offset))
             os.write(master, b"\x03\x03")
             deadline = time.monotonic() + 8
             while read(deadline):
@@ -101,7 +104,7 @@ def capture(port, terminal="xterm", tty=True, token=True, turns=False):
 
 def reports(output, pid):
     bodies = re.findall(rb"\x1b\]7577;(.*?)\x1b\\", output)
-    if len(bodies) != 2 or TOKEN.encode() in output:
+    if len(bodies) != 3 or TOKEN.encode() in output:
         return False
     for body in bodies:
         payload, mac = body.split(b":mac=")
@@ -109,14 +112,18 @@ def reports(output, pid):
             return False
         if hashlib.sha256(payload + b":" + TOKEN.encode()).hexdigest().encode() != mac:
             return False
-        if START + b"\x1b]7577;" + body + b"\x1b\\" not in output:
+        if START + b"\x1b]7577;" + body + b"\x1b\\" + END not in output:
             return False
-    argv, cwd = bodies[0].split(b":argv=")[1].split(b":cwd=")
-    argv = [base64.b64decode(item).decode() for item in argv.split(b",")]
-    return (argv[0] == str(BIN) and argv[1] == "--session"
-            and Path(argv[2]).is_file()
-            and base64.b64decode(cwd.split(b":")[0]).decode() == str(HOME)
-            and b":clear=1:" in bodies[1])
+    paths = []
+    for body in bodies[:-1]:
+        argv, cwd = body.split(b":argv=")[1].split(b":cwd=")
+        argv = [base64.b64decode(item).decode() for item in argv.split(b",")]
+        if (argv[0] != str(BIN) or argv[1] != "--session"
+                or not Path(argv[2]).is_file() or argv[3] != "--profile"
+                or base64.b64decode(cwd.split(b":")[0]).decode() != str(HOME)):
+            return False
+        paths.append(argv[2])
+    return paths[0] != paths[1] and b":clear=1:" in bodies[-1]
 
 def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
@@ -136,7 +143,7 @@ def main():
              frame(b"done:app=axio", progress(0)), frame(b"error:app=axio", progress(2, 100)),
          ))),
         ("Ctrl-C clears progress and program status", frame(b"clear", progress(0)) in out),
-        ("signed resume sets the exact session and clears it on exit", reports(out, pid)),
+        ("signed resume follows the saved session and clears on exit", reports(out, pid)),
         ("child commands do not inherit the resume token", b"\r\nfixture-env-clean\r\n" in out),
         ("no token disables resume only", b"\x1b]7577;" not in no_token and frame(b"idle:app=axio") in no_token),
         ("reports are silent on dumb terminals and redirected stdout", not re.search(OSC, dumb + pipe)),

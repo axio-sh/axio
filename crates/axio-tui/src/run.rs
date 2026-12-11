@@ -650,11 +650,14 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let raw = term::RawMode::enter(resume_token).ok_or("could not configure the terminal")?;
     term.reports = raw.reports;
     term.report(ProgramStatus::Idle);
-    raw.resume(
-        agent.session.as_ref().map(|s| s.path.as_path()),
-        &cwd,
-        &profile.name,
-    );
+    let report_resume = |agent: &Agent| {
+        raw.resume(
+            agent.session.as_ref().map(|s| s.path.as_path()),
+            &cwd,
+            &profile.name,
+        );
+    };
+    report_resume(&agent);
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
@@ -701,7 +704,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             "{}",
             term.dim(&format!("not signed in to {} yet", agent.model.provider))
         );
+        term.report(ProgramStatus::Auth);
         interactive::login(&mut agent, &mut term, &mut models, "");
+        term.report(ProgramStatus::Idle);
         if auth::missing_key(&agent.model.provider) {
             eprintln!(
                 "{}",
@@ -752,12 +757,10 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ("/logout", p) => interactive::logout(&mut term, &mut models, p),
             ("/effort", "") => interactive::pick_effort(&mut agent, &mut term),
             ("/resume", _) => {
-                interactive::resume(&mut agent, &mut term, &sessions);
-                raw.resume(
-                    agent.session.as_ref().map(|s| s.path.as_path()),
-                    &cwd,
-                    &profile.name,
-                );
+                if interactive::resume(&mut agent, &mut term, &sessions) {
+                    term.report(ProgramStatus::Ready);
+                    report_resume(&agent);
+                }
             }
             ("/new" | "/clear", _) => {
                 shell_notes.clear();
@@ -765,12 +768,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.context = 0;
                 if agent.session.is_some() {
                     agent.session = Some(session::Session::create(&sessions, &cwd)?);
-                    raw.resume(
-                        agent.session.as_ref().map(|s| s.path.as_path()),
-                        &cwd,
-                        &profile.name,
-                    );
+                    report_resume(&agent);
                 }
+                term.report(ProgramStatus::Ready);
                 eprintln!("{}", term.dim("new session"));
             }
             ("/compact", _) => match agent.compact("manual", &mut term) {
@@ -940,7 +940,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     Ok(()) => ProgramStatus::Done,
                     Err(e) if e == agent::ABORTED => {
                         term.event(Event::Notice("stopped"));
-                        ProgramStatus::Stopped
+                        ProgramStatus::Ready
                     }
                     Err(e) => {
                         term.event(Event::Notice(""));
