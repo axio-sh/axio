@@ -19,7 +19,7 @@ know first is what it turns down.
 Bug fixes need no issue first.
 
 Questions, and ideas that are not yet a proposal, go to
-[Discussions](https://github.com/umbra-me/axio/discussions).
+[Discussions](https://github.com/axio-sh/axio/discussions).
 
 ## Building and checking
 

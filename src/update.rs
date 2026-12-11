@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-const LATEST: &str = "https://api.github.com/repos/umbra-me/axio/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/axio-sh/axio/releases/latest";
 /// Larger than any build; stops a bad server from filling memory.
 const MAX_BYTES: u64 = 256 << 20;
 

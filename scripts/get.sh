@@ -14,9 +14,9 @@
 #
 # To take axio out again, from the same folder:
 #   curl -fsSL https://axio.sh/install | sh -s -- --uninstall
-# This file is umbra-me/axio's scripts/get.sh; axio.sh serves a copy of it.
+# This file is axio-sh/axio's scripts/get.sh; axio.sh serves a copy of it.
 set -eu
-repo=umbra-me/axio
+repo=axio-sh/axio
 # The folder is settled before anything is written or removed. An empty
 # HOME is no home: the default would be a folder at the root.
 if [ -n "${AXIO_INSTALL_DIR:-}" ]; then

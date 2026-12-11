@@ -5,7 +5,7 @@ set -eu
 v=${1:?usage: sh scripts/formula.sh X.Y.Z}
 v=${v#v}
 cd "$(dirname "$0")/.."
-url=https://github.com/umbra-me/axio/releases/download/v$v
+url=https://github.com/axio-sh/axio/releases/download/v$v
 sums=$(curl -fsSL "$url/SHA256SUMS")
 sha() {
   s=$(printf '%s\n' "$sums" | awk -v f="axio-$1" '$2 == f || $2 == "*" f { print $1 }')
@@ -16,7 +16,7 @@ cat > Formula/axio.rb <<RUBY
 # Written by scripts/formula.sh; do not edit by hand.
 class Axio < Formula
   desc "Minimal, fast coding agent in one Rust binary"
-  homepage "https://github.com/umbra-me/axio"
+  homepage "https://github.com/axio-sh/axio"
   version "$v"
   license "Apache-2.0"
 
