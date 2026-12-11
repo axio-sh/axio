@@ -68,7 +68,50 @@ pub struct Binding {
 
 impl Binding {
     fn same_place(&self, keys: &[Keystroke], when: &Option<KeyBindingContextPredicate>) -> bool {
-        self.parsed == keys && &self.when == when
+        self.parsed == keys && same_when(&self.when, when)
+    }
+}
+
+/// Whether two `when` clauses say the same, however their `&&` and `||`
+/// operands are ordered.
+pub fn same_when(
+    a: &Option<KeyBindingContextPredicate>,
+    b: &Option<KeyBindingContextPredicate>,
+) -> bool {
+    a.as_ref().map(normal) == b.as_ref().map(normal)
+}
+
+/// A predicate written one way: the operands of each run of `&&` or `||`
+/// flattened and sorted.
+pub fn normal(predicate: &KeyBindingContextPredicate) -> String {
+    use KeyBindingContextPredicate as P;
+    fn operands<'a>(
+        p: &'a KeyBindingContextPredicate,
+        and: bool,
+        out: &mut Vec<&'a KeyBindingContextPredicate>,
+    ) {
+        match (p, and) {
+            (P::And(a, b), true) | (P::Or(a, b), false) => {
+                operands(a, and, out);
+                operands(b, and, out);
+            }
+            _ => out.push(p),
+        }
+    }
+    match predicate {
+        P::Identifier(name) => name.to_string(),
+        P::Equal(k, v) => format!("{k} == {v}"),
+        P::NotEqual(k, v) => format!("{k} != {v}"),
+        P::Not(inner) => format!("!({})", normal(inner)),
+        P::Descendant(a, b) => format!("({} > {})", normal(a), normal(b)),
+        P::And(..) | P::Or(..) => {
+            let and = matches!(predicate, P::And(..));
+            let mut parts = Vec::new();
+            operands(predicate, and, &mut parts);
+            let mut parts: Vec<String> = parts.into_iter().map(normal).collect();
+            parts.sort();
+            format!("({})", parts.join(if and { " && " } else { " || " }))
+        }
     }
 }
 
@@ -200,8 +243,15 @@ pub fn merge(defaults: Vec<Binding>, path: &Path, text: &str, os: OperatingSyste
             }) => {
                 let mut freed = false;
                 let mut kept = Vec::with_capacity(merged.bindings.len());
+                // A `null` with no `when` frees the key in every context.
+                let everywhere = command.is_none() && when.is_none();
                 for old in std::mem::take(&mut merged.bindings) {
-                    if !old.same_place(&parsed, &when) {
+                    let here = if everywhere {
+                        old.parsed == parsed
+                    } else {
+                        old.same_place(&parsed, &when)
+                    };
+                    if !here {
                         kept.push(old);
                         continue;
                     }
@@ -351,34 +401,43 @@ pub fn parse_keys(keys: &str, os: OperatingSystem) -> Result<Vec<Keystroke>, Str
     Ok(parsed)
 }
 
-/// A `when` clause, refusing contexts no view sets.
+/// A `when` clause, refusing contexts no view sets and values a context
+/// key never has.
 pub fn parse_when(when: &str) -> Result<KeyBindingContextPredicate, String> {
     let predicate = KeyBindingContextPredicate::parse(when)
         .map_err(|e| format!("\"when\" does not parse: {e}"))?;
-    let mut unknown = Vec::new();
-    names(&predicate, &mut unknown);
-    match unknown.first() {
-        Some(name) => Err(format!(
-            "\"when\" names \"{name}\", which no view sets; the contexts are {}",
-            CONTEXTS.join(", ")
-        )),
+    let mut wrong = Vec::new();
+    check(&predicate, &mut wrong);
+    match wrong.into_iter().next() {
+        Some(message) => Err(message),
         None => Ok(predicate),
     }
 }
 
-fn names(predicate: &KeyBindingContextPredicate, unknown: &mut Vec<String>) {
+fn check(predicate: &KeyBindingContextPredicate, wrong: &mut Vec<String>) {
     use KeyBindingContextPredicate as P;
     match predicate {
-        P::Identifier(name) if !CONTEXTS.contains(&name.as_ref()) => unknown.push(name.to_string()),
+        P::Identifier(name) if !CONTEXTS.contains(&name.as_ref()) => wrong.push(format!(
+            "\"when\" names \"{name}\", which no view sets; the contexts are {}",
+            CONTEXTS.join(", ")
+        )),
         P::Identifier(_) => {}
-        P::Equal(key, _) | P::NotEqual(key, _) if !CONTEXT_KEYS.contains(&key.as_ref()) => {
-            unknown.push(key.to_string())
+        P::Equal(key, value) | P::NotEqual(key, value) => {
+            match CONTEXT_KEYS.iter().find(|(k, _)| *k == key.as_ref()) {
+                None => wrong.push(format!(
+                    "\"when\" compares \"{key}\", which no view sets; only os has a value"
+                )),
+                Some((_, values)) if !values.contains(&value.as_ref()) => wrong.push(format!(
+                    "{key} is never \"{value}\"; it is one of {}",
+                    values.join(", ")
+                )),
+                Some(_) => {}
+            }
         }
-        P::Equal(..) | P::NotEqual(..) => {}
-        P::Not(inner) => names(inner, unknown),
+        P::Not(inner) => check(inner, wrong),
         P::Descendant(a, b) | P::And(a, b) | P::Or(a, b) => {
-            names(a, unknown);
-            names(b, unknown);
+            check(a, wrong);
+            check(b, wrong);
         }
     }
 }
@@ -432,6 +491,7 @@ fn element_lines(text: &str) -> Vec<usize> {
 mod tests {
     use super::*;
     use OperatingSystem::{Linux, Mac, Windows};
+    use gpui::KeyContext;
 
     fn run(text: &str, os: OperatingSystem) -> Merged {
         merge(
@@ -497,8 +557,9 @@ mod tests {
                 for keys in command.default_keys(os) {
                     let parsed = parse_keys(keys, os).unwrap();
                     let when = command.when.map(|w| parse_when(w).unwrap());
-                    if let Some((_, _, other)) =
-                        seen.iter().find(|(k, w, _)| k == &parsed && w == &when)
+                    if let Some((_, _, other)) = seen
+                        .iter()
+                        .find(|(k, w, _)| k == &parsed && same_when(w, &when))
                     {
                         panic!("{os:?}: {keys} is both {other} and {}", command.id);
                     }
@@ -512,6 +573,158 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The command a default key runs with focus in `stack` (outermost
+    /// first; each level's names separated by spaces), by GPUI's rule: the
+    /// deepest matching context wins, a binding with no `when` counts as
+    /// the deepest, and among equals the later one wins.
+    fn resolve(keys: &str, stack: &[&str], os: OperatingSystem) -> Option<&'static str> {
+        let contexts: Vec<KeyContext> = stack
+            .iter()
+            .map(|names| {
+                let mut context = KeyContext::new_with_defaults(os);
+                for name in names.split_whitespace() {
+                    context.add(name.to_string());
+                }
+                context
+            })
+            .collect();
+        let parsed = parse_keys(keys, os).unwrap();
+        let mut best: Option<(usize, &'static str)> = None;
+        for command in commands::COMMANDS {
+            for keys in command.default_keys(os) {
+                if parse_keys(keys, os).unwrap() != parsed {
+                    continue;
+                }
+                let depth = match command.when {
+                    None => Some(contexts.len()),
+                    Some(when) => parse_when(when).unwrap().depth_of(&contexts),
+                };
+                if let Some(depth) = depth
+                    && best.is_none_or(|(at, _)| depth >= at)
+                {
+                    best = Some((depth, command.id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    #[test]
+    fn close_in_a_terminal_inside_a_pane_closes_the_pane() {
+        for (os, keys) in [(Mac, "cmd-w"), (Linux, "ctrl-w"), (Windows, "ctrl-w")] {
+            assert_eq!(
+                resolve(keys, &["Workspace", "Pane", "Terminal"], os),
+                Some("close-pane")
+            );
+            assert_eq!(resolve(keys, &["Workspace"], os), Some("close-window"));
+        }
+    }
+
+    #[test]
+    fn answers_and_stop_follow_whether_an_agent_asks() {
+        let asking = ["Workspace Asking", "Thread", "Composer"];
+        let not = ["Workspace", "Thread", "Composer"];
+        assert_eq!(resolve("cmd-enter", &asking, Mac), Some("allow"));
+        assert_eq!(resolve("cmd-enter", &not, Mac), Some("send-and-next"));
+        assert_eq!(resolve("ctrl-.", &asking, Linux), Some("reject"));
+        assert_eq!(resolve("ctrl-.", &not, Linux), Some("stop"));
+    }
+
+    #[test]
+    fn enter_and_escape_belong_to_an_input_method_while_it_composes() {
+        let composing = ["", "Palette", "TextField composing"];
+        let typing = ["", "Palette", "TextField"];
+        assert_eq!(resolve("enter", &composing, Mac), Some("field-commit"));
+        assert_eq!(resolve("enter", &typing, Mac), Some("palette-run"));
+        assert_eq!(resolve("escape", &composing, Linux), Some("field-cancel"));
+        assert_eq!(resolve("escape", &typing, Linux), Some("palette-close"));
+    }
+
+    #[test]
+    fn no_key_is_both_unscoped_and_scoped() {
+        // A key with no `when` counts as the deepest context, so it would
+        // beat every scoped use of the same key.
+        for os in [Mac, Linux, Windows] {
+            let all: Vec<(Vec<Keystroke>, &Command)> = commands::COMMANDS
+                .iter()
+                .flat_map(|c| {
+                    c.default_keys(os)
+                        .iter()
+                        .map(move |k| (parse_keys(k, os).unwrap(), c))
+                })
+                .collect();
+            for (keys, a) in all.iter().filter(|(_, c)| c.when.is_none()) {
+                if let Some((_, b)) = all.iter().find(|(k, c)| k == keys && c.when.is_some()) {
+                    panic!(
+                        "{os:?}: {} has no context but {} scopes the same key",
+                        a.id, b.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn os_is_compared_on_every_context_and_only_with_real_values() {
+        let with_os = |names: &[&str]| -> Vec<KeyContext> {
+            names
+                .iter()
+                .map(|n| {
+                    let mut c = KeyContext::new_with_defaults(Linux);
+                    c.add(n.to_string());
+                    c
+                })
+                .collect()
+        };
+        let not_linux = parse_when("os != linux").unwrap();
+        let linux = parse_when("os == linux").unwrap();
+        let stack = with_os(&["Workspace", "Thread"]);
+        assert_eq!(not_linux.depth_of(&stack), None);
+        assert!(linux.depth_of(&stack).is_some());
+        // Why every context must carry it: one without `os` reads as "not
+        // linux".
+        let bare = vec![KeyContext::parse("Workspace").unwrap()];
+        assert!(not_linux.depth_of(&bare).is_some());
+        let wrong = parse_when("os == mac").unwrap_err();
+        assert!(wrong.contains("macos"), "{wrong}");
+        assert!(parse_when("os == windows && Thread").is_ok());
+        assert!(parse_when("theme == dark").is_err());
+    }
+
+    #[test]
+    fn null_without_when_frees_the_key_everywhere() {
+        let text = r#"[
+  { "key": "cmd-y", "command": "quit", "when": "Thread" },
+  { "key": "cmd-y", "command": "toggle-theme", "when": "List" },
+  { "key": "cmd-y", "command": null },
+  { "key": "escape", "command": null }
+]"#;
+        let merged = run(text, Mac);
+        assert_eq!(merged.problems, []);
+        assert_eq!(bound_to(&merged, "cmd-y", Mac), Vec::<&str>::new());
+        assert_eq!(bound_to(&merged, "escape", Mac), Vec::<&str>::new());
+        let freed: Vec<_> = merged.unbound.iter().map(|b| b.command.id).collect();
+        assert_eq!(freed, ["palette-close", "field-cancel"]);
+    }
+
+    #[test]
+    fn the_order_inside_a_when_does_not_matter() {
+        let text = r#"[
+  { "key": "cmd-y", "command": "quit", "when": "Thread && Composer" },
+  { "key": "cmd-y", "command": null, "when": "Composer && Thread" },
+  { "key": "cmd-u", "command": "quit", "when": "List || (Thread && Composer)" },
+  { "key": "cmd-u", "command": "toggle-theme", "when": "Composer && Thread || List" }
+]"#;
+        let merged = run(text, Mac);
+        assert_eq!(bound_to(&merged, "cmd-y", Mac), Vec::<&str>::new());
+        assert_eq!(bound_to(&merged, "cmd-u", Mac), ["toggle-theme"]);
+        assert_eq!(lines(&merged), [(Some(5), Kind::Conflict)]);
+        assert_eq!(
+            normal(&parse_when("Thread && (List || Composer) && !Asking").unwrap()),
+            normal(&parse_when("!Asking && (Composer || List) && Thread").unwrap())
+        );
     }
 
     #[test]

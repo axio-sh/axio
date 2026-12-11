@@ -10,13 +10,18 @@ pub struct Entry {
     pub id: &'static str,
     pub title: &'static str,
     pub group: Group,
+    /// The key as the system shows it (`⌘Q`).
     pub keys: Option<String>,
+    /// The same key in the form screen readers take (`Meta+Q`).
+    pub aria_keys: Option<String>,
 }
 
-/// A shown entry and the title's matched characters (by `char` index).
+/// A shown entry, its score, and the title's matched characters (by
+/// `char` index; empty when the id matched better than the title).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub entry: usize,
+    pub score: i32,
     pub positions: Vec<usize>,
 }
 
@@ -134,38 +139,44 @@ impl Model {
         // A leading `>` asks for commands, which is all there is so far.
         let query = self.query.trim_start();
         let query = query.strip_prefix('>').unwrap_or(query).trim();
-        let mut groups: Vec<(Group, Vec<(i32, Shown)>)> = Vec::new();
+        let mut groups: Vec<(Group, Vec<Shown>)> = Vec::new();
         let mut recent: Vec<(usize, Shown)> = Vec::new();
         for (ix, entry) in self.entries.iter().enumerate() {
             let (score, positions) = if query.is_empty() {
                 (0, Vec::new())
             } else {
-                // The title is what the person reads, so it wins when it
-                // matches at all; the id (what keybindings.json names) is
-                // the fallback.
-                match fuzzy::score(query, entry.title) {
-                    Some(t) => (t.score, t.positions),
-                    None => match fuzzy::score(query, entry.id) {
-                        Some(i) => (i.score, Vec::new()),
-                        None => continue,
-                    },
+                // Both the title (what the person reads) and the id (what
+                // keybindings.json names) count; the title's letters are
+                // highlighted only when it is the better match.
+                let title = fuzzy::score(query, entry.title);
+                let id = fuzzy::score(query, entry.id);
+                match (title, id) {
+                    (Some(t), Some(i)) if i.score > t.score => (i.score, Vec::new()),
+                    (Some(t), _) => (t.score, t.positions),
+                    (None, Some(i)) => (i.score, Vec::new()),
+                    (None, None) => continue,
                 }
+            };
+            let rank = self.recency(entry.id);
+            let bonus = if query.is_empty() {
+                0
+            } else {
+                rank.map_or(0, |r| (RECENT_BONUS - 3 * r as i32).max(0))
             };
             let shown = Shown {
                 entry: ix,
+                score: score + bonus,
                 positions,
             };
-            let rank = self.recency(entry.id);
             if query.is_empty()
                 && let Some(rank) = rank
             {
                 recent.push((rank, shown));
                 continue;
             }
-            let bonus = rank.map_or(0, |r| (RECENT_BONUS - 3 * r as i32).max(0));
             match groups.iter_mut().find(|(g, _)| *g == entry.group) {
-                Some((_, members)) => members.push((score + bonus, shown)),
-                None => groups.push((entry.group, vec![(score + bonus, shown)])),
+                Some((_, members)) => members.push(shown),
+                None => groups.push((entry.group, vec![shown])),
             }
         }
         recent.sort_by_key(|(rank, _)| *rank);
@@ -185,16 +196,24 @@ impl Model {
         add(RECENT_HEADING, recent.into_iter().map(|(_, s)| s).collect());
         for (group, mut members) in groups {
             // Stable: equal scores keep the table's order.
-            members.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-            add(group.label(), members.into_iter().map(|(_, s)| s).collect());
+            members.sort_by_key(|s| std::cmp::Reverse(s.score));
+            add(group.label(), members);
         }
-        self.selected = 0;
+        // Groups keep their order, so the best match may not be first: it
+        // is the one highlighted, the first of the best when tied.
+        self.selected = self
+            .shown
+            .iter()
+            .enumerate()
+            .max_by_key(|(ix, s)| (s.score, std::cmp::Reverse(*ix)))
+            .map_or(0, |(ix, _)| ix);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::commands::COMMANDS;
 
     fn entry(id: &'static str, title: &'static str, group: Group) -> Entry {
         Entry {
@@ -202,6 +221,7 @@ mod tests {
             title,
             group,
             keys: None,
+            aria_keys: None,
         }
     }
 
@@ -262,9 +282,14 @@ mod tests {
         model.type_text("cl");
         // Groups keep their order whatever the scores.
         assert_eq!(ids(&model), ["close-window", "toggle-theme"]);
-        assert_eq!(model.shown()[0].positions, [0, 1]);
         model.type_text("o");
         assert_eq!(ids(&model), ["close-window"]);
+        model.delete_back();
+        model.delete_back();
+        assert_eq!(model.query(), "c");
+        model.set_query("ctw");
+        // Only the title has these letters, so they are highlighted.
+        assert_eq!(model.shown()[0].positions, [0, 6, 10]);
         model.delete_back();
         model.delete_back();
         model.delete_back();
@@ -301,6 +326,47 @@ mod tests {
         let mut model = Model::new(twins(), vec!["c"]);
         model.set_query("o");
         assert_eq!(ids(&model), ["a", "c", "b"]);
+    }
+
+    /// Every listable command in the real table, those still to come
+    /// included, as the palette will hold them once they land.
+    fn table() -> Vec<Entry> {
+        COMMANDS
+            .iter()
+            .filter(|c| c.group != Group::Hidden)
+            .map(|c| entry(c.id, c.title, c.group))
+            .collect()
+    }
+
+    #[test]
+    fn the_best_match_is_highlighted_wherever_its_group_is() {
+        let mut model = Model::new(table(), Vec::new());
+        model.set_query("tt");
+        assert_eq!(model.selected().unwrap().id, "toggle-theme");
+        // It is not the first row: the groups before it stay in place.
+        assert_ne!(model.selected_ix(), Some(0));
+        assert!(matches!(model.lines()[0], Line::Heading(_)));
+        let line = model.selected_line().unwrap();
+        assert!(matches!(model.lines()[line], Line::Item(_)));
+    }
+
+    #[test]
+    fn quit_comes_before_quick_open() {
+        let mut model = Model::new(table(), Vec::new());
+        model.set_query("q");
+        let shown = ids(&model);
+        let at = |id| shown.iter().position(|i| *i == id).unwrap();
+        assert!(at("quit") < at("quick-open"), "{shown:?}");
+        assert_eq!(model.selected().unwrap().id, "quit");
+    }
+
+    #[test]
+    fn an_id_that_matches_better_wins_without_highlighting() {
+        let mut model = Model::new(table(), Vec::new());
+        model.set_query("full-screen");
+        assert_eq!(model.selected().unwrap().id, "full-screen");
+        let selected = &model.shown()[model.selected_ix().unwrap()];
+        assert!(selected.positions.is_empty());
     }
 
     #[test]

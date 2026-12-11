@@ -19,6 +19,7 @@ pub mod bench;
 pub mod components;
 pub mod keys;
 pub mod palette;
+pub mod text_field;
 pub mod theme;
 pub mod transcript;
 mod window;

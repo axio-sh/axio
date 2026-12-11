@@ -12,7 +12,10 @@ pub mod file;
 
 use crate::theme::Theme;
 use file::{Binding, Merged, Problem};
-use gpui::{App, Global, KeyBinding, KeyBindingContextPredicate, OperatingSystem, Unbind, actions};
+use gpui::{
+    App, Global, KeyBinding, KeyBindingContextPredicate, KeyContext, Keystroke, OperatingSystem,
+    Unbind, actions,
+};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -50,6 +53,17 @@ impl Keys {
     pub fn problems(&self) -> &[Problem] {
         &self.merged.problems
     }
+}
+
+/// The key context for a view: `os` (so `when` clauses can test it) and
+/// the view's name. Every view that sets a key context uses this: GPUI
+/// reads an `os != …` test as true on any context without `os`.
+pub fn key_context(view: Option<&'static str>, cx: &App) -> KeyContext {
+    let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
+    if let Some(view) = view {
+        context.add(view);
+    }
+    context
 }
 
 /// `~/.axio/keybindings.json`, with the home folder the core uses.
@@ -158,6 +172,52 @@ fn register(cx: &mut App) {
     });
 }
 
+/// A binding as screen readers take shortcuts (`Meta+Q`, `Control+Shift+Tab`),
+/// or `None` for a sequence of keystrokes, which that form cannot say.
+pub fn aria(binding: &KeyBinding) -> Option<String> {
+    match binding.keystrokes() {
+        [one] => Some(aria_keystroke(one.inner())),
+        _ => None,
+    }
+}
+
+/// One keystroke in the accessibility form: modifiers, then the key by its
+/// DOM name.
+pub fn aria_keystroke(keystroke: &Keystroke) -> String {
+    let m = keystroke.modifiers;
+    let mut parts: Vec<String> = [
+        (m.control, "Control"),
+        (m.alt, "Alt"),
+        (m.shift, "Shift"),
+        (m.platform, "Meta"),
+        (m.function, "Fn"),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .map(|(_, name)| name.to_string())
+    .collect();
+    let key = match keystroke.key.as_str() {
+        "up" => "ArrowUp".to_string(),
+        "down" => "ArrowDown".to_string(),
+        "left" => "ArrowLeft".to_string(),
+        "right" => "ArrowRight".to_string(),
+        "enter" => "Enter".to_string(),
+        "escape" => "Escape".to_string(),
+        "tab" => "Tab".to_string(),
+        "space" => "Space".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Delete".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        // Letters, digits, punctuation and F1–F24.
+        key => key.to_uppercase(),
+    };
+    parts.push(key);
+    parts.join("+")
+}
+
 /// How a binding reads on `os`, as GPUI shows keystrokes (`⌘K`, `ctrl-K`).
 pub fn display(binding: &KeyBinding, os: OperatingSystem) -> String {
     binding
@@ -172,19 +232,16 @@ pub fn display(binding: &KeyBinding, os: OperatingSystem) -> String {
 mod tests {
     use super::*;
     use crate::theme::Mode;
-    use gpui::{
-        Context, FocusHandle, KeyContext, TestAppContext, VisualTestContext, Window, div,
-        prelude::*,
-    };
+    use gpui::{Context, FocusHandle, TestAppContext, VisualTestContext, Window, div, prelude::*};
 
     struct Root {
         focus: FocusHandle,
     }
 
     impl Render for Root {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
-                .key_context("Thread")
+                .key_context(key_context(Some("Thread"), cx))
                 .track_focus(&self.focus)
                 .size_full()
         }
@@ -317,27 +374,45 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn answers_win_over_the_composer_while_an_agent_asks() {
-        let when = |id| file::parse_when(commands::find(id).unwrap().when.unwrap()).unwrap();
-        let (allow, send_next) = (when("allow"), when("send-and-next"));
-        let stack = |asking: bool| {
-            let mut root = KeyContext::default();
-            root.add("Workspace");
-            if asking {
-                root.add("Asking");
-            }
-            let thread = KeyContext::parse("Thread").unwrap();
-            let composer = KeyContext::parse("Composer").unwrap();
-            vec![root, thread, composer]
+    #[gpui::test]
+    fn a_when_on_the_system_matches_through_real_dispatch(cx: &mut TestAppContext) {
+        let os = cx.update(|cx| cx.platform_info().os);
+        let (here, elsewhere) = match os {
+            OperatingSystem::Mac => ("macos", "linux"),
+            OperatingSystem::Windows => ("windows", "macos"),
+            _ => ("linux", "windows"),
         };
-        // As GPUI matches a binding: at any depth of the focus's contexts.
-        let holds = |p: &KeyBindingContextPredicate, asking| p.depth_of(&stack(asking)).is_some();
-        assert!(holds(&allow, true) && !holds(&send_next, true));
-        assert!(!holds(&allow, false) && holds(&send_next, false));
-        let (reject, stop) = (when("reject"), when("stop"));
-        assert!(holds(&reject, true) && !holds(&stop, true));
-        assert!(!holds(&reject, false) && holds(&stop, false));
+        let text = format!(
+            r#"[
+  {{ "key": "secondary-y", "command": "toggle-theme", "when": "os == {here} && Thread" }},
+  {{ "key": "secondary-u", "command": "toggle-theme", "when": "os != {here}" }},
+  {{ "key": "secondary-i", "command": "toggle-theme", "when": "os == {elsewhere}" }}
+]"#
+        );
+        let file = UserFile::new("os", &text);
+        cx.update(|cx| {
+            cx.set_global(Theme::new(Mode::Light));
+            init(Some(file.path()), cx);
+        });
+        cx.run_until_parked();
+        let cx = open(cx);
+        cx.simulate_keystrokes("secondary-u secondary-i");
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Light);
+        cx.simulate_keystrokes("secondary-y");
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Dark);
+        assert_eq!(cx.update(|_, cx| Keys::get(cx).problems().len()), 0);
+    }
+
+    #[test]
+    fn shortcuts_read_as_screen_readers_expect() {
+        let os = OperatingSystem::Mac;
+        let one = |k| aria_keystroke(&Keystroke::parse_with_os(k, os).unwrap());
+        assert_eq!(one("cmd-q"), "Meta+Q");
+        assert_eq!(one("ctrl-shift-tab"), "Control+Shift+Tab");
+        assert_eq!(one("alt-up"), "Alt+ArrowUp");
+        assert_eq!(one("f2"), "F2");
+        assert_eq!(one("cmd-,"), "Meta+,");
+        assert_eq!(one("ctrl-alt-m"), "Control+Alt+M");
     }
 
     #[test]

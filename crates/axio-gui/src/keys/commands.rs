@@ -20,6 +20,7 @@ pub enum Category {
     Asking,
     Workspace,
     Palette,
+    Field,
 }
 
 impl Category {
@@ -32,6 +33,7 @@ impl Category {
             Category::Asking => "When an agent asks",
             Category::Workspace => "In the workspace",
             Category::Palette => "In the palette",
+            Category::Field => "In a text field",
         }
     }
 }
@@ -41,6 +43,8 @@ impl Category {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     ThisThread,
+    /// Threads by title; filled by the threads slice (U3).
+    GoTo,
     New,
     Commands,
     Settings,
@@ -53,6 +57,7 @@ impl Group {
     pub fn label(self) -> &'static str {
         match self {
             Group::ThisThread => "This thread",
+            Group::GoTo => "Go to",
             Group::New => "New",
             Group::Commands => "Commands",
             Group::Settings => "Settings",
@@ -108,9 +113,11 @@ impl Command {
     }
 }
 
-/// The key contexts views set with `key_context`, for checking `when`
+/// The key contexts views set with `key_context` (through
+/// [`crate::keys::key_context`], which adds `os`), for checking `when`
 /// clauses. `Asking` sits on the window's root while an agent waits for an
-/// answer, so its keys work wherever focus is.
+/// answer, so its keys work wherever focus is. A text field adds
+/// `composing` while an input method has marked text.
 pub const CONTEXTS: &[&str] = &[
     "List",
     "Thread",
@@ -121,10 +128,12 @@ pub const CONTEXTS: &[&str] = &[
     "Terminal",
     "Palette",
     "Dialog",
+    "TextField",
+    "composing",
 ];
 
-/// Context keys with a value (`os == macos`); GPUI sets `os` itself.
-pub const CONTEXT_KEYS: &[&str] = &["os"];
+/// Context keys with a value, and the values each may have.
+pub const CONTEXT_KEYS: &[(&str, &[&str])] = &[("os", &["macos", "linux", "windows"])];
 
 pub fn find(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
@@ -162,6 +171,8 @@ use Status::{Available, Later, MacOnly};
 const NONE: (&[&str], &[&str]) = (&[], &[]);
 const COMPOSER_ONLY: Option<&str> = Some("Composer && !Asking");
 const TRANSCRIPT: Option<&str> = Some("Thread && !Composer");
+const FIELD: &str = "TextField";
+const COMPOSING: &str = "TextField && composing";
 
 #[rustfmt::skip]
 pub static COMMANDS: &[Command] = &[
@@ -170,8 +181,10 @@ pub static COMMANDS: &[Command] = &[
         (&["cmd-k"], &["ctrl-k"]), None, Available),
     command("toggle-theme", "Switch between light and dark", C::Anywhere, G::Settings, "axio::ToggleTheme",
         NONE, None, Available),
+    // Not in a pane: a key with no context would beat the pane's own ⌘W at
+    // any depth.
     command("close-window", "Close the window", C::Anywhere, G::Commands, "axio::CloseWindow",
-        (&["cmd-w"], &["ctrl-w"]), None, Available),
+        (&["cmd-w"], &["ctrl-w"]), Some("!Pane"), Available),
     command("minimise", "Minimise the window", C::Anywhere, G::Commands, "axio::Minimise",
         (&["cmd-m"], &[]), None, Available),
     command("full-screen", "Enter or leave full screen", C::Anywhere, G::Commands, "axio::ToggleFullScreen",
@@ -191,6 +204,54 @@ pub static COMMANDS: &[Command] = &[
         (&["enter"], &["enter"]), Some("Palette"), Available),
     command("palette-close", "Close the palette", C::Palette, G::Hidden, "palette::Dismiss",
         (&["escape"], &["escape"]), Some("Palette"), Available),
+
+    // In a text field (the palette's, and the list's search later).
+    command("field-left", "Move left", C::Field, G::Hidden, "text_field::Left",
+        (&["left", "ctrl-b"], &["left"]), Some(FIELD), Available),
+    command("field-right", "Move right", C::Field, G::Hidden, "text_field::Right",
+        (&["right", "ctrl-f"], &["right"]), Some(FIELD), Available),
+    command("field-select-left", "Select left", C::Field, G::Hidden, "text_field::SelectLeft",
+        (&["shift-left"], &["shift-left"]), Some(FIELD), Available),
+    command("field-select-right", "Select right", C::Field, G::Hidden, "text_field::SelectRight",
+        (&["shift-right"], &["shift-right"]), Some(FIELD), Available),
+    command("field-word-left", "Move to the previous word", C::Field, G::Hidden, "text_field::WordLeft",
+        (&["alt-left"], &["ctrl-left"]), Some(FIELD), Available),
+    command("field-word-right", "Move to the next word", C::Field, G::Hidden, "text_field::WordRight",
+        (&["alt-right"], &["ctrl-right"]), Some(FIELD), Available),
+    command("field-select-word-left", "Select to the previous word", C::Field, G::Hidden, "text_field::SelectWordLeft",
+        (&["alt-shift-left"], &["ctrl-shift-left"]), Some(FIELD), Available),
+    command("field-select-word-right", "Select to the next word", C::Field, G::Hidden, "text_field::SelectWordRight",
+        (&["alt-shift-right"], &["ctrl-shift-right"]), Some(FIELD), Available),
+    command("field-home", "Move to the start", C::Field, G::Hidden, "text_field::Home",
+        (&["cmd-left", "home", "ctrl-a"], &["home"]), Some(FIELD), Available),
+    command("field-end", "Move to the end", C::Field, G::Hidden, "text_field::End",
+        (&["cmd-right", "end", "ctrl-e"], &["end"]), Some(FIELD), Available),
+    command("field-select-home", "Select to the start", C::Field, G::Hidden, "text_field::SelectHome",
+        (&["cmd-shift-left", "shift-home"], &["shift-home"]), Some(FIELD), Available),
+    command("field-select-end", "Select to the end", C::Field, G::Hidden, "text_field::SelectEnd",
+        (&["cmd-shift-right", "shift-end"], &["shift-end"]), Some(FIELD), Available),
+    command("field-select-all", "Select all", C::Field, G::Hidden, "text_field::SelectAll",
+        (&["cmd-a"], &["ctrl-a"]), Some(FIELD), Available),
+    command("field-backspace", "Delete back", C::Field, G::Hidden, "text_field::Backspace",
+        (&["backspace", "shift-backspace"], &["backspace", "shift-backspace"]), Some(FIELD), Available),
+    command("field-delete", "Delete forward", C::Field, G::Hidden, "text_field::Delete",
+        (&["delete"], &["delete"]), Some(FIELD), Available),
+    command("field-delete-word", "Delete the previous word", C::Field, G::Hidden, "text_field::DeleteWordBack",
+        (&["alt-backspace"], &["ctrl-backspace"]), Some(FIELD), Available),
+    command("field-delete-to-start", "Delete to the start", C::Field, G::Hidden, "text_field::DeleteToStart",
+        (&["cmd-backspace"], &[]), Some(FIELD), Available),
+    command("field-copy", "Copy", C::Field, G::Hidden, "text_field::Copy",
+        (&["cmd-c"], &["ctrl-c"]), Some(FIELD), Available),
+    command("field-cut", "Cut", C::Field, G::Hidden, "text_field::Cut",
+        (&["cmd-x"], &["ctrl-x"]), Some(FIELD), Available),
+    command("field-paste", "Paste", C::Field, G::Hidden, "text_field::Paste",
+        (&["cmd-v"], &["ctrl-v"]), Some(FIELD), Available),
+    // While an input method composes, Enter and Escape belong to it: deeper
+    // than the palette's own, so they never run or close anything.
+    command("field-commit", "Finish composing", C::Field, G::Hidden, "text_field::CommitComposition",
+        (&["enter"], &["enter"]), Some(COMPOSING), Available),
+    command("field-cancel", "Cancel composing", C::Field, G::Hidden, "text_field::CancelComposition",
+        (&["escape"], &["escape"]), Some(COMPOSING), Available),
 
     // Anywhere, later.
     command("focus-next-area", "Move to the next area", C::Anywhere, G::Commands, "axio::FocusNextArea",

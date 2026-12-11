@@ -11,12 +11,13 @@ pub mod model;
 
 use crate::components::{self, Tone};
 use crate::keys::{self, OpenPalette, commands, file};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
-    HighlightStyle, KeyDownEvent, MouseButton, Role, ScrollStrategy, SharedString, StyledText,
-    Subscription, UniformListScrollHandle, Window, actions, deferred, div, prelude::*, px,
-    relative, rems, uniform_list,
+    HighlightStyle, MouseButton, Role, ScrollStrategy, StyledText, Subscription,
+    UniformListScrollHandle, Window, actions, deferred, div, prelude::*, px, relative, rems,
+    uniform_list,
 };
 use model::{Entry, Line, Model};
 
@@ -34,8 +35,12 @@ actions!(
     ]
 );
 
+// Sizes in rems, so the palette grows with the app's text size. The theme
+// has no rem tokens yet.
 /// Every list row and heading is this tall, as `uniform_list` needs.
-const ROW: f32 = 30.;
+const ROW: f32 = 1.875;
+/// The search field's height.
+const FIELD: f32 = 2.75;
 /// Rows shown before the list scrolls.
 const ROWS: usize = 12;
 
@@ -53,29 +58,43 @@ pub enum PaletteEvent {
 
 pub struct Palette {
     model: Model,
-    focus: FocusHandle,
+    field: Entity<TextField>,
     scroll: UniformListScrollHandle,
+    _field_events: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Focusable for Palette {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// Focus goes to the search field.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
     }
 }
 
 impl Palette {
     pub fn new(model: Model, cx: &mut Context<Palette>) -> Palette {
+        let field = cx.new(|cx| TextField::new("Search commands", "Search commands…", cx));
+        let events = cx.subscribe(&field, |palette, field, event, cx| match event {
+            TextFieldEvent::Changed => {
+                palette.model.set_query(field.read(cx).text());
+                palette.changed(cx);
+            }
+        });
         Palette {
             model,
-            focus: cx.focus_handle(),
+            field,
             scroll: UniformListScrollHandle::new(),
+            _field_events: events,
         }
     }
 
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    pub fn field(&self) -> &Entity<TextField> {
+        &self.field
     }
 
     fn changed(&mut self, cx: &mut Context<Palette>) {
@@ -111,60 +130,24 @@ impl Palette {
         cx.emit(PaletteEvent::Dismissed);
     }
 
-    /// Typing goes to the field; bound keys never reach here.
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Palette>) {
-        let keystroke = &event.keystroke;
-        let m = keystroke.modifiers;
-        if keystroke.key == "backspace" {
-            if m.platform || m.control {
-                self.model.set_query("");
-            } else {
-                self.model.delete_back();
-            }
-        } else if let Some(text) = keystroke.key_char.as_deref()
-            && !(m.platform || m.control || m.function)
-            && !text.chars().any(char::is_control)
-        {
-            self.model.type_text(text);
-        } else {
-            return;
-        }
-        cx.stop_propagation();
-        self.changed(cx);
-    }
-
-    fn field(&self, theme: &Theme) -> impl IntoElement {
-        let query = self.model.query().to_string();
-        let empty = query.is_empty();
-        let shown = if empty {
-            SharedString::from("Search commands…")
-        } else {
-            SharedString::from(query)
-        };
+    fn field_row(&self, theme: &Theme) -> impl IntoElement {
         div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(44.))
+            .h(rems(FIELD))
             .px(theme.space.lg)
             .border_b_1()
             .border_color(theme.colors.border)
             .font_family(theme.font.sans.clone())
             .text_size(theme.font.body)
-            .text_color(if empty {
-                theme.colors.muted
-            } else {
-                theme.colors.text
-            })
-            .when(!empty, |el| el.child(shown.clone()))
-            // The caret, after the text and before the placeholder.
-            .child(div().w(px(1.5)).h(theme.font.body).bg(theme.colors.accent))
-            .when(empty, |el| el.child(div().pl(px(2.)).child(shown)))
+            .text_color(theme.colors.text)
+            .child(self.field.clone())
     }
 
     fn row(&self, line: Line, ix: usize, theme: &Theme, cx: &Context<Palette>) -> gpui::AnyElement {
         let base = div()
-            .h(px(ROW))
+            .h(rems(ROW))
             .w_full()
             .flex()
             .flex_row()
@@ -176,6 +159,7 @@ impl Palette {
                 return base
                     .id(("palette-heading", ix))
                     .role(Role::Heading)
+                    .aria_level(2)
                     .aria_label(heading)
                     .child(components::text(theme, Tone::Muted, heading))
                     .into_any_element();
@@ -198,7 +182,9 @@ impl Palette {
             .aria_position_in_set(item + 1)
             .aria_size_of_set(self.model.shown().len())
             .when(selected, |el| el.aria_active_descendant().bg(hover))
-            .when_some(entry.keys.clone(), |el, keys| el.aria_keyshortcuts(keys))
+            .when_some(entry.aria_keys.clone(), |el, keys| {
+                el.aria_keyshortcuts(keys)
+            })
             .rounded(theme.space.radius)
             .cursor_pointer()
             .on_click(cx.listener(move |palette, _, _, cx| {
@@ -243,14 +229,20 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let lines = self.model.lines().len();
+        let found = self.model.shown().len();
+        let status = match found {
+            0 => "No commands".to_string(),
+            1 => "1 command".to_string(),
+            n => format!("{n} commands"),
+        };
         let list = if lines == 0 {
+            let message = format!("No commands match “{}”", self.model.query());
             div()
+                .id("palette-empty")
+                .role(Role::Paragraph)
+                .aria_label(message.clone())
                 .p(theme.space.lg)
-                .child(components::text(
-                    &theme,
-                    Tone::Muted,
-                    format!("No commands match “{}”", self.model.query()),
-                ))
+                .child(components::text(&theme, Tone::Muted, message))
                 .into_any_element()
         } else {
             let rows = cx.processor(|palette, range: std::ops::Range<usize>, _, cx| {
@@ -261,23 +253,18 @@ impl Render for Palette {
             });
             uniform_list("palette-results", lines, rows)
                 .track_scroll(&self.scroll)
-                .h(px(ROW * lines.min(ROWS) as f32))
+                .h(rems(ROW * lines.min(ROWS) as f32))
                 .into_any_element()
         };
         div()
             .id("palette")
-            .key_context("Palette")
-            .track_focus(&self.focus)
-            .role(Role::ComboBox)
+            .key_context(keys::key_context(Some("Palette"), cx))
+            .role(Role::Dialog)
             .aria_label("Command palette")
-            .aria_value(self.model.query().to_string())
-            .aria_placeholder("Search commands")
-            .aria_expanded(true)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
-            .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed)))
             .w(rems(40.))
             .max_w(relative(0.9))
@@ -289,7 +276,17 @@ impl Render for Palette {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
-            .child(self.field(&theme))
+            .child(self.field_row(&theme))
+            .child(
+                // Read out as the results change; takes no room.
+                div()
+                    .id("palette-status")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
             .child(
                 div()
                     .id("palette-list")
@@ -388,14 +385,13 @@ fn entries(window: &Window, cx: &App) -> Vec<Entry> {
         })
         .filter_map(|c| {
             let action = cx.build_action(c.action, None).ok()?;
-            let keys = window
-                .highest_precedence_binding_for_action(action.as_ref())
-                .map(|binding| keys::display(&binding, os));
+            let binding = window.highest_precedence_binding_for_action(action.as_ref());
             Some(Entry {
                 id: c.id,
                 title: c.title,
                 group: c.group,
-                keys,
+                keys: binding.as_ref().map(|b| keys::display(b, os)),
+                aria_keys: binding.as_ref().and_then(keys::aria),
             })
         })
         .collect()
@@ -406,6 +402,7 @@ impl Render for WithPalette {
         let top = window.viewport_size().height * 0.15;
         div()
             .id("window-root")
+            .key_context(keys::key_context(None, cx))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle))
             .size_full()
@@ -501,7 +498,7 @@ mod tests {
                 .unwrap()
                 .keys
                 .clone();
-            (palette.focus.clone(), quit)
+            (palette.focus_handle(cx), quit)
         });
         assert!(cx.update(|window, _| focused.is_focused(window)));
         let os = cx.update(|_, cx| cx.platform_info().os);
@@ -550,6 +547,36 @@ mod tests {
         assert!(shown(&root, cx).is_some());
         cx.simulate_keystrokes("secondary-k");
         assert_eq!(shown(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn enter_while_composing_finishes_the_word_and_runs_nothing(cx: &mut TestAppContext) {
+        let (root, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        let field = root.read_with(&*cx, |root, cx| {
+            root.palette().unwrap().read(cx).field().clone()
+        });
+        // An input method composing a word in Latin letters, as pinyin does.
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                use gpui::EntityInputHandler;
+                field.replace_and_mark_text_in_range(None, "theme", None, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(&root, cx).unwrap(), ["toggle-theme"]);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&root, cx).unwrap(), ["toggle-theme"], "still open");
+        assert!(!field.read_with(&*cx, |field, _| field.is_composing()));
+        assert_eq!(
+            field.read_with(&*cx, |field, _| field.text().to_string()),
+            "theme"
+        );
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Light);
+        // Now Enter runs the command.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&root, cx), None);
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Dark);
     }
 
     #[gpui::test]

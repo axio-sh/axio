@@ -4,6 +4,10 @@
 //! that follow each other beat scattered ones, and fewer letters skipped
 //! beats more.
 //!
+//! Text left over after the last matched letter costs a little, so of two
+//! otherwise equal matches the shorter, tighter one wins ("q" finds "quit"
+//! before "quick-open").
+//!
 //! Word starts are after a space or punctuation (`-`, `_`, `.`, `:`, `/`)
 //! and at a lower-to-upper case change, so `tt` finds "toggle-theme" and
 //! "ToggleTheme" alike.
@@ -25,6 +29,8 @@ const CASE: i32 = 1;
 const GAP: i32 = 3;
 /// Per character before the first matched letter.
 const LEADING: i32 = 1;
+/// Per character after the last matched letter.
+const TRAILING: i32 = 1;
 const NONE: i32 = i32::MIN / 2;
 
 fn word_start(text: &[char], at: usize) -> bool {
@@ -107,11 +113,12 @@ pub fn score(query: &str, text: &str) -> Option<Match> {
             }
         }
     }
-    let (end, &score) = best[n - 1]
+    let (end, score) = best[n - 1]
         .iter()
         .enumerate()
         .filter(|(_, s)| **s > NONE / 2)
-        .max_by_key(|(j, s)| (**s, std::cmp::Reverse(*j)))?;
+        .map(|(j, s)| (j, s - TRAILING * (m - 1 - j) as i32))
+        .max_by_key(|(j, s)| (*s, std::cmp::Reverse(*j)))?;
     let mut positions = vec![0; n];
     let mut j = end;
     for (i, slot) in positions.iter_mut().enumerate().rev() {
@@ -199,6 +206,11 @@ mod tests {
             score("te", "Go to the terminal").unwrap().positions,
             [10, 11]
         );
+    }
+
+    #[test]
+    fn of_equal_matches_the_shorter_text_wins() {
+        assert_eq!(order("q", &["quick-open", "quit"]), ["quit", "quick-open"]);
     }
 
     #[test]
