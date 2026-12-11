@@ -4,6 +4,8 @@ import http.server, json, os, pty, select, sys, threading, time
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 asked = []  # the last message of each request, in order
+# A slow reply streams until the test opens the gate, or the client hangs up.
+gate = threading.Event()
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
     def log_message(self, *a): pass
@@ -14,10 +16,10 @@ class Stub(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
         def ev(d): self.wfile.write(f'data: {json.dumps(d)}\n\n'.encode()); self.wfile.flush()
         try:
-            if 'slow reply' in last:
-                for w in ['thinking '] * 8:
-                    ev({'choices': [{'delta': {'content': w}}]}); time.sleep(0.4)
-                ev({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})
+            if str(body['messages'][-1].get('content')).endswith('slow reply'):
+                ev({'choices': [{'delta': {'content': 'thinking '}}]})
+                gate.wait(20)
+                ev({'choices': [{'delta': {'content': 'done'}, 'finish_reason': 'stop'}]})
             else:
                 ev({'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]})
             self.wfile.write(b'data: [DONE]\n\n')
@@ -44,7 +46,9 @@ def seen(text, since=0):
         read(0.05)
     return text.encode() in out[since:]
 def user(text):
-    return [i for i, m in enumerate(asked) if m.endswith(json.dumps(text) + '}')]
+    """The requests whose last message is the user's `text`, after any note axio adds."""
+    said = [json.loads(m).get('content') for m in asked]
+    return [i for i, c in enumerate(said) if isinstance(c, str) and (c == text or c.endswith('\n\n' + text))]
 def ran(text):
     """Waits up to 8 s for a request whose last message is `text`."""
     end = time.time() + 8
@@ -61,10 +65,12 @@ ok('Alt+Enter queues a follow-up', seen('follow-up 1: first task'))
 os.write(fd, b'second task\x1b\r')
 ok('a second follow-up is numbered', seen('follow-up 2: second task'))
 slow = len(asked) - 1
+gate.set()
 b, a = ran('second task'), user('first task')
 ok('both ran afterwards as their own turns, in order', a and b and slow < a[0] < b[0])
 ok('the running turn never saw them', not any('while you were working' in m for m in asked))
 
+gate.clear()
 mark = len(out)
 os.write(fd, b'slow reply\r')
 seen('thinking', mark)
@@ -98,4 +104,5 @@ os.write(fd, b'/queue clear\r')
 ok('/queue clear empties it', seen('cleared 1 queued', mark))
 read(1)
 ok('a cleared item never runs', not user('fifth task'))
+gate.set()
 os.write(fd, b'\x04'); read(0.5)

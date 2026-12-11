@@ -185,6 +185,12 @@ pub struct Keys {
     typed_ahead: VecDeque<Key>,
     /// Lines sent with Enter during a turn, for the model mid-turn.
     steered: Vec<String>,
+    /// Lines sent with Alt+Enter during a turn, each for a turn of its own.
+    follow_ups: Vec<String>,
+    /// Up pressed during a turn with nothing typed: take back a follow-up.
+    recalls: usize,
+    /// Follow-ups already queued, which Up can take back.
+    pub queued: usize,
 }
 
 impl Keys {
@@ -215,6 +221,9 @@ impl Keys {
             wake,
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
+            follow_ups: Vec::new(),
+            recalls: 0,
+            queued: 0,
         }
     }
 
@@ -284,11 +293,21 @@ impl Keys {
                     self.typed_ahead.clear();
                     return true;
                 }
-                Some(Key::Enter) => {
+                Some(key @ (Key::Enter | Key::AltEnter)) => {
                     let line = typed_text(self.typed_ahead.drain(..));
+                    let sent = match key {
+                        Key::Enter => &mut self.steered,
+                        _ => &mut self.follow_ups,
+                    };
                     if !line.trim().is_empty() {
-                        self.steered.push(line.trim().to_string());
+                        sent.push(line.trim().to_string());
                     }
+                }
+                Some(Key::Up)
+                    if self.typed_ahead.is_empty()
+                        && self.queued + self.follow_ups.len() > self.recalls =>
+                {
+                    self.recalls += 1
                 }
                 Some(k) => self.typed_ahead.push_back(k),
                 None => return false,
@@ -307,6 +326,21 @@ impl Keys {
     /// Lines the user sent with Enter while a turn ran.
     pub fn take_steered(&mut self) -> Vec<String> {
         std::mem::take(&mut self.steered)
+    }
+
+    /// Lines the user queued with Alt+Enter while a turn ran.
+    pub fn take_follow_ups(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.follow_ups)
+    }
+
+    /// How many times Up was pressed during the turn with nothing typed.
+    pub fn take_recalls(&mut self) -> usize {
+        std::mem::take(&mut self.recalls)
+    }
+
+    /// Puts a key back in front of what is typed during the turn.
+    pub fn type_ahead(&mut self, key: Key) {
+        self.typed_ahead.push_back(key);
     }
 }
 
@@ -860,6 +894,9 @@ mod tests {
             wake: Arc::default(),
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
+            follow_ups: Vec::new(),
+            recalls: 0,
+            queued: 0,
         };
         (tx, keys)
     }
@@ -922,6 +959,22 @@ mod tests {
         tx.send(b"reply\r".to_vec()).unwrap();
         assert!(!keys.stop_requested());
         assert_eq!(keys.take_steered(), ["reply"]);
+    }
+
+    #[test]
+    fn alt_enter_during_a_turn_queues_a_follow_up_apart_from_steering() {
+        let (tx, mut keys) = input();
+        tx.send(b"steer\rlater\x1b\r".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert_eq!(keys.take_steered(), ["steer"]);
+        assert_eq!(keys.take_follow_ups(), ["later"]);
+
+        keys.queued = 1;
+        tx.send(b"\x1b[A\x1b[Ax\x1b[A".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert_eq!(keys.take_recalls(), 1, "one follow-up to take back");
+        assert_eq!(keys.typing(), "x");
+        assert_eq!(keys.next(), Some(Key::Up), "the rest go to the next prompt");
     }
 
     #[test]

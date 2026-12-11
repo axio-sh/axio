@@ -47,6 +47,8 @@ pub struct Term {
     previewed: Option<Value>,
     /// Lines the user sent during this turn, not yet given to the model.
     queued: Vec<String>,
+    /// Prompts queued with Alt+Enter, each run as its own turn.
+    pub follow_ups: crate::queue::Queue,
     /// Notes to print once the running tool's output is shown.
     held_notes: Vec<String>,
     /// The latest tool call's header and full result, for /output.
@@ -79,6 +81,7 @@ impl Term {
             previewed: None,
             last_output: None,
             queued: Vec::new(),
+            follow_ups: Default::default(),
             held_notes: Vec::new(),
             writing: None,
             thought: String::new(),
@@ -100,12 +103,24 @@ impl Term {
         std::mem::take(&mut self.queued)
     }
 
+    /// A notice now, or after the running tool's output.
+    fn note(&mut self, note: String) {
+        if self.tool.is_some() {
+            self.held_notes.push(note);
+        } else {
+            self.notice(&note);
+        }
+    }
+
     pub fn begin_turn(&mut self) {
         self.turn = Usage::default();
         self.turn_started = Instant::now();
         self.turns += 1;
         self.md.reset();
         self.last = Shown::Nothing;
+        if let Some(k) = &mut self.keys {
+            k.queued = self.follow_ups.len();
+        }
     }
 
     /// A tool call's header line: its name and what it works on.
@@ -636,12 +651,30 @@ impl FrontEnd for Term {
                 "queued: {} (the model sees it at its next step)",
                 clip(&line, 80)
             );
-            if self.tool.is_some() {
-                self.held_notes.push(note);
-            } else {
-                self.notice(&note);
-            }
+            self.note(note);
             self.queued.push(line);
+        }
+        let (follow_ups, recalls) = self
+            .keys
+            .as_mut()
+            .map(|k| (k.take_follow_ups(), k.take_recalls()))
+            .unwrap_or_default();
+        for line in follow_ups {
+            let note = format!("{} (runs when this turn ends)", clip(&line, 80));
+            let n = self.follow_ups.push(line);
+            self.note(format!("follow-up {n}: {note}"));
+        }
+        for _ in 0..recalls {
+            let n = self.follow_ups.len();
+            if let Some(text) = self.follow_ups.pull_last() {
+                self.note(format!("follow-up {n} back to edit: {}", clip(&text, 80)));
+                if let Some(k) = &mut self.keys {
+                    k.type_ahead(term::Key::Paste(text));
+                }
+            }
+        }
+        if let Some(k) = &mut self.keys {
+            k.queued = self.follow_ups.len();
         }
         stop
     }

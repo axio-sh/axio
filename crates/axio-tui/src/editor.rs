@@ -582,8 +582,14 @@ impl Editor {
                 Some('!') => SHELL_HINT,
                 _ => &self.footer,
             };
-            let line: String = footer.chars().take(width - 1).collect();
-            out.push_str(&crate::ui::paint(self.color, crate::ui::DIM, &line));
+            for (i, line) in footer.lines().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                    row += 1;
+                }
+                let line: String = line.chars().take(width - 1).collect();
+                out.push_str(&crate::ui::paint(self.color, crate::ui::DIM, &line));
+            }
         }
         Layout {
             text: out,
