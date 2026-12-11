@@ -16,11 +16,3 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
-
-# Pull request builds only (pr-build.yml): thin LTO in 16 units builds
-# much faster than release, at the cost of a bigger binary. Releases and
-# dev releases keep [profile.release].
-[profile.pr]
-inherits = "release"
-lto = "thin"
-codegen-units = 16

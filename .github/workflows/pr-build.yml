@@ -53,7 +53,6 @@ jobs:
       built: ${{ needs.prepare.outputs.built }}
       retention-days: 7
       upload: ${{ needs.prepare.outputs.trusted == 'true' }}
-      profile: pr
       # No Intel Mac build, the slowest leg, cross-compiled on the same Apple
       # Silicon runners. Dev releases and releases still build it.
       targets: >-
