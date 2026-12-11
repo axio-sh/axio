@@ -109,7 +109,7 @@ fn leaves_punctuation_names_after_determiners() {
 
 #[test]
 fn colons_stay_attached_before_digits_and_backslashes() {
-    let paths = ["https://example.com:8080", r"C:\Users\me"];
+    let paths = ["https://example.com:8080", r"D:\Projects\app"];
     assert_eq!(
         paths.map(|path| cleanup(path, "", TakeMode::Hold, Style::Code, &[], &[])),
         paths

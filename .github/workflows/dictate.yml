@@ -1,7 +1,10 @@
 name: dictate
 
+# A draft runs only the Linux check; macOS and Windows run when the pull
+# request is marked ready, or with the full-ci label set before a push.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &dictate-paths
       - "crates/axio-dictate/**"
       - ".github/workflows/dictate.yml"
@@ -40,6 +43,10 @@ jobs:
 
   check-macos:
     name: dictate check (macos-latest)
+    if: >-
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: check-linux
     runs-on: macos-latest
     timeout-minutes: 15
@@ -47,6 +54,10 @@ jobs:
 
   check-windows:
     name: dictate check (windows-latest)
+    if: >-
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-latest
     timeout-minutes: 15
     steps: *check-steps
