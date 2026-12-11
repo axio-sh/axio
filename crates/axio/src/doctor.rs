@@ -2,8 +2,6 @@
 //! connection; terminal queries use the controlling terminal and a 100 ms
 //! deadline only when standard input and output are both terminals.
 
-use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,15 +62,6 @@ impl Check {
     fn fail(name: impl Into<String>, message: impl Into<String>) -> Check {
         Check::new(name, Status::Fail, message)
     }
-
-    fn json(&self) -> Value {
-        json!({
-            "name": self.name,
-            "status": self.status.name(),
-            "message": self.message,
-            "path": self.path.as_ref().map(|path| path.display().to_string()),
-        })
-    }
 }
 
 pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String> {
@@ -82,7 +71,9 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String
         match arg.as_str() {
             "--json" => json_output = true,
             "--online" => online = true,
-            _ => return Err(format!("unknown option {arg} ({USAGE})")),
+            _ => {
+                return Err(sentence(&["unknown option ", arg, " (", USAGE, ")"]));
+            }
         }
     }
     if online {
@@ -101,31 +92,7 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String
     checks.push(sandbox_check());
     checks.push(session_check(home, cwd));
 
-    if json_output {
-        let failed = checks.iter().any(|check| check.status == Status::Fail);
-        println!(
-            "{}",
-            serde_json::to_string(&json!({
-                "ok": !failed,
-                "checks": checks.iter().map(Check::json).collect::<Vec<_>>(),
-            }))
-            .map_err(|error| error.to_string())?
-        );
-    } else {
-        for check in &checks {
-            let path = check
-                .path
-                .as_ref()
-                .map(|path| format!(" ({})", path.display()))
-                .unwrap_or_default();
-            println!(
-                "{} {}{path}: {}",
-                check.status.name(),
-                check.name,
-                check.message
-            );
-        }
-    }
+    print_checks(&checks, json_output);
     Ok(if checks.iter().any(|check| check.status == Status::Fail) {
         ExitCode::FAILURE
     } else {
@@ -133,6 +100,7 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String
     })
 }
 
+#[inline(never)]
 fn version_check() -> Check {
     let version = option_env!("AXIO_DEV").unwrap_or(env!("CARGO_PKG_VERSION"));
     match std::env::current_exe() {
@@ -151,17 +119,28 @@ fn version_check() -> Check {
             } else {
                 "a local build or manual copy"
             };
+            let binary = exe.display().to_string();
             Check::ok(
                 "version",
-                format!(
-                    "axio {version}; installed through {install}; binary {}",
-                    exe.display()
-                ),
+                sentence(&[
+                    "axio ",
+                    version,
+                    "; installed through ",
+                    install,
+                    "; binary ",
+                    &binary,
+                ]),
             )
         }
         Err(error) => Check::fail(
             "version",
-            format!("axio {version}; cannot locate the running binary: {error}; check its path"),
+            sentence(&[
+                "axio ",
+                version,
+                "; cannot locate the running binary: ",
+                &error.to_string(),
+                "; check its path",
+            ]),
         ),
     }
 }
@@ -178,256 +157,91 @@ fn project_settings_check(root: &Path, checks: &mut Vec<Check>) {
     }
 }
 
+#[inline(never)]
 fn one_settings_check(name: &str, path: &Path) -> Check {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Check::ok(name, "not present; defaults apply").at(path);
-        }
-        Err(error) => {
-            return Check::fail(
-                name,
-                format!("cannot be read: {error}; check its permissions"),
-            )
-            .at(path);
-        }
-    };
-    let document: Value = match serde_json::from_str(&text) {
-        Ok(document) => document,
-        Err(error) => {
-            return Check::fail(
-                name,
-                format!("does not parse: {error}; fix the JSON or remove the file"),
-            )
-            .at(path);
-        }
-    };
-    if let Err(error) = serde_json::from_value::<crate::settings::Settings>(document.clone()) {
-        return Check::fail(name, format!("is invalid: {error}; fix the named field")).at(path);
-    }
-    let unknown = unknown_settings(&document);
-    if unknown.is_empty() {
-        Check::ok(name, "parses; no unknown keys").at(path)
-    } else {
-        Check::warn(
+    match crate::settings::examine(path) {
+        Ok(None) => Check::ok(name, "not present; defaults apply").at(path),
+        Ok(Some(keys)) if keys.is_empty() => Check::ok(name, "parses; no unknown keys").at(path),
+        Ok(Some(keys)) => Check::warn(
             name,
-            format!(
-                "unknown keys: {}; check their spelling or remove them",
-                unknown.join(", ")
-            ),
+            sentence(&[
+                "unknown keys: ",
+                &keys.join(", "),
+                "; check their spelling or remove them",
+            ]),
         )
-        .at(path)
+        .at(path),
+        Err(message) => Check::fail(name, message).at(path),
     }
 }
 
-fn unknown_settings(document: &Value) -> Vec<String> {
-    let mut unknown = Vec::new();
-    let Some(object) = document.as_object() else {
-        return unknown;
-    };
-    for key in object.keys() {
-        if ![
-            "model",
-            "effort",
-            "profile",
-            "importFromOtherHarnesses",
-            "sandboxNetwork",
-            "compactModel",
-            "fastMode",
-            "statusLine",
-            "permissions",
-            "subagents",
-            "hooks",
-        ]
-        .contains(&key.as_str())
-        {
-            unknown.push(key.clone());
-        }
-    }
-    for (section, known) in [
-        ("statusLine", &["underPrompt", "afterTurn"][..]),
-        ("permissions", &["defaultMode", "allow", "deny"][..]),
-        (
-            "subagents",
-            &[
-                "nesting",
-                "parallel",
-                "fastModel",
-                "fast",
-                "choices",
-                "resultLimit",
-                "roles",
-            ][..],
-        ),
-    ] {
-        unknown.extend(unknown_fields(&document[section], known, section));
-    }
-    if let Some(roles) = document["subagents"]["roles"].as_object() {
-        for (name, role) in roles {
-            unknown.extend(unknown_fields(
-                role,
-                &["model", "effort", "context", "maxTurns", "sandbox"],
-                &format!("subagents.roles.{name}"),
-            ));
-        }
-    }
-    unknown
-}
-
-fn unknown_fields(value: &Value, known: &[&str], section: &str) -> Vec<String> {
-    value
-        .as_object()
-        .into_iter()
-        .flat_map(|object| object.keys())
-        .filter(|key| !known.contains(&key.as_str()))
-        .map(|key| format!("{section}.{key}"))
-        .collect()
-}
-
+#[inline(never)]
 fn permissions_check(home: &Path, checks: &mut Vec<Check>) {
     let path = home.join("permissions.json");
-    let check = match std::fs::read_to_string(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Check::ok("permissions", "not present; no saved project rules").at(&path)
+    let check = match crate::settings::read_json(&path) {
+        Ok(crate::settings::JsonFile::Missing) => {
+            Check::ok("permissions", "not present; no saved project rules")
         }
-        Err(error) => Check::fail(
+        Err(crate::settings::JsonFailure::Io(error)) => Check::fail(
             "permissions",
-            format!("cannot be read: {error}; check its permissions"),
+            sentence(&["cannot be read: ", &error, "; check its permissions"]),
+        ),
+        Err(crate::settings::JsonFailure::Syntax(error)) => Check::fail(
+            "permissions",
+            sentence(&[
+                "does not parse: ",
+                &error,
+                "; fix the JSON or remove the file",
+            ]),
+        ),
+        Ok(crate::settings::JsonFile::Value(value)) if value.is_object() => {
+            Check::ok("permissions", "parses as a JSON object")
+        }
+        Ok(_) => Check::fail(
+            "permissions",
+            "must contain a JSON object; fix it or remove the file",
+        ),
+    };
+    checks.push(check.at(&path));
+}
+
+#[inline(never)]
+fn sign_ins_check(home: &Path, checks: &mut Vec<Check>) {
+    let path = home.join("auth.json");
+    let check = match axio_core::auth::doctor_report(&path) {
+        axio_core::auth::StoreReport::Missing | axio_core::auth::StoreReport::Empty => Check::warn(
+            "sign-ins",
+            "no provider key or sign-in found; run `axio auth set <provider>` or /login",
+        ),
+        axio_core::auth::StoreReport::Listed(providers) => Check::ok("sign-ins", providers),
+        axio_core::auth::StoreReport::NotObject => Check::fail(
+            "sign-ins",
+            "must contain a JSON object; repair the credential store",
         )
         .at(&path),
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(_)) => Check::ok("permissions", "parses as a JSON object").at(&path),
-            Ok(_) => Check::fail(
-                "permissions",
-                "must contain a JSON object; fix it or remove the file",
-            )
-            .at(&path),
-            Err(error) => Check::fail(
-                "permissions",
-                format!("does not parse: {error}; fix the JSON or remove the file"),
-            )
-            .at(&path),
-        },
+        axio_core::auth::StoreReport::Syntax(error) => Check::fail(
+            "sign-ins",
+            sentence(&["does not parse: ", &error, "; repair the credential store"]),
+        )
+        .at(&path),
+        axio_core::auth::StoreReport::Io(error) => Check::fail(
+            "sign-ins",
+            sentence(&["cannot be read: ", &error, "; check its permissions"]),
+        )
+        .at(&path),
     };
     checks.push(check);
 }
 
-fn sign_ins_check(home: &Path, checks: &mut Vec<Check>) {
-    let path = home.join("auth.json");
-    let document = match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(document)) => document,
-            Ok(_) => {
-                checks.push(
-                    Check::fail(
-                        "sign-ins",
-                        "must contain a JSON object; repair the credential store",
-                    )
-                    .at(&path),
-                );
-                return;
-            }
-            Err(error) => {
-                checks.push(
-                    Check::fail(
-                        "sign-ins",
-                        format!("does not parse: {error}; repair the credential store"),
-                    )
-                    .at(&path),
-                );
-                return;
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(error) => {
-            checks.push(
-                Check::fail(
-                    "sign-ins",
-                    format!("cannot be read: {error}; check its permissions"),
-                )
-                .at(&path),
-            );
-            return;
-        }
-    };
-
-    // Values never enter this map: only the provider and where its credential
-    // was found. This keeps both human and JSON output safe to paste.
-    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for provider in crate::provider::KNOWN {
-        let mut names = axio_core::auth::key_names(provider);
-        if provider == "anthropic" {
-            names.push("ANTHROPIC_AUTH_TOKEN".into());
-        }
-        for name in names {
-            if std::env::var_os(&name).is_some_and(|value| !value.is_empty()) {
-                found
-                    .entry(provider.into())
-                    .or_default()
-                    .insert(format!("{name} environment variable"));
-            }
-        }
-    }
-    for (provider, entry) in &document {
-        if provider == "mcp" {
-            continue;
-        }
-        let saved_key = ["apiKey", "authToken"]
-            .into_iter()
-            .any(|field| entry[field].as_str().is_some_and(|value| !value.is_empty()));
-        let signed_in = provider == "chatgpt"
-            && entry["refresh"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty());
-        if saved_key || signed_in {
-            found
-                .entry(provider.clone())
-                .or_default()
-                .insert(if signed_in {
-                    "sign-in in auth.json".into()
-                } else {
-                    "key in auth.json".into()
-                });
-        } else if entry["baseUrl"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-        {
-            found
-                .entry(provider.clone())
-                .or_default()
-                .insert("endpoint in auth.json".into());
-        }
-    }
-    if found.is_empty() {
-        checks.push(Check::warn(
-            "sign-ins",
-            "no provider key or sign-in found; run `axio auth set <provider>` or /login",
-        ));
-    } else {
-        let providers = found
-            .into_iter()
-            .map(|(provider, sources)| {
-                format!(
-                    "{provider} ({})",
-                    sources.into_iter().collect::<Vec<_>>().join(", ")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        checks.push(Check::ok("sign-ins", providers));
-    }
-}
-
+#[inline(never)]
 fn terminal_check() -> Check {
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let term = std::env::var("TERM").unwrap_or_else(|_| "unset".into());
+    let colorterm = std::env::var("COLORTERM").unwrap_or_else(|_| "unset".into());
     let colour = if std::env::var_os("NO_COLOR").is_some() {
         "disabled by NO_COLOR".to_string()
     } else {
-        format!(
-            "enabled (COLORTERM={})",
-            std::env::var("COLORTERM").unwrap_or_else(|_| "unset".into())
-        )
+        sentence(&["enabled (COLORTERM=", &colorterm, ")"])
     };
     // A reply that arrives after the probe returns would be typed at the
     // shell. SSH makes that late, so the query is skipped there.
@@ -442,24 +256,27 @@ fn terminal_check() -> Check {
         Some(false) => "no",
         None => "unknown (not answered within 100 ms or not queried)",
     };
-    let mut message = format!(
-        "TTY={tty}; TERM={term}; colour {colour}; kitty keyboard={}; mode 2026={}",
+    let mut message = sentence(&[
+        "TTY=",
+        if tty { "true" } else { "false" },
+        "; TERM=",
+        &term,
+        "; colour ",
+        &colour,
+        "; kitty keyboard=",
         support(kitty),
-        support(synchronized)
-    );
+        "; mode 2026=",
+        support(synchronized),
+    ]);
     if ssh {
         message.push_str("; capability queries skipped because SSH_TTY is set");
     }
     if !tty {
-        Check::warn(
-            "terminal",
-            format!("{message}; run from an interactive terminal for capability queries"),
-        )
+        message.push_str("; run from an interactive terminal for capability queries");
+        Check::warn("terminal", message)
     } else if term == "unset" || term == "dumb" {
-        Check::warn(
-            "terminal",
-            format!("{message}; set TERM to your terminal type"),
-        )
+        message.push_str("; set TERM to your terminal type");
+        Check::warn("terminal", message)
     } else {
         Check::ok("terminal", message)
     }
@@ -568,13 +385,14 @@ fn probe_terminal() -> Option<(Option<bool>, Option<bool>)> {
     None
 }
 
+#[inline(never)]
 fn mcp_checks(home: &Path, cwd: &Path, checks: &mut Vec<Check>) {
     let config = match crate::workspace::configured_servers(home, cwd) {
         Ok(config) => config,
         Err(error) => {
             checks.push(Check::fail(
                 "mcp",
-                format!("{error}; fix the MCP configuration"),
+                sentence(&[&error, "; fix the MCP configuration"]),
             ));
             return;
         }
@@ -582,7 +400,7 @@ fn mcp_checks(home: &Path, cwd: &Path, checks: &mut Vec<Check>) {
     for skipped in config.skipped {
         checks.push(Check::warn(
             "mcp",
-            format!("skipped {skipped}; fix this server entry"),
+            sentence(&["skipped ", &skipped, "; fix this server entry"]),
         ));
     }
     if config.servers.is_empty() {
@@ -593,21 +411,27 @@ fn mcp_checks(home: &Path, cwd: &Path, checks: &mut Vec<Check>) {
         return;
     }
     for server in config.servers {
-        let name = format!("mcp.{}", server.name);
+        let mut name = String::from("mcp.");
+        name.push_str(&server.name);
         if server.url.is_some() {
             checks.push(Check::ok(name, "HTTP server configured; not contacted"));
         } else if command_exists(&server.command) {
             checks.push(Check::ok(
                 name,
-                format!("command `{}` exists on PATH; not started", server.command),
+                sentence(&[
+                    "command `",
+                    &server.command,
+                    "` exists on PATH; not started",
+                ]),
             ));
         } else {
             checks.push(Check::fail(
                 name,
-                format!(
-                    "command `{}` is not on PATH; install it or fix the server's command",
-                    server.command
-                ),
+                sentence(&[
+                    "command `",
+                    &server.command,
+                    "` is not on PATH; install it or fix the server's command",
+                ]),
             ));
         }
     }
@@ -630,7 +454,9 @@ fn program_on_path(dir: &Path, command: &str, windows: bool) -> bool {
     // `Command::new` appends `.exe` when the name has no extension, and it
     // does not search PATHEXT, so `npx.cmd` is not a program it can start.
     if windows && !command.contains('.') {
-        return dir.join(format!("{command}.exe")).is_file();
+        let mut exe = String::from(command);
+        exe.push_str(".exe");
+        return dir.join(exe).is_file();
     }
     dir.join(command).is_file()
 }
@@ -653,25 +479,125 @@ fn sandbox_check() -> Check {
     }
 }
 
+#[inline(never)]
 fn session_check(home: &Path, cwd: &Path) -> Check {
     let dir = crate::session::dir_for(home, cwd);
-    let size = folder_size(home.join("sessions"));
-    let probe = dir.join(format!(".doctor-{}", std::process::id()));
+    let size = folder_size(home.join("sessions")).to_string();
+    let mut probe_name = String::from(".doctor-");
+    probe_name.push_str(&std::process::id().to_string());
+    let probe = dir.join(probe_name);
     let writable = crate::private::dir(&dir)
         .and_then(|_| crate::private::write(&probe, b"ok"))
         .and_then(|_| std::fs::remove_file(&probe));
     match writable {
         Ok(()) => Check::ok(
             "session folder",
-            format!("writable; all sessions use {size} bytes"),
+            sentence(&["writable; all sessions use ", &size, " bytes"]),
         )
         .at(&dir),
-        Err(error) => Check::fail(
-            "session folder",
-            format!("not writable: {error}; fix its permissions; current size {size} bytes"),
-        )
-        .at(&dir),
+        Err(error) => {
+            let detail = error.to_string();
+            Check::fail(
+                "session folder",
+                sentence(&[
+                    "not writable: ",
+                    &detail,
+                    "; fix its permissions; current size ",
+                    &size,
+                    " bytes",
+                ]),
+            )
+            .at(&dir)
+        }
     }
+}
+
+fn sentence(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(part);
+    }
+    out
+}
+
+#[inline(never)]
+fn print_checks(checks: &[Check], json_output: bool) {
+    if !json_output {
+        for check in checks {
+            let mut line = String::from(check.status.name());
+            line.push(' ');
+            line.push_str(&check.name);
+            if let Some(path) = &check.path {
+                line.push_str(" (");
+                line.push_str(&path.display().to_string());
+                line.push(')');
+            }
+            line.push_str(": ");
+            line.push_str(&check.message);
+            println!("{line}");
+        }
+        return;
+    }
+    let failed = checks.iter().any(|check| check.status == Status::Fail);
+    let mut out = String::from("{\"ok\":");
+    out.push_str(if failed { "false" } else { "true" });
+    out.push_str(",\"checks\":[");
+    for (index, check) in checks.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        push_json(&mut out, &check.name);
+        out.push_str(",\"status\":");
+        push_json(&mut out, check.status.name());
+        out.push_str(",\"message\":");
+        push_json(&mut out, &check.message);
+        out.push_str(",\"path\":");
+        match &check.path {
+            Some(path) => push_json(&mut out, &path.display().to_string()),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    println!("{out}");
+}
+
+fn push_json(out: &mut String, text: &str) {
+    out.push('"');
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c < 0x20 || c == b'"' || c == b'\\' {
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or(""));
+            continue;
+        }
+        i += 1;
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => {
+                const HEX: &[u8] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xf) as usize] as char);
+            }
+        }
+    }
+    out.push('"');
 }
 
 fn folder_size(path: PathBuf) -> u64 {

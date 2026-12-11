@@ -175,6 +175,7 @@ impl SetupHost for Quiet {
 /// MCP servers a non-interactive run in `cwd` would start. Nothing is started.
 /// An untrusted project's servers are left out, and plugin commands are
 /// expanded from the plugin directory, matching [`Sources::mcp`].
+#[inline(never)]
 pub fn configured_servers(home: &Path, cwd: &Path) -> Result<mcp::Config, String> {
     let options = Options {
         interactive: false,

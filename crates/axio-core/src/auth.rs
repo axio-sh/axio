@@ -289,6 +289,93 @@ pub fn saved(path: &Path) -> Vec<String> {
 
 /// Whether `provider` lacks the key it needs. Providers axio has no
 /// built-in endpoint for treat their key as optional.
+/// What `axio doctor` should say about the credential store. The values
+/// themselves are never included.
+pub enum StoreReport {
+    Missing,
+    Empty,
+    Listed(String),
+    NotObject,
+    Io(String),
+    Syntax(String),
+}
+
+#[inline(never)]
+pub fn doctor_report(path: &Path) -> StoreReport {
+    let document = match crate::settings::read_json(path) {
+        Ok(crate::settings::JsonFile::Missing) => return StoreReport::Missing,
+        Ok(crate::settings::JsonFile::Value(value)) => match value.as_object() {
+            Some(document) => document.clone(),
+            None => return StoreReport::NotObject,
+        },
+        Err(crate::settings::JsonFailure::Io(error)) => return StoreReport::Io(error),
+        Err(crate::settings::JsonFailure::Syntax(error)) => return StoreReport::Syntax(error),
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut note = |provider: &str, source: &str| {
+        if let Some((_, sources)) = found.iter_mut().find(|(name, _)| name == provider) {
+            sources.push_str(", ");
+            sources.push_str(source);
+        } else {
+            found.push((provider.to_string(), source.to_string()));
+        }
+    };
+    for provider in crate::provider::KNOWN {
+        let mut names = key_names(provider);
+        if provider == "anthropic" {
+            names.push("ANTHROPIC_AUTH_TOKEN".into());
+        }
+        for name in names {
+            if std::env::var_os(&name).is_some_and(|value| !value.is_empty()) {
+                let mut source = name;
+                source.push_str(" environment variable");
+                note(provider, &source);
+            }
+        }
+    }
+    for (provider, entry) in &document {
+        if provider == "mcp" {
+            continue;
+        }
+        let saved_key = ["apiKey", "authToken"]
+            .into_iter()
+            .any(|field| entry[field].as_str().is_some_and(|value| !value.is_empty()));
+        let signed_in = provider == "chatgpt"
+            && entry["refresh"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty());
+        if saved_key || signed_in {
+            note(
+                provider,
+                if signed_in {
+                    "sign-in in auth.json"
+                } else {
+                    "key in auth.json"
+                },
+            );
+        } else if entry["baseUrl"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+        {
+            note(provider, "endpoint in auth.json");
+        }
+    }
+    if found.is_empty() {
+        return StoreReport::Empty;
+    }
+    let mut providers = String::new();
+    for (provider, sources) in &found {
+        if !providers.is_empty() {
+            providers.push_str("; ");
+        }
+        providers.push_str(provider);
+        providers.push_str(" (");
+        providers.push_str(sources);
+        providers.push(')');
+    }
+    StoreReport::Listed(providers)
+}
+
 pub fn missing_key(provider: &str) -> bool {
     match provider {
         "anthropic" => {
