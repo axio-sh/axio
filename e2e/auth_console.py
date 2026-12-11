@@ -34,6 +34,9 @@ try:
         elif term.poll() is not None:
             break
     status = term.poll()
+    while status is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = term.poll()
 finally:
     term.close()
 
