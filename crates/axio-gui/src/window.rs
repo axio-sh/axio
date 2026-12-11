@@ -898,7 +898,7 @@ mod tests {
         let view = window.root(&mut cx).unwrap();
         cx.run_until_parked();
 
-        for action in ["enter", "escape", "blur", "close"] {
+        for action in ["enter", "up enter", "tab enter", "escape", "blur", "close"] {
             let (answer, received) = std::sync::mpsc::channel();
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
@@ -926,11 +926,16 @@ mod tests {
                 key => {
                     cx.simulate_keystrokes(key);
                     cx.simulate_event(gpui::KeyUpEvent {
-                        keystroke: gpui::Keystroke::parse(key).unwrap(),
+                        keystroke: gpui::Keystroke::parse(key.split_whitespace().last().unwrap())
+                            .unwrap(),
                     });
                 }
             }
-            let expected = if action == "enter" { Some(1) } else { None };
+            let expected = match action {
+                "enter" => Some(1),
+                "up enter" => Some(0),
+                _ => None,
+            };
             assert_eq!(received.try_recv(), Ok(expected), "{action}");
         }
     }

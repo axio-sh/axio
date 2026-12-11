@@ -402,7 +402,7 @@ impl Render for Prompt {
                         accent,
                     ));
                 }
-                let _ = entity.update(cx, |prompt, _| prompt.layout = Some(layout));
+                entity.update(cx, |prompt, _| prompt.layout = Some(layout));
             },
         );
         let accessible_text = self.text.clone();
