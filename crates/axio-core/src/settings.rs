@@ -3,9 +3,13 @@
 //! trusted to supply configuration.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// A JSON object, as settings files hold.
+pub type Object = Map<String, Value>;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub model: Option<String>,
@@ -29,19 +33,19 @@ pub struct Settings {
 }
 
 /// `"permissions"` in settings.json, as in Claude Code.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionSettings {
     pub default_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub allow: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub deny: Vec<String>,
 }
 
 /// `"statusLine"` in settings.json: which items each status line shows;
 /// unset means all of them, an empty list hides the line.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StatusLine {
     pub under_prompt: Option<Vec<String>>,
@@ -49,7 +53,7 @@ pub struct StatusLine {
 }
 
 /// `"subagents"` in settings.json.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Subagents {
     /// Levels below the main agent that may start sub-agents (0 by default).
@@ -69,7 +73,7 @@ pub struct Subagents {
     pub roles: std::collections::BTreeMap<String, RoleSettings>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleSettings {
     pub model: Option<String>,
@@ -316,51 +320,43 @@ pub fn files(home: &Path, cwd: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Drops what is unset from a serialized [`Settings`]: nulls, and objects
-/// left empty.
-fn prune(v: &mut serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Null => false,
-        serde_json::Value::Object(map) => {
-            map.retain(|_, v| prune(v));
-            !map.is_empty()
-        }
-        _ => true,
+/// What `files` put in effect, merged as startup merges them: later files
+/// win key by key, a null leaves the earlier value, and permission rules
+/// and hooks from every file apply. Keys startup ignores are left out.
+pub fn merged(files: &[PathBuf]) -> Result<Value, String> {
+    // Whatever would stop startup stops this too.
+    Settings::from_files(files)?;
+    let mut all = Map::new();
+    for f in files {
+        merge(&mut all, read_doc(f)?.unwrap_or_default(), "");
     }
+    Ok(Value::Object(all))
 }
 
-/// What `files` put in effect, merged as startup merges them: later files
-/// win field by field, a null leaves the earlier value, and permission rules
-/// and hooks from every file apply.
-pub fn merged(files: &[PathBuf]) -> Result<serde_json::Value, String> {
-    for f in files {
-        read_doc(f)?;
-    }
-    let mut all = serde_json::to_value(Settings::from_files(files)?).map_err(|e| e.to_string())?;
-    if !prune(&mut all) {
-        all = serde_json::json!({});
-    }
-    let mut hooks = serde_json::Map::new();
-    for f in files {
-        let doc = read_doc(f)?.unwrap_or_default();
-        for (event, groups) in doc
-            .get("hooks")
-            .and_then(|h| h.as_object())
-            .into_iter()
-            .flatten()
-        {
-            let list = hooks
-                .entry(event.clone())
-                .or_insert_with(|| serde_json::json!([]));
-            if let (Some(list), Some(more)) = (list.as_array_mut(), groups.as_array()) {
-                list.extend(more.iter().cloned());
+fn merge(into: &mut Map<String, Value>, over: Map<String, Value>, prefix: &str) {
+    for (k, v) in over {
+        let key = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        if v.is_null() || !known(&key) {
+            continue;
+        }
+        let adds =
+            key.starts_with("hooks.") || key == "permissions.allow" || key == "permissions.deny";
+        match (into.entry(k).or_insert(Value::Null), v) {
+            (Value::Array(a), Value::Array(b)) if adds => a.extend(b),
+            (Value::Object(a), Value::Object(b)) => merge(a, b, &key),
+            (here, Value::Object(b)) => {
+                let mut fresh = Map::new();
+                merge(&mut fresh, b, &key);
+                *here = Value::Object(fresh);
             }
+            (here, v) => *here = v,
         }
     }
-    if !hooks.is_empty() {
-        all["hooks"] = serde_json::Value::Object(hooks);
-    }
-    Ok(all)
+    into.retain(|_, v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()));
 }
 
 /// The value of a dotted `key` in effect across `files`, if any sets it.
@@ -406,7 +402,8 @@ pub fn flat(doc: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
 /// What startup would refuse or skip in `doc`, the settings file `file`.
 fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let settings = match Settings::deserialize(doc) {
+    // From text, as startup reads it, which also keeps one deserializer.
+    let settings = match serde_json::from_str::<Settings>(&doc.to_string()) {
         Ok(s) => s,
         Err(e) => return vec![e.to_string()],
     };
@@ -464,7 +461,7 @@ fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
 /// [`replace`] for how the file is written.
 pub fn update_object(
     file: &Path,
-    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>,
+    change: &mut dyn FnMut(&mut Object) -> Result<(), String>,
 ) -> Result<(), String> {
     locked_replace(file, |target| {
         let mut doc = read_doc(target)?.unwrap_or_default();
@@ -552,7 +549,9 @@ fn locked_replace(
 /// Problems the file already had do not stop a change elsewhere.
 pub fn write(file: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
     check_key(key)?;
-    update_object(file, |doc| {
+    let mut value = Some(value);
+    update_object(file, &mut |doc| {
+        let value = value.take().expect("one change");
         let before = problems(&serde_json::Value::Object(doc.clone()), file);
         let parts: Vec<&str> = key.split('.').collect();
         let (last, parents) = parts.split_last().expect("a key has a part");
