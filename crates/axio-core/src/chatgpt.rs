@@ -485,7 +485,18 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
             "the ChatGPT sign-in has ended (signed out, disconnected in ChatGPT settings, or unused for 30 days); run /login chatgpt ({e})"
         )
     })?;
-    let fresh = credential(&token, now(), true)?;
+    let fresh = match credential(&token, now(), true) {
+        Ok(fresh) => fresh,
+        // The refresh token is spent, so this sign-in cannot be used again.
+        Err(e) => {
+            crate::auth::change_section(&held, path, PROVIDER, |saved| {
+                for k in ["access", "refresh", "expires"] {
+                    saved.remove(k);
+                }
+            })?;
+            return Err(format!("{e}; run /login chatgpt to sign in again"));
+        }
+    };
     let access = fresh["access"].as_str().unwrap_or("").to_string();
     crate::auth::change_section(&held, path, PROVIDER, |saved| saved.extend(fresh))?;
     Ok(access)
@@ -504,11 +515,25 @@ pub fn explain(err: &str) -> Option<String> {
 
 /// The models the account can use, from its model list.
 pub fn models() -> Result<Vec<String>, String> {
-    let list = crate::provider::get_json(
-        &format!("{API}/models"),
-        &[("authorization", format!("Bearer {}", bearer()?))],
-    )?;
-    model_slugs(&list)
+    let url = format!("{API}/models");
+    let get = |token: &str| {
+        crate::provider::get_json(&url, &[("authorization", format!("Bearer {token}"))])
+    };
+    model_slugs(&with_retry(bearer()?, &get, bearer_after_rejection)?)
+}
+
+/// Sends with `token`; when the API refuses it before its expiry time (a
+/// clock change, or a sign-in revoked and redone), sends once more with
+/// the token `again` gives.
+fn with_retry<T>(
+    token: String,
+    send: &dyn Fn(&str) -> Result<T, String>,
+    again: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<T, String> {
+    match send(&token) {
+        Err(e) if e.starts_with("401 ") => send(&again(&token)?),
+        other => other,
+    }
 }
 
 fn model_slugs(list: &Value) -> Result<Vec<String>, String> {
@@ -793,6 +818,46 @@ mod tests {
             credential(&narrowed, 100, true)
                 .unwrap_err()
                 .contains(DIRECT)
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_drops_direct_use_ends_the_sign_in_and_says_so() {
+        let (url, _) = rotating_token_server_granting(Some("openid"));
+        let path = signed_in_home("narrowed", 0);
+        let err = bearer_at(&path, &url, None).unwrap_err();
+        assert!(err.contains("/login chatgpt"), "{err}");
+        let saved = crate::auth::section(&path, PROVIDER);
+        assert!(
+            saved.get("refresh").is_none(),
+            "the spent sign-in is forgotten"
+        );
+        assert_eq!(saved["clientId"], "cl", "the issued client is kept");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_rejected_token_is_replaced_once() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let send = |t: &str| {
+            sent.borrow_mut().push(t.to_string());
+            if t == "old" {
+                Err("401 from api: expired".to_string())
+            } else {
+                Ok(t.len())
+            }
+        };
+        assert_eq!(with_retry("old".into(), &send, |_| Ok("new".into())), Ok(3));
+        assert_eq!(*sent.borrow(), ["old", "new"]);
+        let refused = |_: &str| -> Result<usize, String> { Err("401 from api: no".into()) };
+        assert!(
+            with_retry("a".into(), &refused, |_| Ok("b".into())).is_err(),
+            "only once"
+        );
+        let other = |_: &str| -> Result<usize, String> { Err("500 from api".into()) };
+        assert_eq!(
+            with_retry("a".into(), &other, |_| panic!("not on other errors")),
+            Err("500 from api".into())
         );
     }
 
