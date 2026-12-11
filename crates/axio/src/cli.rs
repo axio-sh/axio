@@ -414,7 +414,12 @@ fn fish() -> String {
         }
         write!(script, " -d '{}'", words(flag.names)).unwrap();
         if let Some(value) = flag.value {
-            write!(script, " -r -a '{}'", words(values(value))).unwrap();
+            let choices = words(values(value));
+            if choices.is_empty() {
+                script.push_str(" -r");
+            } else {
+                write!(script, " -x -a '{choices}'").unwrap();
+            }
         }
         script.push('\n');
     }
@@ -437,8 +442,17 @@ fn fish() -> String {
                 write!(script, " -s {}", flag.trim_start_matches('-')).unwrap();
             }
             write!(script, " -d '{flag}'").unwrap();
-            if let Some(value) = flag_named(flag).and_then(|flag| flag.value) {
-                write!(script, " -r -a '{}'", words(values(value))).unwrap();
+            let value = match (command.name, *flag) {
+                ("work", "--session") => None,
+                _ => flag_named(flag).and_then(|flag| flag.value),
+            };
+            if let Some(value) = value {
+                let choices = words(values(value));
+                if choices.is_empty() {
+                    script.push_str(" -r");
+                } else {
+                    write!(script, " -x -a '{choices}'").unwrap();
+                }
             }
             script.push('\n');
         }
@@ -532,6 +546,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fish_fixed_values_exclude_files_and_work_session_is_a_switch() {
+        let script = fish();
+        assert!(
+            script.contains(" -x -a 'anthropic/claude-opus-5-5"),
+            "fish offers files beside the fixed model list"
+        );
+        let session = script
+            .lines()
+            .find(|line| {
+                line.contains("__fish_seen_subcommand_from work") && line.contains(" -l session ")
+            })
+            .expect("work --session completion");
+        assert!(
+            !session.contains(" -r") && !session.contains(" -x"),
+            "work --session takes no value: {session}"
+        );
     }
 
     #[test]
