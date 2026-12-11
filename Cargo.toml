@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/axio", "crates/axio-core"]
+members = ["crates/axio", "crates/axio-core", "crates/axio-dev"]
 default-members = ["crates/axio"]
 resolver = "3"
 

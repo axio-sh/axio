@@ -14,6 +14,8 @@
 #
 # To take axio out again, from the same folder:
 #   curl -fsSL https://axio.sh/install | sh -s -- --uninstall
+# To install ax-dev beside the release, without replacing axio:
+#   curl -fsSL https://axio.sh/install | sh -s -- --dev
 # This file is axio-sh/axio's scripts/get.sh; axio.sh serves a copy of it.
 set -eu
 repo=axio-sh/axio
@@ -58,16 +60,66 @@ uninstall() {
   fi
 }
 
+# Removes ax-dev only. The release axio, ax, axio-full and axio-min stay.
+uninstall_dev() {
+  if [ -f "$dir/ax-dev" ] || [ -L "$dir/ax-dev" ]; then
+    rm -f "$dir/ax-dev"
+    echo "removed ax-dev from $dir"
+  else
+    echo "no ax-dev in $dir; nothing was removed"
+  fi
+  if [ -n "${HOME:-}" ] && [ -d "$HOME/.local/share/axio-dev" ]; then
+    echo "dev builds and their settings are still in $HOME/.local/share/axio-dev; remove that folder to erase them"
+  fi
+  echo "the release axio was left as it is"
+}
+
+# Builds ax-dev from main and puts it next to the release.
+install_dev() {
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "axio: no cargo to build ax-dev with." >&2
+    echo "Install Rust from https://rustup.rs, then run this again." >&2
+    exit 1
+  fi
+  echo "axio: building ax-dev from main, which takes a few minutes"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+  cargo install --git "https://github.com/$repo" --locked --root "$tmp/build" axio-dev || {
+    echo "axio: could not build ax-dev" >&2
+    exit 1
+  }
+  mkdir -p "$dir"
+  mv -f "$tmp/build/bin/ax-dev" "$dir/ax-dev"
+  chmod 755 "$dir/ax-dev"
+  echo "installed ax-dev in $dir"
+  echo "the release axio in that folder was left as it is"
+  echo "next: ax-dev --pick chooses a build; ax-dev runs it"
+}
+
 # The whole line is read before anything is done: one unknown word and
 # nothing is removed.
+dev=0
+do_uninstall=0
 for arg in "$@"; do
-  if [ "$arg" != --uninstall ]; then
-    echo "axio: unknown option $arg (the only one is --uninstall)" >&2
-    exit 2
-  fi
+  case $arg in
+    --uninstall) do_uninstall=1 ;;
+    --dev) dev=1 ;;
+    *)
+      echo "axio: unknown option $arg (the only one is --uninstall)" >&2
+      exit 2
+      ;;
+  esac
 done
-if [ $# -gt 0 ]; then
+if [ "$do_uninstall" = 1 ] && [ "$dev" = 1 ]; then
+  uninstall_dev
+  exit 0
+fi
+if [ "$do_uninstall" = 1 ]; then
   uninstall
+  exit 0
+fi
+if [ "$dev" = 1 ]; then
+  install_dev
   exit 0
 fi
 
