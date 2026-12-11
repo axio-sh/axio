@@ -14,6 +14,19 @@ OUT=$T/results.txt
 CASE=$T/case.txt
 cases=0
 
+# Older macOS has no timeout(1); without this every check exits 127.
+if ! command -v timeout >/dev/null 2>&1; then
+  timeout() {
+    python3 -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "$@"
+  }
+fi
+
 check() {
   seconds=$1 name=$2
   shift 2
