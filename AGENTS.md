@@ -80,7 +80,7 @@ disposable container. See `e2e/README.md`.
 
 ## Layout
 
-- `crates/axio-core/`: the harness without a front end: messages, sessions, settings, the built-in modules, the providers, the credential store, MCP, the roles and skills, and the tools' primitives
+- `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, the built-in modules, the providers, the credential store, MCP, and the roles and skills
 - `crates/axio/src/main.rs`: arguments, terminal output, interactive loop
 - `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
 - `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
@@ -100,14 +100,14 @@ disposable container. See `e2e/README.md`.
 - `crates/axio-core/src/settings.rs`: settings files and project trust
 - `crates/axio-core/src/compact.rs`: compaction to recent user requests plus a summary
 - `crates/axio-core/src/front_end.rs`: blocking turn events, permission questions, cancellation and steering shared by the front ends
-- `crates/axio/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
+- `crates/axio-core/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
 - `crates/axio/src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
 - `crates/axio/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
-- `crates/axio/src/child.rs`, `crates/axio-core/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout); the task spec and its protocol types are in core
-- `crates/axio/src/subagent.rs`, `crates/axio-core/src/roles.rs`, `crates/axio-core/agents/`: the Agent tool, role files and the four built-in roles
+- `crates/axio/src/child.rs`, `crates/axio-core/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout); the binary reads stdin and writes stdout, core holds the spec, the agent and its lines
+- `crates/axio-core/src/subagent.rs`, `crates/axio-core/src/roles.rs`, `crates/axio-core/agents/`: the Agent tool, role files and the four built-in roles; the binary passes in its own path for the children
 - `crates/axio-core/src/provider.rs`, `crates/axio-core/src/provider/`: model names, what model lists report (context, effort levels), retries; Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins
 - `crates/axio-core/src/message.rs`, `crates/axio-core/src/sse.rs`: message and block types; the server-sent events reader
-- `crates/axio/src/tools.rs`: read, write, edit, bash
+- `crates/axio-core/src/tools.rs`, `crates/axio-core/src/permissions.rs`: read, write, edit, bash; permission modes and rules
 - `crates/axio-core/src/session.rs`: append-only JSONL transcripts
 - `crates/axio-core/src/export.rs`, with `crates/axio/src/export.rs` parsing `axio export`'s arguments: a saved session as Markdown
 - `crates/axio-core/src/context.rs`: system prompt and AGENTS.md discovery

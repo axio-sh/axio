@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 // The pure text helpers live in the core; the binary keeps their old paths.
 use axio_core::text::clip;
-pub use axio_core::text::{short_path, tokens, tool_title, without_cd};
+pub use axio_core::text::{short_path, tokens, tool_title};
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const RED: &str = "\x1b[31m";
@@ -939,7 +939,7 @@ impl FrontEnd for Term {
             Event::ToolEnd(result) => self.tool_end(result),
             Event::Stopped(stop) => self.stopped(stop),
             Event::Usage(usage) => self.usage(usage),
-            Event::CommandLine(Some(line)) if self.tool.is_some() => self.thought = line.into(),
+            Event::CommandLine(Some(line)) => self.thought = line.into(),
             Event::Notice(text) => self.notice(text),
             Event::SubagentsRunning(line) => self.agents_running(line),
             Event::SubagentDone {
@@ -1200,6 +1200,27 @@ mod tests {
             ["› fix the tests…", "  …", "  two", "  three", "  four"]
         );
         assert!(recap(&[]).is_empty());
+    }
+
+    #[test]
+    fn recap_shows_the_prompt_without_hook_context() {
+        use crate::message::{Block, Message};
+        let text = |t: &str| Block::Text { text: t.into() };
+        // A first prompt with SessionStart and UserPromptSubmit hook context,
+        // as the agent's `prompt_and_session_hooks` test leaves it.
+        let messages = [
+            Message::User {
+                content: vec![
+                    text("[Context from a SessionStart hook:]\nbranch: main"),
+                    text("hello"),
+                    text("it is Tuesday"),
+                ],
+            },
+            Message::Assistant {
+                content: vec![text("ok")],
+            },
+        ];
+        assert_eq!(recap(&messages)[0], "› hello");
     }
 
     #[test]

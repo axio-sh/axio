@@ -1,12 +1,12 @@
 //! The `Agent` tool: the main agent hands a task to a sub-agent, which runs
 //! as its own `axio agent --attached` process. Several calls in one reply run
-//! at once, up to `subagents.parallel`.
+//! at once, up to `subagents.parallel`. The host is told where axio is.
 
 use crate::child::{Sees, Spec};
+use crate::front_end::{Event, FrontEnd, Permission};
 use crate::roles::{Call, Parent, Role};
 use crate::settings::Subagents;
 use crate::tools::ToolSpec;
-use axio_core::front_end::{Event, FrontEnd, Permission};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -56,14 +56,14 @@ struct Running {
 }
 
 impl Host {
-    pub fn new(roles: Vec<Role>, settings: Subagents, depth: u32) -> Result<Host, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))?;
-        Ok(Host {
+    /// `exe` is the `axio` executable that runs `agent --attached`.
+    pub fn new(exe: PathBuf, roles: Vec<Role>, settings: Subagents, depth: u32) -> Host {
+        Host {
             roles,
             settings,
             depth,
             exe,
-        })
+        }
     }
 
     /// Whether this process's sub-agents may start sub-agents of their own.

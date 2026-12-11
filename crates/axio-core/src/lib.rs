@@ -2,11 +2,14 @@
 //! terminal. The binary crate holds the front end; this crate holds the
 //! harness underneath it, so a second front end can reuse it.
 //!
-//! The modules here are the leaves the binary still calls by their old
-//! paths: the binary re-exports them, so `crate::message` in the binary is
-//! `axio_core::message` here. The modules with a command-line half — `auth`,
-//! `export`, `oauth`, `update` — keep that half in the binary.
+//! The binary still calls these modules by their old paths: it re-exports
+//! them, so `crate::message` in the binary is `axio_core::message` here. The
+//! modules with a command-line half — `auth`, `child`, `export`, `oauth`,
+//! `update` — keep that half in the binary.
 
+/// The turn loop: the model, the tools and again, the tool lists and the
+/// turn limit.
+pub mod agent;
 /// The credential store: `auth.json` keys and tokens, written under a lock.
 /// The `axio auth` command, which reads secrets from the terminal, is the
 /// binary's.
@@ -15,7 +18,8 @@ pub mod auth;
 pub mod background;
 /// Sign in with ChatGPT: the token, its refresh and the model list.
 pub mod chatgpt;
-/// The task spec a sub-agent's process reads on stdin.
+/// A sub-agent's process: the task spec it reads, the agent it runs and the
+/// JSON lines it writes. Reading stdin and writing stdout is the binary's.
 pub mod child;
 /// Compaction of a conversation into the user's recent requests and a summary.
 pub mod compact;
@@ -46,6 +50,8 @@ pub mod oauth;
 pub mod output;
 /// Paths the tools and the modules resolve.
 pub mod path;
+/// Permission modes and rules: what a tool call may do without asking.
+pub mod permissions;
 /// The plan tool: the short task list the model keeps.
 pub mod plan;
 /// Plugin management: installing, updating and removing plugins. The
@@ -75,12 +81,17 @@ pub mod settings;
 pub mod skills;
 /// Reading server-sent events.
 pub mod sse;
+/// The Agent tool: sub-agents run as `axio agent --attached` processes of
+/// the executable the host names.
+pub mod subagent;
 /// Text from outside axio, made safe to print.
 pub mod text;
 /// The TOML subset other harnesses' configs use.
 pub mod toml_lite;
 /// The tool types the harness and its modules share.
 pub mod tool_types;
+/// Read, Write, Edit and Bash, and the modules' tools.
+pub mod tools;
 /// Replacing the running binary with the latest release, once its checksum
 /// matches. Finding the binary, `--check`, the messages and the exit code
 /// are the binary's.
