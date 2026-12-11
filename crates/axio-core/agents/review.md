@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review code or changes for bugs/risks without edits. Give scope and intent.
+description: Reviews code or changes for bugs and risks without edits. Give scope and intent.
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: high

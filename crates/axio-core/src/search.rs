@@ -14,10 +14,10 @@ pub fn specs() -> Vec<crate::tool_types::ToolSpec> {
     vec![
         crate::tool_types::ToolSpec {
             name: "Grep".into(),
-            description: "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). \
-                 glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore \
-                 case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N \
-                 output lines.".into(),
+            description: "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob \
+                 filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In \
+                 content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output \
+                 lines.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -36,7 +36,7 @@ pub fn specs() -> Vec<crate::tool_types::ToolSpec> {
         },
         crate::tool_types::ToolSpec {
             name: "Glob".into(),
-            description: "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).".into(),
+            description: "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).".into(),
             schema: json!({
                 "type": "object",
                 "properties": {

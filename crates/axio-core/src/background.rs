@@ -35,8 +35,8 @@ pub fn extend_bash(spec: &mut crate::tool_types::ToolSpec) {
     spec.schema["properties"]["run_in_background"] = json!({
         "type": "boolean"
     });
-    spec.description.push_str(" run_in_background returns at once with task_id and a log to Read. It keeps running until exit \
-                 (reported) or TaskStop. For dev servers, watchers and long builds.");
+    spec.description.push_str(" run_in_background returns at once with task_id and a log to Read. Runs until exit (reported) or \
+                 TaskStop. For dev servers, watchers, long builds.");
 }
 
 pub fn start(cwd: &Path, input: &Value) -> Result<String, String> {

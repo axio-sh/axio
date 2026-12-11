@@ -438,12 +438,12 @@ fn golden_cli_session() {
 /// the first request carries, for the built-in minimal and standard
 /// profiles and for `axio work` with Read, Edit and Grep, in an empty
 /// project. Sized at four bytes a token, as /context and compaction
-/// estimate. The golden pins the exact counts within the bench ceilings.
+/// estimate. `bench/ratchet.json` pins the exact counts. Lower `held` when
+/// overhead shrinks (bench/README.md, "Ratchets").
 #[test]
 fn fixed_overhead_per_turn() {
     let ratchet: Value = serde_json::from_str(include_str!("../../../bench/ratchet.json")).unwrap();
     let mut wrong = Vec::new();
-    let mut rows = String::new();
     for name in ["minimal", "standard", "worker"] {
         let measured = if name == "worker" {
             first_request(&[
@@ -459,7 +459,6 @@ fn fixed_overhead_per_turn() {
             first_request_overhead(name)
         };
         let key = format!("overhead.{name}.tokens");
-        writeln!(rows, "{key}: {measured}").unwrap();
         let held = ratchet["measures"][&key]["held"]
             .as_u64()
             .unwrap_or_else(|| panic!("bench/ratchet.json has no {key}"));
@@ -467,11 +466,13 @@ fn fixed_overhead_per_turn() {
             wrong.push(format!(
                 "{key}: {measured} tokens, over the {held} held; raise it in bench/ratchet.json only with a \"raised\" reason"
             ));
+        } else if measured < held {
+            wrong.push(format!(
+                "{key}: {measured} tokens, under the {held} held; lower it in bench/ratchet.json to {measured}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let update = std::env::var("GOLDEN_UPDATE").as_deref() == Ok("1");
-    snapshot("overhead.txt", &rows, update);
 }
 
 fn first_request_overhead(profile: &str) -> u64 {

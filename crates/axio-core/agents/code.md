@@ -1,6 +1,6 @@
 ---
 name: code
-description: Make and check a standalone code change. Include how to verify.
+description: Makes and checks a standalone code change. Include how to verify.
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: inherit
 effort: inherit

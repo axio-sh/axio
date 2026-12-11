@@ -75,7 +75,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "Write".into(),
-            description: "Write a file, creating parent dirs and overwriting existing content.".into(),
+            description: "Create or overwrite a file. Make needed parent dirs.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -88,9 +88,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "Edit".into(),
-            description: "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding \
-                 lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string \
-                 creates the file with new_string.".into(),
+            description: "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines \
+                 to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty \
+                 old_string creates the file with new_string.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -105,8 +105,8 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "Bash".into(),
-            description: "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to \
-                 read or search. timeout kills after N ms (default 120000, max 600000).".into(),
+            description: "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or \
+                 search. timeout kills after N ms (default 120000, max 600000).".into(),
             schema: json!({
                 "type": "object",
                 "properties": {

@@ -1,6 +1,6 @@
 ---
 name: research
-description: Outside research via web search, pages and local files. Give URLs or an exact query.
+description: Uses web search, pages and local files for outside research. Give URLs or an exact question.
 tools: WebSearch, WebFetch, Read
 model: inherit
 effort: inherit

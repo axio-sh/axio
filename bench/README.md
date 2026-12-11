@@ -237,9 +237,8 @@ down:
   built-in `minimal` and `standard` profiles and `axio work` with Read,
   Edit and Grep in an empty project. The test reads the real binary's first
   request to a local stand-in and counts four bytes per token, as `/context`
-  and compaction estimate. It checks the ceiling in `ratchet.json` and the
-  exact counts in `crates/axio/tests/golden/overhead.txt`. Update the golden
-  alongside an intentional wording change.
+  and compaction estimate. The counts must match `held` in `ratchet.json`
+  exactly. Lower `held` when overhead shrinks.
 - **Raising.** A pull request that raises `held` or `slack`, or drops a
   measure, must give that measure a new `"raised"` reason naming the pull
   request; `ratchet.py --base-ratchet` refuses it otherwise.

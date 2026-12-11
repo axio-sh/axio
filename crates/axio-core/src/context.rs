@@ -1,9 +1,9 @@
 use crate::message::Block;
 use std::path::{Path, PathBuf};
 
-const BASE: &str = "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.
+const BASE: &str = "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.
 
-AGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.";
+AGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.";
 
 /// The media type of an image file axio can attach, by its extension.
 pub fn image_type(path: &Path) -> Option<&'static str> {

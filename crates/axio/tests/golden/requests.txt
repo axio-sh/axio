@@ -2,7 +2,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -43,7 +43,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -66,7 +66,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -96,7 +96,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -118,7 +118,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -163,7 +163,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -189,7 +189,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -249,7 +249,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -272,7 +272,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -302,7 +302,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -324,7 +324,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -369,7 +369,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -395,7 +395,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -474,7 +474,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -497,7 +497,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -527,7 +527,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -549,7 +549,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -594,7 +594,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -620,7 +620,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -718,7 +718,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -741,7 +741,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -771,7 +771,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -793,7 +793,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -838,7 +838,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -864,7 +864,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -981,7 +981,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -1004,7 +1004,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -1034,7 +1034,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -1056,7 +1056,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -1101,7 +1101,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -1127,7 +1127,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -1263,7 +1263,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -1286,7 +1286,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -1316,7 +1316,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -1338,7 +1338,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -1383,7 +1383,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -1409,7 +1409,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -1564,7 +1564,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -1587,7 +1587,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -1617,7 +1617,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -1639,7 +1639,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -1684,7 +1684,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,
@@ -1710,7 +1710,7 @@
 {
   "messages": [
     {
-      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, rg, find, git, builds and tests. Prefer rg for search. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. Check AGENTS.md when working elsewhere. User instructions win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
+      "content": "You are a coding agent in axio, a minimal harness. Use Bash for ls, find, git, builds and tests. Prefer rg in Bash. Read before edits. Prefer Edit over Write on existing files. Don't reread after a successful edit. Claim done, fixed or tested only with tool evidence. Be brief and cite file paths.\n\nAGENTS.md or CLAUDE.md governs its tree. Files from filesystem root to cwd follow. When working elsewhere, check for AGENTS.md there. The user's direct requests win, then deeper files.\n\n<project-instructions path=\"<AXIO_HOME>/AGENTS.md\">\nKeep the field notes in plain text.\n</project-instructions>\n\nDate: <DATE>\nWorking directory: <WORK>",
       "role": "system"
     },
     {
@@ -1884,7 +1884,7 @@
     },
     {
       "function": {
-        "description": "Write a file, creating parent dirs and overwriting existing content.",
+        "description": "Create or overwrite a file. Make needed parent dirs.",
         "name": "Write",
         "parameters": {
           "additionalProperties": false,
@@ -1907,7 +1907,7 @@
     },
     {
       "function": {
-        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
+        "description": "Replace old_string with new_string. Exact match once, whitespace included. Add surrounding lines to make it unique, or set replace_all (default false) for all matches, e.g. renames. Empty old_string creates the file with new_string.",
         "name": "Edit",
         "parameters": {
           "additionalProperties": false,
@@ -1937,7 +1937,7 @@
     },
     {
       "function": {
-        "description": "Run Bash in cwd. Combined stdout/stderr. Long output shows head and tail plus a full log to read or search. timeout kills after N ms (default 120000, max 600000).",
+        "description": "Run Bash in cwd. Combined stdout/stderr. Long output: head and tail plus full log to read or search. timeout kills after N ms (default 120000, max 600000).",
         "name": "Bash",
         "parameters": {
           "additionalProperties": false,
@@ -1959,7 +1959,7 @@
     },
     {
       "function": {
-        "description": "Ripgrep regex over file contents. Prefer over grep/rg in Bash. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
+        "description": "Ripgrep regex on file contents. Prefer over Bash grep/rg. path: file/dir (cwd default). glob filters files (*.rs, src/**/*.ts). Default output_mode: files_with_matches. -i: ignore case. In content mode, -n: line numbers (default true), -C: context lines. head_limit: first N output lines.",
         "name": "Grep",
         "parameters": {
           "additionalProperties": false,
@@ -2004,7 +2004,7 @@
     },
     {
       "function": {
-        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), last changed first. path: dir (default cwd).",
+        "description": "Paths by filename glob (e.g. **/*.rs or src/**/test_*.py), newest first. path: dir (default cwd).",
         "name": "Glob",
         "parameters": {
           "additionalProperties": false,

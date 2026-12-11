@@ -82,11 +82,10 @@ impl Host {
             name: "Agent".into(),
             description: format!(
                 "Delegate to a fresh child for its final answer. Standalone prompt: goal, files, what to report. \
-                 Use for independent work or search/research/review whose details you can omit. Calls in one \
-                 reply run in parallel. context (role default): brief = \
-                 prompt only, rules adds project AGENTS.md, fork adds this transcript. Set model/effort only \
-                 where the role says choose (model: provider/model or fast). description: 3-5 word label shown \
-                 to user. Roles:{list}"
+                 Use for independent work or search/research/review whose details needn't enter your context. Calls \
+                 in one reply run in parallel. context (role default): brief = prompt only, rules adds project \
+                 AGENTS.md, fork adds this transcript. Set model/effort only where the role says choose (model: \
+                 provider/model or fast). description: user-visible 3-5 word label. Roles:{list}"
             ),
             schema: json!({
                 "type": "object",
