@@ -199,6 +199,7 @@ pub fn manual(
         ));
     }
     let lock = required_lock(store, clock.now())?;
+    lock.config()?;
     let jobs = lock.jobs()?;
     let job = jobs
         .iter()

@@ -285,10 +285,12 @@ impl Locked<'_> {
     }
 
     pub fn write_config(&self, config: &Config) -> io::Result<()> {
+        self.config()?;
         self.write("config.json", config, CONFIG_MAX)
     }
 
     pub fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
+        self.jobs()?;
         #[derive(Serialize)]
         struct Document<'a> {
             version: u32,
@@ -313,7 +315,7 @@ impl Locked<'_> {
         atomic_write(&self.store.root.join(name), &data)
     }
 
-    pub fn append(&self, run: &Run) -> io::Result<()> {
+    pub(crate) fn append(&self, run: &Run) -> io::Result<()> {
         self.store.healthy()?;
         let mut line = serde_json::to_vec(run)?;
         if line.len() > LINE_MAX + 1 {
@@ -496,6 +498,25 @@ mod tests {
                 bad
             );
             assert!(lock.write_config(&Config::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn direct_writes_quarantine_corrupt_input_before_replacing_it() {
+        for name in ["config.json", "jobs.json"] {
+            let home = Home::new();
+            let store = Store::new(&home.0);
+            let lock = store.lock(0).unwrap().unwrap();
+            fs::write(store.root.join(name), b"corrupt").unwrap();
+            let result = match name {
+                "config.json" => lock.write_config(&Config::default()),
+                _ => lock.write_jobs(&[]),
+            };
+            assert!(result.is_err(), "{name} was replaced");
+            assert_eq!(
+                fs::read(store.root.join("quarantine").join(name).join("original")).unwrap(),
+                b"corrupt"
+            );
         }
     }
 
