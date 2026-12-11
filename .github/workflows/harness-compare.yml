@@ -14,6 +14,9 @@ on:
       runs:
         description: Launches per tool
         default: "5"
+      tools:
+        description: Tools to compare (axio pi fx opencode codex)
+        default: "axio pi fx"
   pull_request:
     paths:
       - "bench/harnesses/**"
@@ -43,8 +46,13 @@ jobs:
         env:
           # A pull request only checks the wiring; the nightly run measures.
           ARGS: ${{ github.event_name == 'pull_request' && '--quick' || format('--runs {0}', inputs.runs || '5') }}
+          # OpenCode's ready marker can arrive split across a differential
+          # redraw and Codex's launch is not yet stable on x86_64 runners, so
+          # the nightly default is the three the owner compares; a manual
+          # run can name all five.
+          TOOLS: ${{ inputs.tools || 'axio pi fx' }}
         run: |
-          bench/harnesses/run.sh $ARGS > "$RUNNER_TEMP/harness-$GITHUB_SHA.json"
+          bench/harnesses/run.sh $ARGS --only $TOOLS > "$RUNNER_TEMP/harness-$GITHUB_SHA.json"
           python3 bench/harnesses/report.py "$RUNNER_TEMP/harness-$GITHUB_SHA.json" > "$RUNNER_TEMP/table.md"
           cat "$RUNNER_TEMP/table.md"
           {
