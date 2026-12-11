@@ -23,22 +23,23 @@ const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 pub const DIM: &str = "\x1b[2m";
 
-/// Live output speed for the spinner. `custom` means settings.json sets
-/// `statusLine`: that file must not gain a mark it does not have today.
-/// The same floor as [`axio_core::agent::Speed::rate`]: too little output
-/// is not a speed.
-pub fn live_speed_mark(custom: bool, tokens: u64, secs: f64) -> Option<String> {
-    if custom || tokens < 20 || secs < 0.2 {
+/// Live output speed for the spinner. The same floor as
+/// [`axio_core::agent::Speed::rate`]: too little output is not a speed.
+/// Whether to show it is `Term::live_speed`, not an argument here.
+pub fn live_speed_mark(tokens: u64, secs: f64) -> Option<String> {
+    if tokens < 20 || secs < 0.2 {
         return None;
     }
     Some(format!("{:.0} tok/s", tokens as f64 / secs))
 }
 
-/// Speed across whole replies. A tool between them is not a reply and
-/// must not be passed in.
+/// Speed of streaming replies only. Each pair is one reply's output tokens
+/// and the seconds from its first token to its end. A tool between replies
+/// is not a pair, so it cannot pull the rate down.
 pub fn reply_speed(replies: &[(u64, f64)]) -> Option<String> {
-    let _ = replies;
-    None
+    let tokens = replies.iter().map(|(t, _)| *t).sum();
+    let secs = replies.iter().map(|(_, s)| *s).sum();
+    live_speed_mark(tokens, secs)
 }
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
@@ -52,7 +53,10 @@ pub struct Term {
     /// Live speed on the spinner. Off when settings.json sets `statusLine`,
     /// so that file is not given a mark it did not have.
     pub live_speed: bool,
-    live_since: Option<Instant>,
+    /// First token of the reply that is streaming now.
+    reply_open: Option<Instant>,
+    reply_tokens: u64,
+    reply_secs: f64,
     live_rate: Option<String>,
     /// Totals for the whole session, for the summary on exit.
     pub turns: u32,
@@ -90,7 +94,9 @@ impl Term {
             turn: Usage::default(),
             turn_started: Instant::now(),
             live_speed: true,
-            live_since: None,
+            reply_open: None,
+            reply_tokens: 0,
+            reply_secs: 0.0,
             live_rate: None,
             turns: 0,
             total_out: 0,
@@ -132,7 +138,9 @@ impl Term {
         self.turns += 1;
         self.md.reset();
         self.last = Shown::Nothing;
-        self.live_since = None;
+        self.reply_open = None;
+        self.reply_tokens = 0;
+        self.reply_secs = 0.0;
         self.live_rate = None;
     }
 
@@ -574,11 +582,11 @@ impl Term {
         self.turn.input = u.input;
         self.turn.cache_read = u.cache_read;
         self.turn.cache_write = u.cache_write;
-        let secs = self
-            .live_since
-            .map(|t| t.elapsed().as_secs_f64())
-            .unwrap_or(0.0);
-        self.live_rate = live_speed_mark(false, self.turn.output, secs);
+        if let Some(start) = self.reply_open.take() {
+            self.reply_secs += start.elapsed().as_secs_f64();
+            self.reply_tokens += u.output;
+            self.live_rate = live_speed_mark(self.reply_tokens, self.reply_secs);
+        }
     }
 
     fn notice(&mut self, text: &str) {
@@ -609,8 +617,8 @@ impl FrontEnd for Term {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Text(t) => {
-                if self.live_since.is_none() {
-                    self.live_since = Some(Instant::now());
+                if self.reply_open.is_none() {
+                    self.reply_open = Some(Instant::now());
                 }
                 self.unspin();
                 self.md.width = term_width();
@@ -770,14 +778,9 @@ mod tests {
     #[test]
     fn live_speed_is_on_by_default_and_a_set_status_line_is_unchanged() {
         assert_eq!(
-            live_speed_mark(false, 100, 1.0).as_deref(),
+            live_speed_mark(100, 1.0).as_deref(),
             Some("100 tok/s"),
             "the default status line shows live speed once a reply is long enough"
-        );
-        assert_eq!(
-            live_speed_mark(true, 100, 1.0),
-            None,
-            "a settings file that sets statusLine does not gain the live mark"
         );
         let custom: crate::settings::StatusLine =
             serde_json::from_str(r#"{"afterTurn": ["context", "output"]}"#).unwrap();
