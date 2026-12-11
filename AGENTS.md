@@ -93,7 +93,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-gui/`: the GPUI app behind the `gui` feature (`axio gui`), checked by the `gui` workflow; `bench/gui.py` measures it
 - `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
 - `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
-- `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
+- `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through termios, the prompt editor and its slash-command menu
 - `crates/axio-tui/src/ui.rs`, `markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
 - `crates/axio-tui/src/menu.rs`, `panels.rs`: pickers, the model browser and the effort slider; the panels' rows
 - `crates/axio-tui/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
