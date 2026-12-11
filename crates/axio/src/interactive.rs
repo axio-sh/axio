@@ -18,6 +18,8 @@ fn display_name(provider: &str) -> String {
         "openai" => "OpenAI".into(),
         "chatgpt" => "ChatGPT subscription".into(),
         "openrouter" => "OpenRouter".into(),
+        "ollama-cloud" => "Ollama Cloud".into(),
+        "opencode-go" => "OpenCode Go".into(),
         other => format!("{other} (OpenAI-compatible)"),
     }
 }
@@ -317,6 +319,15 @@ fn provider_choices(signed_in: &[String], current: &str) -> Vec<Choice> {
     out
 }
 
+/// The environment variables that hold `provider`'s key after its saved
+/// one is removed, so it stays signed in.
+fn keys_in_environment(provider: &str) -> Vec<String> {
+    auth::key_names(provider)
+        .into_iter()
+        .filter(|env| provider::env(env).is_some())
+        .collect()
+}
+
 /// Asks for what `provider` needs and saves it; `other` also asks for a name
 /// and a base URL. Returns the provider's name once saved.
 fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
@@ -527,8 +538,7 @@ pub fn logout(term: &mut ui::Term, cache: &mut ModelCache, arg: &str) {
         Ok(true) => {
             cache.remove(&name);
             note(term, &format!("removed {name} from {}", path.display()));
-            let env = format!("{}_API_KEY", name.to_uppercase().replace('-', "_"));
-            if provider::env(&env).is_some() {
+            for env in keys_in_environment(&name) {
                 note(term, &format!("{env} is still set in the environment"));
             }
         }
@@ -1190,6 +1200,17 @@ mod tests {
     }
 
     #[test]
+    fn a_key_left_in_the_environment_is_named_after_logout() {
+        // SAFETY: a name only this test reads.
+        unsafe { std::env::set_var("OLLAMA_CLOUD_API_KEY", "k") };
+        let set = keys_in_environment("ollama-cloud");
+        assert!(set.contains(&"OLLAMA_CLOUD_API_KEY".to_string()), "{set:?}");
+        // One provider's key never stands in for another's.
+        assert!(!keys_in_environment("opencode-go").contains(&"OLLAMA_CLOUD_API_KEY".to_string()));
+        assert!(keys_in_environment("no-such-provider").is_empty());
+    }
+
+    #[test]
     fn provider_choices_show_what_is_set_up() {
         let c = provider_choices(&["anthropic".into(), "local".into()], "anthropic");
         let rows: Vec<(&str, &str)> = c
@@ -1203,6 +1224,8 @@ mod tests {
                 ("chatgpt", "ChatGPT subscription · not set up"),
                 ("openai", "OpenAI · not set up"),
                 ("openrouter", "OpenRouter · not set up"),
+                ("ollama-cloud", "Ollama Cloud · not set up"),
+                ("opencode-go", "OpenCode Go · not set up",),
                 ("local", "local (OpenAI-compatible) · signed in"),
                 (
                     "other",

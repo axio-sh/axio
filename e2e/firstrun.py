@@ -15,7 +15,7 @@ server = http.server.HTTPServer(('127.0.0.1', 0), Models)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 env = {k: v for k, v in os.environ.items()
-       if not k.startswith(('ANTHROPIC_', 'AXIO_', 'OPENAI_', 'OPENROUTER_'))}
+       if not k.startswith(('ANTHROPIC_', 'AXIO_', 'OPENAI_', 'OPENROUTER_', 'OLLAMA_', 'OPENCODE_'))}
 env.update(AXIO_MODEL='anthropic/claude-opus-5-5', NO_COLOR='1', TERM='xterm',
            ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}')
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)

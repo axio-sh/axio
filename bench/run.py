@@ -556,8 +556,7 @@ def bench_esc(root, runs, exe=RELEASE_BIN):
         tui.wait_for(READY, end)
     tui.close()
     srv.shutdown()
-    return stats(samples, "ms", {"what": "Esc during a streaming reply to the 'stopped' line; "
-                                         "includes axio's 30 ms wait to tell Esc from an escape sequence"})
+    return stats(samples, "ms", {"what": "Esc during a streaming reply to the 'stopped' line"})
 
 
 def write_session(path, cwd, turns):

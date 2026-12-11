@@ -16,9 +16,9 @@ mod update;
 
 // The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
-    permissions, plan, plugins, private, profile, provider, roles, sandbox, search, session,
-    settings, skills, sse, subagent, toml_lite, tools, web,
+    agent, authlog, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp,
+    message, permissions, plan, plugins, private, profile, provider, roles, sandbox, search,
+    session, settings, skills, sse, subagent, toml_lite, tools, web,
 };
 
 use agent::Agent;
@@ -50,7 +50,8 @@ Options:
       --output-format <format>  With -p: text (default), json (one object
                         at the end) or stream-json (a line for each step)
   -m, --model <model>   provider/model, e.g. anthropic/claude-opus-5-5,
-                        openai/<id>, openrouter/<vendor>/<id> (env AXIO_MODEL)
+                        openai/<id>, openrouter/<vendor>/<id>,
+                        ollama-cloud/<model>, opencode-go/<model> (env AXIO_MODEL)
   -e, --effort <level>  low, medium, high, xhigh or max (env AXIO_EFFORT)
       --ultra           Turn ultra on, on a model whose list offers it
   -c, --continue        Continue the most recent session in this directory
@@ -77,9 +78,18 @@ Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, 
 /hooks, /plugins, /session, /help, /quit, plus your own
 
 Credentials come from the environment (ANTHROPIC_API_KEY or
-ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
-<NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
+ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_CLOUD_API_KEY,
+OPENCODE_GO_API_KEY or OPENCODE_API_KEY, <NAME>_BASE_URL and <NAME>_API_KEY
+for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
+
+/// The interactive header's name. A dev build adds a short `dev` tag.
+fn program_title(dev: Option<&str>) -> &'static str {
+    match dev {
+        Some(sha) if !sha.is_empty() => "axio dev",
+        _ => "axio",
+    }
+}
 
 #[derive(Default)]
 struct Args {
@@ -262,7 +272,7 @@ fn status_lines(
     };
     let window = agent.model.context_window();
     let used = agent.context.max(agent.estimated_context());
-    vec![
+    let mut lines = vec![
         format!(
             "model      {} · {}",
             agent.model,
@@ -322,7 +332,14 @@ fn status_lines(
                 "off in this profile"
             }
         ),
-    ]
+    ];
+    // The latest sign-in problem, when a ChatGPT model could have had one.
+    if agent.model.provider == chatgpt::PROVIDER
+        && let Some(brief) = authlog::latest().as_deref().and_then(authlog::brief)
+    {
+        lines.push(format!("sign-in    {brief}"));
+    }
+    lines
 }
 
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
@@ -1469,6 +1486,7 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
     oauth::set_home(&home);
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
+    authlog::set_launch("acp");
     let sessions_home = home.clone();
     let (preview_home, preview_profile) = (home.clone(), profile.clone());
     let preview: acp::Preview = Box::new(move |cwd| {
@@ -1677,6 +1695,8 @@ fn run() -> Result<ExitCode, String> {
     // keep the whole folder private, including files from older versions.
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
+    // For the sign-in diagnostic log: how this axio was started.
+    authlog::set_launch(if args.print { "cli" } else { "tui" });
     let interactive = !args.print && io::stdin().is_terminal();
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
@@ -1754,7 +1774,7 @@ fn run() -> Result<ExitCode, String> {
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
-        term.paint("\x1b[1m", "axio"),
+        term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
         term.dim(&format!(
             "{} · {} · {}",
             model_line(&agent),
@@ -2065,6 +2085,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dev_builds_tag_the_header() {
+        assert_eq!(program_title(None), "axio");
+        assert_eq!(program_title(Some("")), "axio");
+        assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
+        assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
+
+    #[test]
     fn version_line_distinguishes_release_main_and_pr_builds() {
         let built = "2026-12-11T04:05:06Z";
         assert_eq!(version_line("0.13.1", None), "axio 0.13.1");
@@ -2155,6 +2183,65 @@ mod tests {
     }
 
     #[test]
+    fn status_shows_the_latest_sign_in_problem_only_for_chatgpt() {
+        let tmp = std::env::temp_dir();
+        let profile = profile::load(&tmp, "standard").unwrap();
+        let term = ui::Term::new(&tmp, false, false);
+        let a = Agent::new(
+            Model::parse("chatgpt/gpt-6-luna"),
+            tmp.clone(),
+            String::new(),
+        );
+        let log = private::logs().unwrap().join("auth.log");
+        let _ = std::fs::remove_file(&log);
+        let entry = r#"{"time":"2026-12-11T06:24:09Z","version":"0.13.1","launch":"tui","what":"refresh","status":400,"error":"invalid_grant"}"#;
+        std::fs::write(&log, entry).unwrap();
+        let lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        let sign_in = lines.iter().find(|l| l.starts_with("sign-in")).unwrap();
+        assert!(
+            sign_in.contains(
+                "last ChatGPT sign-in problem: 2026-12-11T06:24:09Z refresh 400 invalid_grant"
+            ),
+            "{sign_in}"
+        );
+        let legacy = serde_json::json!({
+            "time": "2026-12-11T06:24:09Z",
+            "what": "refresh",
+            "status": 400,
+            "error": "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer",
+            "error_description": "fixture-description"
+        });
+        std::fs::write(&log, legacy.to_string()).unwrap();
+        let legacy_lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        std::fs::write(&log, entry).unwrap();
+        // Other models never show it, and without a log nothing is added.
+        let other = Agent::new(
+            Model::parse("anthropic/claude-opus-5-5"),
+            tmp.clone(),
+            String::new(),
+        );
+        assert!(
+            status_lines(&other, &profile, None, &term, &[], &[])
+                .iter()
+                .all(|l| !l.starts_with("sign-in"))
+        );
+        let _ = std::fs::remove_file(&log);
+        assert!(
+            status_lines(&a, &profile, None, &term, &[], &[])
+                .iter()
+                .all(|l| !l.starts_with("sign-in")),
+            "no log, no line"
+        );
+        let sign_in = legacy_lines
+            .iter()
+            .find(|l| l.starts_with("sign-in"))
+            .unwrap();
+        assert!(!sign_in.contains("fixture-"));
+        assert!(!sign_in.contains("Authorization: Bearer"));
+        assert!(sign_in.ends_with("refresh 400 other"));
+    }
+
+    #[test]
     fn the_cost_label_suits_the_model_before_any_call() {
         let at = |spec: &str| {
             let a = Agent::new(Model::parse(spec), std::env::temp_dir(), String::new());
@@ -2165,6 +2252,23 @@ mod tests {
         // OpenRouter says what each reply cost, so its spend is known.
         assert_eq!(at("openrouter/x/y"), "$0.00");
         assert_eq!(at("openai/gpt-x"), "no price list");
+        // Subscription models have no per-token price to list.
+        assert_eq!(at("ollama-cloud/gemma4:31b"), "no price list");
+        assert_eq!(at("opencode-go/kimi-k3"), "no price list");
+    }
+
+    #[test]
+    fn the_help_names_each_builtin_providers_key() {
+        assert!(USAGE.contains("openrouter/<vendor>/<id>"));
+        for key in [
+            "OLLAMA_CLOUD_API_KEY",
+            "OPENCODE_GO_API_KEY",
+            "OPENCODE_API_KEY",
+        ] {
+            assert!(USAGE.contains(key), "the help does not name {key}");
+        }
+        // A local Ollama's key is not Ollama Cloud's.
+        assert!(!USAGE.contains("OLLAMA_API_KEY"));
     }
 
     #[test]

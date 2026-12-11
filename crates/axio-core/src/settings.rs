@@ -195,15 +195,7 @@ pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<
 
 /// The nearest ancestor holding `.git` or `.axio`, else `cwd` itself.
 pub fn project_root(cwd: &Path) -> PathBuf {
-    let mut global: Vec<PathBuf> = crate::context::home()
-        .parent()
-        .map(Path::to_path_buf)
-        .into_iter()
-        .collect();
-    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        global.push(Path::new(&h).join(".axio"));
-    }
-    root_of(cwd, &global)
+    root_of(cwd, &crate::context::own_dirs())
 }
 
 /// The nearest folder with `.git` or `.axio`. The `.axio` folders in
