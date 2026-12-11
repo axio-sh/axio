@@ -4,6 +4,7 @@ BIN, HOME = sys.argv[1], sys.argv[2]
 work = os.path.join(HOME, 'work'); os.makedirs(work, exist_ok=True)
 note = os.path.join(work, 'note.txt')
 seen = []
+answered = []
 def sse(delta, fin):
     return ''.join(f'data: {json.dumps(c)}\n\n' for c in [{'choices': [{'delta': delta}]}, {'choices': [{'delta': {}, 'finish_reason': fin}]}]) + 'data: [DONE]\n\n'
 class Stub(http.server.BaseHTTPRequestHandler):
@@ -20,6 +21,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             out = sse({'content': 'ok'}, 'stop')
         self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
         self.wfile.write(out.encode())
+        answered.append(1)
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = dict(os.environ, AXIO_HOME=HOME, AXIO_MODEL='stub/m', STUB_BASE_URL=f'http://127.0.0.1:{srv.server_port}/v1',
@@ -36,6 +38,17 @@ def pump(t):
         if r:
             try: out += os.read(fd, 65536)
             except OSError: return
+def settle(requests, limit=30):
+    """Wait until the stub has answered `requests` calls and the screen has
+    gone quiet, so Esc lands on an idle prompt rather than stopping a turn."""
+    end = time.time() + limit
+    while len(answered) < requests and time.time() < end:
+        pump(0.1)
+    while time.time() < end:
+        before = len(out)
+        pump(0.5)
+        if len(out) == before:
+            return
 def step(keys, t=1.0, gap=0.3):
     start = len(out)
     for k in keys:
@@ -43,9 +56,9 @@ def step(keys, t=1.0, gap=0.3):
     pump(t)
     return out[start:].decode(errors='replace')
 pump(2)
-step([b'make a file\r'], 2)
+step([b'make a file\r'], 0); settle(2)
 wrote = os.path.exists(note)
-step([b'second message\r'], 2)
+step([b'second message\r'], 0); settle(3)
 picker = step([b'\x1b', b'\x1b'], 1, gap=0.1)
 actions = step([b'\x1b[B', b'\r'], 1)
 rewound = step([b'\x1b[B', b'\r'], 1)
