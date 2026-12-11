@@ -98,9 +98,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       # axio-gui (GPUI) has its own workflow, gui.yml: it would slow every
-      # check here, and Linux needs system libraries for it.
-      - run: cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --exclude axio-gui --locked
+      # check here, and Linux needs system libraries for it. The dispatch
+      # piece has its own dispatch.yml checks.
+      - run: cargo clippy --workspace --exclude axio-gui --exclude axio-dispatch --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --exclude axio-gui --exclude axio-dispatch --locked
       # The PowerShell installer, against a release served from a local folder.
       - if: runner.os == 'Windows'
         shell: bash

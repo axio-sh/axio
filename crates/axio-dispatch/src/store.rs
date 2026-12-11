@@ -1,138 +1,9 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fixture::Home;
-    use serde_json::json;
-    use std::fs;
-
-    #[test]
-    fn fresh_store_reads_off_without_creating_files() {
-        let home = Home::new();
-        let store = Store::new(&home.0);
-        assert!(!store.config().unwrap().enabled);
-        assert_eq!(store.config().unwrap().timer, Timer::None);
-        assert!(!home.0.join("dispatch").exists());
-    }
-
-    #[test]
-    fn lock_is_exclusive_and_recovers_an_expired_directory() {
-        let home = Home::new();
-        let store = Store::new(&home.0);
-        let lock = store.lock(1).unwrap().unwrap();
-        assert!(store.lock(2).unwrap().is_none());
-        assert!(store.lock(LEASE_MS + 2).unwrap().is_none());
-        drop(lock);
-        // A dead process releases the kernel guard. Leave its directory as a fixture.
-        let other = Home::new();
-        let store = Store::new(&other.0);
-        fs::create_dir_all(store.root.join("lock")).unwrap();
-        fs::write(
-            store.root.join("lock/owner.json"),
-            br#"{"pid":1,"refreshedMs":1}"#,
-        )
-        .unwrap();
-        assert!(store.lock(LEASE_MS).unwrap().is_none());
-        assert!(store.lock(LEASE_MS + 2).unwrap().unwrap().recovered);
-    }
-
-    #[test]
-    fn corrupt_files_are_quarantined_and_subsequent_writes_fail() {
-        for (name, bad) in [
-            ("config.json", b"{".to_vec()),
-            ("jobs.json", br#"{"version":9,"jobs":[]}"#.to_vec()),
-            ("runs.jsonl", b"bad\n".to_vec()),
-            ("jobs.json", vec![b' '; JOBS_MAX as usize + 1]),
-        ] {
-            let home = Home::new();
-            let store = Store::new(&home.0);
-            let lock = store.lock(0).unwrap().unwrap();
-            fs::write(store.root.join(name), &bad).unwrap();
-            assert!(lock.validate().is_err(), "{name}");
-            assert!(!store.root.join(name).exists());
-            assert_eq!(
-                fs::read(store.root.join("quarantine").join(name).join("original")).unwrap(),
-                bad
-            );
-            assert!(lock.write_config(&Config::default()).is_err());
-        }
-    }
-
-    #[test]
-    fn append_preserves_complete_lines_and_repairs_a_torn_tail() {
-        let home = Home::new();
-        let store = Store::new(&home.0);
-        let lock = store.lock(0).unwrap().unwrap();
-        let run = json!({"runId": "one"});
-        lock.append(&run).unwrap();
-        let mut bytes = fs::read(store.root.join("runs.jsonl")).unwrap();
-        let prefix = bytes.clone();
-        bytes.extend(b"{broken");
-        fs::write(store.root.join("runs.jsonl"), bytes).unwrap();
-        assert_eq!(lock.runs().unwrap(), vec![run.clone()]);
-        lock.append(&run).unwrap();
-        assert_eq!(
-            fs::read(store.root.join("runs.jsonl")).unwrap(),
-            prefix.repeat(2)
-        );
-    }
-
-    #[test]
-    fn readers_see_only_complete_replacements() {
-        let home = Home::new();
-        let store = Store::new(&home.0);
-        let jobs = store.root.join("jobs.json");
-        let lock = store.lock(0).unwrap().unwrap();
-        let a = vec![json!({"prompt": "a".repeat(8192)})];
-        let b = vec![json!({"prompt": "b".repeat(8192)})];
-        lock.write_jobs(&a).unwrap();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                for _ in 0..128 {
-                    let doc: Jobs = serde_json::from_slice(&fs::read(&jobs).unwrap()).unwrap();
-                    assert!(doc.jobs == a || doc.jobs == b);
-                }
-            });
-            for _ in 0..64 {
-                lock.write_jobs(&b).unwrap();
-                lock.write_jobs(&a).unwrap();
-            }
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn store_modes_are_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = Home::new();
-        let store = Store::new(&home.0);
-        let lock = store.lock(0).unwrap().unwrap();
-        lock.write_config(&Config::default()).unwrap();
-        lock.write_jobs(&[]).unwrap();
-        lock.append(&json!({"runId":"one"})).unwrap();
-        for (name, mode) in [
-            ("", 0o700),
-            ("lock", 0o700),
-            ("config.json", 0o600),
-            ("jobs.json", 0o600),
-            ("runs.jsonl", 0o600),
-        ] {
-            assert_eq!(
-                fs::metadata(store.root.join(name))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                mode
-            );
-        }
-    }
-}
-
+use crate::job::Job;
+use crate::run::{Run, State};
 use axio_core::private;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 pub const LEASE_MS: i64 = 120_000;
@@ -152,11 +23,34 @@ pub enum Timer {
     TaskScheduler,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietHours {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+impl QuietHours {
+    pub fn contains(self, minute: u16) -> bool {
+        if self.start_minute <= self.end_minute {
+            (self.start_minute..self.end_minute).contains(&minute)
+        } else {
+            minute >= self.start_minute || minute < self.end_minute
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     version: u32,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(
+        default,
+        rename = "quietHours",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub quiet_hours: Option<QuietHours>,
     #[serde(default)]
     pub timer: Timer,
 }
@@ -166,15 +60,16 @@ impl Default for Config {
         Self {
             version: VERSION,
             enabled: false,
+            quiet_hours: None,
             timer: Timer::None,
         }
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Jobs {
     version: u32,
-    jobs: Vec<Value>,
+    jobs: Vec<Job>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -224,7 +119,56 @@ impl Store {
         let config =
             read_json::<Config>(&self.root.join("config.json"), CONFIG_MAX)?.unwrap_or_default();
         check_version(config.version)?;
+        if config
+            .quiet_hours
+            .is_some_and(|q| q.start_minute >= 1440 || q.end_minute >= 1440)
+        {
+            return Err(invalid("invalid dispatch quiet hours"));
+        }
         Ok(config)
+    }
+
+    pub fn jobs(&self) -> io::Result<Vec<Job>> {
+        self.healthy()?;
+        self.read_jobs()
+    }
+
+    pub fn runs(&self) -> io::Result<Vec<Run>> {
+        self.healthy()?;
+        self.read_runs()
+    }
+
+    fn read_jobs(&self) -> io::Result<Vec<Job>> {
+        read_json::<Jobs>(&self.root.join("jobs.json"), JOBS_MAX).and_then(|doc| {
+            let Some(doc) = doc else {
+                return Ok(Vec::new());
+            };
+            check_version(doc.version)?;
+            let mut ids = std::collections::HashSet::new();
+            for job in &doc.jobs {
+                job.validate()
+                    .map_err(|_| invalid("invalid dispatch job"))?;
+                if !ids.insert(job.id.as_str()) {
+                    return Err(invalid("duplicate dispatch job id"));
+                }
+            }
+            Ok(doc.jobs)
+        })
+    }
+
+    fn read_runs(&self) -> io::Result<Vec<Run>> {
+        read_bounded(&self.root.join("runs.jsonl"), RUNS_MAX).and_then(|bytes| {
+            let bytes = bytes.unwrap_or_default();
+            complete_lines(&bytes)
+                .split_inclusive(|&byte| byte == b'\n')
+                .map(|line| {
+                    if line.len() > LINE_MAX + 1 {
+                        return Err(invalid("dispatch run line exceeds size limit"));
+                    }
+                    serde_json::from_slice(line).map_err(|_| invalid("invalid dispatch run line"))
+                })
+                .collect()
+        })
     }
 
     pub fn lock(&self, now: i64) -> io::Result<Option<Locked<'_>>> {
@@ -277,7 +221,23 @@ impl Store {
                 refreshed_ms: now,
             })?,
         )?;
+        if recovered {
+            lock.validate()?;
+            let mut record = Run::new("", "", "", now, false)?;
+            record.transition(
+                State::LockRecovered,
+                now,
+                Some("expired dispatch lock recovered"),
+            );
+            lock.append(&record)?;
+        }
         Ok(Some(lock))
+    }
+
+    pub fn home(&self) -> &Path {
+        self.root
+            .parent()
+            .expect("dispatch is a subdirectory of home")
     }
 
     pub fn lock_held(&self) -> bool {
@@ -297,31 +257,12 @@ impl Locked<'_> {
         self.checked("config.json", self.store.read_config())
     }
 
-    pub fn jobs(&self) -> io::Result<Vec<Value>> {
-        let doc = read_json::<Jobs>(&self.store.root.join("jobs.json"), JOBS_MAX).and_then(|doc| {
-            let Some(doc) = doc else {
-                return Ok(Vec::new());
-            };
-            check_version(doc.version)?;
-            Ok(doc.jobs)
-        });
-        self.checked("jobs.json", doc)
+    pub fn jobs(&self) -> io::Result<Vec<Job>> {
+        self.checked("jobs.json", self.store.read_jobs())
     }
 
-    pub fn runs(&self) -> io::Result<Vec<Value>> {
-        let data = read_bounded(&self.store.root.join("runs.jsonl"), RUNS_MAX).and_then(|bytes| {
-            let bytes = bytes.unwrap_or_default();
-            complete_lines(&bytes)
-                .split_inclusive(|&byte| byte == b'\n')
-                .map(|line| {
-                    if line.len() > LINE_MAX + 1 {
-                        return Err(invalid("dispatch run line exceeds size limit"));
-                    }
-                    serde_json::from_slice(line).map_err(|_| invalid("invalid dispatch run line"))
-                })
-                .collect()
-        });
-        self.checked("runs.jsonl", data)
+    pub fn runs(&self) -> io::Result<Vec<Run>> {
+        self.checked("runs.jsonl", self.store.read_runs())
     }
 
     fn checked<T>(&self, name: &str, result: io::Result<T>) -> io::Result<T> {
@@ -347,12 +288,17 @@ impl Locked<'_> {
         self.write("config.json", config, CONFIG_MAX)
     }
 
-    pub fn write_jobs(&self, jobs: &[Value]) -> io::Result<()> {
+    pub fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Document<'a> {
+            version: u32,
+            jobs: &'a [Job],
+        }
         self.write(
             "jobs.json",
-            &Jobs {
+            &Document {
                 version: VERSION,
-                jobs: jobs.to_vec(),
+                jobs,
             },
             JOBS_MAX,
         )
@@ -367,7 +313,7 @@ impl Locked<'_> {
         atomic_write(&self.store.root.join(name), &data)
     }
 
-    pub fn append(&self, run: &Value) -> io::Result<()> {
+    pub fn append(&self, run: &Run) -> io::Result<()> {
         self.store.healthy()?;
         let mut line = serde_json::to_vec(run)?;
         if line.len() > LINE_MAX + 1 {
@@ -380,10 +326,16 @@ impl Locked<'_> {
         if (end + line.len()) as u64 > RUNS_MAX {
             return Err(invalid("dispatch run journal is full"));
         }
-        let mut file = options().read(true).append(true).create(true).open(&path)?;
+        let mut file = options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
         if end != bytes.len() {
             file.set_len(end as u64)?;
         }
+        file.seek(io::SeekFrom::End(0))?;
         file.write_all(&line)?;
         file.sync_all()?;
         drop(file);
@@ -487,4 +439,150 @@ fn sync_dir(#[cfg_attr(not(unix), allow(unused_variables))] path: &Path) -> io::
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Home;
+    use std::fs;
+
+    #[test]
+    fn fresh_store_reads_off_without_creating_files() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        assert!(!store.config().unwrap().enabled);
+        assert_eq!(store.config().unwrap().timer, Timer::None);
+        assert!(!home.0.join("dispatch").exists());
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_recovers_an_expired_directory() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let lock = store.lock(1).unwrap().unwrap();
+        assert!(store.lock(2).unwrap().is_none());
+        assert!(store.lock(LEASE_MS + 2).unwrap().is_none());
+        drop(lock);
+        // A dead process releases the kernel guard. Leave its directory as a fixture.
+        let other = Home::new();
+        let store = Store::new(&other.0);
+        fs::create_dir_all(store.root.join("lock")).unwrap();
+        fs::write(
+            store.root.join("lock/owner.json"),
+            br#"{"pid":1,"refreshedMs":1}"#,
+        )
+        .unwrap();
+        assert!(store.lock(LEASE_MS).unwrap().is_none());
+        assert!(store.lock(LEASE_MS + 2).unwrap().unwrap().recovered);
+    }
+
+    #[test]
+    fn corrupt_files_are_quarantined_and_subsequent_writes_fail() {
+        for (name, bad) in [
+            ("config.json", b"{".to_vec()),
+            ("jobs.json", br#"{"version":9,"jobs":[]}"#.to_vec()),
+            ("runs.jsonl", b"bad\n".to_vec()),
+            ("jobs.json", vec![b' '; JOBS_MAX as usize + 1]),
+        ] {
+            let home = Home::new();
+            let store = Store::new(&home.0);
+            let lock = store.lock(0).unwrap().unwrap();
+            fs::write(store.root.join(name), &bad).unwrap();
+            assert!(lock.validate().is_err(), "{name}");
+            assert!(!store.root.join(name).exists());
+            assert_eq!(
+                fs::read(store.root.join("quarantine").join(name).join("original")).unwrap(),
+                bad
+            );
+            assert!(lock.write_config(&Config::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn append_preserves_complete_lines_and_repairs_a_torn_tail() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let lock = store.lock(0).unwrap().unwrap();
+        let run = Run::new("job", "job:once", "hash", 0, false).unwrap();
+        lock.append(&run).unwrap();
+        let mut bytes = fs::read(store.root.join("runs.jsonl")).unwrap();
+        let prefix = bytes.clone();
+        bytes.extend(b"{broken");
+        fs::write(store.root.join("runs.jsonl"), bytes).unwrap();
+        assert_eq!(lock.runs().unwrap(), vec![run.clone()]);
+        lock.append(&run).unwrap();
+        assert_eq!(
+            fs::read(store.root.join("runs.jsonl")).unwrap(),
+            prefix.repeat(2)
+        );
+    }
+
+    #[test]
+    fn readers_see_only_complete_replacements() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let jobs = store.root.join("jobs.json");
+        let lock = store.lock(0).unwrap().unwrap();
+        use crate::{
+            job::Definition,
+            time::{HostClock, Schedule},
+        };
+        let a = vec![
+            Job::new(
+                Definition::prompt("a".repeat(8192), Schedule::Once { at_ms: 0 }),
+                &HostClock,
+            )
+            .unwrap(),
+        ];
+        let b = vec![
+            Job::new(
+                Definition::prompt("b".repeat(8192), Schedule::Once { at_ms: 0 }),
+                &HostClock,
+            )
+            .unwrap(),
+        ];
+        lock.write_jobs(&a).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..128 {
+                    let doc: Jobs = serde_json::from_slice(&fs::read(&jobs).unwrap()).unwrap();
+                    assert!(doc.jobs[0].id == a[0].id || doc.jobs[0].id == b[0].id);
+                }
+            });
+            for _ in 0..64 {
+                lock.write_jobs(&b).unwrap();
+                lock.write_jobs(&a).unwrap();
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_modes_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        let lock = store.lock(0).unwrap().unwrap();
+        lock.write_config(&Config::default()).unwrap();
+        lock.write_jobs(&[]).unwrap();
+        lock.append(&Run::new("job", "job:once", "hash", 0, false).unwrap())
+            .unwrap();
+        for (name, mode) in [
+            ("", 0o700),
+            ("lock", 0o700),
+            ("config.json", 0o600),
+            ("jobs.json", 0o600),
+            ("runs.jsonl", 0o600),
+        ] {
+            assert_eq!(
+                fs::metadata(store.root.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                mode
+            );
+        }
+    }
 }
