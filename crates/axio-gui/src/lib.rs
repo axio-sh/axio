@@ -19,6 +19,7 @@ pub mod bench;
 pub mod components;
 pub mod theme;
 pub mod transcript;
+mod usage;
 mod window;
 
 use axio_core::session;
