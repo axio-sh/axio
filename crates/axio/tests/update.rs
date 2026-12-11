@@ -159,6 +159,20 @@ fn check_only_reports_a_newer_release() {
 }
 
 #[test]
+fn development_builds_are_refused_even_if_the_server_calls_them_latest() {
+    let url = serve("v99.0.0-dev.4", b"x", sha256_hex(b"x"));
+    let exe = installed("dev");
+    let before = std::fs::read(&exe).unwrap();
+    for args in [&["--check"][..], &[]] {
+        let out = update(&exe, &url, args);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("development build"), "{}", text(&out));
+        assert_eq!(std::fs::read(&exe).unwrap(), before);
+    }
+    std::fs::remove_dir_all(exe.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn an_older_or_equal_release_changes_nothing() {
     let url = serve("v0.0.1", b"x", sha256_hex(b"x"));
     let exe = installed("old");
