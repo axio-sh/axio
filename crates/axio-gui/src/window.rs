@@ -6,7 +6,7 @@ use crate::prompt::Prompt;
 use crate::theme::{Mode, Theme};
 use crate::transcript::{Item, Transcript};
 use crate::turn::{PermissionRequest, Running, Update, Worker};
-use axio_core::front_end::{Event, FrontEnd, Session};
+use axio_core::front_end::{Event, FrontEnd, Session, SessionInfo};
 use axio_core::text;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, ListAlignment,
@@ -38,8 +38,7 @@ pub struct SessionView {
     chosen: Option<Mode>,
     bench: Option<Bench>,
     home: PathBuf,
-    path: PathBuf,
-    directory: Option<Result<PathBuf, String>>,
+    session_info: Option<Result<SessionInfo, String>>,
     prompt: Entity<Prompt>,
     worker: Option<Worker>,
     running: Option<Running>,
@@ -69,16 +68,16 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> SessionView {
         // Reading a long session takes a while; the window opens first.
-        let loading = path.clone();
         let load = cx.background_executor().spawn(async move {
-            let directory = Session::directory(&loading);
-            let transcript = Transcript::load(&loading, directory.as_ref().unwrap_or(&cwd));
-            (transcript, directory)
+            let info = Session::directory(&path);
+            let transcript =
+                Transcript::load(&path, info.as_ref().map_or(cwd.as_path(), |info| &info.cwd));
+            (transcript, info)
         });
         cx.spawn(async move |view, cx| {
-            let (loaded, directory) = load.await;
+            let (loaded, info) = load.await;
             view.update(cx, |view, cx| {
-                view.directory = Some(directory);
+                view.session_info = Some(info);
                 view.show(loaded, cx);
             })
             .ok();
@@ -128,8 +127,7 @@ impl SessionView {
             chosen,
             bench,
             home,
-            path,
-            directory: None,
+            session_info: None,
             prompt,
             worker: None,
             running: None,
@@ -175,12 +173,12 @@ impl SessionView {
             State::Loading => "opening…".to_string(),
             State::Failed(_) => "could not be read".to_string(),
             State::Ready => self
-                .directory
+                .session_info
                 .as_ref()
                 .and_then(|dir| dir.as_ref().ok())
                 .map_or_else(
                     || "Saved transcript".into(),
-                    |dir| text::clean(&dir.display().to_string()),
+                    |info| text::clean(&info.cwd.display().to_string()),
                 ),
         };
         let label = match theme.mode {
@@ -327,14 +325,14 @@ impl SessionView {
         {
             return false;
         }
-        let Some(Ok(cwd)) = &self.directory else {
+        let Some(Ok(info)) = &self.session_info else {
             return false;
         };
         if self.worker.is_none() {
             match Worker::spawn(
                 self.home.clone(),
-                self.path.clone(),
-                cwd.clone(),
+                info.path.clone(),
+                info.cwd.clone(),
                 self.focus_epoch.clone(),
             ) {
                 Ok(worker) => self.worker = Some(worker),
@@ -418,7 +416,8 @@ impl SessionView {
                     changed = true;
                 }
                 Ok(Update::Permission(request)) => self.show_permission(request, window, cx),
-                Ok(Update::Done) => {
+                Ok(Update::Done(result)) => {
+                    changed |= self.transcript.finish_turn(result);
                     done = true;
                     break;
                 }
@@ -786,7 +785,7 @@ impl Render for SessionView {
             .into_any_element(),
         };
         let theme = Theme::get(cx);
-        let footer = match (&self.state, &self.directory) {
+        let footer = match (&self.state, &self.session_info) {
             (State::Ready, Some(Ok(_))) => Some(self.composer(cx)),
             (State::Ready, Some(Err(error))) => Some(
                 components::text(theme, Tone::Error, error.clone())

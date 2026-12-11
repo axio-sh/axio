@@ -5,9 +5,7 @@
 use crate::cost::Spend;
 use crate::message::Block;
 use crate::provider::{Stop, Usage};
-use crate::workspace::{
-    self, ImportDecision, ImportReview, Notice, Opened, Options, Resume, SetupHost,
-};
+use crate::workspace::{self, Opened, Options, Resume, SetupHost};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -125,49 +123,82 @@ pub enum Event<'a> {
     },
 }
 
+/// Startup policy for a front end that continues a saved session.
+pub trait SessionHost: SetupHost {
+    /// Whether startup may ask this host about project trust and imports.
+    fn interactive_setup(&self) -> bool {
+        false
+    }
+}
+
+/// The identity and working directory of a saved session.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: String,
+    pub path: PathBuf,
+    pub cwd: PathBuf,
+}
+
 /// A saved session continued by a blocking front end. Keep it on the turn
 /// thread and call its methods in order.
-pub struct Session(crate::agent::Agent);
+pub struct Session {
+    info: SessionInfo,
+    agent: crate::agent::Agent,
+}
 
 impl Session {
-    /// The working directory recorded when this session was created.
-    pub fn directory(path: &Path) -> Result<PathBuf, String> {
+    /// Reads the identity and working directory from a resolved session file.
+    pub fn directory(path: &Path) -> Result<SessionInfo, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let file = std::fs::File::open(path).map_err(|e| err(e.to_string()))?;
-        saved_directory(BufReader::new(file)).map_err(err)
+        let cwd = saved_directory(BufReader::new(file)).map_err(err)?;
+        Ok(SessionInfo {
+            id: path
+                .file_stem()
+                .map(|id| id.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_path_buf(),
+            cwd,
+        })
     }
 
-    /// Opens the session using the shared settings and previously recorded
-    /// project trust. Startup does not ask trust or import questions.
-    pub fn resume(home: &Path, path: &Path, ui: &mut dyn FrontEnd) -> Result<Self, String> {
-        let cwd = Self::directory(path)?;
-        if !cwd.is_dir() {
-            return Err(format!("{} is not a directory", cwd.display()));
+    /// Opens the resolved session file using the supplied host's startup policy.
+    pub fn resume(
+        home: &Path,
+        path: &Path,
+        host: &mut dyn SessionHost,
+        ui: &mut dyn FrontEnd,
+    ) -> Result<Self, String> {
+        let info = Self::directory(path)?;
+        if !info.cwd.is_dir() {
+            return Err(format!("{} is not a directory", info.cwd.display()));
         }
-        crate::private::dir(home).map_err(|e| format!("{}: {e}", home.display()))?;
-        crate::auth::set_home(home);
-        crate::private::set_logs(home.join("logs"));
-        crate::authlog::set_launch("gui");
+        let interactive = host.interactive_setup();
         let options = Options {
-            resume: Resume::Named(path.to_path_buf()),
+            interactive,
+            no_import: !interactive,
+            resume: Resume::Named(info.path.clone()),
             ..Options::default()
         };
-        let Opened::Ready(prepared) =
-            workspace::prepare(home, &cwd, &options, &mut SavedSessionHost(ui))?
-        else {
+        let Opened::Ready(prepared) = workspace::prepare(home, &info.cwd, &options, host)? else {
             unreachable!("resuming a saved session does not inspect the workspace")
         };
         let mut agent = prepared.agent;
         agent.start(prepared.source, ui)?;
-        Ok(Self(agent))
+        Ok(Self { info, agent })
     }
 
-    pub fn prompt(&mut self, text: &str, ui: &mut dyn FrontEnd) {
-        let _ = self.0.prompt(text, ui);
+    pub fn info(&self) -> &SessionInfo {
+        &self.info
+    }
+
+    /// Runs a text-only turn, reporting errors through the callback and result.
+    pub fn prompt(&mut self, text: &str, ui: &mut dyn FrontEnd) -> Result<(), String> {
+        self.agent.prompt_with(text, Vec::new(), ui)
     }
 
     pub fn end(self, ui: &mut dyn FrontEnd) {
-        self.0.end("prompt_input_exit", ui);
+        self.agent.end("prompt_input_exit", ui);
         crate::background::stop_all();
     }
 }
@@ -187,50 +218,91 @@ fn saved_directory(mut reader: impl BufRead) -> Result<PathBuf, String> {
     Err("the session header has no supported working directory".into())
 }
 
-struct SavedSessionHost<'a>(&'a mut dyn FrontEnd);
-
-impl SetupHost for SavedSessionHost<'_> {
-    fn notice(&mut self, notice: Notice<'_>) {
-        let text = match notice {
-            Notice::Untrusted => {
-                "Project configuration was left out because it is untrusted.".into()
-            }
-            Notice::Duplicate(what) => format!("Ignored duplicate {what}."),
-            Notice::InvalidRule(rule) => format!("Ignored invalid permission rule {rule}."),
-            Notice::SkippedHook(why) => format!("Skipped hook: {why}"),
-            Notice::SkippedMcp(why) => format!("Skipped MCP server: {why}"),
-            Notice::McpFailed(why) => format!("MCP server failed to start: {why}"),
-            Notice::McpPending(line) => line.into(),
-            Notice::SkippedRole(why) => format!("Skipped role file: {why}"),
-            Notice::ImportLater => return,
-        };
-        self.0.event(Event::Notice(&text));
-    }
-
-    fn trust_project(&mut self, _: &Path, _: &[PathBuf]) -> Result<bool, String> {
-        Ok(false)
-    }
-
-    fn pick_session(&mut self, _: &[crate::session::Summary]) -> Result<usize, String> {
-        Err("no saved session was selected".into())
-    }
-
-    fn review_imports(&mut self, _: ImportReview<'_>) -> Result<ImportDecision, String> {
-        Ok(ImportDecision::Later)
-    }
-
-    fn choose_import(&mut self, _: &crate::import::Item) -> Result<bool, String> {
-        Ok(false)
-    }
-
-    fn executable(&mut self) -> Result<PathBuf, String> {
-        std::env::current_exe().map_err(|e| e.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::{ImportDecision, ImportReview, Notice};
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    struct Host {
+        trust_asked_for: Option<PathBuf>,
+    }
+
+    impl SetupHost for Host {
+        fn notice(&mut self, _: Notice<'_>) {}
+
+        fn trust_project(&mut self, root: &Path, _: &[PathBuf]) -> Result<bool, String> {
+            self.trust_asked_for = Some(root.to_path_buf());
+            Ok(true)
+        }
+
+        fn pick_session(&mut self, _: &[crate::session::Summary]) -> Result<usize, String> {
+            panic!("a named session does not ask for a picker")
+        }
+
+        fn review_imports(&mut self, _: ImportReview<'_>) -> Result<ImportDecision, String> {
+            panic!("the fixture has no configured imports")
+        }
+
+        fn choose_import(&mut self, _: &crate::import::Item) -> Result<bool, String> {
+            panic!("the fixture has no configured imports")
+        }
+
+        fn executable(&mut self) -> Result<PathBuf, String> {
+            std::env::current_exe().map_err(|e| e.to_string())
+        }
+    }
+
+    impl SessionHost for Host {
+        fn interactive_setup(&self) -> bool {
+            true
+        }
+    }
+
+    struct Events(Vec<String>);
+
+    impl FrontEnd for Events {
+        fn event(&mut self, event: Event<'_>) {
+            if let Event::TurnError(error) = event {
+                self.0.push(error.to_owned());
+            }
+        }
+    }
+
+    #[test]
+    fn resume_uses_the_supplied_host_and_returns_the_saved_identity() {
+        let root =
+            Scratch(std::env::temp_dir().join(format!("axio-resume-test-{}", std::process::id())));
+        let cwd = root.0.join("project");
+        std::fs::create_dir_all(cwd.join(".axio")).unwrap();
+        std::fs::write(cwd.join(".axio/settings.json"), "{}").unwrap();
+        let home = root.0.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let path = crate::session::Session::create(&root.0.join("sessions"), &cwd)
+            .unwrap()
+            .path;
+        let expected_id = path.file_stem().unwrap().to_str().unwrap();
+        let info = Session::directory(&path).unwrap();
+        assert_eq!(info.path, path);
+        assert_eq!(info.id, expected_id);
+        assert_eq!(info.cwd, cwd);
+
+        let mut host = Host {
+            trust_asked_for: None,
+        };
+        let mut events = Events(Vec::new());
+        let session = Session::resume(&home, &path, &mut host, &mut events).unwrap();
+        assert_eq!(host.trust_asked_for, Some(cwd));
+        assert_eq!(session.info(), &info);
+        assert!(events.0.is_empty());
+    }
 
     #[test]
     fn saved_workspace_comes_from_the_session_header() {

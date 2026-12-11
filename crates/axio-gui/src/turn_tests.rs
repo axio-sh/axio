@@ -7,6 +7,7 @@ use std::{process::Command, time::Duration};
 const CASE: &str = "AXIO_GUI_REPLAY_CASE";
 const FIRST: &str = include_str!("../tests/streams/permission.sse");
 const END: &str = include_str!("../tests/streams/end.sse");
+const ERROR: &str = include_str!("../tests/streams/error.sse");
 const WAIT: Duration = Duration::from_secs(15);
 
 fn serve(mut stream: TcpStream, reply: &str, complete: bool) {
@@ -57,7 +58,7 @@ fn replays_an_anthropic_turn_with_permissions_and_stop() {
     let root =
         Scratch(std::env::temp_dir().join(format!("axio-gui-replay-{}", std::process::id())));
     std::fs::create_dir(&root.0).unwrap();
-    for case in ["once", "project", "deny", "dismiss", "stop"] {
+    for case in ["once", "project", "deny", "dismiss", "stop", "error"] {
         let folder = root.0.join(case);
         std::fs::create_dir(&folder).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -93,7 +94,11 @@ fn replays_an_anthropic_turn_with_permissions_and_stop() {
             }
         }
         let mut child = command.spawn().unwrap();
-        let count = if case == "stop" { 1 } else { 2 };
+        let count = if matches!(case, "stop" | "error") {
+            1
+        } else {
+            2
+        };
         let deadline = std::time::Instant::now() + WAIT;
         for ix in 0..count {
             let stream = loop {
@@ -118,6 +123,8 @@ fn replays_an_anthropic_turn_with_permissions_and_stop() {
                     .split_once("data: {\"type\":\"content_block_stop\",\"index\":1}")
                     .unwrap();
                 serve(stream, prefix, false);
+            } else if case == "error" {
+                serve(stream, ERROR, true);
             } else {
                 serve(stream, if ix == 0 { FIRST } else { END }, true);
             }
@@ -136,7 +143,7 @@ fn replay_in_child(case: &str) {
     let turn = worker.send("Run the project check.".into()).unwrap();
     let mut transcript = Transcript::new(&cwd);
     let mut asked = false;
-    loop {
+    let result = loop {
         match turn.updates.recv_timeout(WAIT).unwrap() {
             Update::Row(item) => {
                 if case == "stop" && matches!(&item, Item::Reply(_)) {
@@ -166,10 +173,22 @@ fn replay_in_child(case: &str) {
                 };
                 request.reply(choice);
             }
-            Update::Done => break,
+            Update::Done(result) => break result,
         }
-    }
+    };
+    transcript.finish_turn(result);
     let items = &transcript.items;
+    if case == "error" {
+        assert!(!asked);
+        assert_eq!(
+            items.as_slice(),
+            [Item::Notice {
+                text: "invalid_request_error: Fixture request declined".into(),
+                error: true,
+            }]
+        );
+        return;
+    }
     assert!(
         items
             .iter()

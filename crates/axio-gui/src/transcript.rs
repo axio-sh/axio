@@ -52,6 +52,15 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Adds the error from a failed turn, including a stopped turn.
+    pub(crate) fn finish_turn(&mut self, result: Result<(), String>) -> bool {
+        if let Err(error) = result {
+            self.event(Event::TurnError(&error));
+            return true;
+        }
+        false
+    }
+
     pub fn new(cwd: &Path) -> Transcript {
         Transcript {
             cwd: cwd.to_path_buf(),

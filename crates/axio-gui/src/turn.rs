@@ -6,16 +6,17 @@
 mod tests;
 
 use crate::transcript::{self, Item};
-use axio_core::front_end::{Event, FrontEnd, InputWake, Permission, Session};
+use axio_core::front_end::{ABORTED, Event, FrontEnd, InputWake, Permission, Session, SessionHost};
 use axio_core::text;
-use std::path::PathBuf;
+use axio_core::workspace::{ImportDecision, ImportReview, Notice, SetupHost};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 pub(crate) enum Update {
     Row(Item),
     Permission(PermissionRequest),
-    Done,
+    Done(Result<(), String>),
 }
 
 pub(crate) struct PermissionRequest {
@@ -90,18 +91,20 @@ impl Worker {
                         focus_epoch: &focus_epoch,
                         cwd: &cwd,
                     };
-                    if session.is_none() && !ui.interrupted() {
-                        match Session::resume(&home, &path, &mut ui) {
-                            Ok(ready) => session = Some(ready),
-                            Err(error) => ui.event(Event::TurnError(&error)),
+                    let result = (|| {
+                        if ui.interrupted() {
+                            return Err(ABORTED.into());
                         }
-                    }
-                    if ui.interrupted() {
-                        ui.event(Event::TurnError(axio_core::front_end::ABORTED));
-                    } else if let Some(session) = &mut session {
-                        session.prompt(&request.prompt, &mut ui);
-                    }
-                    let _ = request.updates.send(Update::Done);
+                        if session.is_none() {
+                            let mut host = GuiSetupHost(&request.updates);
+                            session = Some(host.resume(&home, &path, &mut ui)?);
+                        }
+                        if ui.interrupted() {
+                            return Err(ABORTED.into());
+                        }
+                        session.as_mut().unwrap().prompt(&request.prompt, &mut ui)
+                    })();
+                    let _ = request.updates.send(Update::Done(result));
                 }
                 if let Some(session) = session {
                     session.end(&mut Closed);
@@ -128,6 +131,67 @@ impl Worker {
     }
 }
 
+struct GuiSetupHost<'a>(&'a mpsc::Sender<Update>);
+
+impl GuiSetupHost<'_> {
+    fn resume(
+        &mut self,
+        home: &Path,
+        path: &Path,
+        ui: &mut dyn FrontEnd,
+    ) -> Result<Session, String> {
+        axio_core::private::dir(home).map_err(|e| format!("{}: {e}", home.display()))?;
+        axio_core::auth::set_home(home);
+        axio_core::private::set_logs(home.join("logs"));
+        axio_core::authlog::set_launch("gui");
+        Session::resume(home, path, self, ui)
+    }
+}
+
+impl SessionHost for GuiSetupHost<'_> {}
+
+impl SetupHost for GuiSetupHost<'_> {
+    fn notice(&mut self, notice: Notice<'_>) {
+        let message = match notice {
+            Notice::Untrusted => {
+                "Project configuration was left out because it is untrusted.".into()
+            }
+            Notice::Duplicate(what) => format!("Ignored duplicate {what}."),
+            Notice::InvalidRule(rule) => format!("Ignored invalid permission rule {rule}."),
+            Notice::SkippedHook(why) => format!("Skipped hook: {why}"),
+            Notice::SkippedMcp(why) => format!("Skipped MCP server: {why}"),
+            Notice::McpFailed(why) => format!("MCP server failed to start: {why}"),
+            Notice::McpPending(line) => line.into(),
+            Notice::SkippedRole(why) => format!("Skipped role file: {why}"),
+            Notice::ImportLater => return,
+        };
+        let _ = self.0.send(Update::Row(Item::Notice {
+            text: text::clean(&message),
+            error: false,
+        }));
+    }
+
+    fn trust_project(&mut self, _: &Path, _: &[PathBuf]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn pick_session(&mut self, _: &[axio_core::session::Summary]) -> Result<usize, String> {
+        Err("no saved session was selected".into())
+    }
+
+    fn review_imports(&mut self, _: ImportReview<'_>) -> Result<ImportDecision, String> {
+        Ok(ImportDecision::Later)
+    }
+
+    fn choose_import(&mut self, _: &axio_core::import::Item) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn executable(&mut self) -> Result<PathBuf, String> {
+        std::env::current_exe().map_err(|e| e.to_string())
+    }
+}
+
 struct Closed;
 
 impl FrontEnd for Closed {
@@ -138,11 +202,15 @@ struct Adapter<'a> {
     updates: &'a mpsc::Sender<Update>,
     control: &'a Control,
     focus_epoch: &'a AtomicU64,
-    cwd: &'a std::path::Path,
+    cwd: &'a Path,
 }
 
 impl FrontEnd for Adapter<'_> {
     fn event(&mut self, event: Event<'_>) {
+        // The completion message carries the error once, including failures to resume.
+        if matches!(event, Event::TurnError(_)) {
+            return;
+        }
         if let Some(row) = transcript::row(event, self.cwd) {
             let _ = self.updates.send(Update::Row(row));
         }
