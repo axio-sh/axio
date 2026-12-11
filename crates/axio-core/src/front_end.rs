@@ -6,6 +6,7 @@ use crate::cost::Spend;
 use crate::message::Block;
 use crate::provider::{Stop, Usage};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// The caller owns the adapter and invokes it on the thread running the turn.
 /// A blocking question should return on cancellation or connection closure.
@@ -17,6 +18,11 @@ pub trait FrontEnd {
     fn interrupted(&mut self) -> bool {
         false
     }
+
+    /// Installs a callback to call after making input available to `interrupted`.
+    /// Adapters can clone it for each input producer. `None` ends the
+    /// registration, and polling still works without one.
+    fn set_input_waker(&mut self, _: Option<InputWake>) {}
 
     /// Takes queued messages to include with the next tool results.
     fn take_steered(&mut self) -> Vec<String> {
@@ -43,6 +49,9 @@ pub trait FrontEnd {
         None
     }
 }
+
+/// Wakes the turn thread from an input-producing thread.
+pub type InputWake = Arc<dyn Fn() + Send + Sync>;
 
 /// A tool result and any image blocks to send to the model.
 pub type ToolReply = (Result<String, String>, Vec<Block>);
