@@ -185,14 +185,25 @@ pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<
         .get(*first)
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
+    // Index assignment aborts on a string, number, or array. Null and a
+    // missing key can become an object; anything else is left unchanged.
     let mut at = &mut section;
-    for key in &rest[..rest.len() - 1] {
-        if !at[*key].is_object() {
+    for (i, key) in rest.iter().enumerate() {
+        if !(at.is_object() || at.is_null()) {
+            return Err("not an object".into());
+        }
+        if i + 1 == rest.len() {
+            at[*key] = value;
+            break;
+        }
+        if at.get(*key).is_some_and(|v| !v.is_object() && !v.is_null()) {
+            return Err("not an object".into());
+        }
+        if !at.get(*key).is_some_and(|v| v.is_object()) {
             at[*key] = serde_json::json!({});
         }
-        at = at.get_mut(*key).expect("just set");
+        at = at.get_mut(*key).ok_or("not an object")?;
     }
-    at[rest[rest.len() - 1]] = value;
     set(home, first, section)
 }
 
@@ -319,6 +330,24 @@ mod tests {
             (s.effort.as_deref(), s.fast_mode),
             (Some("high"), Some(true))
         );
+    }
+
+    #[test]
+    fn set_path_does_not_panic_when_a_parent_is_not_an_object() {
+        let home = tmp("set-path-shape");
+        let file = home.join("settings.json");
+        let original = r#"{"subagents":"nope","a":{"b":1}}"#;
+        std::fs::write(&file, original).unwrap();
+        // A string where an object is required used to abort in serde_json's
+        // index assignment (`cannot access key "parallel" in JSON string`).
+        let err = set_path(&home, &["subagents", "parallel"], serde_json::json!(true))
+            .expect_err("a string cannot hold a nested setting");
+        assert!(err.contains("not an object"), "{err}");
+        let err = set_path(&home, &["a", "b", "c"], serde_json::json!(1))
+            .expect_err("a number cannot hold a nested setting");
+        assert!(err.contains("not an object"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn tmp(name: &str) -> PathBuf {
