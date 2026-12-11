@@ -131,7 +131,8 @@ def check(name, actual, update=False):
 
 
 def main():
-    bin_path = Path(os.environ.get("AXIO_GOLDEN_BIN", ROOT / "target/release/axio")).resolve(strict=True)
+    binary = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AXIO_GOLDEN_BIN", ROOT / "target/release/axio")
+    bin_path = Path(binary).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="axio-golden-") as raw_root:
         root = Path(raw_root).resolve()
         for parent in root.parents:

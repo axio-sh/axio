@@ -73,9 +73,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+For binary changes, repeat Clippy and tests with `-p axio --no-default-features`.
+
 For changes to the terminal, keys or the turn loop, also run the terminal
 checks (no model is called): `cargo build --release --locked && sh e2e/all.sh
-target/release/axio`. `sh e2e/linux.sh` repeats everything on Linux in a
+target/release/axio`. `sh e2e/linux.sh` checks both builds on Linux in a
 disposable container. See `e2e/README.md`.
 
 The `bench` workflow fails a pull request that makes axio bigger, slower to
@@ -88,7 +90,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-dev/`: the `axd` binary, which builds and runs a dev copy of axio and, on `--update`, rebuilds itself when main changed it (`build.rs` records its commit). It is not a default member, so a release build of `axio` does not include it
 - `crates/axio/src/main.rs`, `crates/axio/src/stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
-- `crates/axio-tui/`: the terminal front end. The binary calls `interactive`, or `text` for `-p` and piped turns; the rest is private
+- `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
 - `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
 - `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
 - `crates/axio-tui/src/ui.rs`, `markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal

@@ -1,6 +1,6 @@
 """-p with a prompt argument must not hang on a stdin that stays open, and must still read late input."""
 import http.server, json, os, subprocess, sys, threading, time
-BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
+BIN, HOME = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 seen = []
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
@@ -12,7 +12,11 @@ class Stub(http.server.BaseHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = dict(os.environ, AXIO_HOME=HOME, AXIO_MODEL='stub/test', STUB_BASE_URL=f'http://127.0.0.1:{srv.server_port}', NO_COLOR='1')
-ok = lambda n, v: print(('PASS ' if v else 'FAIL ') + n)
+checks = []
+def ok(name, passed):
+    checks.append(passed)
+    print(('PASS ' if passed else 'FAIL ') + name)
+os.makedirs(HOME, exist_ok=True)
 # stdin open, nothing ever written
 t = time.time()
 import tempfile
@@ -30,3 +34,4 @@ p = subprocess.Popen([BIN, '--no-session', '-p', 'review this'], stdin=subproces
 time.sleep(1); p.stdin.write(b'LATE-DIFF-TEXT\n'); p.stdin.close()
 p.wait(timeout=15)
 ok('late piped input is still read', 'LATE-DIFF-TEXT' in seen[-1] and 'review this' in seen[-1])
+sys.exit(0 if all(checks) else 1)

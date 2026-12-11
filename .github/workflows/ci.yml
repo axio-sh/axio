@@ -69,6 +69,14 @@ jobs:
           python e2e/get.py target/debug/axio.exe "$RUNNER_TEMP/get" | tee "$RUNNER_TEMP/get.txt"
           grep -q PASS "$RUNNER_TEMP/get.txt"
           ! grep -q FAIL "$RUNNER_TEMP/get.txt"
+      - run: cargo build -p axio --no-default-features --locked
+      - run: cargo clippy -p axio --no-default-features --all-targets --locked -- -D warnings
+      - run: cargo test -p axio --no-default-features --locked
+      - name: Check that CLI-only axio has no TUI dependency
+        shell: bash
+        run: |
+          cargo tree -p axio --no-default-features --locked -e features > "$RUNNER_TEMP/axio-cli-tree.txt"
+          ! grep -F axio-tui "$RUNNER_TEMP/axio-cli-tree.txt"
 
   terminal:
     needs: changes
@@ -88,6 +96,9 @@ jobs:
       - run: sh e2e/all.sh target/release/axio
       # Deny-rule checker against the real bash on this runner.
       - run: cargo test --locked -p axio-core --lib -- --ignored allowed_lines_never_run_a_denied_program
+      - run: cargo build --release --no-default-features --locked
+      - run: python3 e2e/cli_only.py target/release/axio
+      - run: python3 e2e/stdin_wait.py target/release/axio "$RUNNER_TEMP/cli-stdin"
 
   supply-chain:
     needs: changes

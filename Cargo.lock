@@ -14,9 +14,7 @@ version = "0.13.1"
 dependencies = [
  "axio-core",
  "axio-tui",
- "serde",
  "serde_json",
- "ureq",
 ]
 
 [[package]]

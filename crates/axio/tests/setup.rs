@@ -216,6 +216,29 @@ fn mcp_and_agents_listings_stop_where_they_did() {
     assert_eq!(listing.matches("\n    built in\n").count(), 4, "{listing}");
 }
 
+#[test]
+#[cfg(not(feature = "tui"))]
+fn cli_only_help_explains_how_to_send_a_prompt() {
+    let f = Fixture::new("help");
+    let out = f.run(&["--help"], "");
+    assert!(out.status.success(), "{out:?}");
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        help.contains("without the terminal UI") && help.contains("or pipe a prompt"),
+        "{help}"
+    );
+    for interactive in ["Interactive:", "Shift+Tab", "Commands: /new"] {
+        assert!(!help.contains(interactive), "{help}");
+    }
+    assert!(
+        help.contains("--resume") && help.contains("--output-format"),
+        "{help}"
+    );
+    let out = f.run(&["--version"], "");
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.starts_with(b"axio "), "{out:?}");
+}
+
 /// Two saved sessions in the fixture's project, the newer one first.
 fn saved_sessions(f: &Fixture) {
     // axio names the folder after its working directory as the system

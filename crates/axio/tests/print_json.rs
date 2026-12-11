@@ -68,29 +68,30 @@ fn home(name: &str, port: u16) -> PathBuf {
 }
 
 fn axio(home: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_axio"))
-        .args([
-            "-p",
-            "--no-session",
-            "--no-project-config",
-            "--profile",
-            "minimal",
-        ])
-        .args(["-m", "filed/m"])
-        .args(args)
-        .current_dir(home.join("work"))
-        .env("AXIO_HOME", home)
-        .env("NO_COLOR", "1")
-        .env_remove("FILED_API_KEY")
-        .env_remove("FILED_BASE_URL")
-        .env_remove("AXIO_MODEL")
-        .env_remove("AXIO_PROFILE")
-        .env_remove("AXIO_PERMISSION_MODE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap()
+    command(home).arg("-p").args(args).output().unwrap()
+}
+
+fn command(home: &PathBuf) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_axio"));
+    cmd.args([
+        "--no-session",
+        "--no-project-config",
+        "--profile",
+        "minimal",
+    ])
+    .args(["-m", "filed/m"])
+    .current_dir(home.join("work"))
+    .env("AXIO_HOME", home)
+    .env("NO_COLOR", "1")
+    .env_remove("FILED_API_KEY")
+    .env_remove("FILED_BASE_URL")
+    .env_remove("AXIO_MODEL")
+    .env_remove("AXIO_PROFILE")
+    .env_remove("AXIO_PERMISSION_MODE")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    cmd
 }
 
 fn lines(out: &Output) -> Vec<Value> {
@@ -193,4 +194,139 @@ fn an_unknown_output_format_is_refused() {
     assert!(err.contains("text, json or stream-json"), "{err}");
     assert!(out.stdout.is_empty());
     assert!(!out.status.success());
+}
+
+#[test]
+fn plain_answer_matches_the_redirected_default_output() {
+    let answer = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\" \\n\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("plain", listener.local_addr().unwrap().port());
+    serve(listener, vec![(200, answer)]);
+    let out = axio(&home, &["say hi"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"hi\n");
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn piped_text_keeps_markdown_on_stdout_and_reports_refusals_on_stderr() {
+    let answer = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"**bold\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"** \\u001b[31mred\\u001b[0m\\n\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("piped", listener.local_addr().unwrap().port());
+    serve(listener, vec![(200, RUNS_ECHO), (200, answer)]);
+    let mut child = command(&home).stdin(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"run it\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"**bold** red\n");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        concat!(
+            "$ Bash echo out\n",
+            "  not run: Bash needs permission and there is no one to ask; the user can allow it with ",
+            "--permission-mode bypassPermissions, or an allow rule such as \"Bash(echo o…\n",
+            "  ✗ failed\n\n",
+        ),
+    );
+}
+
+#[test]
+fn text_turn_keeps_the_tail_of_failed_bash_and_reports_the_reply_limit() {
+    let failed_bash = concat!(
+        r#"data: {"choices":[{"delta":{"content":"Before the tool."}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Bash","arguments":"{\"command\":\"echo one; echo two; echo three; echo four; echo five; exit 7\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "\n\n",
+        "data: [DONE]\n\n"
+    );
+    let limited_answer = concat!(
+        r#"data: {"choices":[{"delta":{"content":"After the tool."},"finish_reason":"length"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("text-bash-failure", listener.local_addr().unwrap().port());
+    serve(listener, vec![(200, failed_bash), (200, limited_answer)]);
+    let out = axio(&home, &["--permission-mode", "bypassPermissions", "run it"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"Before the tool.\nAfter the tool.\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        concat!(
+            "\n$ Bash echo one; echo two; echo three; echo four; echo five; exit 7\n",
+            "  … 1 lines above · Ctrl-O shows all\n",
+            "  two\n  three\n  four\n  five\n  ✗ exit code 7\n",
+            "\nstopped: the reply hit the output limit\n",
+        )
+    );
+}
+
+#[test]
+fn text_edit_shows_the_numbered_change_and_context() {
+    let edit = concat!(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Edit","arguments":"{\"file_path\":\"note.txt\",\"old_string\":\"old\",\"new_string\":\"new\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("text-edit", listener.local_addr().unwrap().port());
+    let note = home.join("work/note.txt");
+    std::fs::write(&note, "first\nold\nlast\n").unwrap();
+    serve(listener, vec![(200, edit), (200, SAYS_HI)]);
+    let out = axio(&home, &["--permission-mode", "acceptEdits", "edit it"]);
+    let edited = std::fs::read_to_string(note).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"hi\n");
+    assert_eq!(edited, "first\nnew\nlast\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "✎ Edit note.txt\n  1   first\n  2 - old\n  2 + new\n  3   last\n\n"
+    );
+}
+
+#[test]
+fn text_failure_exits_nonzero_and_prints_the_error_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("text-error", listener.local_addr().unwrap().port());
+    serve(listener, vec![(401, r#"{"error":{"message":"bad key"}}"#)]);
+    let out = axio(&home, &["say hi"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.starts_with("axio: ") && stderr.contains("401"),
+        "{stderr:?}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+}
+
+#[test]
+fn text_failure_preserves_the_partial_stdout_line() {
+    let answer = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"fixture error\"}}\n\n"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = home("partial-error", listener.local_addr().unwrap().port());
+    serve(listener, vec![(200, answer)]);
+    let out = axio(&home, &["say hi"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"partial", "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("fixture error"),
+        "{out:?}"
+    );
 }
