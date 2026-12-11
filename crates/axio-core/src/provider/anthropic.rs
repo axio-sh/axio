@@ -332,8 +332,8 @@ pub(crate) fn parse_stream<R: BufRead>(
                 if blocks.len() <= index {
                     blocks.resize_with(index + 1, || None);
                 }
-                // A string, number or array is not a block. Keeping it and
-                // then appending a delta indexes that value, which aborts.
+                // A string or array is not a block. Storing it and then
+                // appending a delta indexes that value, which aborts.
                 if !cb.is_object() {
                     blocks[index] = None;
                     return Ok(true);
@@ -488,16 +488,9 @@ pub(crate) fn parse_stream<R: BufRead>(
 }
 
 fn append(v: &mut Value, key: &str, piece: &Value) {
-    let Some(obj) = v.as_object_mut() else {
-        return;
-    };
     let s = piece.as_str().unwrap_or("");
-    let cur = obj
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    obj.insert(key.to_string(), Value::String(cur + s));
+    let cur = v[key].as_str().unwrap_or("").to_string();
+    v[key] = Value::String(cur + s);
 }
 
 /// Eager input streaming skips server-side validation, so a truncated or
