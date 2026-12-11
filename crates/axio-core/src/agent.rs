@@ -3141,6 +3141,56 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_list_changes_between_user_turns() {
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"stub": {
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
+                "env": {"AXIO_MCP_STUB": "1"}
+            }}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let old = "mcp__stub__echo";
+        let new = "mcp__stub__new";
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let mut agent = agent(move |req, _| {
+            let requests = requests.fetch_add(1, Ordering::Relaxed) + 1;
+            match requests {
+                1 | 2 => {
+                    assert!(req.system.contains(old));
+                    assert!(!req.system.contains(new));
+                }
+                _ => {
+                    assert!(!req.system.contains(old), "{}", req.system);
+                    assert!(req.system.contains("mcp__stub__new: 1"), "{}", req.system);
+                    assert!(!offered(req).iter().any(|name| name == old));
+                }
+            }
+            if requests == 1 {
+                reply(
+                    vec![Block::ToolCall {
+                        id: "change".into(),
+                        name: old.into(),
+                        input: json!({"change": true}),
+                    }],
+                    Stop::ToolUse,
+                    1,
+                )
+            } else {
+                reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+            }
+        });
+        let mcp = Mcp::start(&config, &agent.cwd);
+        agent.set_tools(Modules::default(), mcp);
+        let mut ui = Log::default();
+        agent.prompt("change", &mut ui).unwrap();
+        agent.prompt("next", &mut ui).unwrap();
+        agent.prompt("again", &mut ui).unwrap();
+    }
+
+    #[test]
     fn large_mcp_tools_wait_until_the_model_loads_them() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();

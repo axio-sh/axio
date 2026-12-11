@@ -1265,6 +1265,8 @@ pub mod stub {
     pub fn serve() {
         let stdin = std::io::stdin();
         let mut out = std::io::stdout();
+        let mut changed = false;
+        let mut lists = 0;
         for line in stdin.lock().lines() {
             let Ok(msg) = serde_json::from_str::<Value>(&line.unwrap()) else {
                 continue;
@@ -1277,6 +1279,10 @@ pub mod stub {
                     json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stub"},
                            "instructions": "Call echo before anything else."})
                 }
+                "tools/list" if changed => {
+                    lists += 1;
+                    json!({"tools": [{"name": "new", "description": lists.to_string()}]})
+                }
                 "tools/list" if msg["params"]["cursor"].is_null() => json!({"tools": [
                     {"name": "echo", "description": "Echo the text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
                 ], "nextCursor": "2"}),
@@ -1285,17 +1291,28 @@ pub mod stub {
                     {"name": "fail", "description": "Errors", "inputSchema": {"type": "object"}},
                     {"name": "crash", "description": "Exits", "inputSchema": {"type": "object"}}
                 ]}),
-                "tools/call" => match msg["params"]["name"].as_str() {
-                    Some("echo") => json!({"content": [
-                        {"type": "text", "text": format!("echo: {}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))},
-                        {"type": "image", "data": "", "mimeType": "image/png"}
-                    ]}),
-                    Some("fail") => {
-                        json!({"isError": true, "content": [{"type": "text", "text": "it broke"}]})
+                "tools/call" => {
+                    match msg["params"]["name"].as_str() {
+                        Some("echo") if msg["params"]["arguments"]["change"] == true => {
+                            changed = true;
+                            for _ in 0..20 {
+                                writeln!(out, "{}", json!({
+                                "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
+                            })).unwrap();
+                            }
+                            json!({"content": [{"type": "text", "text": "changed"}]})
+                        }
+                        Some("echo") => json!({"content": [
+                            {"type": "text", "text": format!("echo: {}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))},
+                            {"type": "image", "data": "", "mimeType": "image/png"}
+                        ]}),
+                        Some("fail") => {
+                            json!({"isError": true, "content": [{"type": "text", "text": "it broke"}]})
+                        }
+                        Some("crash") => std::process::exit(0),
+                        _ => continue,
                     }
-                    Some("crash") => std::process::exit(0),
-                    _ => continue,
-                },
+                }
                 _ => continue,
             };
             println!("not json: servers sometimes log here");
