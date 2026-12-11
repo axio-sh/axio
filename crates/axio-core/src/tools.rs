@@ -717,19 +717,20 @@ mod tests {
         for (name, expected) in [
             (
                 "TodoWrite",
-                r#"{"additionalProperties":false,"properties":{"todos":{"items":{"properties":{"activeForm":{"type":"string"},"content":{"type":"string"},"status":{"enum":["pending","in_progress","completed"],"type":"string"}},"required":["content","status"],"type":"object"},"type":"array"}},"required":["todos"],"type":"object"}"#,
+                r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"activeForm":{"type":"string"}},"required":["content","status"]}}},"required":["todos"],"additionalProperties":false}"#,
             ),
             (
                 "WebFetch",
-                r#"{"additionalProperties":false,"properties":{"prompt":{"description":"What to find on the page; leave out for the whole text","type":"string"},"url":{"description":"An http or https URL","type":"string"}},"required":["url"],"type":"object"}"#,
+                r#"{"type":"object","properties":{"url":{"type":"string","description":"An http or https URL"},"prompt":{"type":"string","description":"What to find on the page; leave out for the whole text"}},"required":["url"],"additionalProperties":false}"#,
             ),
             (
                 "TaskStop",
-                r#"{"additionalProperties":false,"properties":{"task_id":{"type":"string"}},"required":["task_id"],"type":"object"}"#,
+                r#"{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}"#,
             ),
         ] {
             let tool = tools.iter().find(|tool| tool.name == name).unwrap();
-            assert_eq!(tool.schema.to_string(), expected, "{name}");
+            let expected: Value = serde_json::from_str(expected).unwrap();
+            assert_eq!(tool.schema.to_string(), expected.to_string(), "{name}");
         }
     }
 
