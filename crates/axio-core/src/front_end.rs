@@ -69,7 +69,7 @@ pub type ToolReply = (Result<String, String>, Vec<Block>);
 pub struct Permission<'a> {
     pub prompt: &'a str,
     pub options: &'a [String],
-    /// The tool and input for a local call. Relayed child questions omit them.
+    /// The tool and its input, or a marked preview for an oversized child input.
     pub tool: Option<(&'a str, &'a Value)>,
 }
 

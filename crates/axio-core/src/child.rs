@@ -327,9 +327,9 @@ impl FrontEnd for Lines<'_> {
                 // The prefix is already JSON text and can grow 2x on re-encoding.
                 let end = serialized.floor_char_boundary((LIMIT - 128) / 2);
                 let preview = format!(
-                    "{}…truncated ({} bytes more)",
-                    &serialized[..end],
-                    serialized.len() - end
+                    "…truncated ({} bytes more)\n{}",
+                    serialized.len() - end,
+                    &serialized[..end]
                 );
                 json!({"name": name, "input": {"preview": preview}, "truncated": true})
             } else {
@@ -575,12 +575,17 @@ mod tests {
             if input == &full {
                 assert_eq!(&wire["tool"]["input"], input);
             } else {
-                assert!(
-                    wire["tool"]["input"]["preview"]
-                        .as_str()
-                        .unwrap()
-                        .contains("truncated (")
+                let (marker, prefix) = wire["tool"]["input"]["preview"]
+                    .as_str()
+                    .unwrap()
+                    .split_once('\n')
+                    .unwrap();
+                let complete = input.to_string();
+                assert_eq!(
+                    marker,
+                    format!("…truncated ({} bytes more)", complete.len() - prefix.len())
                 );
+                assert!(complete.starts_with(prefix));
                 assert_eq!(wire["tool"]["truncated"], true);
                 assert!(serde_json::to_vec(&wire["tool"]["input"]).unwrap().len() <= 64 * 1024);
             }

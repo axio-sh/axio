@@ -281,6 +281,10 @@ fn relayed_permission_detail_displays_both_lines_and_the_truncation_marker() {
     assert!(detail.contains("printf first\\nprintf second"));
     assert!(detail.contains("\\u{202e}"));
     assert!(!detail.contains('\u{202e}'));
-    let input = serde_json::json!({"preview":"command details…truncated (64000 bytes more)"});
-    assert!(request_detail(&input).contains("…truncated (64000 bytes more)"));
+    let input = serde_json::json!({
+        "preview": format!("…truncated (64000 bytes more)\n{}", "\u{202e}".repeat(10_000)),
+    });
+    let detail = request_detail(&input);
+    assert!(detail.len() > 64 * 1024);
+    assert!(detail[..64 * 1024].contains("…truncated (64000 bytes more)"));
 }
