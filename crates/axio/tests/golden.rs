@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,10 +19,14 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so a counter keeps
+        // their directories apart.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let path = std::env::temp_dir().join(format!(
-            "axio-golden-{}-{}",
+            "axio-golden-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             now.as_nanos()
         ));
         fs::create_dir(&path).unwrap();
@@ -132,6 +137,14 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
             text = text.replace(&forward, marker);
         }
         text = text.replace(&escaped, marker);
+    }
+    // Some Windows runners' Git Bash warns that it has no /tmp before running
+    // the command; that line comes from the runner image, not from axio.
+    if cfg!(windows) {
+        text = text.replace(
+            "bash.exe: warning: could not find /tmp, please create!\\n",
+            "",
+        );
     }
     let date_field = "\\nDate: ";
     let mut start = 0;
