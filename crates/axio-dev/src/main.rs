@@ -158,8 +158,17 @@ fn finish(cache: &Path, built: axio_dev::state::Build) -> Result<(), String> {
     for old in dropped {
         compile::discard(cache, &old.id)?;
     }
+    sweep(cache);
     println!("ax-dev: ready {label} at {sha}; next launch uses it");
     Ok(())
+}
+
+/// Old trees go once a build is installed. One that cannot be removed is
+/// reported, not fatal: the build itself is ready.
+fn sweep(cache: &Path) {
+    if let Err(err) = compile::sweep_trees(cache) {
+        eprintln!("ax-dev: {err}");
+    }
 }
 
 fn status() -> Result<(), String> {
@@ -354,7 +363,9 @@ fn promote(cache: &Path) -> Result<(), String> {
             }
             Ok(())
         }
-    }
+    }?;
+    sweep(cache);
+    Ok(())
 }
 
 enum Promote {
