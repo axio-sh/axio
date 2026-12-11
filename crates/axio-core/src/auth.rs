@@ -18,7 +18,10 @@ static PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Uses `home/auth.json`, folding in an older `mcp-auth.json` once.
 pub fn set_home(home: &Path) {
     migrate(home);
-    let _ = PATH.set(home.join("auth.json"));
+    if PATH.set(home.join("auth.json")).is_ok() {
+        // Warn at startup with or without a prompt or a model list request.
+        crate::provider::responses::configured();
+    }
 }
 
 fn migrate(home: &Path) {

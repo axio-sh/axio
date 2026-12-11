@@ -158,7 +158,12 @@ fn serve(replies: Vec<(u16, &str, &str)>) -> (String, Receiver<Value>) {
 fn streams_text_and_usage_with_an_environment_key() {
     let (base, requests) = serve(vec![(200, "", TEXT)]);
     let home = Home::new("text", json!({}));
-    let (ok, events) = home.run(&[("RESPONSES_BASE_URL", &base), ("RESPONSES_API_KEY", KEY)]);
+    let (ok, events) = home.run(&[
+        ("RESPONSES_BASE_URL", &base),
+        ("RESPONSES_API_KEY", KEY),
+        ("ALL_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", ""),
+    ]);
     assert!(ok, "{events:?}");
     assert_eq!(events[1], json!({"type":"text","text":"Hel"}));
     assert_eq!(events[2], json!({"type":"text","text":"lo"}));
@@ -226,8 +231,10 @@ fn names_the_key_setting_on_401() {
 
 #[test]
 fn names_the_settings_for_invalid_configuration() {
-    let (base, _requests) = serve(vec![(401, "", "")]);
-    let home = Home::new("settings", json!({"responses":{"baseUrl":base}}));
+    let home = Home::new(
+        "settings",
+        json!({"responses":{"baseUrl":"http://127.0.0.1:9/v1"}}),
+    );
     assert_error(&home, &[], &["RESPONSES_API_KEY", "auth.json"]);
     assert_error(
         &home,

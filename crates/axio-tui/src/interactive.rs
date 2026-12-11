@@ -350,14 +350,21 @@ fn login_to(term: &mut ui::Term, provider: &str) -> Option<String> {
     };
     let url = if matches!(provider, "other" | provider::responses::PROVIDER) {
         let keys = term.keys.as_mut().expect("keys");
-        let Some(url) = menu::ask(
-            keys,
-            "Base URL (such as http://127.0.0.1:11434/v1): ",
-            false,
-        ) else {
+        let question = if provider == provider::responses::PROVIDER {
+            "Responses API base URL (such as https://api.openai.com/v1): "
+        } else {
+            "Base URL (such as http://127.0.0.1:11434/v1): "
+        };
+        let Some(url) = menu::ask(keys, question, false) else {
             note(term, "nothing saved");
             return None;
         };
+        if provider == provider::responses::PROVIDER
+            && let Err(error) = provider::responses::validate_login_url(&url)
+        {
+            note(term, &error);
+            return None;
+        }
         Some(url)
     } else {
         None
