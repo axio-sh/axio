@@ -168,5 +168,10 @@ grep -q 'git show "$BASE:scripts/ci-scope.sh"' .github/workflows/ci.yml ||
 ! grep -Eq '^ +(bash +)?scripts/ci-scope\.sh' .github/workflows/ci.yml ||
   fail ".github/workflows/ci.yml runs the pull request's own scripts/ci-scope.sh"
 echo "consistency: the macOS scope fixtures pass"
+# 9. Tests sleep no more than they did: a test waits on a signal, not a
+#    sleep. scripts/check-test-sleeps.py says which sleeps count and how the
+#    baseline moves; its fixtures run first.
+sh scripts/test-check-test-sleeps.sh >/dev/null || fail "scripts/test-check-test-sleeps.sh failed"
+python3 -I scripts/check-test-sleeps.py || fail "tests sleep more than scripts/test-sleep-baseline.json allows"
 
 echo "consistency: everything agrees"
