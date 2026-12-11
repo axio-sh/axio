@@ -453,9 +453,17 @@ mod tests {
             "2 * 3 * 4",
             "spaced asterisks are not emphasis"
         );
+        let linked = inline("see [docs](https://x.dev)");
+        let visible = linked
+            .replace("\u{1b}]8;;https://x.dev\u{1b}\\", "")
+            .replace("\u{1b}]8;;\u{1b}\\", "");
         assert_eq!(
-            inline("see [docs](https://x.dev)"),
-            "see docs\x1b[2m (https://x.dev)\x1b[22m"
+            visible, "see docs\x1b[2m (https://x.dev)\x1b[22m",
+            "a link must not change the visible text"
+        );
+        assert!(
+            linked.contains("\u{1b}]8;;https://x.dev\u{1b}\\"),
+            "a markdown link is an OSC 8 hyperlink, got {linked:?}"
         );
         assert_eq!(inline("snake_case_name"), "snake_case_name");
         assert_eq!(inline("unclosed `tick"), "unclosed `tick");
