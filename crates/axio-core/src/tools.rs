@@ -44,8 +44,8 @@ pub fn run_with(
     poll: &mut dyn FnMut(Option<&str>) -> bool,
 ) -> Result<String, String> {
     match name {
-        "Grep" if m.search => crate::search::grep(cwd, input, true),
-        "Glob" if m.search => crate::search::glob(cwd, input, true),
+        "Grep" if m.search => crate::search::grep_polled(cwd, input, true, &mut || poll(None)),
+        "Glob" if m.search => crate::search::glob_polled(cwd, input, true, &mut || poll(None)),
         "TodoWrite" if m.plan => crate::plan::write(input),
         "Bash" if m.background && input["run_in_background"] == true => {
             crate::background::start(cwd, input)
@@ -361,12 +361,46 @@ pub fn shell_note(command: &str, result: &Result<String, String>) -> String {
 /// Runs `cmd`, calling `poll` with the newest line of its output until it
 /// ends or `poll` says stop. The line belongs to this command alone.
 fn run_command(
-    mut cmd: std::process::Command,
+    cmd: std::process::Command,
     cwd: &Path,
     timeout: Duration,
     poll: &mut dyn FnMut(Option<&str>) -> bool,
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<String, String> {
+    let run = command_output(cmd, cwd, Some(timeout), false, poll, output)?;
+    let mut text = shorten(&String::from_utf8_lossy(&run.stdout));
+    if run.stopped {
+        return Err(format!("{text}\n{STOPPED}"));
+    }
+    if run.timed_out {
+        text.push_str(&format!("\n[killed after {}s]", timeout.as_secs()));
+        return Err(text);
+    }
+    match run.status.and_then(|s| s.code()) {
+        Some(0) => Ok(text),
+        Some(code) => Err(format!("{text}\n[exit code {code}]")),
+        None => Err(format!("{text}\n[terminated by signal]")),
+    }
+}
+
+pub(crate) struct CommandOutput {
+    pub status: Option<std::process::ExitStatus>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stopped: bool,
+    timed_out: bool,
+}
+
+/// Collects byte output while polling for cancellation. Shell calls stream
+/// both pipes together, while searches distinguish results from diagnostics.
+pub(crate) fn command_output(
+    mut cmd: std::process::Command,
+    cwd: &Path,
+    timeout: Option<Duration>,
+    split_stderr: bool,
+    poll: &mut dyn FnMut(Option<&str>) -> bool,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<CommandOutput, String> {
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -380,44 +414,61 @@ fn run_command(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start bash: {e}"))?;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let mut readers = Vec::new();
-    for mut pipe in [
-        Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
-        Box::new(child.stderr.take().unwrap()),
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (mut pipe, stderr) in [
+        (
+            Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
+            false,
+        ),
+        (Box::new(child.stderr.take().unwrap()), split_stderr),
     ] {
         let tx = tx.clone();
-        readers.push(std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = pipe.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                if n == 0 || tx.send((buf[..n].to_vec(), stderr)).is_err() {
                     break;
                 }
             }
-        }));
+        });
     }
     drop(tx);
 
     let started = Instant::now();
-    let mut out = Vec::new();
-    let mut timed_out = false;
-    let mut stopped = false;
+    let mut run = CommandOutput {
+        status: None,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stopped: false,
+        timed_out: false,
+    };
+    let mut collect = |run: &mut CommandOutput, bytes: Vec<u8>, stderr: bool| {
+        if stderr {
+            run.stderr.extend(bytes);
+        } else {
+            output(&bytes);
+            run.stdout.extend(bytes);
+        }
+        run.stdout.len()
+    };
+    let mut size = 0;
     let mut line = String::new();
     let status = loop {
-        let before = out.len();
-        while let Ok(chunk) = rx.try_recv() {
-            output(&chunk);
-            out.extend_from_slice(&chunk);
+        let before = size;
+        while let Ok((bytes, stderr)) = rx.try_recv() {
+            size = collect(&mut run, bytes, stderr);
         }
-        if out.len() != before {
-            line = newest_line(&out);
+        if !split_stderr && size != before {
+            line = newest_line(&run.stdout);
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(status);
         }
-        if started.elapsed() >= timeout || poll(Some(line.as_str()).filter(|l| !l.is_empty())) {
-            timed_out = started.elapsed() >= timeout;
-            stopped = !timed_out;
+        if timeout.is_some_and(|timeout| started.elapsed() >= timeout)
+            || poll(Some(line.as_str()).filter(|l| !l.is_empty()))
+        {
+            run.timed_out = timeout.is_some_and(|timeout| started.elapsed() >= timeout);
+            run.stopped = !run.timed_out;
             kill(&mut child);
             break child.wait().ok();
         }
@@ -425,24 +476,13 @@ fn run_command(
     };
     // Background jobs can hold the pipes open; stop waiting once the shell is gone.
     let deadline = Instant::now() + Duration::from_millis(200);
-    while let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        output(&chunk);
-        out.extend_from_slice(&chunk);
+    while let Ok((bytes, stderr)) =
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        collect(&mut run, bytes, stderr);
     }
-
-    let mut text = shorten(&String::from_utf8_lossy(&out));
-    if stopped {
-        return Err(format!("{text}\n{STOPPED}"));
-    }
-    if timed_out {
-        text.push_str(&format!("\n[killed after {}s]", timeout.as_secs()));
-        return Err(text);
-    }
-    match status.and_then(|s| s.code()) {
-        Some(0) => Ok(text),
-        Some(code) => Err(format!("{text}\n[exit code {code}]")),
-        None => Err(format!("{text}\n[terminated by signal]")),
-    }
+    run.status = status;
+    Ok(run)
 }
 
 #[cfg(test)]

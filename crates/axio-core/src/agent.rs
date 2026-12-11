@@ -232,6 +232,21 @@ enum PreparedTool {
     },
 }
 
+struct ReadBatch {
+    replies: std::vec::IntoIter<mpsc::Receiver<Result<String, String>>>,
+    cancel: Arc<AtomicBool>,
+    http: Option<ureq::Agent>,
+}
+
+impl ReadBatch {
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(http) = self.http.take() {
+            http.shutdown();
+        }
+    }
+}
+
 impl ToolCall {
     fn start(&self, ui: &mut dyn FrontEnd) {
         ui.event(Event::ToolStart {
@@ -1328,36 +1343,30 @@ impl Agent {
                     (call, prepared)
                 })
                 .collect::<Vec<_>>()
-                .into_iter()
-                .peekable();
+                .into_iter();
             // Agent calls start together after the other tools finish.
             let mut pending = Vec::new();
-            while let Some(first) = calls.next() {
+            while let Some((first, _)) = calls.as_slice().first() {
                 stopped = stopped || ui.interrupted();
-                let mut batch = vec![first];
-                let parallel = !stopped && hook_stop.is_none() && self.parallel_tool(&batch[0], ui);
-                if parallel {
-                    while batch.len() < MAX_PARALLEL_TOOLS
-                        && calls
-                            .peek()
-                            .is_some_and(|call| self.parallel_tool(call, ui))
-                    {
-                        batch.push(calls.next().unwrap());
-                    }
-                }
-                let cancel = Arc::new(AtomicBool::new(false));
-                let mut reads = (parallel && (batch.len() > 1 || batch[0].0.name == "WebFetch"))
-                    .then(|| self.start_reads(&batch, cancel.clone()))
-                    .into_iter()
-                    .flatten();
-                for (call, prepared) in batch {
+                let count = if stopped || hook_stop.is_some() {
+                    0
+                } else {
+                    calls
+                        .as_slice()
+                        .iter()
+                        .take(MAX_PARALLEL_TOOLS)
+                        .take_while(|call| self.parallel_tool(call, ui))
+                        .count()
+                };
+                let mut reads = (count > 1 || count == 1 && first.name == "WebFetch")
+                    .then(|| self.start_reads(&calls.as_slice()[..count]));
+                for (call, prepared) in calls.by_ref().take(count.max(1)) {
                     let result = match prepared {
                         PreparedTool::Done { result, stop } => {
                             hook_stop = hook_stop.or(stop);
                             result
                         }
                         PreparedTool::Run { refusal, context } => {
-                            let read = reads.next();
                             let skip = if stopped {
                                 Some(format!("not run: {}", tools::STOPPED))
                             } else {
@@ -1369,7 +1378,7 @@ impl Agent {
                                 call.start(ui);
                                 let result = Err(reason);
                                 ui.event(Event::ToolEnd(&result));
-                                if read.is_some() {
+                                if reads.is_some() {
                                     self.post_tool(
                                         &call.id,
                                         &call.name,
@@ -1403,11 +1412,13 @@ impl Agent {
                                 }
                             } else {
                                 let (result, end, cancelled) =
-                                    self.run_tool(&call, refusal, context, read, &cancel, ui);
+                                    self.run_tool(&call, refusal, context, reads.as_mut(), ui);
                                 stopped |= cancelled;
                                 hook_stop = end;
-                                if hook_stop.is_some() {
-                                    cancel.store(true, Ordering::Relaxed);
+                                if (stopped || hook_stop.is_some())
+                                    && let Some(reads) = &mut reads
+                                {
+                                    reads.stop();
                                 }
                                 result
                             }
@@ -1867,11 +1878,7 @@ impl Agent {
             && ui.local_tool(&call.name, &call.input)
     }
 
-    fn start_reads(
-        &self,
-        batch: &[(ToolCall, PreparedTool)],
-        cancel: Arc<AtomicBool>,
-    ) -> Vec<mpsc::Receiver<Result<String, String>>> {
+    fn start_reads(&self, batch: &[(ToolCall, PreparedTool)]) -> ReadBatch {
         let (jobs, replies): (Vec<_>, Vec<_>) = batch
             .iter()
             .map(|(call, _)| {
@@ -1881,23 +1888,36 @@ impl Agent {
             .unzip();
         let cwd = self.cwd.clone();
         let modules = self.modules;
-        // As with a provider stream, the turn can stop waiting on blocking
-        // read-only I/O. The supervisor owns everything its workers need.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let http = (modules.web && batch.iter().any(|(call, _)| call.name == "WebFetch"))
+            .then(|| provider::http(Some(Duration::from_secs(30))));
+        let batch = ReadBatch {
+            replies: replies.into_iter(),
+            cancel: cancel.clone(),
+            http: http.clone(),
+        };
+        // The turn can shut down the HTTP connections and stop waiting on
+        // disk I/O. The supervisor owns the workers' inputs until they exit.
         std::thread::spawn(move || {
             std::thread::scope(|workers| {
                 for (name, input, tx) in jobs {
-                    let (cwd, cancel) = (&cwd, &cancel);
+                    let (cwd, cancel, http) = (&cwd, &cancel, &http);
                     workers.spawn(move || {
                         let mut stopped = |_: Option<&str>| cancel.load(Ordering::Relaxed);
                         if !stopped(None) {
-                            let result = tools::run_with(modules, &name, &input, cwd, &mut stopped);
+                            let result = match http {
+                                Some(http) if name == "WebFetch" => {
+                                    crate::web::fetch_with(http, &input)
+                                }
+                                _ => tools::run_with(modules, &name, &input, cwd, &mut stopped),
+                            };
                             let _ = tx.send(result);
                         }
                     });
                 }
             });
         });
-        replies
+        batch
     }
 
     fn run_tool(
@@ -1905,8 +1925,7 @@ impl Agent {
         call: &ToolCall,
         refusal: Option<String>,
         context: Vec<String>,
-        read: Option<mpsc::Receiver<Result<String, String>>>,
-        cancel: &AtomicBool,
+        mut reads: Option<&mut ReadBatch>,
         ui: &mut dyn FrontEnd,
     ) -> (Result<String, String>, Option<String>, bool) {
         let ToolCall { id, name, input } = call;
@@ -1918,10 +1937,11 @@ impl Agent {
         });
         let mut result = if let Some(reason) = refusal {
             Err(reason)
-        } else if let Some(read) = read {
+        } else if let Some(reads) = &mut reads {
+            let read = reads.replies.next().expect("one receiver per call");
             loop {
                 if ui.interrupted() {
-                    cancel.store(true, Ordering::Relaxed);
+                    reads.stop();
                     break Err(tools::STOPPED.into());
                 }
                 match read.recv_timeout(Duration::from_millis(20)) {
@@ -1944,7 +1964,9 @@ impl Agent {
         {
             result = match self.digest(page, prompt, ui) {
                 Err(e) if e == ABORTED => {
-                    cancel.store(true, Ordering::Relaxed);
+                    if let Some(reads) = reads {
+                        reads.stop();
+                    }
                     Err(format!("not finished: {}", tools::STOPPED))
                 }
                 Err(e) => Ok(format!(
@@ -2997,6 +3019,89 @@ mod tests {
                 && slow.ends_with("slow finished second") && fast.ends_with("fast finished first")),
             "{content:?}"
         );
+    }
+
+    #[test]
+    fn stopping_parallel_fetches_closes_both_connections_and_answers_both_calls() {
+        use std::io::{BufRead, BufReader, Read as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (started, waiting) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (client, _) = listener.accept().unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut client = BufReader::new(client);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(client.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                requests.push(client);
+            }
+            started.send(()).unwrap();
+            for mut request in requests {
+                assert_eq!(request.read(&mut [0]).unwrap(), 0, "fetch still connected");
+            }
+        });
+        struct StopOnRequests(mpsc::Receiver<()>);
+        impl FrontEnd for StopOnRequests {
+            fn local_tool(&self, _: &str, _: &Value) -> bool {
+                true
+            }
+
+            fn interrupted(&mut self) -> bool {
+                self.0.try_recv().is_ok()
+            }
+
+            fn event(&mut self, _: Event<'_>) {}
+        }
+        let mut agent = agent(move |req, _| {
+            assert_eq!(
+                req.messages.len(),
+                1,
+                "an interrupted turn called the model"
+            );
+            let calls = ["first", "second"]
+                .into_iter()
+                .map(|id| Block::ToolCall {
+                    id: id.into(),
+                    name: "WebFetch".into(),
+                    input: json!({"url": format!("{url}/{id}")}),
+                })
+                .collect();
+            reply(calls, Stop::ToolUse, 1)
+        });
+        agent.set_tools(
+            Modules {
+                web: true,
+                ..Modules::default()
+            },
+            Mcp::default(),
+        );
+        assert_eq!(
+            agent
+                .prompt("fetch both", &mut StopOnRequests(waiting))
+                .unwrap_err(),
+            ABORTED
+        );
+        server.join().unwrap();
+        let Message::User { content } = agent.messages.last().unwrap() else {
+            panic!("expected tool results");
+        };
+        assert_eq!(content.len(), 3);
+        for (block, expected) in content.iter().zip(["first", "second"]) {
+            assert!(
+                matches!(block, Block::ToolResult { id, output, is_error: true }
+                    if id == expected && output.ends_with(tools::STOPPED)),
+                "{block:?}"
+            );
+        }
     }
 
     #[test]
