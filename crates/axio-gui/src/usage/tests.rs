@@ -34,6 +34,7 @@ fn fixture(name: &str) -> &[u8] {
         "axio-usage.jsonl" => include_bytes!("fixtures/axio-usage.jsonl"),
         "claude-project.jsonl" => include_bytes!("fixtures/claude-project.jsonl"),
         "claude-copy.jsonl" => include_bytes!("fixtures/claude-copy.jsonl"),
+        "codex-limits.jsonl" => include_bytes!("fixtures/codex-limits.jsonl"),
         "codex-rollout.jsonl" => include_bytes!("fixtures/codex-rollout.jsonl"),
         _ => panic!("unknown synthetic fixture {name}"),
     }
@@ -146,10 +147,10 @@ fn codex_deltas_exclude_cache_and_do_not_recount_snapshots() {
     assert_eq!(
         rows[3].tokens,
         Tokens {
-            input: 26,
+            input: 24,
             output: 12,
             cache_read: 4,
-            cache_write: 0
+            cache_write: 2
         }
     );
     assert_eq!(rows[0].model.as_deref(), Some("codex-fixture-a"));
@@ -162,6 +163,34 @@ fn codex_deltas_exclude_cache_and_do_not_recount_snapshots() {
         rows.iter()
             .all(|row| row.provider == "openai" && row.cost == Cost::Unknown)
     );
+}
+
+#[test]
+fn codex_uses_the_latest_limit_even_when_it_is_incomplete() {
+    let complete = scan_fixtures(Source::Codex, &["codex-limits.jsonl"]);
+    let limits = complete.limits.unwrap();
+    assert_eq!(limits.state.source, Source::Codex);
+    assert!(!limits.state.partial);
+    assert_eq!(limits.primary.unwrap().used_percent, 35.0);
+    assert_eq!(limits.primary.unwrap().window, Duration::from_secs(18_000));
+    assert_eq!(
+        limits.primary.unwrap().resets_at,
+        ts("2026-11-01T05:00:00Z")
+    );
+    assert_eq!(
+        limits.state.age_at(ts("2026-11-01T00:00:04Z")),
+        Duration::from_secs(3)
+    );
+    assert!(limits.secondary.is_none());
+
+    let latest = scan_fixtures(
+        Source::Codex,
+        &["codex-rollout.jsonl", "codex-limits.jsonl"],
+    );
+    let limits = latest.limits.unwrap();
+    assert_eq!(limits.state.observed_at, ts("2026-11-01T00:00:02Z"));
+    assert!(limits.state.partial);
+    assert!(limits.primary.is_none());
 }
 
 #[test]

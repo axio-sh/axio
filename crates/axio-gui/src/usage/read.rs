@@ -1,9 +1,10 @@
-use super::{Cost, Record, Source, SourceState, Timestamp, Tokens};
+use super::{Cost, Quota, Record, Source, SourceState, Timestamp, Tokens};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScanLimits {
@@ -40,6 +41,23 @@ pub struct Scan {
     pub state: SourceState,
     pub diagnostics: Diagnostics,
     pub records: Vec<Record>,
+    /// The newest primary Codex limit snapshot in the scanned logs.
+    pub limits: Option<LimitSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LimitSnapshot {
+    pub state: SourceState,
+    pub primary: Option<Quota>,
+    pub secondary: Option<Quota>,
+}
+
+impl LimitSnapshot {
+    fn keep_latest(current: &mut Option<Self>, incoming: Self) {
+        if current.is_none_or(|saved| saved.state.observed_at <= incoming.state.observed_at) {
+            *current = Some(incoming);
+        }
+    }
 }
 
 /// Scans explicit local files in caller order, sharing deduplication across
@@ -58,6 +76,7 @@ pub fn scan(
         },
         diagnostics: Diagnostics::default(),
         records: Vec::new(),
+        limits: None,
     };
     let mut seen = HashMap::new();
     let mut remaining = limits.max_total_bytes;
@@ -141,6 +160,9 @@ fn read_file(
         }
     }
     scan.diagnostics.capped_files += usize::from(capped);
+    if let Some(limits) = parser.limits {
+        LimitSnapshot::keep_latest(&mut scan.limits, limits);
+    }
     cap - input.get_ref().limit()
 }
 
@@ -239,6 +261,7 @@ struct FileState {
     session: Option<String>,
     total: Tokens,
     codex_ids: HashSet<String>,
+    limits: Option<LimitSnapshot>,
 }
 
 impl FileState {
@@ -303,7 +326,9 @@ impl FileState {
                 }
             }
             "turn_context" => {
-                if let Some(model) = string(&payload["model"]) {
+                if let Some(model) =
+                    string(&payload["model"]).or_else(|| string(&payload["model_name"]))
+                {
                     self.model = Some(model.into());
                 }
                 if let Some(cwd) = string(&payload["cwd"]) {
@@ -311,6 +336,9 @@ impl FileState {
                 }
             }
             "event_msg" if string(&payload["type"]) == Some("token_count") => {
+                if let Some(limits) = codex_limits(line, &payload["rate_limits"]) {
+                    LimitSnapshot::keep_latest(&mut self.limits, limits);
+                }
                 return self.codex_usage(line, payload);
             }
             // A remote compaction can record usage outside token_count.
@@ -332,7 +360,9 @@ impl FileState {
         }
         let total = codex_tokens(&info["total_token_usage"])?;
         let last = codex_tokens(&info["last_token_usage"])?;
-        let id = string(&payload["message_id"]).or_else(|| string(&line["message_id"]));
+        let id = string(&payload["message_id"])
+            .or_else(|| string(&payload["response_id"]))
+            .or_else(|| string(&line["message_id"]));
         if id.is_some_and(|id| self.codex_ids.contains(id)) || total == Some(self.total) {
             return Ok(Item::Duplicate);
         }
@@ -423,8 +453,12 @@ fn codex_tokens(usage: &Value) -> Result<Option<Tokens>, ()> {
         return Ok(None);
     }
     let input = usage["input_tokens"].as_u64().ok_or(())?;
-    let cache_read = counter(usage, "cached_input_tokens")?;
-    let cache_write = counter(usage, "cache_creation_input_tokens")?;
+    let cache_read = codex_cache_counter(usage, "cached_input_tokens", "cache_read_input_tokens")?;
+    let cache_write = codex_cache_counter(
+        usage,
+        "cache_write_input_tokens",
+        "cache_creation_input_tokens",
+    )?;
     Ok(Some(Tokens {
         input: input
             .checked_sub(cache_read)
@@ -434,6 +468,44 @@ fn codex_tokens(usage: &Value) -> Result<Option<Tokens>, ()> {
         cache_read,
         cache_write,
     }))
+}
+
+fn codex_cache_counter(usage: &Value, key: &str, alias: &str) -> Result<u64, ()> {
+    usage
+        .get(key)
+        .or_else(|| usage.get(alias))
+        .map_or(Ok(0), |value| value.as_u64().ok_or(()))
+}
+
+fn codex_limits(line: &Value, limits: &Value) -> Option<LimitSnapshot> {
+    if !limits.is_object() || string(&limits["limit_id"]).is_some_and(|id| id != "codex") {
+        return None;
+    }
+    let primary = quota(&limits["primary"]);
+    let secondary = quota(&limits["secondary"]);
+    Some(LimitSnapshot {
+        state: SourceState {
+            source: Source::Codex,
+            observed_at: timestamp(line).ok()?,
+            partial: primary.is_none() || (!limits["secondary"].is_null() && secondary.is_none()),
+        },
+        primary,
+        secondary,
+    })
+}
+
+fn quota(value: &Value) -> Option<Quota> {
+    Quota::from_fields(
+        value["used_percent"].as_f64(),
+        value["window_minutes"]
+            .as_u64()
+            .and_then(|minutes| minutes.checked_mul(60))
+            .map(Duration::from_secs),
+        value["resets_at"]
+            .as_i64()
+            .and_then(|seconds| seconds.checked_mul(1000))
+            .and_then(Timestamp::from_unix_millis),
+    )
 }
 
 fn counter(object: &Value, key: &str) -> Result<u64, ()> {
