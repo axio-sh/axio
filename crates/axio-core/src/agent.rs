@@ -8,6 +8,7 @@ use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -754,7 +755,7 @@ impl Agent {
     /// before (`None`: the turn created them).
     pub fn changed_files(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         (self.log().latest().into_iter())
-            .filter_map(|g| Some((g.bytes().ok()?.map(<[u8]>::to_vec), g.path)))
+            .filter_map(|g| Some((g.bytes().ok()?.map(Cow::into_owned), g.path)))
             .map(|(b, p)| (p, b))
             .collect()
     }
@@ -1464,7 +1465,13 @@ impl Agent {
                 let refused: Vec<String> = (groups.iter())
                     .filter_map(|g| {
                         let put = (g.bytes()).and_then(|b| {
-                            crate::changes::replace(&g.path, g.expected, g.file, b, write)
+                            crate::changes::replace(
+                                &g.path,
+                                g.expected,
+                                g.file,
+                                b.as_deref(),
+                                write,
+                            )
                         });
                         Some(format!("{} {}", g.path.display(), put.err()?))
                     })
@@ -1506,7 +1513,7 @@ impl Agent {
         path: &Path,
     ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Refusal> {
         let g = self.log().turn(at).into_iter().find(|g| g.path == path);
-        let before = g.ok_or(Refusal::NotKept)?.old()?.map(<[u8]>::to_vec);
+        let before = g.ok_or(Refusal::NotKept)?.old()?.map(Cow::into_owned);
         Ok((before, std::fs::read(path).ok()))
     }
 
@@ -1582,7 +1589,7 @@ impl Agent {
         for g in groups.iter().rev() {
             match g
                 .bytes()
-                .and_then(|b| self.write_back(at, &g.path, g.expected, b))
+                .and_then(|b| self.write_back(at, &g.path, g.expected, b.as_deref()))
             {
                 Ok(true) => done.push((g.path.clone(), g.before != Base::Absent)),
                 Ok(false) => {}

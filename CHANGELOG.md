@@ -13,8 +13,10 @@ requests in `axio-sh/axio` (formerly `umbra-me/axio`). Versions follow
 - Sessions record each Write and Edit call: its call id, the file's
   SHA-256 before and after, and what the file held before the turn, up to
   1 MiB a file and 32 MiB a session. `/undo` and `/rewind` work after a
-  resume, and `Agent::turn_changes`, `turn_file` and `put_file` let a front
-  end review a turn's files and keep or put back parts of them (#284).
+  resume, which reads those contents back from the session file only when
+  they are needed. `Agent::turn_changes`, `turn_file` and `put_file` let a
+  front end review a turn's files and keep or put back parts of them
+  (#284).
 
 ### Changed
 

@@ -6,8 +6,9 @@
 
 use crate::crypto::sha256;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,6 +29,9 @@ pub enum Base {
     Absent,
     /// The bytes, so it can be put back.
     Kept(Hash, Arc<[u8]>),
+    /// The bytes are in the session file, in the line that starts at this
+    /// byte, and are read from there when needed.
+    Stored(Hash, u64),
     /// Only their hash: a later call of the same turn, or bytes the session
     /// file did not keep.
     Hashed(Hash),
@@ -71,6 +75,8 @@ pub struct Log {
     saved: u64,
     /// Bytes of old file contents the session file holds.
     kept: usize,
+    /// The session file `Base::Stored` bytes are read from.
+    source: Option<Arc<Path>>,
 }
 
 /// One path's records: what it held before the first, what the last left.
@@ -83,6 +89,7 @@ pub(crate) struct Group {
     pub file: Option<FileId>,
     pub remote: bool,
     pub calls: Vec<String>,
+    source: Option<Arc<Path>>,
 }
 
 /// Why a file was not written back.
@@ -146,23 +153,27 @@ impl Base {
     fn hash(&self) -> Option<Hash> {
         match self {
             Base::Absent => None,
-            Base::Kept(h, _) | Base::Hashed(h) => Some(*h),
+            Base::Kept(h, _) | Base::Stored(h, _) | Base::Hashed(h) => Some(*h),
         }
     }
 }
 
 impl Group {
     /// What the path held before the first record (`None`: absent).
-    pub(crate) fn old(&self) -> Result<Option<&[u8]>, Refusal> {
+    pub(crate) fn old(&self) -> Result<Option<Cow<'_, [u8]>>, Refusal> {
         match &self.before {
             Base::Absent => Ok(None),
-            Base::Kept(_, b) => Ok(Some(b)),
+            Base::Kept(_, b) => Ok(Some(Cow::Borrowed(b))),
+            Base::Stored(h, at) => (self.source.as_deref())
+                .and_then(|s| stored(s, *at, h))
+                .map(|b| Some(Cow::Owned(b)))
+                .ok_or(Refusal::NotKept),
             Base::Hashed(_) => Err(Refusal::NotKept),
         }
     }
 
     /// What to write back: `None` removes the file.
-    pub(crate) fn bytes(&self) -> Result<Option<&[u8]>, Refusal> {
+    pub(crate) fn bytes(&self) -> Result<Option<Cow<'_, [u8]>>, Refusal> {
         if self.remote {
             return Err(Refusal::Remote);
         }
@@ -310,6 +321,7 @@ impl Log {
                     file: c.file,
                     remote: c.remote,
                     calls: vec![c.call.clone()],
+                    source: self.source.clone(),
                 }),
             }
         }
@@ -345,8 +357,8 @@ impl Log {
             .collect()
     }
 
-    /// Replays a session's `change` line.
-    pub(crate) fn load(&mut self, v: &Value) {
+    /// Replays a session's `change` line, which starts at byte `line`.
+    pub(crate) fn load(&mut self, v: &Value, line: u64) {
         let hash = |v: &Value| -> Option<Hash> {
             let s = v["sha256"].as_str()?;
             let mut h = [0u8; 32];
@@ -364,7 +376,7 @@ impl Log {
             (None, _) => Base::Absent,
             (Some(h), Some(text)) => {
                 self.kept += text.len();
-                Base::Kept(h, text.as_bytes().into())
+                Base::Stored(h, line)
             }
             (Some(h), None) => Base::Hashed(h),
         };
@@ -383,9 +395,10 @@ impl Log {
         self.next = n + 1;
     }
 
-    /// A replayed session file holds every record.
-    pub(crate) fn loaded(&mut self) {
+    /// Every record is replayed from `source`.
+    pub(crate) fn loaded(&mut self, source: &Path) {
         self.saved = self.next;
+        self.source = Some(source.into());
     }
 }
 
@@ -396,7 +409,7 @@ fn line(c: &FileChange, kept: &mut usize) -> Value {
         |h: &Hash| json!({"sha256": h.iter().map(|b| format!("{b:02x}")).collect::<String>()});
     let before = match &c.before {
         Base::Absent => Value::Null,
-        Base::Hashed(h) => hex(h),
+        Base::Hashed(h) | Base::Stored(h, _) => hex(h),
         Base::Kept(h, bytes) => {
             let mut v = hex(h);
             match std::str::from_utf8(bytes) {
@@ -508,6 +521,18 @@ pub(crate) fn replace(
         let _ = d.sync_all();
     }
     Ok(Some(old))
+}
+
+/// The old bytes the session line at byte `at` of `source` keeps, while
+/// they still hash to `h`.
+fn stored(source: &Path, at: u64, h: &Hash) -> Option<Vec<u8>> {
+    let mut f = File::open(source).ok()?;
+    f.seek(std::io::SeekFrom::Start(at)).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(f).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    let b = v["before"]["text"].as_str()?.as_bytes().to_vec();
+    (sha256(&b) == *h).then_some(b)
 }
 
 fn io(e: std::io::Error) -> Refusal {
@@ -946,7 +971,7 @@ mod tests {
         );
         // Read back, a record without its bytes keeps only the hash.
         let mut back = Log::default();
-        back.load(&lines[0]);
+        back.load(&lines[0], 0);
         assert_eq!(back.changes[0].before, Base::Hashed(sha256(b"old")));
     }
 
@@ -1479,7 +1504,28 @@ mod tests {
         let mut b = Agent::new(Model::parse("claude-test"), d.clone(), String::new());
         b.resume(path.clone()).unwrap();
         assert_eq!(b.messages, a.messages);
-        assert_eq!(*b.changes.lock().unwrap(), *a.changes.lock().unwrap());
+        // The same records, the old bytes read back from the session file.
+        let plain = |log: &Log| {
+            let changes: Vec<FileChange> = (log.changes.iter().cloned())
+                .map(|mut c| {
+                    if let Base::Stored(h, at) = c.before {
+                        let b = stored(log.source.as_deref().unwrap(), at, &h).unwrap();
+                        c.before = Base::Kept(h, b.into());
+                    }
+                    c
+                })
+                .collect();
+            (
+                changes,
+                [log.next, log.turn, log.floor, log.saved],
+                log.at,
+                log.kept,
+            )
+        };
+        assert_eq!(
+            plain(&b.changes.lock().unwrap()),
+            plain(&a.changes.lock().unwrap())
+        );
         assert_eq!(a.changes.lock().unwrap().changes.len(), 8);
         // Resumed, /undo has the latest turn.
         assert_eq!(b.undo(None).unwrap(), [(g.clone(), true)]);
@@ -1489,6 +1535,44 @@ mod tests {
         c.resume(old).unwrap();
         assert_eq!(c.messages, a.messages);
         assert!(c.changes.lock().unwrap().changes.is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A resumed session holds where each line's old bytes are, not the
+    /// bytes, and reads them when they are put back or shown.
+    #[test]
+    fn resume_reads_old_bytes_from_the_session_file_when_needed() {
+        let d = dir("lazy");
+        let f = d.join("a.txt");
+        std::fs::write(&f, "one\n").unwrap();
+        let g = f.clone();
+        let mut a = scripted(&d, move |_| vec![edit(&g, "one", "two")]);
+        a.session = Some(crate::session::Session::create(&d.join("s"), &d).unwrap());
+        a.prompt("go", &mut Quiet).unwrap();
+        let (path, at) = (a.session.as_ref().unwrap().path.clone(), last_turn(&a));
+        let resume = || {
+            let mut b = Agent::new(Model::parse("claude-test"), d.clone(), String::new());
+            b.resume(path.clone()).unwrap();
+            b
+        };
+        let mut b = resume();
+        let before = b.changes.lock().unwrap().changes[0].before.clone();
+        assert!(matches!(before, Base::Stored(..)), "{before:?}");
+        let (old, _) = b.turn_file(at, &f).unwrap();
+        assert_eq!(old.as_deref(), Some(&b"one\n"[..]));
+        // A line changed since no longer hashes to its record.
+        let saved = read(&path);
+        std::fs::write(
+            &path,
+            saved.replace(r#""text":"one\n""#, r#""text":"uno\n""#),
+        )
+        .unwrap();
+        let err = b.undo(None).unwrap_err();
+        assert!(err.contains("only its hash was kept"), "{err}");
+        assert_eq!(read(&f), "two\n");
+        std::fs::write(&path, &saved).unwrap();
+        assert_eq!(b.undo(None).unwrap(), [(f.clone(), true)]);
+        assert_eq!(read(&f), "one\n");
         std::fs::remove_dir_all(d).unwrap();
     }
 
