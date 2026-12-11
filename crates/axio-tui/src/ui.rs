@@ -44,8 +44,7 @@ pub fn read_group_line(files: usize, searches: usize) -> String {
 /// A successful Read, Grep or Glob joins a group. A failure or a refusal
 /// is its own line.
 pub fn joins_read_group(name: &str, ok: bool) -> bool {
-    let _ = ok;
-    note_read(name, 0, 0).is_some()
+    ok && note_read(name, 0, 0).is_some()
 }
 
 /// `Some((files, searches))` after counting `name`, when it is read-only.
@@ -165,6 +164,8 @@ impl Term {
         // The next spinner may already be on this row. Clear it first so the
         // held lines are not written onto it.
         self.unspin();
+        // A blank line when the previous thing was the model's text.
+        self.shown(Shown::Tool);
         let summary = read_group_line(run.files, run.searches);
         if summary.is_empty() {
             for line in run.shown {
@@ -592,7 +593,10 @@ impl Term {
         self.unspin();
         let call = self.tool.take().unwrap_or_default();
         let (name, input) = call.parts();
-        if let Some((files, searches)) = note_read(name, 0, 0) {
+        if joins_read_group(name, result.is_ok()) {
+            let Some((files, searches)) = note_read(name, 0, 0) else {
+                return;
+            };
             let (title, detail) = tool_title(name, input, &self.cwd);
             let header = turn::tool_header(name, &title, &detail, turn_paint(self.color));
             let body = call.result_lines(&result, &self.cwd, turn_paint(self.color));
@@ -618,6 +622,24 @@ impl Term {
             run.shown.extend(shown);
             run.last_title = format!("{title} {detail}").trim_end().to_string();
             run.last_text = text.clone();
+            return;
+        }
+        if note_read(name, 0, 0).is_some() {
+            self.flush_reads();
+            self.shown(Shown::Tool);
+            let (title, detail) = tool_title(name, input, &self.cwd);
+            eprintln!(
+                "{}",
+                turn::tool_header(name, &title, &detail, turn_paint(self.color))
+            );
+            for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
+                eprintln!("  {line}");
+            }
+            let (Ok(text) | Err(text)) = result;
+            self.last_output = Some((format!("{title} {detail}").trim_end().to_string(), text));
+            for line in std::mem::take(&mut self.held_notes) {
+                eprintln!("{}", self.dim(&line));
+            }
             return;
         }
         let (title, detail) = tool_title(name, input, &self.cwd);
