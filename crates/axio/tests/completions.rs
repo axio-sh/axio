@@ -1,6 +1,5 @@
-use serde_json::Value;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -48,22 +47,12 @@ struct Home {
 
 impl Home {
     fn new(name: &str) -> Home {
-        let root = std::env::temp_dir().join(format!(
-            "axio-completions-doctor-{name}-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("axio-completions-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
         Home { root }
-    }
-
-    fn agent(&self) -> PathBuf {
-        self.root.join("home/.axio/agent")
-    }
-
-    fn doctor(&self, args: &[&str]) -> Output {
-        self.run(&["doctor"], args, &[])
     }
 
     fn run(&self, command_args: &[&str], args: &[&str], extra: &[(&str, &str)]) -> Output {
@@ -98,65 +87,6 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn check_path<'a>(json: &'a Value, name: &str) -> &'a Path {
-    json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == name)
-        .and_then(|check| check["path"].as_str())
-        .map(Path::new)
-        .unwrap_or_else(|| panic!("no {name} check with a path: {json:#}"))
-}
-
-#[test]
-fn doctor_json_reports_a_broken_settings_file_and_its_path() {
-    let home = Home::new("broken-settings");
-    std::fs::create_dir_all(home.agent()).unwrap();
-    let settings = home.agent().join("settings.json");
-    std::fs::write(&settings, "{").unwrap();
-
-    let run = home.doctor(&["--json"]);
-    assert!(!run.status.success(), "doctor ignored broken settings");
-    assert!(
-        run.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let json: Value = serde_json::from_slice(&run.stdout).unwrap();
-    let settings_check = json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == "settings")
-        .unwrap();
-    assert_eq!(settings_check["status"], "fail", "{json:#}");
-    assert_eq!(check_path(&json, "settings"), settings);
-}
-
-#[test]
-fn doctor_never_prints_a_key_from_auth_json() {
-    let home = Home::new("secret");
-    std::fs::create_dir_all(home.agent()).unwrap();
-    let secret = "axio-test-key-that-must-never-be-printed";
-    std::fs::write(
-        home.agent().join("auth.json"),
-        format!(r#"{{"anthropic":{{"apiKey":"{secret}"}}}}"#),
-    )
-    .unwrap();
-
-    for args in [&["--json"][..], &[][..]] {
-        let run = home.doctor(args);
-        let all = [run.stdout.as_slice(), run.stderr.as_slice()].concat();
-        let all = String::from_utf8_lossy(&all);
-        assert!(!all.contains(secret), "doctor printed the key: {all}");
-        assert!(
-            all.contains("anthropic"),
-            "doctor omitted the provider: {all}"
-        );
     }
 }
 
@@ -201,93 +131,6 @@ fn finish(command: &mut Command) -> Output {
         stdout: out.join().unwrap(),
         stderr: err.join().unwrap(),
     }
-}
-
-#[test]
-fn hooks_in_settings_are_not_an_unknown_key() {
-    let home = Home::new("hooks");
-    std::fs::create_dir_all(home.agent()).unwrap();
-    std::fs::write(
-        home.agent().join("settings.json"),
-        r#"{"hooks":{},"notARealSetting":true}"#,
-    )
-    .unwrap();
-    let run = home.doctor(&["--json"]);
-    let json: Value = serde_json::from_slice(&run.stdout).unwrap();
-    let settings = json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == "settings")
-        .unwrap();
-    let message = settings["message"].as_str().unwrap();
-    assert!(message.contains("notARealSetting"), "{message}");
-    assert!(!message.contains("hooks"), "{message}");
-}
-
-#[test]
-fn doctor_checks_the_plugin_server_that_would_start_and_skips_an_untrusted_project() {
-    let home = Home::new("mcp");
-    let plugin = home.agent().join("plugins/demo");
-    std::fs::create_dir_all(plugin.join("bin")).unwrap();
-    std::fs::write(plugin.join("bin/server"), b"#!/bin/sh\n").unwrap();
-    std::fs::write(
-        plugin.join(".mcp.json"),
-        r#"{"mcpServers":{"local":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server"}}}"#,
-    )
-    .unwrap();
-    let work = home.root.join("work");
-    std::fs::create_dir_all(work.join(".git")).unwrap();
-    std::fs::write(
-        work.join(".mcp.json"),
-        r#"{"mcpServers":{"untrusted-project":{"command":"missing-command-xyz"}}}"#,
-    )
-    .unwrap();
-
-    let run = home.doctor(&["--json"]);
-    let all = text(&run);
-    assert!(
-        !all.contains("untrusted-project"),
-        "checked a server the untrusted project would not start:\n{all}"
-    );
-    let json: Value = serde_json::from_slice(&run.stdout).expect(&all);
-    let local = json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == "mcp.local")
-        .unwrap_or_else(|| panic!("no mcp.local check:\n{all}"));
-    assert_eq!(local["status"], "ok", "{local}");
-    assert!(run.status.success(), "{all}");
-}
-
-#[test]
-fn doctor_online_is_rejected_until_it_exists() {
-    let home = Home::new("online");
-    let run = home.doctor(&["--online"]);
-    let all = text(&run);
-    assert!(!run.status.success(), "{all}");
-    assert!(all.contains("not yet"), "{all}");
-}
-
-#[test]
-fn doctor_skips_the_terminal_probe_when_ssh_tty_is_set() {
-    let home = Home::new("ssh");
-    let run = home.run(&["doctor"], &["--json"], &[("SSH_TTY", "/dev/pts/1")]);
-    let json: Value = serde_json::from_slice(&run.stdout).unwrap_or_else(|_| {
-        panic!("{}", text(&run));
-    });
-    let terminal = json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == "terminal")
-        .unwrap();
-    let message = terminal["message"].as_str().unwrap();
-    assert!(
-        message.contains("SSH_TTY"),
-        "probe was not skipped: {message}"
-    );
 }
 
 #[test]
@@ -392,9 +235,6 @@ fn each_command_flag_is_accepted_by_its_parser() {
             continue;
         }
         for flag in command.flags {
-            if command.name == "doctor" && *flag == "--online" {
-                continue;
-            }
             let mut args = vec![command.name];
             match (command.name, *flag) {
                 ("plugin", "--project") => args.extend(["list", "--project"]),

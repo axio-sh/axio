@@ -172,7 +172,6 @@ pub const COMMANDS: &[Command] = &[
     command("agents", &[], &[]),
     command("mcp", &["list", "login", "logout"], &[]),
     command("completions", &["bash", "zsh", "fish", "powershell"], &[]),
-    command("doctor", &[], &["--json", "--online"]),
     command(
         "work",
         &[],

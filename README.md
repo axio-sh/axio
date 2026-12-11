@@ -37,7 +37,6 @@ axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
 axio export -o session.md # the last session here as Markdown, to read or pass on
 axio update               # install the latest release (--check only looks)
-axio doctor               # diagnose the install and local configuration (--json for scripts)
 axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
 
