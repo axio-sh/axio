@@ -64,8 +64,10 @@ identity and modification time. It also binds the current file identity,
 modification time, and content digest. A rewrite detected when dispatch
 checks whether it can fire clears the affected approvals and pauses the
 jobs. A crash between replacing the jobs file and committing its seal also
-requires fresh approval. The journal independently rejects invalid state
-transitions and checks due-slot evidence before recovering a claim.
+requires fresh approval. A store with definitions and no CLI seal keeps every
+job paused until the owner explicitly approves it. The journal independently
+rejects invalid state transitions and checks due-slot evidence before
+recovering a claim.
 
 The project and resumed session are pinned by identity and checked again
 before starting a child. A job's timeout defaults to 30 minutes and can be

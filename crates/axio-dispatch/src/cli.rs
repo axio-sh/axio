@@ -421,6 +421,44 @@ mod tests {
     use crate::fixture::Home;
 
     #[test]
+    fn confirming_one_unowned_job_leaves_other_imported_jobs_paused() {
+        let home = Home::new();
+        let store = Store::new(&home.0);
+        std::fs::create_dir(&store.root).unwrap();
+        let clock = HostClock;
+        let make_job = || {
+            Job::new(
+                Definition::prompt("imported fixture".into(), Schedule::Every { minutes: 15 }),
+                &clock,
+            )
+            .unwrap()
+        };
+        let job = make_job();
+        let id = job.id.clone();
+        let document = serde_json::json!({"version":1,"jobs":[job,make_job()]});
+        std::fs::write(
+            store.root.join("jobs.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+
+        resume(
+            &store,
+            &clock,
+            &id,
+            &mut "approve\n".as_bytes(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let lock = store.lock(clock.now()).unwrap().unwrap();
+        let jobs = lock.checked_jobs().unwrap();
+        assert_eq!(jobs[0].approval_generation, Some(1));
+        assert!(jobs[0].enabled && !jobs[0].paused);
+        assert!(jobs[1].paused && !jobs[1].enabled);
+        assert!(jobs[1].approval_generation.is_none());
+    }
+
+    #[test]
     fn approval_prints_the_manifest_and_advances_generation_only_on_confirmation() {
         let home = Home::new();
         let store = Store::new(&home.0);

@@ -166,6 +166,10 @@ impl Store {
         Ok(config)
     }
 
+    pub(crate) fn has_unowned_jobs(&self) -> io::Result<bool> {
+        Ok(self.root.join("jobs.json").try_exists()? && !self.root.join(SEAL_NAME).try_exists()?)
+    }
+
     pub fn jobs(&self) -> io::Result<Vec<Job>> {
         self.healthy()?;
         self.read_jobs()
@@ -383,13 +387,21 @@ impl Locked<'_> {
         let expected = self.job_seal()?;
         let generation = expected.as_ref().map_or(0, |seal| seal.snapshot.generation);
         let sealed = expected.as_ref().filter(|seal| seal.snapshot == actual);
-        let mut changed = sealed.is_none();
+        let unowned = expected.is_none();
+        let mut changed = if unowned {
+            doc.generation != 0
+        } else {
+            sealed.is_none()
+        };
         for job in &mut doc.jobs {
             let valid = sealed
                 .and_then(|seal| seal.approvals.get(&job.id))
                 .is_some_and(|approval| approval.matches(job, generation));
             if !valid
-                && (job.enabled || job.approved_hash.is_some() || job.approval_generation.is_some())
+                && ((unowned && !job.paused)
+                    || job.enabled
+                    || job.approved_hash.is_some()
+                    || job.approval_generation.is_some())
             {
                 changed = true;
                 job.enabled = false;
@@ -398,7 +410,11 @@ impl Locked<'_> {
                 job.approval_generation = None;
             }
         }
-        if changed {
+        if changed && unowned {
+            // A tick can disable imported definitions. Only the approval
+            // path can establish their first trusted generation.
+            self.write_jobs_document(&doc.jobs, 0)?;
+        } else if changed {
             let approvals = expected
                 .filter(|seal| seal.snapshot == actual)
                 .map_or_else(BTreeMap::new, |seal| seal.approvals);
@@ -414,11 +430,25 @@ impl Locked<'_> {
         )
     }
 
-    fn verified_generation(&self) -> io::Result<(u64, BTreeMap<String, JobApproval>)> {
+    fn verified_generation(
+        &self,
+        approving: bool,
+    ) -> io::Result<(u64, BTreeMap<String, JobApproval>)> {
         let (document, actual) = self.checked("jobs.json", self.store.job_document())?;
         let expected = self.job_seal()?;
         if actual.as_ref() != expected.as_ref().map(|seal| &seal.snapshot) {
-            return Err(invalid("dispatch jobs changed after validation"));
+            let unapproved_import = approving
+                && expected.is_none()
+                && document.generation == 0
+                && document.jobs.iter().all(|job| {
+                    job.paused
+                        && !job.enabled
+                        && job.approved_hash.is_none()
+                        && job.approval_generation.is_none()
+                });
+            if !unapproved_import {
+                return Err(invalid("dispatch jobs changed after validation"));
+            }
         }
         Ok((
             document.generation,
@@ -427,7 +457,7 @@ impl Locked<'_> {
     }
 
     pub(crate) fn write_jobs(&self, jobs: &[Job]) -> io::Result<()> {
-        let (generation, approvals) = self.verified_generation()?;
+        let (generation, approvals) = self.verified_generation(false)?;
         self.write_generation(jobs, generation, approvals, None)
     }
 
@@ -437,7 +467,7 @@ impl Locked<'_> {
         index: usize,
         hash: String,
     ) -> io::Result<()> {
-        let (generation, approvals) = self.verified_generation()?;
+        let (generation, approvals) = self.verified_generation(true)?;
         let generation = generation
             .checked_add(1)
             .ok_or_else(|| invalid("approval generation overflow"))?;
@@ -452,17 +482,39 @@ impl Locked<'_> {
         mut approvals: BTreeMap<String, JobApproval>,
         approved: Option<usize>,
     ) -> io::Result<()> {
+        approvals.retain(|id, binding| {
+            jobs.iter()
+                .any(|job| &job.id == id && binding.matches(job, generation))
+        });
+        let snapshot = self.write_jobs_document(jobs, generation)?;
+        if let Some(job) = approved.map(|i| &jobs[i]) {
+            approvals.insert(
+                job.id.clone(),
+                JobApproval {
+                    generation,
+                    manifest_digest: job.approved_hash.clone().expect("approved before sealing"),
+                    approved_file: snapshot.stamp,
+                },
+            );
+        }
+        let seal = JobSeal {
+            snapshot,
+            approvals,
+        };
+        // Losing power between these replacements invalidates the bindings.
+        // The next owner interaction may explicitly approve them again.
+        self.write(SEAL_NAME, &seal, JOBS_MAX)
+    }
+
+    fn write_jobs_document(&self, jobs: &[Job], generation: u64) -> io::Result<JobSnapshot> {
         #[derive(Serialize)]
         struct Document<'a> {
             version: u32,
             generation: u64,
             jobs: &'a [Job],
         }
+
         self.store.healthy()?;
-        approvals.retain(|id, binding| {
-            jobs.iter()
-                .any(|job| &job.id == id && binding.matches(job, generation))
-        });
         let bytes = serde_json::to_vec(&Document {
             version: VERSION,
             generation,
@@ -473,27 +525,11 @@ impl Locked<'_> {
         }
         let path = self.store.root.join("jobs.json");
         let stamp = atomic_replace(&path, &bytes, Stamp::read)?;
-        if let Some(job) = approved.map(|i| &jobs[i]) {
-            approvals.insert(
-                job.id.clone(),
-                JobApproval {
-                    generation,
-                    manifest_digest: job.approved_hash.clone().expect("approved before sealing"),
-                    approved_file: stamp,
-                },
-            );
-        }
-        let seal = JobSeal {
-            snapshot: JobSnapshot {
-                generation,
-                stamp,
-                digest: crate::digest_bytes(&bytes),
-            },
-            approvals,
-        };
-        // Losing power between these replacements invalidates the bindings.
-        // The next owner interaction may explicitly approve them again.
-        self.write(SEAL_NAME, &seal, JOBS_MAX)
+        Ok(JobSnapshot {
+            generation,
+            stamp,
+            digest: crate::digest_bytes(&bytes),
+        })
     }
 
     fn write(&self, name: &str, doc: &impl Serialize, cap: u64) -> io::Result<()> {

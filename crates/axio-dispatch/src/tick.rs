@@ -130,7 +130,7 @@ impl Runner for UnattendedModelGate {
 }
 
 pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result<usize> {
-    if matches!(store.config(), Ok(config) if !config.enabled) {
+    if matches!(store.config(), Ok(config) if !config.enabled) && !store.has_unowned_jobs()? {
         return Ok(0);
     }
     let now = clock.now();
@@ -140,10 +140,10 @@ pub fn tick(store: &Store, clock: &dyn Clock, runner: &dyn Runner) -> io::Result
     };
     let config = lock.config()?;
     let mut jobs = lock.checked_jobs()?;
-    let mut journal = Journal::read_at(&lock, clock)?;
     if !config.enabled {
         return Ok(0);
     }
+    let mut journal = Journal::read_at(&lock, clock)?;
 
     let mut work = BTreeSet::new();
     let mut changed = false;
@@ -970,6 +970,51 @@ mod tests {
         assert_eq!(fake.starts.get(), 0);
         assert!(store.jobs().unwrap()[0].paused);
         assert_eq!(runs(&store).last().unwrap().state, State::Paused);
+    }
+
+    #[test]
+    fn unowned_jobs_stay_paused_without_a_cli_generation() {
+        for enabled in [false, true] {
+            let home = Home::new();
+            let store = Store::new(&home.0);
+            fs::create_dir(&store.root).unwrap();
+            if enabled {
+                fs::write(
+                    store.root.join("config.json"),
+                    br#"{"version":1,"enabled":true}"#,
+                )
+                .unwrap();
+            }
+            let mut requested = Job::new(
+                Definition::prompt("imported fixture".into(), Schedule::Once { at_ms: 1 }),
+                &clock(0),
+            )
+            .unwrap();
+            let disabled = Job::new(
+                Definition::prompt("disabled fixture".into(), Schedule::Once { at_ms: 1 }),
+                &clock(0),
+            )
+            .unwrap();
+            requested.enabled = true;
+            let doc = serde_json::json!({"version":1,"jobs":[requested, disabled]});
+            fs::write(
+                store.root.join("jobs.json"),
+                serde_json::to_vec(&doc).unwrap(),
+            )
+            .unwrap();
+
+            let fake = Fake::new();
+            assert_eq!(tick(&store, &clock(1), &fake).unwrap(), 0);
+            assert_eq!(fake.starts.get(), 0);
+            let jobs = store.jobs().unwrap();
+            assert_eq!(jobs.len(), 2);
+            assert!(
+                jobs.iter().all(|job| job.paused && !job.enabled),
+                "master enabled: {enabled}"
+            );
+            assert!(!store.root.join("runs.jsonl").exists());
+            assert!(!store.root.join("jobs.seal.json").exists());
+        }
     }
 
     #[test]
