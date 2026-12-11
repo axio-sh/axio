@@ -9,6 +9,15 @@ actions:
     - {executable: cargo, arguments: [fmt, --all, --, --check], cwd: .}
     - {executable: cargo, arguments: [clippy, --workspace, --all-targets, --locked, --, -D, warnings], cwd: .}
     - {executable: cargo, arguments: [test, --workspace, --locked], cwd: .}
+    # What ci's terminal job runs, so a recorded check from a Mac or Linux is
+    # also terminal evidence when that runner never comes.
+    - {executable: cargo, arguments: [build, --release, --locked], cwd: ., hosts: [macos, linux]}
+    - {executable: python3, arguments: [e2e/golden_tui.py], cwd: ., hosts: [macos, linux]}
+    - {executable: sh, arguments: [e2e/all.sh, target/release/axio], cwd: ., hosts: [macos, linux]}
+    - {executable: cargo, arguments: [test, --locked, -p, axio-core, --lib, --, --ignored, allowed_lines_never_run_a_denied_program], cwd: ., hosts: [macos, linux]}
+    - {executable: cargo, arguments: [build, --release, --no-default-features, --locked, --target-dir, target/cli-only], cwd: ., hosts: [macos, linux]}
+    - {executable: python3, arguments: [e2e/cli_only.py, target/cli-only/release/axio], cwd: ., hosts: [macos, linux]}
+    - {executable: sh, arguments: [-c, 'python3 e2e/stdin_wait.py target/cli-only/release/axio "$(mktemp -d)"'], cwd: ., hosts: [macos, linux]}
   build: [{executable: cargo, arguments: [build, --release, --locked], cwd: .}]
 fixtures: {kind: synthetic, services: []}
 previews: []
