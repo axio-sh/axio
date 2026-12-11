@@ -195,9 +195,33 @@ jobs:
     if: always()
     needs: [changes, check-ubuntu, check-macos, check-windows, terminal-ubuntu, terminal-macos, supply-chain]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reading the jobs and their annotations, for a macOS job GitHub never
+      # gave a runner.
+      actions: read
+      checks: read
     steps:
+      # A cancelled run skips every step below, and a job whose steps were all
+      # skipped passes.
+      - if: cancelled()
+        run: |
+          echo "the run was cancelled"
+          exit 1
+      # The base branch's copy, so a pull request cannot rewrite the rule that
+      # excuses its own macOS jobs.
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
       - shell: bash
         env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
           CODE: ${{ needs.changes.outputs.code }}
           MACOS: ${{ needs.changes.outputs.macos }}
           CHANGES: ${{ needs.changes.result }}
@@ -216,9 +240,23 @@ jobs:
             esac
           done
           # macOS may be skipped only when changes said so in as many words.
+          missed=false
           for r in $MACOS_RESULTS; do
             case $CODE/$MACOS/$r in
               */*/success|false/*/skipped|true/false/skipped) ;;
-              *) exit 1 ;;
+              *) missed=true ;;
             esac
           done
+          # On a pull request, a macOS job GitHub never gave a runner does not
+          # hold the merge; CONTRIBUTING says what stands in for it. GitHub
+          # reports such a job here as "abandoned", so any other macOS result
+          # goes to the classifier, which reads the jobs themselves. Main, the
+          # nightly run and a run by hand run every job.
+          if [ "$missed" = true ]; then
+            [ "$EVENT" = pull_request ] || exit 1
+            if [ ! -f base/.github/scripts/ci-unacquired.py ]; then
+              echo "the base branch has no .github/scripts/ci-unacquired.py"
+              exit 1
+            fi
+            python3 -I base/.github/scripts/ci-unacquired.py "$REPO" "$RUN"
+          fi
