@@ -22,6 +22,13 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 pub const DIM: &str = "\x1b[2m";
+
+/// Live output speed for the spinner. `custom` means settings.json sets
+/// `statusLine`: that file must not gain a mark it does not have today.
+pub fn live_speed_mark(custom: bool, tokens: u64, secs: f64) -> Option<String> {
+    let _ = (custom, tokens, secs);
+    None
+}
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
@@ -721,6 +728,27 @@ mod tests {
             &std::env::current_dir().unwrap(),
             turn_paint(color),
         )
+    }
+
+    #[test]
+    fn live_speed_is_on_by_default_and_a_set_status_line_is_unchanged() {
+        assert_eq!(
+            live_speed_mark(false, 100, 1.0).as_deref(),
+            Some("100 tok/s"),
+            "the default status line shows live speed once a reply is long enough"
+        );
+        assert_eq!(
+            live_speed_mark(true, 100, 1.0),
+            None,
+            "a settings file that sets statusLine does not gain the live mark"
+        );
+        let custom: crate::settings::StatusLine =
+            serde_json::from_str(r#"{"afterTurn": ["context", "output"]}"#).unwrap();
+        assert_eq!(
+            crate::panels::shown(&custom.after_turn, &crate::panels::AFTER_TURN),
+            ["context", "output"],
+            "time and speed stay off that list"
+        );
     }
 
     #[test]
