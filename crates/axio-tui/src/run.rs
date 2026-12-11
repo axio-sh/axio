@@ -211,8 +211,17 @@ fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
 
 /// One line when a turn ends or is stopped: time, output tokens, files written.
 pub fn turn_summary(stopped: bool, secs: f64, tokens_out: u64, files: usize) -> String {
-    let _ = (stopped, secs, tokens_out, files);
-    String::new()
+    let mut parts = Vec::new();
+    if stopped {
+        parts.push("stopped".to_string());
+    }
+    parts.push(format!("{secs:.1}s"));
+    parts.push(format!("{} out", ui::tokens(tokens_out)));
+    if files > 0 {
+        let s = if files == 1 { "" } else { "s" };
+        parts.push(format!("{files} file{s}"));
+    }
+    parts.join(" · ")
 }
 
 /// What the session has cost, or how this model is paid for before any
@@ -920,17 +929,26 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 let notes = shell_notes
                     .drain(..)
                     .map(|text| message::Block::Text { text });
-                match agent.prompt_with(&text, notes.collect(), &mut term) {
-                    Ok(()) => {}
+                let stopped = match agent.prompt_with(&text, notes.collect(), &mut term) {
+                    Ok(()) => false,
                     Err(e) if e == agent::ABORTED => {
                         term.event(Event::Notice("stopped"));
+                        true
                     }
                     Err(e) => {
                         term.event(Event::Notice(""));
                         let e = term::clean(&e);
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
+                        false
                     }
-                }
+                };
+                let summary = turn_summary(
+                    stopped,
+                    term.turn_started.elapsed().as_secs_f64(),
+                    term.turn.output,
+                    agent.changed_files().len(),
+                );
+                eprintln!("{}", term.dim(&summary));
                 let line = turn_line(
                     &term,
                     &agent,
