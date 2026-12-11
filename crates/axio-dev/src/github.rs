@@ -1,5 +1,6 @@
 //! The public GitHub API for axio-sh/axio. No token: pulls and releases are
-//! public. `AXIO_DEV_API` replaces the host in tests.
+//! public. The origin is fixed: tests pass a loopback base to each call, and
+//! nothing in the environment can point ax-dev at another API.
 
 use crate::picker::{self, Pull};
 use serde_json::Value;
@@ -9,10 +10,7 @@ use std::time::Duration;
 const MAX_BYTES: u64 = 256 << 20;
 
 pub fn api_base() -> String {
-    std::env::var("AXIO_DEV_API")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.github.com".into())
+    "https://api.github.com".into()
 }
 
 pub fn open_pulls(base: &str) -> Result<Vec<Pull>, String> {
@@ -302,6 +300,34 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints `api_base()` when run as the child of the test below.
+    #[test]
+    fn api_base_in_a_child() {
+        if std::env::var_os("AX_DEV_API_PROBE").is_some() {
+            println!("API={}", api_base());
+        }
+    }
+
+    #[test]
+    fn the_environment_cannot_move_the_api_origin() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "github::tests::api_base_in_a_child",
+                "--nocapture",
+            ])
+            .env("AX_DEV_API_PROBE", "1")
+            .env("AXIO_DEV_API", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(
+            text.contains("API=https://api.github.com\n"),
+            "the API origin followed the environment: {text}"
+        );
+    }
 
     #[test]
     fn a_comparison_lists_every_path_it_changed_including_renames() {

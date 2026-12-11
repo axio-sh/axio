@@ -294,14 +294,34 @@ fn build_pinned_main(cache: &Path, sha: &str, lock: &BuildLock) -> Result<Build,
     finish_build(cache, &repo, &sha, "main", Vec::new(), tree, lock)
 }
 
-/// Compiles ax-dev itself at main's commit `sha` from the trusted clone,
-/// the way axio is compiled, and returns the binary inside that tree.
-pub fn build_ax_dev(cache: &Path, sha: &str, lock: &BuildLock) -> Result<PathBuf, String> {
+/// Fetches main from the trusted URL into the cache's clone. Returns the
+/// clone and the commit its `refs/remotes/origin/main` now names.
+pub fn fetch_main(cache: &Path, _lock: &BuildLock) -> Result<(PathBuf, String), String> {
     ensure_tool("git")?;
-    ensure_tool("cargo")?;
     let repo = ensure_repo(cache)?;
-    let sha = fetch_pinned(&repo, sha)?;
-    let tree = stage(cache, &repo, &sha, lock)?;
+    let sha = main_ref(&repo)?;
+    Ok((repo, sha))
+}
+
+fn main_ref(repo: &Path) -> Result<String, String> {
+    commit_id(&git::ok(
+        repo,
+        &["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+    )?)
+}
+
+/// Compiles ax-dev itself at the commit the clone's `origin/main` names,
+/// the way axio is compiled. It takes no commit from its caller, so nothing
+/// an API says can choose what is built. Returns that commit and the binary
+/// inside its tree.
+pub fn build_ax_dev(
+    cache: &Path,
+    repo: &Path,
+    lock: &BuildLock,
+) -> Result<(String, PathBuf), String> {
+    ensure_tool("cargo")?;
+    let sha = main_ref(repo)?;
+    let tree = stage(cache, repo, &sha, lock)?;
     eprintln!("ax-dev: building ax-dev at {}", short_sha(&sha));
     let status = Command::new("cargo")
         .current_dir(&tree)
@@ -313,10 +333,11 @@ pub fn build_ax_dev(cache: &Path, sha: &str, lock: &BuildLock) -> Result<PathBuf
     if !status.success() {
         return Err("the ax-dev build failed".into());
     }
-    Ok(tree
+    let bin = tree
         .join("target")
         .join("release")
-        .join(format!("ax-dev{}", std::env::consts::EXE_SUFFIX)))
+        .join(format!("ax-dev{}", std::env::consts::EXE_SUFFIX));
+    Ok((sha, bin))
 }
 
 /// A file already on disk is reused only when state recorded its digest and
@@ -1333,6 +1354,67 @@ mod tests {
         let err = sweep_trees(&cache).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(outside.join("secret").is_file());
+    }
+
+    /// A workspace whose `axio-dev` package builds an `ax-dev` that prints
+    /// `marker`.
+    fn tiny_ax_dev(repo: &Path, marker: &str) {
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/axio-dev\"]\nresolver = \"3\"\n",
+        )
+        .unwrap();
+        let krate = repo.join("crates").join("axio-dev");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"axio-dev\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"ax-dev\"\npath = \"src/main.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src").join("main.rs"),
+            format!("fn main() {{ print!(\"{marker}\"); }}\n"),
+        )
+        .unwrap();
+        let status = Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn self_update_builds_the_clones_main_and_nothing_else() {
+        let root = temp("self-build");
+        let cache = root.0.join("cache");
+        let repo = cache.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        tiny_ax_dev(&repo, "main");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "main"]);
+        let main = rev(&repo);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &main]);
+        // A fork's commit is in the clone and checked out; it must not build.
+        git(&repo, &["checkout", "-q", "-b", "fork"]);
+        tiny_ax_dev(&repo, "fork");
+        git(&repo, &["commit", "-q", "-am", "fork"]);
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let (sha, bin) = build_ax_dev(&cache, &repo, &lock).unwrap();
+        assert_eq!(sha, main);
+        let out = Command::new(&bin).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "main");
+        drop(lock);
+        let _ = git::run(
+            &repo,
+            &["worktree", "remove", "--force", &tree_dir_of(&cache, &main)],
+        );
+    }
+
+    fn tree_dir_of(cache: &Path, sha: &str) -> String {
+        paths::tree_dir(cache, sha).display().to_string()
     }
 
     #[test]

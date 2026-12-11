@@ -1,22 +1,24 @@
 //! ax-dev updating itself on `--update`.
 //!
-//! The binary knows the commit it was built from (`build.rs`). `--update`
-//! asks GitHub to compare that commit with main's head. When main changed
-//! ax-dev's own files since, ax-dev builds `-p axio-dev` at that head from
-//! the trusted clone, under the build lock, exactly as it builds axio, and
-//! moves the new binary over the running one with a rename, so the file at
-//! that path is always one whole binary. On Windows the running exe cannot
-//! be replaced, so it is renamed aside first, and the copy left there is
-//! deleted on a later update. An ax-dev built from local changes, or from a
-//! commit main does not contain, is never replaced; it gets a notice.
+//! The binary knows the commit it was built from (`build.rs`). Under the
+//! build lock, `--update` fetches main from the trusted URL into the cache's
+//! clone and decides from that clone alone: main must contain the commit
+//! ax-dev was built from, and `git diff` between the two must touch ax-dev's
+//! inputs. Then it builds `-p axio-dev` at the clone's `origin/main`, as it
+//! builds axio, and moves the new binary over the running one with a
+//! rename, so the file at that path is always one whole binary. No API
+//! answer chooses or approves what is built. On Windows the running exe
+//! cannot be replaced, so it is renamed aside first, and the copy left there
+//! is deleted on a later update. An ax-dev built from local changes, or from
+//! a commit main does not contain, is never replaced; it gets a notice.
 
 use crate::check::short_sha;
 use crate::compile;
-use crate::github::{self, Compare};
+use crate::git;
+use crate::github;
 use crate::paths;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The commit this ax-dev was built from, recorded by `build.rs`. It ends in
 /// `+modified` when the checkout had local changes to ax-dev.
@@ -33,17 +35,15 @@ pub fn manual_command() -> &'static str {
     }
 }
 
-/// A path in ax-dev's own source, or in what the whole workspace builds with.
-/// ax-dev also uses `axio-core`, but only for `auth.json`; following every
-/// core change would rebuild ax-dev on nearly every commit.
-fn own_file(path: &str) -> bool {
-    path.starts_with("crates/axio-dev/")
-        || path.starts_with(".cargo/")
-        || matches!(
-            path,
-            "Cargo.toml" | "Cargo.lock" | "rust-toolchain.toml" | "rust-toolchain"
-        )
-}
+/// What ax-dev is built from, relative to the workspace root.
+const INPUTS: &[&str] = &[
+    "crates/axio-dev",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -52,19 +52,41 @@ pub enum Plan {
     Skip(String),
 }
 
-/// What to do from `built...main`: rebuild only when main contains the
-/// commit ax-dev was built from and changed ax-dev's files after it.
-pub fn plan(compare: &Compare) -> Plan {
-    match compare.status.as_str() {
-        "identical" => Plan::Current,
-        "ahead" => {
-            if compare.files.len() >= github::LISTED || compare.files.iter().any(|f| own_file(f)) {
-                Plan::Rebuild
-            } else {
-                Plan::Current
-            }
+/// What to do, from the clone alone: rebuild only when `main` contains
+/// `built` and changed ax-dev's inputs after it.
+pub fn plan_local(repo: &Path, built: &str, main: &str) -> Result<Plan, String> {
+    if built == main {
+        return Ok(Plan::Current);
+    }
+    let have = git::run(repo, &["cat-file", "-e", &format!("{built}^{{commit}}")])?;
+    if !have.status.success() {
+        return Ok(Plan::Skip(format!(
+            "it was built from {}, which the axio clone does not have",
+            short_sha(built)
+        )));
+    }
+    let ancestor = git::run(repo, &["merge-base", "--is-ancestor", built, main])?;
+    match ancestor.status.code() {
+        Some(0) => {}
+        Some(1) => {
+            return Ok(Plan::Skip(format!(
+                "it was built from {}, which is not on main",
+                short_sha(built)
+            )));
         }
-        _ => Plan::Skip("it was built from a commit that is not on main".into()),
+        _ => {
+            return Err(format!(
+                "git merge-base: {}",
+                String::from_utf8_lossy(&ancestor.stderr).trim()
+            ));
+        }
+    }
+    let mut args = vec!["diff", "--name-only", built, main, "--"];
+    args.extend(INPUTS);
+    if git::ok(repo, &args)?.is_empty() {
+        Ok(Plan::Current)
+    } else {
+        Ok(Plan::Rebuild)
     }
 }
 
@@ -74,8 +96,8 @@ pub enum Outcome {
     Skipped(String),
 }
 
-/// Checks main and, when ax-dev's own files changed, rebuilds and replaces
-/// the running binary.
+/// Checks the clone's main and, when ax-dev's inputs changed, rebuilds and
+/// replaces the running binary.
 pub fn update(cache: &Path) -> Result<Outcome, String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
@@ -96,23 +118,15 @@ pub fn update(cache: &Path) -> Result<Outcome, String> {
             }
         },
     };
-    let base = github::api_base();
-    let timeout = Duration::from_secs(15);
-    let main = github::commit_sha(&base, "main", timeout)
-        .ok()
-        .and_then(|sha| github::full_sha(&sha))
-        .ok_or("could not read main's head")?;
-    if main == built {
-        return Ok(Outcome::Current);
-    }
-    match plan(&github::compare(&base, &built, &main, timeout)?) {
+    let lock = compile::lock_builds(cache)?;
+    let (repo, main) = compile::fetch_main(cache, &lock)?;
+    match plan_local(&repo, &built, &main)? {
         Plan::Current => Ok(Outcome::Current),
         Plan::Skip(why) => Ok(Outcome::Skipped(why)),
         Plan::Rebuild => {
-            let lock = compile::lock_builds(cache)?;
-            let new = compile::build_ax_dev(cache, &main, &lock)?;
+            let (sha, new) = compile::build_ax_dev(cache, &repo, &lock)?;
             replace_exe(&new, &exe)?;
-            Ok(Outcome::Updated(short_sha(&main).to_string()))
+            Ok(Outcome::Updated(short_sha(&sha).to_string()))
         }
     }
 }
@@ -240,15 +254,6 @@ mod tests {
         names
     }
 
-    fn ahead(files: &[&str]) -> Compare {
-        Compare {
-            status: "ahead".into(),
-            ahead_by: 1,
-            behind_by: 0,
-            files: files.iter().map(|f| f.to_string()).collect(),
-        }
-    }
-
     #[test]
     fn the_running_ax_dev_knows_the_commit_it_was_built_from() {
         let built = built_from().expect("build.rs recorded no commit");
@@ -258,46 +263,65 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_a_change_to_ax_devs_own_files_on_main_rebuilds_it() {
-        assert_eq!(
-            plan(&ahead(&[
-                ".github/workflows/ci.yml",
-                "crates/axio/src/main.rs"
-            ])),
-            Plan::Current
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "ax-dev")
+            .env("GIT_AUTHOR_EMAIL", "ax-dev@localhost")
+            .env("GIT_COMMITTER_NAME", "ax-dev")
+            .env("GIT_COMMITTER_EMAIL", "ax-dev@localhost")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(plan(&ahead(&["README.md"])), Plan::Current);
-        for changed in [
-            "crates/axio-dev/src/main.rs",
-            "crates/axio-dev/Cargo.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-        ] {
-            assert_eq!(plan(&ahead(&[changed])), Plan::Rebuild, "{changed}");
-        }
-        // GitHub stops listing at 300 files; the rest may include ax-dev's.
-        let many: Vec<String> = (0..300).map(|i| format!("docs/{i}.md")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(plan(&ahead(&many)), Plan::Rebuild);
-        let same = Compare {
-            status: "identical".into(),
-            ahead_by: 0,
-            behind_by: 0,
-            files: vec![],
-        };
-        assert_eq!(plan(&same), Plan::Current);
-        // Built from a commit main does not contain: never replaced by main's.
-        for status in ["behind", "diverged"] {
-            let off = Compare {
-                status: status.into(),
-                ahead_by: 1,
-                behind_by: 1,
-                files: vec!["crates/axio-dev/src/main.rs".into()],
-            };
-            assert!(matches!(plan(&off), Plan::Skip(_)), "{status}");
-        }
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(repo: &Path, path: &str) -> String {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = std::fs::read_to_string(&file).unwrap_or_default();
+        std::fs::write(&file, format!("{old}x\n")).unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", path]);
+        git(repo, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn the_decision_comes_from_the_clones_main_not_the_api() {
+        let root = temp("plan");
+        let repo = root.0.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let built = commit(&repo, "crates/axio-dev/src/main.rs");
+        let ci = commit(&repo, ".github/workflows/ci.yml");
+        let dev = commit(&repo, "crates/axio-dev/src/main.rs");
+        let lock = commit(&repo, "Cargo.lock");
+        // A fork's head: fetchable by SHA from the trusted URL, never on main.
+        git(&repo, &["checkout", "-q", "-b", "fork", &built]);
+        let fork = commit(&repo, "crates/axio-dev/src/evil.rs");
+        git(&repo, &["checkout", "-q", "main"]);
+
+        assert_eq!(plan_local(&repo, &built, &built).unwrap(), Plan::Current);
+        assert_eq!(plan_local(&repo, &built, &ci).unwrap(), Plan::Current);
+        assert_eq!(plan_local(&repo, &built, &dev).unwrap(), Plan::Rebuild);
+        assert_eq!(plan_local(&repo, &dev, &lock).unwrap(), Plan::Rebuild);
+        // Built from a commit main does not contain: left alone.
+        assert!(matches!(
+            plan_local(&repo, &fork, &lock).unwrap(),
+            Plan::Skip(_)
+        ));
+        // Built from a commit the clone does not have: left alone.
+        let missing = "f".repeat(40);
+        assert!(matches!(
+            plan_local(&repo, &missing, &lock).unwrap(),
+            Plan::Skip(_)
+        ));
     }
 
     #[test]
