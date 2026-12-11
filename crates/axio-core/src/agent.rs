@@ -233,7 +233,7 @@ enum PreparedTool {
 }
 
 struct ReadBatch {
-    replies: std::vec::IntoIter<mpsc::Receiver<Result<String, String>>>,
+    replies: std::vec::IntoIter<mpsc::Receiver<WorkerEvent>>,
     cancel: Arc<AtomicBool>,
     http: Option<ureq::Agent>,
 }
@@ -1911,7 +1911,7 @@ impl Agent {
                                 }
                                 _ => tools::run_with(modules, &name, &input, cwd, &mut stopped),
                             };
-                            let _ = tx.send(result);
+                            let _ = tx.send(WorkerEvent::Found(result));
                         }
                     });
                 }
@@ -1945,9 +1945,9 @@ impl Agent {
                     break Err(tools::STOPPED.into());
                 }
                 match read.recv_timeout(Duration::from_millis(20)) {
-                    Ok(result) => break result,
+                    Ok(WorkerEvent::Found(result)) => break result,
                     Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
+                    _ => {
                         break Err("the tool thread ended without a result".into());
                     }
                 }
@@ -3102,6 +3102,82 @@ mod tests {
                 "{block:?}"
             );
         }
+    }
+
+    #[test]
+    fn permissions_come_first_and_file_changes_keep_their_order() {
+        let dir = std::env::temp_dir().join(format!("axio-tool-order-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut agent = agent(|req, _| {
+            if req.messages.len() != 1 {
+                return reply(Vec::new(), Stop::EndTurn, 1);
+            }
+            let calls = [
+                (
+                    "write",
+                    "Write",
+                    json!({"file_path": "note.txt", "content": "one"}),
+                ),
+                ("bash", "Bash", json!({"command": "cat note.txt"})),
+                (
+                    "edit",
+                    "Edit",
+                    json!({"file_path": "./note.txt", "old_string": "one", "new_string": "two"}),
+                ),
+                ("read", "Read", json!({"file_path": "note.txt"})),
+            ]
+            .into_iter()
+            .map(|(id, name, input)| Block::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                input,
+            })
+            .collect();
+            reply(calls, Stop::ToolUse, 1)
+        });
+        agent.cwd = dir.clone();
+        agent.set_mode(crate::permissions::Mode::Default);
+        let mut log = Log {
+            choices: vec![Some(0); 3],
+            ..Log::default()
+        };
+        let turn = agent.prompt("update the file", &mut log);
+        let written = std::fs::read_to_string(dir.join("note.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+        turn.unwrap();
+        assert_eq!(written.unwrap(), "two");
+        for (event, question) in log.events.iter().zip([
+            "permission Write note.txt?",
+            "permission Run `cat note.txt`?",
+            "permission Edit ./note.txt?",
+        ]) {
+            assert!(event.starts_with(question), "{event}");
+        }
+        assert_eq!(
+            &log.events[3..],
+            [
+                "tool Write",
+                "ok true",
+                "tool Bash",
+                "ok true",
+                "tool Edit",
+                "ok true",
+                "tool Read",
+                "ok true",
+                "stop EndTurn",
+            ]
+        );
+        let Message::User { content } = &agent.messages[2] else {
+            panic!("expected tool results");
+        };
+        assert!(
+            matches!(&content[1], Block::ToolResult { id, output, is_error: false }
+            if id == "bash" && output == "one")
+        );
+        assert!(
+            matches!(&content[3], Block::ToolResult { id, output, is_error: false }
+            if id == "read" && output == "two\n")
+        );
     }
 
     #[test]

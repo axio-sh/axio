@@ -684,9 +684,6 @@ impl FrontEnd for Term {
             .with_hint("↑↓ move · Enter choose · Esc means no");
         let picked = crate::menu::pick(keys, picker, color);
         let answer = picked.map_or("No".to_string(), |i| options[i].clone());
-        if !answer.starts_with("Yes") {
-            self.previewed.clear();
-        }
         eprintln!(
             "{} {question} {}",
             self.paint(YELLOW, "?"),

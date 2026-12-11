@@ -489,8 +489,8 @@ impl Server {
             peer: &peer,
             session: sid.clone(),
             cwd: s.agent.cwd.clone(),
-            pending: HashMap::new(),
-            asking: None,
+            pending: Vec::new(),
+            asking: false,
             current: None,
             files: self.files,
             stop: None,
@@ -1009,8 +1009,8 @@ struct Turn<'a> {
     session: String,
     cwd: PathBuf,
     /// ACP IDs for tool uses previewed before they start.
-    pending: HashMap<String, String>,
-    asking: Option<String>,
+    pending: Vec<(String, String)>,
+    asking: bool,
     /// The running call and its kind.
     current: Option<(String, &'static str)>,
     files: Editor,
@@ -1103,8 +1103,8 @@ impl Turn<'_> {
                            "title": title(name, input, &self.cwd), "kind": kind(name),
                            "status": "pending", "rawInput": input,
                            "locations": locations, "content": content}));
-        self.pending.insert(call.into(), id.clone());
-        self.asking = Some(id);
+        self.pending.push((call.into(), id));
+        self.asking = true;
     }
 
     fn tool_start(&mut self, call: Option<&str>, name: &str, input: &Value) {
@@ -1113,10 +1113,10 @@ impl Turn<'_> {
         let mut v = json!({"title": title(name, input, &self.cwd), "kind": kind(name),
                            "status": "in_progress", "rawInput": input,
                            "locations": locations, "content": content});
-        let id = match call.and_then(|call| self.pending.remove(call)) {
-            Some(id) => {
+        let id = match call.and_then(|call| self.pending.iter().position(|(id, _)| call == id)) {
+            Some(index) => {
                 v["sessionUpdate"] = json!("tool_call_update");
-                id
+                self.pending.remove(index).1
             }
             None => {
                 v["sessionUpdate"] = json!("tool_call");
@@ -1331,14 +1331,17 @@ impl FrontEnd for Turn<'_> {
             ..
         }: Permission<'_>,
     ) -> Option<usize> {
-        let id = match self.asking.take() {
-            Some(id) => id,
-            None => {
-                let id = self.new_call();
-                self.update(json!({"sessionUpdate": "tool_call", "toolCallId": id,
+        let id = if std::mem::take(&mut self.asking) {
+            self.pending
+                .last()
+                .expect("a preview precedes its question")
+                .1
+                .clone()
+        } else {
+            let id = self.new_call();
+            self.update(json!({"sessionUpdate": "tool_call", "toolCallId": id,
                                    "title": question, "status": "pending"}));
-                id
-            }
+            id
         };
         let last = options.len().saturating_sub(1);
         let opts: Vec<Value> = options
