@@ -16,10 +16,19 @@ class Stub(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
         def ev(d): self.wfile.write(f'data: {json.dumps(d)}\n\n'.encode()); self.wfile.flush()
         try:
-            if str(body['messages'][-1].get('content')).endswith('slow reply'):
+            said = str(body['messages'][-1].get('content'))
+            if body['messages'][-1]['role'] == 'tool':
+                ev({'choices': [{'delta': {'content': 'tool done'}, 'finish_reason': 'stop'}]})
+            elif said.endswith('slow reply'):
                 ev({'choices': [{'delta': {'content': 'thinking '}}]})
                 gate.wait(20)
                 ev({'choices': [{'delta': {'content': 'done'}, 'finish_reason': 'stop'}]})
+            elif said.endswith('fail reply'):
+                ev({'choices': [{'delta': {'content': 'thinking '}}]})
+                gate.wait(20)
+                ev({'error': {'message': 'boom', 'type': 'invalid_request_error'}})
+            elif said.endswith('run it'):
+                ev({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'function': {'name': 'Bash', 'arguments': json.dumps({'command': 'touch asked-file'})}}]}, 'finish_reason': 'tool_calls'}]})
             else:
                 ev({'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]})
             self.wfile.write(b'data: [DONE]\n\n')
@@ -27,7 +36,8 @@ class Stub(http.server.BaseHTTPRequestHandler):
             pass
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-env = dict(os.environ, AXIO_HOME=HOME, AXIO_MODEL='stub/test', STUB_BASE_URL=f'http://127.0.0.1:{srv.server_port}', NO_COLOR='1', TERM='xterm', COLUMNS='120')
+# Asking permission is on: one check below answers a question while the queue waits.
+env = dict(os.environ, AXIO_PERMISSION_MODE='default', AXIO_HOME=HOME, AXIO_MODEL='stub/test', STUB_BASE_URL=f'http://127.0.0.1:{srv.server_port}', NO_COLOR='1', TERM='xterm', COLUMNS='120')
 pid, fd = pty.fork()
 if pid == 0: os.chdir(HOME); os.execve(BIN, [BIN, '--no-session'], env)
 out = b''
@@ -109,5 +119,74 @@ os.write(fd, b'/queue clear\r')
 ok('/queue clear empties it', seen('cleared 1 queued', mark))
 read(1)
 ok('a cleared item never runs', not user('fifth task'))
+
+# Shift+Enter under the kitty keyboard protocol is a new line, never a follow-up.
+gate.clear()
+mark = len(out)
+os.write(fd, b'slow reply\r')
+seen('thinking', mark)
+os.write(fd, b'line one\x1b[13;2uline two\x1b\r')
+seen('follow-up 1: line one', mark)
+gate.set()
+ok('Shift+Enter (kitty) is a new line inside a follow-up', ran('line one\nline two') and not user('line one'))
+
+# Text from the terminal can carry escapes; none reach the screen again.
+gate.clear()
+mark = len(out)
+os.write(fd, b'slow reply\r')
+seen('thinking', mark)
+os.write(fd, b'\x1b[200~evil\x1b[31mred\x1b[201~\x1b\r')
+seen('follow-up 1: evilred', mark)
+gate.set()
+ran('evil\x1b[31mred')
+read(1)
+ok('an escape in a follow-up never reaches the terminal', b'\x1b[31mred' not in out[mark:])
+
+# A turn that fails holds the queue as Esc does.
+gate.clear()
+mark = len(out)
+os.write(fd, b'fail reply\r')
+seen('thinking', mark)
+os.write(fd, b'after failure\x1b\r')
+seen('follow-up 1: after failure', mark)
+gate.set()
+ok('a failed turn holds the queue', seen('boom', mark) and seen('1 queued', mark))
+read(1)
+ok('the held follow-up did not run after the failure', not user('after failure'))
+
+# Commands leave it held.
+os.write(fd, b'/status\r')
+read(1)
+os.write(fd, b'!echo shell-ran\r')
+seen('shell-ran\r\n', mark)
+ok('a / or ! command keeps the queue held', seen('1 queued', out.rfind(b'shell-ran\r\n')))
+read(1)
+ok('the held follow-up still did not run', not user('after failure'))
+
+# Esc twice is /rewind still, and the queue survives it.
+mark = len(out)
+os.write(fd, b'\x1b')
+read(0.2)
+os.write(fd, b'\x1b')
+ok('Esc twice still opens /rewind while a queue waits', seen('Rewind to before', mark))
+os.write(fd, b'\x1b')
+ok('the queue survives /rewind', seen('1 queued', out.rfind(b'Rewind to before')))
+
+# A permission question while the queue waits: a steer left at Esc asks one.
+gate.clear()
+mark = len(out)
+os.write(fd, b'slow reply\r')
+seen('thinking', mark)
+os.write(fd, b'run it\r')
+seen('queued: run it', mark)
+read(0.2)
+os.write(fd, b'\x1b')
+ok('a permission question comes while the queue is held', seen('touch asked-file', mark) and seen('Esc means no', mark))
+os.write(fd, b'\r')
+seen('tool done', mark)
+ok('answering it runs the tool', os.path.exists(os.path.join(HOME, 'asked-file')))
+ok('the queue is still held after it', seen('1 queued', out.rfind(b'tool done')))
+read(1)
+ok('and its follow-up never ran', not user('after failure'))
 gate.set()
 os.write(fd, b'\x04'); read(0.5)

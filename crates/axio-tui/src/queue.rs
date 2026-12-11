@@ -161,17 +161,9 @@ mod tests {
     }
 
     #[test]
-    fn esc_twice_clears_and_once_does_not() {
-        let mut q = queue(&["one"]);
-        let t = Instant::now();
-        assert!(!q.esc(t));
-        assert!(
-            !q.esc(t + Duration::from_secs(2)),
-            "too slow: a new first press"
-        );
-        assert_eq!(q.len(), 1);
-        assert!(q.esc(t + Duration::from_millis(2300)));
-        assert!(q.is_empty());
+    fn rows_never_carry_escapes_or_carriage_returns() {
+        let q = queue(&["a\x1b[31mred\x1b[0m\rb\x1b]0;t\x07"]);
+        assert_eq!(q.lines()[1], "  1. aredb");
     }
 
     #[test]
@@ -191,7 +183,7 @@ mod tests {
         assert_eq!(
             q.lines(),
             [
-                "2 queued · Enter runs them · Up edits the last · Esc Esc clears",
+                "2 queued · Enter runs them · Up edits the last · /queue clear empties it",
                 "  1. fix the tests…",
                 "  2. two",
             ]

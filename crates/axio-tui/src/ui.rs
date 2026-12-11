@@ -739,6 +739,52 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A turn's front end whose keys come from the returned channel, with
+    /// one follow-up queued.
+    fn turn_with_a_follow_up() -> (std::sync::mpsc::Sender<Vec<u8>>, Term) {
+        let (tx, keys) = term::Keys::for_test();
+        let mut t = Term::new(Path::new("/tmp"), false, false);
+        t.keys = Some(keys);
+        t.follow_ups.push("later".into());
+        t.begin_turn();
+        (tx, t)
+    }
+
+    #[test]
+    fn a_follow_up_taken_back_with_up_survives_a_later_esc() {
+        let (tx, mut t) = turn_with_a_follow_up();
+        tx.send(b"\x1b[A".to_vec()).unwrap();
+        assert!(!t.interrupted());
+        assert!(t.follow_ups.is_empty(), "Up took it back to edit");
+        tx.send(b"\x1b".to_vec()).unwrap();
+        assert!(t.interrupted(), "Esc on a later poll stops the turn");
+        assert_eq!(t.follow_ups.next().as_deref(), None, "held after the stop");
+        t.follow_ups.release();
+        assert_eq!(t.follow_ups.next().as_deref(), Some("later"));
+    }
+
+    #[test]
+    fn a_follow_up_taken_back_with_up_survives_a_permission_question() {
+        let (tx, mut t) = turn_with_a_follow_up();
+        tx.send(b"\x1b[A".to_vec()).unwrap();
+        assert!(!t.interrupted());
+        // Down then Enter answer "No", the second choice; Esc comes after.
+        // Every key is sent first, so a wrong reader ends instead of waiting.
+        tx.send(b"\x1b[B\r".to_vec()).unwrap();
+        tx.send(b"\x1b".to_vec()).unwrap();
+        drop(tx);
+        let options = ["Yes".to_string(), "No".to_string()];
+        let answer = t.permission(Permission {
+            prompt: "Run `ls`?",
+            options: &options,
+            tool: None,
+        });
+        assert_eq!(answer, Some(1), "the taken-back text did not answer it");
+        assert!(t.interrupted());
+        t.follow_ups.release();
+        assert_eq!(t.follow_ups.next().as_deref(), Some("later"));
+    }
+
     fn tool_lines(
         name: &str,
         input: &Value,

@@ -1108,4 +1108,22 @@ mod tests {
         assert_eq!(l.text, "› a\n  b");
         assert_eq!((l.cursor_row, l.cursor_col), (1, 3));
     }
+
+    #[test]
+    fn footer_rows_are_cleaned_and_never_wrap() {
+        let mut e = Editor::default();
+        e.footer = format!(
+            "{}\n  1. a\x1b[31mred\x1b]0;title\x07\tok",
+            "状态".repeat(40)
+        );
+        let l = e.layout(40);
+        assert_eq!(l.end_row, 2, "the prompt row and two footer rows");
+        let rows: Vec<&str> = l.text.lines().skip(1).collect();
+        assert!(
+            rows.iter().all(|r| crate::term::text_width(r) <= 39),
+            "{rows:?}"
+        );
+        assert!(!l.text.contains('\x1b') && !l.text.contains('\x07') && !l.text.contains('\t'));
+        assert_eq!(rows[1], "  1. ared ok");
+    }
 }

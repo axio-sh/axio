@@ -403,6 +403,25 @@ impl Keys {
     }
 }
 
+#[cfg(test)]
+impl Keys {
+    /// Keys fed from a channel instead of stdin.
+    pub fn for_test() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
+        let (tx, rx) = channel();
+        let keys = Keys {
+            rx,
+            pending: VecDeque::new(),
+            wake: Arc::default(),
+            typed_ahead: VecDeque::new(),
+            steered: Vec::new(),
+            follow_ups: Vec::new(),
+            recalls: 0,
+            queued: 0,
+        };
+        (tx, keys)
+    }
+}
+
 /// The text a run of keys types, applying backspaces.
 fn typed_text(keys: impl Iterator<Item = Key>) -> String {
     let mut s = String::new();
@@ -981,18 +1000,23 @@ mod tests {
     }
 
     fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
-        let (tx, rx) = channel();
-        let keys = Keys {
-            rx,
-            pending: VecDeque::new(),
-            wake: Arc::default(),
-            typed_ahead: VecDeque::new(),
-            steered: Vec::new(),
-            follow_ups: Vec::new(),
-            recalls: 0,
-            queued: 0,
-        };
-        (tx, keys)
+        Keys::for_test()
+    }
+
+    #[test]
+    fn shift_enter_during_a_turn_is_a_new_line_not_a_follow_up() {
+        let (tx, mut keys) = input();
+        tx.send(b"one\x1b[13;2utwo".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert!(keys.take_follow_ups().is_empty());
+        assert_eq!(keys.typing(), "one\ntwo");
+        tx.send(b"\x1b[13;3u".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert_eq!(
+            keys.take_follow_ups(),
+            ["one\ntwo"],
+            "Alt+Enter still queues"
+        );
     }
 
     #[test]
