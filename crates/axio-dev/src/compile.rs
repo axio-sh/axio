@@ -976,48 +976,115 @@ fn stale_lock(path: &Path) -> bool {
     // be swept from under it. A reused pid keeps the lock until that
     // process exits; the waiting message names the file to delete.
     match pid {
-        Some(pid) => !pid_alive(pid),
+        Some(pid) => liveness(pid) == Liveness::Dead,
         None => old,
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    Alive,
+    Dead,
+    Unknown,
+}
+
+/// Whether the process that wrote a lock still runs. Only `Dead` frees it.
+fn liveness(pid: u32) -> Liveness {
     if pid == 0 {
-        return false;
+        return Liveness::Dead;
     }
     #[cfg(unix)]
     {
-        Command::new("kill")
+        match Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .is_ok_and(|status| status.success())
+        {
+            Ok(status) if status.success() => Liveness::Alive,
+            Ok(_) => Liveness::Dead,
+            Err(_) => Liveness::Unknown,
+        }
     }
     #[cfg(not(unix))]
     {
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        // The whole list, not a filtered one: an empty filtered answer is a
+        // localized sentence, not proof that the process is gone.
+        match Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .output()
-            .is_ok_and(|out| tasklist_has(&String::from_utf8_lossy(&out.stdout), pid))
+        {
+            Ok(out) => tasklist_liveness(
+                out.status.success(),
+                &String::from_utf8_lossy(&out.stdout),
+                pid,
+                std::process::id(),
+            ),
+            Err(_) => Liveness::Unknown,
+        }
     }
 }
 
-/// Whether `tasklist /FO CSV` output has a row for `pid`. The pid is the
-/// second quoted field; a substring match would let pid 12 match 1234, and a
-/// lock would then never be freed.
+/// Reads `tasklist /FO CSV /NH`. `Dead` needs a successful run whose every
+/// line parses as a quoted CSV row with a numeric pid, whose rows include
+/// this process (`me`), and none of which is `pid`. Anything less is
+/// `Unknown`, so a lock is never taken from a process that may be running.
 #[cfg_attr(unix, allow(dead_code))]
-fn tasklist_has(out: &str, pid: u32) -> bool {
-    let want = format!("\"{pid}\"");
-    out.lines().any(|line| {
-        line.split(',')
-            .nth(1)
-            .is_some_and(|field| field.trim() == want)
-    })
+fn tasklist_liveness(ok: bool, out: &str, pid: u32, me: u32) -> Liveness {
+    if !ok {
+        return Liveness::Unknown;
+    }
+    let mut pids = Vec::new();
+    for line in out.lines().filter(|line| !line.trim().is_empty()) {
+        let Some(fields) = csv_fields(line.trim_end()) else {
+            return Liveness::Unknown;
+        };
+        let Some(found) = fields.get(1).and_then(|field| field.parse::<u32>().ok()) else {
+            return Liveness::Unknown;
+        };
+        pids.push(found);
+    }
+    if !pids.contains(&me) {
+        Liveness::Unknown
+    } else if pids.contains(&pid) {
+        Liveness::Alive
+    } else {
+        Liveness::Dead
+    }
+}
+
+/// The fields of one CSV line, quotes removed and `""` read as `"`; `None`
+/// for a line that is not quoted CSV.
+#[cfg_attr(unix, allow(dead_code))]
+fn csv_fields(line: &str) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        if chars.next()? != '"' {
+            return None;
+        }
+        let mut field = String::new();
+        loop {
+            match chars.next()? {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                '"' => break,
+                c => field.push(c),
+            }
+        }
+        fields.push(field);
+        match chars.next() {
+            None => return Some(fields),
+            Some(',') => {}
+            Some(_) => return None,
+        }
+    }
 }
 
 pub fn note_worker(cache: &Path, pid: u32) -> Result<(), String> {
@@ -1841,15 +1908,40 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_pid_matches_only_its_own_tasklist_row() {
-        let out = "\"ax-dev.exe\",\"1234\",\"Console\",\"1\",\"9,000 K\"\r\n";
-        assert!(tasklist_has(out, 1234));
-        assert!(!tasklist_has(out, 12));
-        assert!(!tasklist_has(out, 123));
-        assert!(!tasklist_has(
-            "INFO: No tasks are running which match the specified criteria.\r\n",
-            12
-        ));
+    fn only_a_complete_windows_process_list_can_call_a_pid_dead() {
+        let me = 4000;
+        let list = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
+                    \"foo,bar.exe\",\"1234\",\"Console\",\"1\",\"9,000 K\"\r\n\
+                    \"say \"\"hi\"\".exe\",\"77\",\"Console\",\"1\",\"1,024 K\"\r\n\
+                    \"ax-dev.exe\",\"4000\",\"Console\",\"1\",\"2,048 K\"\r\n";
+        // A comma inside a quoted name does not shift the pid column.
+        assert_eq!(tasklist_liveness(true, list, 1234, me), Liveness::Alive);
+        assert_eq!(tasklist_liveness(true, list, 77, me), Liveness::Alive);
+        assert_eq!(tasklist_liveness(true, list, 12, me), Liveness::Dead);
+        assert_eq!(tasklist_liveness(true, list, 123, me), Liveness::Dead);
+        // Anything short of a list that includes this process is unknown.
+        assert_eq!(tasklist_liveness(false, list, 12, me), Liveness::Unknown);
+        assert_eq!(tasklist_liveness(true, "", 12, me), Liveness::Unknown);
+        assert_eq!(
+            tasklist_liveness(
+                true,
+                "INFO: No tasks are running which match the specified criteria.\r\n",
+                12,
+                me
+            ),
+            Liveness::Unknown
+        );
+        assert_eq!(tasklist_liveness(true, list, 12, 5555), Liveness::Unknown);
+        assert_eq!(
+            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\r\n", 12, me),
+            Liveness::Unknown,
+            "an unterminated quote"
+        );
+        assert_eq!(
+            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\"\r\n\"x\",\"n/a\"\r\n", 12, me),
+            Liveness::Unknown,
+            "a pid that is not a number"
+        );
     }
 
     #[test]
