@@ -208,6 +208,40 @@ keeps the samples. The comparison rules have unit tests:
 python3 -m unittest discover -s bench
 ```
 
+## Ratchets
+
+The comparison above is a fence: each pull request may grow a measure by its
+margin, and the next one may spend the same margin again. `ratchet.json`
+holds the measures that matter most at a fixed value, `held`, that only goes
+down:
+
+| Measure | Held by | Slack |
+|---|---|---|
+| `size.release_bytes` | `bench.yml` (`ratchet.py`) | none |
+| `memory.idle_rss` | `bench.yml` (`ratchet.py`) | 0.25 MiB |
+| `memory.session_in_context.peak_rss` | `bench.yml` (`ratchet.py`) | 0.25 MiB |
+| `memory.session_long.peak_rss` | `bench.yml` (`ratchet.py`) | 0.75 MiB |
+| `overhead.minimal.tokens` | `crates/axio/tests/golden.rs`, every platform | none |
+| `overhead.standard.tokens` | `crates/axio/tests/golden.rs`, every platform | none |
+
+- **Size and memory** are measured on GitHub's `ubuntu-latest` runner by the
+  bench job, with `held` taken from that runner, not from the M5 Max
+  baseline. The head's median may not pass `held + slack`; the slack covers
+  the runner's noise (about 0.2 MiB between two runs of one build). Timings
+  are not held: they vary between hosted runners far more than a ratchet
+  could bear, so they stay fenced by the comparison alone.
+- **Per-turn overhead** is the system prompt plus the tool list that every
+  request carries, for the built-in `minimal` and `standard` profiles in an
+  empty project, at four bytes a token (as `/context` and compaction
+  estimate). The test runs the real binary against a local stand-in and
+  reads its first request. It is exact, so the test fails when the overhead
+  moves either way: lower `held` to the new value when it shrinks.
+- **Raising.** A pull request that raises `held` or `slack`, or drops a
+  measure, must give that measure a new `"raised"` reason naming the pull
+  request; `ratchet.py --base-ratchet` refuses it otherwise.
+- **At each release**, run the bench by hand on the release tag and lower
+  any `held` the table marks "lower held to this".
+
 ### In CI
 
 `.github/workflows/bench.yml` runs on pull requests (except docs-only

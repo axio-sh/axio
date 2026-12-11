@@ -312,6 +312,28 @@ fn fixture_command(root: &Path, home: &Path, work: &Path, port: u16) -> Command 
     axio
 }
 
+/// Waits for axio to exit, killing it at `deadline`; `root/stderr` says why.
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    root: &Path,
+    deadline: Instant,
+) -> std::process::ExitStatus {
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "axio timed out: {}",
+                fs::read_to_string(root.join("stderr")).unwrap()
+            );
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 #[path = "golden/adapters.rs"]
 mod adapters;
 
@@ -384,20 +406,7 @@ fn golden_cli_session() {
     .stdout(fs::File::create(root.join("stdout")).unwrap())
     .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!(
-                "axio timed out: {}",
-                fs::read_to_string(root.join("stderr")).unwrap()
-            );
-        }
-        std::thread::sleep(POLL);
-    };
+    let status = wait_for_exit(&mut child, root, deadline);
     drop(running);
     let stderr = fs::read_to_string(root.join("stderr")).unwrap();
     let stdout = fs::read_to_string(root.join("stdout")).unwrap();
@@ -423,4 +432,101 @@ fn golden_cli_session() {
     snapshot("requests.txt", &requests, update);
     snapshot("stream.jsonl", &stdout, update);
     snapshot("files.json", &files, update);
+}
+
+/// The fixed overhead of every turn: the system prompt and the tool list
+/// the first request carries, for the built-in minimal and standard
+/// profiles, in an empty project. Sized at four bytes a token, as /context
+/// and compaction estimate. `bench/ratchet.json` holds each at what it is:
+/// lower it there when it shrinks; raising it needs a reason
+/// (bench/README.md, "Ratchets").
+#[test]
+fn fixed_overhead_per_turn() {
+    let ratchet: Value = serde_json::from_str(include_str!("../../../bench/ratchet.json")).unwrap();
+    let mut wrong = Vec::new();
+    for profile in ["minimal", "standard"] {
+        let measured = first_request_overhead(profile);
+        let key = format!("overhead.{profile}.tokens");
+        let held = ratchet["measures"][&key]["held"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("bench/ratchet.json has no {key}"));
+        if measured > held {
+            wrong.push(format!(
+                "{key}: {measured} tokens, over the {held} held; raise it in bench/ratchet.json only with a \"raised\" reason"
+            ));
+        } else if measured < held {
+            wrong.push(format!(
+                "{key}: {measured} tokens, under the {held} held; lower it in bench/ratchet.json to {measured}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn first_request_overhead(profile: &str) -> u64 {
+    let temp = Temp::new();
+    let root = &temp.0;
+    let home = root.join("axio-home");
+    let work = root.join("work");
+    for path in [
+        "axio-home",
+        "work",
+        "home",
+        "tmp",
+        "config",
+        "cache",
+        "data",
+        "state",
+    ] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reply = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (running, exited) = mpsc::channel();
+    let server = std::thread::spawn(move || serve(listener, &[reply.to_owned()], exited));
+    let mut axio = fixture_command(root, &home, &work, port);
+    axio.args([
+        "--no-session",
+        "--no-project-config",
+        "--profile",
+        profile,
+        "-m",
+        "golden/fixture",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "hi",
+    ])
+    .stdin(Stdio::null())
+    .stdout(fs::File::create(root.join("stdout")).unwrap())
+    .stderr(fs::File::create(root.join("stderr")).unwrap());
+    let mut child = axio.spawn().expect("launch axio");
+    let deadline = Instant::now() + LIMIT;
+    let status = wait_for_exit(&mut child, root, deadline);
+    drop(running);
+    let requests = normalize_json(&server.join().expect("model server"), &home, &work);
+    assert!(
+        status.success(),
+        "axio {status}\n{}",
+        fs::read_to_string(root.join("stderr")).unwrap()
+    );
+    let body = requests
+        .strip_prefix("=== request 1 ===\n")
+        .expect("one model request");
+    let request: Value = serde_json::from_str(body.trim_end()).unwrap();
+    let system: usize = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "system")
+        .map(|m| m["content"].as_str().unwrap().len())
+        .sum();
+    let tools = request.get("tools").map_or(0, |t| t.to_string().len());
+    ((system + tools) / 4) as u64
 }

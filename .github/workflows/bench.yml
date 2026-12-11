@@ -2,7 +2,8 @@ name: bench
 
 # The pull request against main on one runner, in one job: both are built in
 # release mode and measured in alternating rounds (bench/compare.py). Size,
-# start-up, memory and terminal latency block; build time only warns.
+# start-up, memory and terminal latency block; build time only warns. Size and
+# memory are also held to bench/ratchet.json, which only goes down.
 # Docs- and config-only changes skip it, as in ci.yml.
 on:
   pull_request:
@@ -58,4 +59,9 @@ jobs:
       - name: Compare
         env:
           ROUNDS: ${{ inputs.rounds || '10' }}
-        run: python3 bench/compare.py --base-tree "$RUNNER_TEMP/base" --head-tree . --rounds "$ROUNDS"
+        run: python3 bench/compare.py --base-tree "$RUNNER_TEMP/base" --head-tree . --rounds "$ROUNDS" --out "$RUNNER_TEMP/compare.json"
+      # The head against bench/ratchet.json: size and memory may not grow
+      # past what is held, and what is held only goes down without a reason.
+      - name: Ratchets
+        if: ${{ !cancelled() }}
+        run: python3 bench/ratchet.py --report "$RUNNER_TEMP/compare.json" --base-ratchet "$RUNNER_TEMP/base/bench/ratchet.json"
