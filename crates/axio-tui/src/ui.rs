@@ -609,8 +609,10 @@ impl FrontEnd for Term {
             Event::ToolEnd(result) => self.tool_end(result),
             Event::Stopped(stop) => self.stopped(stop),
             // Before the error prints, so it does not take a colour the
-            // half-written line left on.
-            Event::TurnError(_) => self.settle(),
+            // half-written line left on. Plain output opened none and keeps
+            // its partial line as it was.
+            Event::TurnError(_) if self.md.color => self.settle(),
+            Event::TurnError(_) => self.unspin(),
             Event::Usage(usage) => self.usage(usage),
             Event::CommandLine(Some(line)) => self.thought = line.into(),
             Event::Notice(text) => self.notice(text),
