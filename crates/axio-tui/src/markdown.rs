@@ -20,6 +20,8 @@ pub struct Markdown {
     /// Set once the current line's prefix is printed: what closes it.
     open: Option<&'static str>,
     in_code: bool,
+    /// The open block's fence: its character and how many.
+    fence: (char, usize),
     /// The open code block's lexer, when its language is highlighted.
     code: Option<Highlighter>,
     /// Without colour: whether the last text printed left a line open.
@@ -192,7 +194,7 @@ impl Markdown {
             let trimmed = self.pending.trim_start();
             let first_word_done = trimmed.contains(char::is_whitespace);
             if self.in_code {
-                if trimmed.is_empty() || "```".starts_with(trimmed) || trimmed.starts_with("```") {
+                if may_close(trimmed, self.fence) {
                     return out;
                 }
                 out = format!("{DIM}│{NO_BOLD} ");
@@ -201,7 +203,8 @@ impl Markdown {
                 }
                 self.open = Some(NO_COLOR);
             } else {
-                if !first_word_done || trimmed.starts_with(['`', '|']) {
+                if !first_word_done || trimmed.starts_with(['`', '|']) || trimmed.starts_with("~~~")
+                {
                     return out;
                 }
                 let indent = self.pending.len() - trimmed.len();
@@ -235,17 +238,21 @@ impl Markdown {
 
     fn line(&mut self, line: &str) -> String {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            self.in_code = !self.in_code;
-            let lang = trimmed.trim_start_matches('`').trim();
-            self.code = if self.in_code {
-                Highlighter::new(lang, self.theme)
+        if self.in_code && closes(trimmed, self.fence) {
+            self.in_code = false;
+            self.code = None;
+            return String::new();
+        }
+        if !self.in_code
+            && let Some((fence, lang)) = opens(trimmed)
+        {
+            self.in_code = true;
+            self.fence = fence;
+            self.code = Highlighter::new(lang, self.theme);
+            return if lang.is_empty() {
+                String::new()
             } else {
-                None
-            };
-            return match (self.in_code, lang.is_empty()) {
-                (true, false) => format!("{DIM}  {lang}{NO_BOLD}"),
-                _ => String::new(),
+                format!("{DIM}  {lang}{NO_BOLD}")
             };
         }
         if self.in_code {
@@ -264,6 +271,32 @@ impl Markdown {
             inline_in(&trimmed[skip..], base(close))
         )
     }
+}
+
+/// A fence that opens a code block, three or more backticks or tildes:
+/// its character and length, and the language after it.
+fn opens(trimmed: &str) -> Option<((char, usize), &str)> {
+    let c = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = run(trimmed, c);
+    (n >= 3).then(|| ((c, n), trimmed[n..].trim()))
+}
+
+/// Whether a line closes the block `fence` opened: at least as many of the
+/// same character, then nothing but spaces.
+fn closes(trimmed: &str, (c, n): (char, usize)) -> bool {
+    let len = run(trimmed, c);
+    len >= n && trimmed[len..].trim().is_empty()
+}
+
+/// Whether a line still arriving could yet close the block.
+fn may_close(trimmed: &str, (c, n): (char, usize)) -> bool {
+    let len = run(trimmed, c);
+    len == trimmed.len() || closes(trimmed, (c, n))
+}
+
+/// How many of `c`, an ASCII fence character, start `s`.
+fn run(s: &str, c: char) -> usize {
+    s.len() - s.trim_start_matches(c).len()
 }
 
 /// The prefix a line starts with, how many bytes of markup it replaces and
