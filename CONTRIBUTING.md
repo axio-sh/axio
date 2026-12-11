@@ -68,6 +68,12 @@ as no evidence.
 - **Tests never call a model.** Provider streams are tested from recorded
   server-sent events, and whole runs against a local stand-in server, as
   `crates/axio/tests/print_json.rs` does. A live run spends someone's money.
+- **Tests wait on a signal, not a sleep**, such as a line of output, a file
+  or a closed pipe. A sleep is flaky on a slow runner and slow everywhere
+  else. `scripts/check-test-sleeps.py` holds the tests' sleeps at
+  `scripts/test-sleep-baseline.json`: removing one means running it with
+  `--write`, and a new one needs its count raised by hand, with the reason
+  in the pull request.
 - **Never edit history in place.** Anthropic binds thinking blocks to the
   exact prefix: append, or compact between prompts.
 - **Title the pull request as a Conventional Commit**, such as
