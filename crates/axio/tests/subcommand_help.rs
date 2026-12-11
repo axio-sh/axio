@@ -18,6 +18,7 @@ const COMMANDS: &[&[&str]] = &[
     &["acp", "--trust"],
     &["update"],
     &["update", "--check"],
+    &["doctor"],
     &["app"],
     &["export"],
     &["export", "-s", "x"],
