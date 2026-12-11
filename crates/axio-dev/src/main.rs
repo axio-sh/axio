@@ -11,6 +11,7 @@ use axio_dev::github;
 use axio_dev::keys;
 use axio_dev::paths;
 use axio_dev::picker::{self, Action};
+use axio_dev::self_update::{self, Outcome};
 use axio_dev::state::{self, Pin, Source, State};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -238,6 +239,7 @@ fn status_text(state: &State, cache: &Path, extra: &[String]) -> String {
 
 fn update() -> Result<(), String> {
     let cache = cache()?;
+    update_self(&cache);
     let state = state::load(&cache);
     let source = state
         .source
@@ -277,6 +279,27 @@ fn update() -> Result<(), String> {
         state.checked = Some(check::now());
     })?;
     Ok(())
+}
+
+/// A failure here is reported and the dev build is still updated.
+fn update_self(cache: &Path) {
+    let manual = self_update::manual_command();
+    match self_update::update(cache) {
+        Ok(Outcome::Current) => {}
+        Ok(Outcome::Updated(sha)) => {
+            println!("ax-dev: updated ax-dev itself to {sha}; the next run uses it")
+        }
+        Ok(Outcome::Skipped(why)) => {
+            eprintln!(
+                "ax-dev: not updating ax-dev itself: {why}; to reinstall it from main: {manual}"
+            )
+        }
+        Err(e) => {
+            eprintln!(
+                "ax-dev: could not update ax-dev itself: {e}; to reinstall it from main: {manual}"
+            )
+        }
+    }
 }
 
 fn launch(args: &[String]) -> Result<(), String> {

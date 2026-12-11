@@ -45,6 +45,9 @@ pub struct Compare {
     pub status: String,
     pub ahead_by: u64,
     pub behind_by: u64,
+    /// Every path the comparison changed, renamed files under both names.
+    /// GitHub lists at most 300.
+    pub files: Vec<String>,
 }
 
 /// `base...head` on the public compare API. `ahead_by` is how many commits
@@ -61,7 +64,22 @@ pub fn compare(base: &str, from: &str, to: &str, timeout: Duration) -> Result<Co
         status: value["status"].as_str().unwrap_or("").to_string(),
         ahead_by: value["ahead_by"].as_u64().unwrap_or(0),
         behind_by: value["behind_by"].as_u64().unwrap_or(0),
+        files: changed_paths(&value["files"]),
     })
+}
+
+/// The `filename` of each entry, and the `previous_filename` of a rename:
+/// a file moved out of a folder changed that folder too.
+fn changed_paths(files: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for file in files.as_array().into_iter().flatten() {
+        for key in ["filename", "previous_filename"] {
+            if let Some(path) = file[key].as_str() {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths
 }
 
 pub fn commit_sha(base: &str, rev: &str, timeout: Duration) -> Result<String, String> {
@@ -247,5 +265,29 @@ pub mod fake {
             }
         });
         base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comparison_lists_every_path_it_changed_including_renames() {
+        let body = br#"{"status":"ahead","ahead_by":2,"behind_by":0,"files":[
+            {"filename":".github/workflows/ci.yml","status":"modified"},
+            {"filename":"crates/axio-core/src/new.rs","status":"renamed",
+             "previous_filename":"crates/axio-dev/src/old.rs"}]}"#;
+        let base = fake::serve(vec![("/compare/a...b".into(), body.to_vec())]);
+        let got = compare(&base, "a", "b", Duration::from_secs(5)).unwrap();
+        assert_eq!(got.status, "ahead");
+        assert_eq!(
+            got.files,
+            [
+                ".github/workflows/ci.yml",
+                "crates/axio-core/src/new.rs",
+                "crates/axio-dev/src/old.rs"
+            ]
+        );
     }
 }

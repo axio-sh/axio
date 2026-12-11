@@ -294,6 +294,31 @@ fn build_pinned_main(cache: &Path, sha: &str, lock: &BuildLock) -> Result<Build,
     finish_build(cache, &repo, &sha, "main", Vec::new(), tree, lock)
 }
 
+/// Compiles ax-dev itself at main's commit `sha` from the trusted clone,
+/// the way axio is compiled, and returns the binary inside that tree.
+pub fn build_ax_dev(cache: &Path, sha: &str, lock: &BuildLock) -> Result<PathBuf, String> {
+    ensure_tool("git")?;
+    ensure_tool("cargo")?;
+    let repo = ensure_repo(cache)?;
+    let sha = fetch_pinned(&repo, sha)?;
+    let tree = stage(cache, &repo, &sha, lock)?;
+    eprintln!("ax-dev: building ax-dev at {}", short_sha(&sha));
+    let status = Command::new("cargo")
+        .current_dir(&tree)
+        .args(["build", "--release", "--locked", "-p", "axio-dev"])
+        .env("CARGO_TARGET_DIR", tree.join("target"))
+        .env("AX_DEV_COMMIT", &sha)
+        .status()
+        .map_err(|e| format!("cargo: {e}"))?;
+    if !status.success() {
+        return Err("the ax-dev build failed".into());
+    }
+    Ok(tree
+        .join("target")
+        .join("release")
+        .join(format!("ax-dev{}", std::env::consts::EXE_SUFFIX)))
+}
+
 /// A file already on disk is reused only when state recorded its digest and
 /// the bytes still match. A build from before checksums were stored, or a
 /// file that no longer matches, is rebuilt from the compiler output.

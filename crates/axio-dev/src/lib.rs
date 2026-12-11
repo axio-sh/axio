@@ -11,6 +11,7 @@ pub mod keys;
 pub mod merge;
 pub mod paths;
 pub mod picker;
+pub mod self_update;
 pub mod state;
 
 pub fn usage() -> &'static str {
@@ -20,7 +21,8 @@ ax-dev runs a dev build of axio.
 Usage:
     ax-dev --pick       choose main, a pull request, several combined, a previous build, or the release
     ax-dev --status     show the build that is running, and where its settings live
-    ax-dev --update     build the current head of the chosen source
+    ax-dev --update     build the current head of the chosen source, and
+                        rebuild ax-dev itself when main changed it
     ax-dev --help       show this help
     ax-dev [args...]    run the chosen build; arguments pass through
 
