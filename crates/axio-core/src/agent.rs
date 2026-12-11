@@ -526,9 +526,8 @@ impl Agent {
         self.subagents = Some(Arc::new(host));
     }
 
-    /// Test-only: the bin's ACP and print tests use it until those move (3c).
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn set_complete(
+    #[cfg(test)]
+    pub(crate) fn set_complete(
         &mut self,
         f: impl Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, String> + Send + Sync + 'static,
     ) {

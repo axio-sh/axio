@@ -1,9 +1,10 @@
-//! `axio -p --output-format json|stream-json`: one turn as JSON on stdout,
-//! for scripts and CI, in place of the terminal's drawing.
+//! `axio -p --output-format json|stream-json`: one turn as JSON on the
+//! writer the host supplies (stdout for the binary), for scripts and CI, in
+//! place of the terminal's drawing.
 
 use crate::agent::Agent;
+use crate::front_end::{Event, FrontEnd};
 use crate::provider::Usage;
-use axio_core::front_end::{Event, FrontEnd};
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -34,6 +35,8 @@ impl Format {
 /// as a line. Once the reader has gone, the turn stops.
 struct Lines<'a> {
     out: &'a mut dyn Write,
+    /// Where a notice goes in json mode, which keeps stdout to one object.
+    notice: &'a mut dyn FnMut(&str),
     stream: bool,
     usage: Usage,
     /// The call the next `tool_end` is about.
@@ -109,24 +112,27 @@ impl Lines<'_> {
         if self.stream {
             self.emit(json!({"type": "notice", "text": text}));
         } else {
-            eprintln!("axio: {text}");
+            (self.notice)(text);
         }
     }
 }
 
-/// Runs one prompt and writes it as `format` asks. Returns whether the turn
-/// succeeded; a failure is the last line too, as an `error` object.
+/// Runs one prompt and writes it to `out` as `format` asks; in json mode
+/// notices go to `notice`. Returns whether the turn succeeded; a failure is
+/// the last line too, as an `error` object.
 pub fn run(
     agent: &mut Agent,
     source: &str,
     prompt: &str,
     format: Format,
     out: &mut dyn Write,
+    notice: &mut dyn FnMut(&str),
 ) -> bool {
     let session = agent.session.as_ref().map(|s| s.path.display().to_string());
     let model = format!("{}/{}", agent.model.provider, agent.model.id);
     let mut lines = Lines {
         out,
+        notice,
         stream: format == Format::StreamJson,
         usage: Usage::default(),
         call: None,
@@ -218,7 +224,8 @@ mod tests {
             "startup",
             "go",
             Format::StreamJson,
-            &mut writer
+            &mut writer,
+            &mut |text| panic!("no notice expected: {text}"),
         ));
         let bytes = String::from_utf8(writer.bytes).unwrap();
         let mut lines = bytes.lines();

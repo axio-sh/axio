@@ -346,6 +346,18 @@ pub fn shell(
     run_command(cmd, cwd, timeout, &mut |_| stop(), output)
 }
 
+/// What the model is told about a command the user ran in the shell
+/// themselves (`!` in the terminal), with their next message.
+pub fn shell_note(command: &str, result: &Result<String, String>) -> String {
+    let output = match result {
+        Ok(t) | Err(t) if t.is_empty() => "(no output)",
+        Ok(t) | Err(t) => t,
+    };
+    format!(
+        "[axio] Before this message the user ran a command in the shell themselves:\n$ {command}\n{output}"
+    )
+}
+
 /// Runs `cmd`, calling `poll` with the newest line of its output until it
 /// ends or `poll` says stop. The line belongs to this command alone.
 fn run_command(
@@ -798,5 +810,21 @@ mod tests {
         assert!(modules("standard").websearch && !modules("standard").web);
         assert!(modules("full").websearch);
         assert!(!modules("minimal").websearch);
+    }
+
+    #[test]
+    fn a_shell_command_reaches_the_model_with_the_next_message() {
+        assert_eq!(
+            shell_note("ls", &Ok("a\nb".into())),
+            "[axio] Before this message the user ran a command in the shell themselves:\n$ ls\na\nb"
+        );
+        assert_eq!(
+            shell_note("true", &Ok(String::new())),
+            "[axio] Before this message the user ran a command in the shell themselves:\n$ true\n(no output)"
+        );
+        assert!(
+            shell_note("false", &Err("\n[exit code 1]".into()))
+                .ends_with("$ false\n\n[exit code 1]")
+        );
     }
 }

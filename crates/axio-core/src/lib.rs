@@ -4,9 +4,12 @@
 //!
 //! The binary still calls these modules by their old paths: it re-exports
 //! them, so `crate::message` in the binary is `axio_core::message` here. The
-//! modules with a command-line half — `auth`, `child`, `export`, `oauth`,
-//! `update` — keep that half in the binary.
+//! modules with a command-line half — `acp`, `auth`, `child`, `export`,
+//! `oauth`, `print`, `update`, `workspace` — keep that half in the binary.
 
+/// `axio acp`: the Agent Client Protocol over a reader and a writer the
+/// host supplies. Reading stdin and writing stdout is the binary's.
+pub mod acp;
 /// The turn loop: the model, the tools and again, the tool lists and the
 /// turn limit.
 pub mod agent;
@@ -25,7 +28,8 @@ pub mod chatgpt;
 pub mod child;
 /// Compaction of a conversation into the user's recent requests and a summary.
 pub mod compact;
-/// The context axio gives the model: the project, its files and its rules.
+/// The context axio gives the model: the project, its files and its rules,
+/// and what fills the context window.
 pub mod context;
 /// What a session has cost: the provider's report, or published prices.
 pub mod cost;
@@ -61,6 +65,9 @@ pub mod plan;
 pub mod plugin_cli;
 /// Plugin folders and the plugins in them.
 pub mod plugins;
+/// `axio -p --output-format json|stream-json`: a turn as JSON lines on a
+/// writer the host supplies, with notices to a sink of its own.
+pub mod print;
 /// Files only this user can read: transcripts, history and tool output.
 pub mod private;
 /// Ending the processes the tools and the hooks start.
@@ -79,7 +86,8 @@ pub mod search;
 pub mod session;
 /// Settings files, project trust and the profiles they point at.
 pub mod settings;
-/// Skills and slash commands, and the small frontmatter reader.
+/// Skills and slash commands, their expansion, and the small frontmatter
+/// reader.
 pub mod skills;
 /// Reading server-sent events.
 pub mod sse;
@@ -100,6 +108,10 @@ pub mod tools;
 pub mod update;
 /// The `web` module's WebFetch tool.
 pub mod web;
+/// Opening a workspace: configuration sources, project trust, imports and
+/// the agent built from them, with the questions and notices left to a
+/// host.
+pub mod workspace;
 
 /// A loopback HTTP server the tests serve recorded replies from.
 #[cfg(test)]
