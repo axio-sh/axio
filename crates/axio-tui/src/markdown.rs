@@ -380,8 +380,8 @@ pub(crate) fn linkify(text: &str, cwd: &std::path::Path) -> String {
             rest = &rest[n..];
             continue;
         }
-        if let Some((shown, n)) = leading_path(rest, cwd) {
-            out.push_str(&osc_link(&file_uri(cwd, shown), shown));
+        if let Some((shown, n, uri)) = leading_path(rest, cwd) {
+            out.push_str(&osc_link(&uri, shown));
             rest = &rest[n..];
             continue;
         }
@@ -446,7 +446,7 @@ fn trim_tail(url: &str) -> (&str, usize) {
     }
 }
 
-fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize)> {
+fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize, String)> {
     let token_len = s.find(char::is_whitespace).unwrap_or(s.len());
     if token_len == 0 {
         return None;
@@ -463,56 +463,68 @@ fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize
     } else {
         cwd.join(shown)
     };
-    openable(&path, cwd).then_some((shown, shown.len()))
+    let uri = file_uri(&openable(&path, cwd)?)?;
+    Some((shown, shown.len(), uri))
 }
 
-/// Types a desktop opens by running something rather than showing it.
-const LAUNCHERS: &[&str] = &[
-    "app", "command", "terminal", "tool", "workflow", "webloc", "inetloc", "fileloc", "pkg",
-    "mpkg", "exe", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "msi", "msc",
-    "lnk", "scr", "url", "desktop", "jar", "reg",
+/// Types a desktop shows rather than runs. A list of the types that do run
+/// something can never be complete (.html, .svg, .hta, .scpt, disk images
+/// ...), so only these get a link.
+const INERT: &[&str] = &[
+    "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonl", "toml", "yaml", "yml",
+    "lock", "rs", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt", "swift", "css", "scss",
+    "sql", "proto", "diff", "patch", "png", "jpg", "jpeg", "gif", "webp",
 ];
 
 /// A click on a `file:` link opens the file with the system's default
 /// handler, outside axio's permission checks. So only a plain file inside
-/// the project, not executable and not a launcher type, gets a link.
-fn openable(path: &std::path::Path, cwd: &std::path::Path) -> bool {
-    let (Ok(path), Ok(root)) = (path.canonicalize(), cwd.canonicalize()) else {
-        return false;
-    };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return false;
-    };
+/// the project, not executable and of an inert type, gets a link, and the
+/// link names the resolved path that was checked.
+fn openable(path: &std::path::Path, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+    let (path, root) = (path.canonicalize().ok()?, cwd.canonicalize().ok()?);
+    let meta = std::fs::metadata(&path).ok()?;
     if !meta.is_file() || !path.starts_with(&root) {
-        return false;
+        return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o111 != 0 {
-            return false;
+            return None;
         }
     }
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    !LAUNCHERS.contains(&ext.as_str())
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    INERT.contains(&ext.as_str()).then_some(path)
 }
 
-fn file_uri(cwd: &std::path::Path, shown: &str) -> String {
-    let path = if let Some(home) = shown.strip_prefix("~/") {
-        std::env::var_os("HOME")
-            .map(|h| std::path::PathBuf::from(h).join(home))
-            .unwrap_or_else(|| cwd.join(shown))
-    } else if std::path::Path::new(shown).is_absolute() {
-        std::path::PathBuf::from(shown)
-    } else {
-        cwd.join(shown)
+/// `file://` and the path, every byte but unreserved ones and `/`
+/// percent-encoded, so `#`, `?` and `%` stay part of the name.
+fn file_uri(path: &std::path::Path) -> Option<String> {
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
     };
-    let text = path.to_string_lossy().replace(' ', "%20");
-    format!("file://{text}")
+    // `\\?\C:\dir` becomes `/C:/dir`; a share (`\\?\UNC\...`) gets no link.
+    #[cfg(not(unix))]
+    let bytes = {
+        let text = path.to_str()?;
+        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+        if text.starts_with(r"\\") || text.starts_with("UNC\\") {
+            return None;
+        }
+        format!("/{}", text.replace('\\', "/")).into_bytes()
+    };
+    let mut out = String::from("file://");
+    for (i, &b) in bytes.iter().enumerate() {
+        let drive = cfg!(not(unix)) && i == 2 && b == b':';
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || drive {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -760,7 +772,7 @@ mod tests {
     }
 
     /// Paths in tool output are clickable only for plain files inside the
-    /// project: not outside it, not executable, not a launcher type.
+    /// project: not outside it, not executable, not a type that runs.
     #[cfg(unix)]
     #[test]
     fn tool_text_links_only_plain_files_in_the_project() {
@@ -791,6 +803,53 @@ mod tests {
     }
 
     #[test]
+    fn a_file_link_opens_exactly_the_file_that_was_checked() {
+        // Daybreak P1: the link was rebuilt from the shown text with only
+        // spaces escaped, so `run.command#note` opened `run.command`.
+        let dir = std::env::temp_dir().join(format!("axio-osc-uri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["notes#1.txt", "q?x=1.md", "50%.md", "café.md"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let root = dir.canonicalize().unwrap().display().to_string();
+        let target = |shown: &str| {
+            let out = linkify(&format!("./{shown}"), &dir);
+            let start = out.find("\u{1b}]8;;").expect(shown) + 5;
+            out[start..start + out[start..].find('\u{1b}').unwrap()].to_string()
+        };
+        assert_eq!(target("notes#1.txt"), format!("file://{root}/notes%231.txt"));
+        assert_eq!(target("q?x=1.md"), format!("file://{root}/q%3Fx%3D1.md"));
+        assert_eq!(target("50%.md"), format!("file://{root}/50%25.md"));
+        assert_eq!(target("café.md"), format!("file://{root}/caf%C3%A9.md"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_plain_text_and_image_types_get_a_file_link() {
+        // Daybreak P1: a list of launcher types missed .html, .svg, .hta and
+        // more, which run what is in them when opened.
+        let dir = std::env::temp_dir().join(format!("axio-osc-types-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let linked = |name: &str| {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            linkify(&format!("./{name}"), &dir).contains("\u{1b}]8;;")
+        };
+        for name in ["a.rs", "b.md", "c.TXT", "d.json", "e.toml", "f.png"] {
+            assert!(linked(name), "{name}");
+        }
+        for name in [
+            "payload.html", "p.htm", "p.xhtml", "p.svg", "p.hta", "p.cpl", "p.pif", "p.chm",
+            "p.application", "p.scpt", "p.mobileconfig", "p.dmg", "p.iso", "p.sh", "p.py",
+            "p.js", "run.command#note", "Makefile", "p.pdf", "p.xml",
+        ] {
+            assert!(!linked(name), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tool_text_links_a_url_and_an_existing_path() {
         let dir = std::env::temp_dir().join(format!("axio-osc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -803,7 +862,9 @@ mod tests {
         let visible = out
             .replace("\u{1b}]8;;https://x.dev/a\u{1b}\\", "")
             .replace("\u{1b}]8;;\u{1b}\\", "");
-        let visible = visible.replace(&format!("\u{1b}]8;;file://{shown}\u{1b}\\"), "");
+        // The link names the resolved path that was checked.
+        let real = file.canonicalize().unwrap().display().to_string();
+        let visible = visible.replace(&format!("\u{1b}]8;;file://{real}\u{1b}\\"), "");
         assert_eq!(visible, line);
         assert!(out.contains("\u{1b}]8;;https://x.dev/a\u{1b}\\"), "{out:?}");
         assert!(out.contains("\u{1b}]8;;file://"), "{out:?}");
