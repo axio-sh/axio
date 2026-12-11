@@ -434,7 +434,8 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
 compaction summaries; it defaults to the main model. `"hyperlinks": false`
 turns off clickable links in the terminal; they are on unless stdout is
-not a terminal.
+not a terminal. Links in replies open only on the web; file paths in tool
+output are clickable only for plain, non-executable files inside the project.
 
 Fast mode runs the same model up to 2.5x faster at a higher price, on the
 models that have it: Claude Opus 5.5 ($8 / $40 per million tokens), Fable 5.2

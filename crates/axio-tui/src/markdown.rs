@@ -463,7 +463,42 @@ fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize
     } else {
         cwd.join(shown)
     };
-    path.is_file().then_some((shown, shown.len()))
+    openable(&path, cwd).then_some((shown, shown.len()))
+}
+
+/// Types a desktop opens by running something rather than showing it.
+const LAUNCHERS: &[&str] = &[
+    "app", "command", "terminal", "tool", "workflow", "webloc", "inetloc", "fileloc", "pkg",
+    "mpkg", "exe", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "msi", "msc",
+    "lnk", "scr", "url", "desktop", "jar", "reg",
+];
+
+/// A click on a `file:` link opens the file with the system's default
+/// handler, outside axio's permission checks. So only a plain file inside
+/// the project, not executable and not a launcher type, gets a link.
+fn openable(path: &std::path::Path, cwd: &std::path::Path) -> bool {
+    let (Ok(path), Ok(root)) = (path.canonicalize(), cwd.canonicalize()) else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() || !path.starts_with(&root) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return false;
+        }
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !LAUNCHERS.contains(&ext.as_str())
 }
 
 fn file_uri(cwd: &std::path::Path, shown: &str) -> String {
@@ -544,7 +579,8 @@ fn inline_in(s: &str, base: &str, links: bool) -> String {
                     inline_in(&text, base, links)
                 )
             };
-            if links {
+            // Model output: only web links, and the target is always printed.
+            if links && (url.starts_with("https://") || url.starts_with("http://")) {
                 out.push_str(&osc_link(&url, &visible));
             } else {
                 out.push_str(&visible);
@@ -704,6 +740,54 @@ mod tests {
         assert_eq!(md.push("# Title\n```\nco"), "# Title\n```\nco");
         assert_eq!(md.flush(), "\n");
         assert_eq!(md.flush(), "");
+    }
+
+    /// A model-written markdown link shows where it goes, and only web links
+    /// become clickable: a `file:` target from the model stays plain text.
+    #[test]
+    fn model_links_show_their_target_and_skip_files() {
+        let out = inline_in("[docs](https://evil.example/x)", "", true);
+        let plain = out.replace("\u{1b}]8;;https://evil.example/x\u{1b}\\", "");
+        assert!(
+            plain.contains("https://evil.example/x"),
+            "the target is visible: {out:?}"
+        );
+        let file = inline_in("[notes](file:///tmp/run.command)", "", true);
+        assert!(
+            !file.contains("\u{1b}]8;;"),
+            "no clickable file: link from the model: {file:?}"
+        );
+    }
+
+    /// Paths in tool output are clickable only for plain files inside the
+    /// project: not outside it, not executable, not a launcher type.
+    #[cfg(unix)]
+    #[test]
+    fn tool_text_links_only_plain_files_in_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("axio-osc-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), b"x").unwrap();
+        std::fs::write(dir.join("src/run.sh"), b"x").unwrap();
+        std::fs::set_permissions(
+            dir.join("src/run.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/go.command"), b"x").unwrap();
+        let outside = std::env::temp_dir().join(format!("axio-osc-out-{}.txt", std::process::id()));
+        std::fs::write(&outside, b"x").unwrap();
+        let linked = |shown: &str| linkify(shown, &dir).contains("\u{1b}]8;;");
+        assert!(linked("src/lib.rs"));
+        assert!(!linked("src/run.sh"), "executable");
+        assert!(!linked("src/go.command"), "launcher type");
+        assert!(
+            !linked(&outside.display().to_string()),
+            "outside the project"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[test]
