@@ -34,7 +34,7 @@ ignore = []
 [licenses]
 # The licences the dependencies in Cargo.lock actually carry, each checked
 # against the crate's own licence file:
-#   Apache-2.0  - axio, axio-core
+#   Apache-2.0  - axio, axio-core, gpui
 #   MIT         - serde, serde_json, ureq and most of their dependencies
 #   0BSD        - adler2 (MIT OR Apache-2.0 OR 0BSD)
 #   ISC         - ring (Apache-2.0 AND ISC), rustls-webpki, untrusted
@@ -61,6 +61,32 @@ allow = [
 
 # A licence that cannot be read with this much confidence is a failure.
 confidence-threshold = 0.8
+
+# GPUI (crates/axio-gui, the `gui` feature only) brings four more licences,
+# each allowed for the crates that carry it and nowhere else, so a new crate
+# with one of them still fails the check. None reaches the default,
+# CLI-only or `axio work` builds.
+exceptions = [
+  # MPL-2.0: file-level copyleft, met by shipping these crates' source
+  # unchanged. cbindgen only runs at build time (gpui_platform_apple);
+  # dwrote reads fonts on Windows; option-ext is under dirs, for font paths.
+  { crate = "cbindgen", allow = ["MPL-2.0"] },
+  { crate = "dwrote", allow = ["MPL-2.0"] },
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  # BSD-2-Clause: permissive. arrayref is under GPUI's path drawing
+  # (tiny-skia); rav1e, av1-grain and v_frame are the AVIF encoder that the
+  # image crate brings in on Windows.
+  { crate = "arrayref", allow = ["BSD-2-Clause"] },
+  { crate = "rav1e", allow = ["BSD-2-Clause"] },
+  { crate = "av1-grain", allow = ["BSD-2-Clause"] },
+  { crate = "v_frame", allow = ["BSD-2-Clause"] },
+  # CC0-1.0: public domain. tiny-keccak is a build-time macro's hash, under
+  # the X input method on Linux (zed-xim, through ahash and const-random).
+  { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+  # NCSA: permissive (LLVM's old licence), for the libFuzzer sources that
+  # rav1e carries.
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [bans]
 # Two versions of one crate in the tree is worth knowing about, but not

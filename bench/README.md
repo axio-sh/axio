@@ -33,8 +33,8 @@ and `stdev`, plus `p95` when there are at least 10 samples. `--runs`
 |---|---|---|
 | `build` | `clean_release`, `clean_debug` | `cargo build [--release] --locked` after `cargo clean`, dependencies included. |
 | | `timings_release`, `timings_debug` | One more clean build with `--timings`: the ten slowest units and their front-end (type-check) share. The HTML report stays in `target/cargo-timings/`. |
-| `incremental` | `<file>/<profile>` | A comment line inserted at the top of a file, then `cargo build --locked` (`debug`) or `cargo test --workspace --locked --no-run` (`test-no-run`), from warm builds. Each run inserts a different comment. Files: `core-leaf` is `axio-core/src/toml_lite.rs` (only `import.rs` uses it), `core-central` is `axio-core/src/agent.rs`, `tui` is `axio-tui/src/ui.rs`. |
-| `test` | `workspace` | `cargo test --workspace --locked` with the tests already built, and each test binary's own time from the last run. |
+| `incremental` | `<file>/<profile>` | A comment line inserted at the top of a file, then `cargo build --locked` (`debug`) or `cargo test --workspace --exclude axio-gui --locked --no-run` (`test-no-run`), from warm builds. Each run inserts a different comment. Files: `core-leaf` is `axio-core/src/toml_lite.rs` (only `import.rs` uses it), `core-central` is `axio-core/src/agent.rs`, `tui` is `axio-tui/src/ui.rs`. |
+| `test` | `workspace` | `cargo test --workspace --exclude axio-gui --locked` with the tests already built, and each test binary's own time from the last run. |
 | `size` | `release_bytes` | Size of `target/release/axio`. `[profile.release]` sets `strip = true`, so this is already the stripped size. |
 | `version` | `python_spawn`, `hyperfine` | Wall time of `axio --version`: 300 runs from Python (includes Python's spawn cost), and `hyperfine -N` when installed. |
 | `tui` | `first_frame` | From `fork` to axio's first byte, and to the drawn prompt with the cursor on it (`\r\e[2C`, the marker `e2e/golden_tui.py` waits for). 20 runs after two warm-ups, fresh `AXIO_HOME` each. Also lists any request axio sent the stub before its first frame. |
@@ -262,3 +262,46 @@ It runs on Linux only. Windows has no pty for the terminal and memory
 measures, and Linux runs every measure; a macOS job would repeat the same
 code paths and lengthen the queue. Cost is not the reason: hosted runners,
 macOS included, are free for this public repository.
+
+## The GUI's speed kit
+
+`gui.py` measures the desktop app (`axio gui`, a build with `--features
+gui`) on recorded inputs, from outside the app. The `gui` workflow runs it
+on `ubuntu-latest` under Xvfb (960×720) with Mesa's software renderer,
+whenever the app or the core interface it reads changes.
+
+```sh
+cargo build --release -p axio --features gui --locked
+xvfb-run -a -s "-screen 0 960x720x24" python3 bench/gui.py --head target/release/axio [--base main/axio]
+```
+
+Inputs, written fresh each run in the form axio saves: a small session
+(8 messages), a long one (10,000 messages, about 12 MB), one whose tool
+output is a 5,003-line diff, and a small one into which a long reply
+(1,760 pieces) streams, six pieces a frame.
+
+Each run starts `axio gui -s <input> --bench` with `GPUI_MEASUREMENTS=1`.
+The app marks its first frame (`window`), the first frame with the session
+(`shown`), then scrolls 48 px a frame for 240 frames, streams the reply if
+it has one, and says it is `idle`, after which it asks for no frames. GPUI
+prints each frame's draw-and-present time, which falls in the phase marked
+before it. After the idle mark the harness waits a second, reads `VmRSS`,
+counts CPU time from `/proc/<pid>/stat` over three seconds, reads `VmHWM`
+and ends the app.
+
+| Measure | Meaning |
+|---|---|
+| `<input>.window_ms` | Spawn to the window's first frame. |
+| `<input>.shown_ms` | Spawn to the first frame with the session in it. |
+| `<input>.scroll_frame_p50_ms`, `_p95_ms` | Frame times while scrolling (long and diff). |
+| `stream.stream_frame_p50_ms`, `_p95_ms` | Frame times while the reply streams. |
+| `<input>.rss_mib`, `<input>.peak_rss_mib` | Resident size once idle (`small` is memory at rest, `long` after the long session), and the peak. |
+| `<input>.idle_cpu_pct`, `<input>.idle_frames` | CPU and frames while idle: near zero, and none. |
+
+`gui-budgets.json` holds the rules. Base and head alternate on one runner
+and are compared as `compare.py` compares the terminal (head minus base
+against `max(base × margin, slack)`); while the base branch has no app, head
+is compared with itself, which shows the runner's noise. Idle CPU and idle
+frames are held absolutely. `baseline/gui-ubuntu-latest.json` is the first
+hosted run the budgets were set from. The screenshots of each run (light,
+dark, and the long session) and the report are the `gui-speed-kit` artifact.

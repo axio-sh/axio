@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "runner": "GitHub ubuntu-latest, Xvfb at 960x720, Mesa's software renderer (bench/gui.py, gui.yml)",
+  "baseline": "bench/baseline/gui-ubuntu-latest.json",
+  "compare": {
+    "rule": "bench/gui.py runs base and head alternately on one runner and compares medians: over budget when head - base > max(base * margin, slack). 'block' fails the check; 'warn' only reports. Keys with * match any input.",
+    "measures": {
+      "*.window_ms": {"level": "block", "unit": "ms", "margin": 0.5, "slack": 50.0, "what": "spawn to the window's first frame"},
+      "*.shown_ms": {"level": "block", "unit": "ms", "margin": 0.5, "slack": 50.0, "what": "spawn to the session's first frame"},
+      "*.scroll_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.3, "slack": 2.0, "what": "median frame while scrolling"},
+      "*.scroll_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.5, "slack": 4.0, "what": "95th-percentile frame while scrolling"},
+      "*.stream_frame_p50_ms": {"level": "block", "unit": "ms", "margin": 0.3, "slack": 2.0, "what": "median frame while a reply streams"},
+      "*.stream_frame_p95_ms": {"level": "warn", "unit": "ms", "margin": 0.5, "slack": 4.0, "what": "95th-percentile frame while a reply streams"},
+      "*.rss_mib": {"level": "block", "unit": "MiB", "margin": 0.15, "slack": 4.0, "what": "resident size once idle"},
+      "*.peak_rss_mib": {"level": "block", "unit": "MiB", "margin": 0.15, "slack": 8.0, "what": "peak resident size"}
+    }
+  },
+  "absolute": {
+    "rule": "Held on head alone, base or not: the worst run may not pass 'max'.",
+    "measures": {
+      "*.idle_cpu_pct": {"unit": "%", "max": 2.0, "what": "CPU while idle, over 3 s after a 1 s settle"},
+      "*.idle_frames": {"unit": "frames", "max": 0, "what": "frames drawn while idle"}
+    }
+  }
+}
