@@ -1,0 +1,17 @@
+{
+  "model": "stub/test",
+  "providers": {
+    "stub": {
+      "name": "Benchmark stub",
+      "env": ["BENCH_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "@BASE@/v1" },
+      "models": {
+        "test": {
+          "name": "Benchmark model",
+          "limit": { "context": 128000, "output": 8192 }
+        }
+      }
+    }
+  }
+}
