@@ -33,6 +33,7 @@ Usage: axio [options] [prompt...]
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
+       axio work [options] <task>   (one task with the smallest axio; see --help)
 
 ax is the same as axio; axio-full, axio-min (or any axio-<profile>) start
 that profile.
@@ -447,6 +448,7 @@ fn command_help(command: &str) -> Option<&'static str> {
         "plugin" => plugin_cli::USAGE,
         "agents" => "Usage: axio agents\n\nLists the sub-agent roles.",
         "mcp" => "Usage: axio mcp list | login <name> | logout <name>",
+        "work" => axio_core::work::USAGE,
         _ => return None,
     })
 }
@@ -495,6 +497,9 @@ fn run() -> Result<ExitCode, String> {
         } else {
             ExitCode::FAILURE
         });
+    }
+    if all.first().is_some_and(|a| a == "work") {
+        return work_main(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "acp") {
         acp_main(&all[1..])?;
@@ -671,6 +676,26 @@ fn run() -> Result<ExitCode, String> {
 
 /// `axio app`: opens the desktop app, which is a Mac app so far. `run`
 /// starts a program and says whether it succeeded.
+/// `axio work`: one task, then its result on stdout (`--json`: one JSON
+/// object) and how it ended on stderr.
+fn work_main(args: &[String]) -> Result<ExitCode, String> {
+    let options = axio_core::work::parse(args)?;
+    let home = context::home();
+    // Keys and base URLs saved with `axio auth` or /login.
+    crate::auth::set_home(&home);
+    private::set_logs(home.join("logs"));
+    authlog::set_launch("work");
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (report, code) = axio_core::work::run(&options, &home, cwd);
+    if options.json {
+        println!("{report}");
+    } else {
+        println!("{}", report["answer"].as_str().unwrap_or_default());
+        eprintln!("{}", axio_core::work::summary(&report));
+    }
+    Ok(ExitCode::from(code))
+}
+
 fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), String> {
     if os != "macos" {
         return Err("the desktop app is in development and runs on macOS only so far".into());
