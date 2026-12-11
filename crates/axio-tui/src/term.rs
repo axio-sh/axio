@@ -520,6 +520,17 @@ mod tests {
         out
     }
 
+    #[test]
+    fn kitty_keyboard_tells_shift_enter_tab_and_esc_apart() {
+        // A terminal that does not speak the protocol still sends a bare tab.
+        assert_eq!(keys(b"\t"), [Key::Ctrl('i')]);
+        // CSI u with flags 1: Shift+Enter is a newline, Tab is not Ctrl+I,
+        // and a lone Escape is not the start of a sequence.
+        assert_eq!(keys(b"\x1b[13;2u"), [Key::AltEnter]);
+        assert_ne!(keys(b"\x1b[9u"), keys(b"\x1b[105;5u"), "tab and ctrl+i");
+        assert_eq!(keys(b"\x1b[27u"), [Key::Esc]);
+    }
+
     fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
         let (tx, rx) = channel();
         let keys = Keys {
