@@ -170,7 +170,8 @@ impl Term {
             text.push_str(&format!(" · {note}"));
         }
         eprint!(
-            "\r\x1b[K{CYAN}{}{RESET} {DIM}{text}{RESET}",
+            "\r\x1b[K{}{}{RESET} {DIM}{text}{RESET}",
+            theme_code(CYAN, colorterm()),
             FRAMES[self.frame]
         );
         let _ = io::stderr().flush();
@@ -404,9 +405,35 @@ fn term_width() -> usize {
     term::width()
 }
 
+/// Theme colour. `truecolor` and `24bit` use 24-bit red, green, yellow and
+/// cyan. Anything else, including an unset `COLORTERM`, keeps the colour
+/// Axio sends today. Bold, dim and reset are unchanged.
+fn theme_code<'a>(code: &'a str, colorterm: Option<&str>) -> &'a str {
+    if !matches!(colorterm, Some("truecolor" | "24bit")) {
+        return code;
+    }
+    match code {
+        "\x1b[31m" => "\x1b[38;2;205;0;0m",
+        "\x1b[32m" => "\x1b[38;2;0;205;0m",
+        "\x1b[33m" => "\x1b[38;2;205;205;0m",
+        "\x1b[36m" => "\x1b[38;2;0;205;205m",
+        "\x1b[1m\x1b[33m" => "\x1b[1m\x1b[38;2;205;205;0m",
+        _ => code,
+    }
+}
+
+fn colorterm() -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| std::env::var("COLORTERM").ok())
+        .as_deref()
+}
+
 /// `s` in colour `code`, or plain when colour is off.
 pub fn paint(color: bool, code: &str, s: &str) -> String {
     if color {
+        let code = theme_code(code, colorterm());
         format!("{code}{s}{RESET}")
     } else {
         s.to_string()
@@ -705,13 +732,6 @@ impl FrontEnd for Term {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    /// Theme colour for `code`. `truecolor` and `24bit` use 24-bit; anything
-    /// else, including unset, keeps the colour Axio sends today.
-    fn theme_code(code: &'static str, colorterm: Option<&str>) -> &'static str {
-        let _ = colorterm;
-        code
-    }
 
     #[test]
     fn true_colour_follows_colorterm() {
