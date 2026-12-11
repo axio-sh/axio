@@ -122,12 +122,27 @@ pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
 /// what a line means. `said` is filled only when `keep_said`.
 fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    replay_reader(BufReader::new(file), keep_said).map_err(|e| format!("{}: {e}", path.display()))
+    let mut reader = BufReader::new(file);
+    // Terminal resume repairs interrupted appends after replaying the last line.
+    replay_records(keep_said, |line| {
+        reader
+            .read_until(b'\n', line)
+            .map(|bytes| bytes != 0)
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(crate) fn replay_reader(
     mut reader: impl BufRead,
     keep_said: bool,
+) -> Result<(Vec<Message>, Vec<Entry>), String> {
+    replay_records(keep_said, |line| read_record(&mut reader, line))
+}
+
+fn replay_records(
+    keep_said: bool,
+    mut read: impl FnMut(&mut Vec<u8>) -> Result<bool, String>,
 ) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let mut messages = Vec::new();
     // Each entry with the history's length once it was in, which is what a
@@ -136,10 +151,14 @@ pub(crate) fn replay_reader(
     // Entries before this predate the last compaction; no rewind reaches them.
     let mut floor = 0;
     let mut line = Vec::new();
-    while read_record(&mut reader, &mut line)? {
+    loop {
+        line.clear();
+        if !read(&mut line)? {
+            break;
+        }
         let line_text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
         let Ok(v) = serde_json::from_str::<Value>(line_text) else {
-            continue; // An older writer may have sealed a partial record.
+            continue; // A crash can leave a partial record.
         };
         match v["type"].as_str() {
             Some("message") => {
@@ -423,13 +442,11 @@ mod tests {
             .write_all(b"{\"type\":\"mess")
             .unwrap();
 
-        assert!(
-            load(&path)
-                .unwrap_err()
-                .contains("unterminated session record")
+        let file = File::open(&path).unwrap();
+        assert_eq!(
+            replay_reader(BufReader::new(file), false).err().as_deref(),
+            Some("unterminated session record")
         );
-        // The append opener seals a torn line. Replay still repairs its open tool call.
-        drop(Session::open(path.clone()).unwrap());
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0], Message::user_text("hi"));
