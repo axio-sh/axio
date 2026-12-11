@@ -1,13 +1,16 @@
-//! Terminal input without a terminal library: `stty` switches modes, a thread
+//! Terminal input without a terminal library: termios switches modes, a thread
 //! reads raw bytes, and `parse` turns them into keys.
 
 use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 use std::process::{Command, Stdio};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long a lone Escape waits for the rest of an escape sequence.
@@ -282,8 +285,8 @@ fn typed_text(keys: impl Iterator<Item = Key>) -> String {
     s
 }
 
-static SAVED: OnceLock<String> = OnceLock::new();
-
+/// `stty` remains only where the `termios` layout is not spelled out below.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn stty(args: &[&str]) -> Option<String> {
     let out = Command::new("stty")
         .args(args)
@@ -295,6 +298,9 @@ fn stty(args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+static SAVED: OnceLock<String> = OnceLock::new();
 
 /// Character-at-a-time input with signals off, so Ctrl-C reaches the editor
 /// as a key. Output processing stays on, so `\n` still returns the carriage.
@@ -316,11 +322,7 @@ impl RawMode {
 
     #[cfg(not(windows))]
     pub fn enter() -> Option<RawMode> {
-        let saved = stty(&["-g"])?;
-        stty(&[
-            "-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "1", "time", "0",
-        ])?;
-        let _ = SAVED.set(saved);
+        mode::enter()?;
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -337,9 +339,8 @@ fn restore() {
     let _ = std::io::stdout().flush();
     #[cfg(windows)]
     win::restore();
-    if let Some(saved) = SAVED.get() {
-        let _ = stty(&[saved]);
-    }
+    #[cfg(unix)]
+    mode::restore();
 }
 
 /// The Windows console through kernel32, without a crate: virtual-terminal
@@ -462,10 +463,20 @@ impl Drop for RawMode {
 
 pub fn width() -> usize {
     ioctl_width()
-        .or_else(|| stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok()))
         .filter(|w: &usize| *w > 0)
+        .or_else(stty_columns)
         .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
         .unwrap_or(80)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn stty_columns() -> Option<usize> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn stty_columns() -> Option<usize> {
+    stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
 }
 
 /// The terminal's columns straight from the kernel: cheap enough to ask on
@@ -507,11 +518,176 @@ fn ioctl_width() -> Option<usize> {
     None
 }
 
-/// Get, set the raw flags, get, restore, get. Not implemented yet: the pty
-/// test expects this to succeed.
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn raw_mode_round_trip(_fd: i32) -> bool {
-    false
+/// Linux and macOS: the same flags `stty -icanon -echo -isig -ixon -iexten
+/// min 1 time 0` sets, through `tcgetattr` / `tcsetattr`. The `termios`
+/// layout is not the same on the two, so each has its own struct.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mode {
+    use std::sync::OnceLock;
+
+    #[cfg(target_os = "linux")]
+    const IXON: u32 = 0x400;
+    #[cfg(target_os = "linux")]
+    const ISIG: u32 = 0x1;
+    #[cfg(target_os = "linux")]
+    const ICANON: u32 = 0x2;
+    #[cfg(target_os = "linux")]
+    const ECHO: u32 = 0x8;
+    #[cfg(target_os = "linux")]
+    const IEXTEN: u32 = 0x8000;
+    #[cfg(target_os = "linux")]
+    const VMIN: usize = 6;
+    #[cfg(target_os = "linux")]
+    const VTIME: usize = 5;
+
+    #[cfg(target_os = "macos")]
+    const IXON: u64 = 0x200;
+    #[cfg(target_os = "macos")]
+    const ISIG: u64 = 0x80;
+    #[cfg(target_os = "macos")]
+    const ICANON: u64 = 0x100;
+    #[cfg(target_os = "macos")]
+    const ECHO: u64 = 0x8;
+    #[cfg(target_os = "macos")]
+    const IEXTEN: u64 = 0x400;
+    #[cfg(target_os = "macos")]
+    const VMIN: usize = 16;
+    #[cfg(target_os = "macos")]
+    const VTIME: usize = 17;
+
+    /// `TCSADRAIN`, what `stty` uses: wait for output, then apply.
+    const TCSADRAIN: i32 = 1;
+
+    /// glibc's `struct termios` on Linux: `c_line` then 32 control
+    /// characters, then the speeds. `tcflag_t` is an unsigned int.
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Termios {
+        c_iflag: u32,
+        c_oflag: u32,
+        c_cflag: u32,
+        c_lflag: u32,
+        c_line: u8,
+        c_cc: [u8; 32],
+        c_ispeed: u32,
+        c_ospeed: u32,
+    }
+
+    /// Darwin's `struct termios`: no `c_line`, 20 control characters, and
+    /// `tcflag_t` / `speed_t` are `unsigned long` (8 bytes on 64-bit).
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Termios {
+        c_iflag: u64,
+        c_oflag: u64,
+        c_cflag: u64,
+        c_lflag: u64,
+        c_cc: [u8; 20],
+        c_ispeed: u64,
+        c_ospeed: u64,
+    }
+
+    unsafe extern "C" {
+        fn tcgetattr(fd: i32, termios_p: *mut Termios) -> i32;
+        fn tcsetattr(fd: i32, actions: i32, termios_p: *const Termios) -> i32;
+    }
+
+    fn get(fd: i32) -> Option<Termios> {
+        let mut term = Termios::default();
+        // SAFETY: `term` is a `struct termios` for this OS, and `fd` is a
+        // file descriptor the caller owns. `tcgetattr` only writes that one
+        // struct.
+        (unsafe { tcgetattr(fd, &mut term) } == 0).then_some(term)
+    }
+
+    fn set(fd: i32, term: &Termios) -> bool {
+        // SAFETY: `term` is a live `struct termios` for this OS. `TCSADRAIN`
+        // waits for output, then installs it on `fd`.
+        unsafe { tcsetattr(fd, TCSADRAIN, term) == 0 }
+    }
+
+    fn apply_raw(term: &mut Termios) {
+        term.c_iflag &= !IXON;
+        term.c_lflag &= !(ISIG | ICANON | ECHO | IEXTEN);
+        term.c_cc[VMIN] = 1;
+        term.c_cc[VTIME] = 0;
+    }
+
+    static SAVED: OnceLock<Termios> = OnceLock::new();
+
+    pub fn enter() -> Option<()> {
+        let original = get(0)?;
+        let mut raw = original;
+        apply_raw(&mut raw);
+        if !set(0, &raw) {
+            return None;
+        }
+        let _ = SAVED.set(original);
+        Some(())
+    }
+
+    pub fn restore() {
+        if let Some(saved) = SAVED.get() {
+            let _ = set(0, saved);
+        }
+    }
+
+    pub fn round_trip(fd: i32) -> bool {
+        let Some(original) = get(fd) else {
+            return false;
+        };
+        let mut raw = original;
+        apply_raw(&mut raw);
+        if !set(fd, &raw) {
+            return false;
+        }
+        let Some(got) = get(fd) else {
+            return false;
+        };
+        let raw_ok = (got.c_iflag & IXON) == 0
+            && (got.c_lflag & (ISIG | ICANON | ECHO | IEXTEN)) == 0
+            && got.c_cc[VMIN] == 1
+            && got.c_cc[VTIME] == 0
+            && got.c_oflag == original.c_oflag
+            && got.c_cflag == original.c_cflag;
+        if !set(fd, &original) {
+            return false;
+        }
+        let Some(back) = get(fd) else {
+            return false;
+        };
+        raw_ok && back == original
+    }
+}
+
+/// Other Unix: `stty`, because its `termios` layout is not declared here.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+mod mode {
+    use super::{SAVED, stty};
+
+    pub fn enter() -> Option<()> {
+        let saved = stty(&["-g"])?;
+        stty(&[
+            "-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "1", "time", "0",
+        ])?;
+        let _ = SAVED.set(saved);
+        Some(())
+    }
+
+    pub fn restore() {
+        if let Some(saved) = SAVED.get() {
+            let _ = stty(&[saved]);
+        }
+    }
+}
+
+/// Get, set the same flags `stty -icanon -echo -isig -ixon -iexten min 1 time 0`
+/// sets, get, restore the saved state, get. Used by the pty test.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn raw_mode_round_trip(fd: i32) -> bool {
+    mode::round_trip(fd)
 }
 
 #[cfg(test)]
