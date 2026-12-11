@@ -18,6 +18,8 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
+    /// Add a short git summary to the system prompt. Off when unset.
+    pub git_context: Option<bool>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -121,6 +123,7 @@ impl Settings {
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
+            git_context: over.git_context.or(self.git_context),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions
@@ -316,6 +319,10 @@ mod tests {
             (s.effort.as_deref(), s.fast_mode),
             (Some("high"), Some(true))
         );
+        assert_eq!(s.git_context, None, "git context stays off unless set");
+        std::fs::write(home.join("settings.json"), r#"{"gitContext": true}"#).unwrap();
+        assert_eq!(Settings::load(&home, None).unwrap().git_context, Some(true));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn tmp(name: &str) -> PathBuf {

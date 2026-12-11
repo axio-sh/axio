@@ -452,6 +452,17 @@ trust the project: axio asks once, remembers the answer in
 `~/.axio/agent/trust.json`, and `--trust` or `--no-project-config` decide it for
 one run. Flags beat environment variables, which beat settings.
 
+`"gitContext": true`, or `--git-context` for one run, adds a short git
+summary after the working directory in the system prompt: the branch (or a
+short commit id when HEAD is detached), whether the tree is clean or how
+many files are modified and untracked, and the subjects of the last three
+commits. The summary stays under about 300 bytes. The branch and the
+subjects are read from the repository, including a worktree's `gitdir:`
+file, and cleaned the way tool output is. Dirty state is one `git status`
+given 300 ms, and it runs only when the project is trusted; if it does not
+finish, that part is left out. Outside a git repository the summary is left
+out. It is off by default, so the prompt is unchanged until you ask.
+
 ## Hooks and plugins
 
 Hooks are commands axio runs at fixed points, in the format Claude Code, Codex

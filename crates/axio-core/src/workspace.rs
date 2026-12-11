@@ -44,6 +44,8 @@ pub struct Options {
     pub trust: bool,
     pub no_project_config: bool,
     pub no_import: bool,
+    /// Add git state to the system prompt for this run (`--git-context`).
+    pub git_context: bool,
     /// Before `AXIO_PROFILE`; the host puts a program-name profile here.
     pub profile: Option<String>,
     pub model: Option<String>,
@@ -144,6 +146,16 @@ fn trusted_project(
         host.notice(Notice::Untrusted);
     }
     Ok(trusted.then_some(root))
+}
+
+/// `git status` runs only for a project the user has trusted, or with
+/// `--trust` for this run. Reading `.git` does not.
+fn git_status_allowed(home: &Path, cwd: &Path, options: &Options) -> bool {
+    if options.trust {
+        return true;
+    }
+    let root = settings::project_root(cwd);
+    settings::Trust::load(home).decision(&root) == settings::Decision::Trusted
 }
 
 /// Where configuration comes from: `~/.axio/agent`, then a trusted project,
@@ -441,7 +453,14 @@ pub fn prepare(
     let mut agent = Agent::new(
         Model::parse(&spec),
         cwd.to_path_buf(),
-        context::system_prompt(cwd, library.prompt_section().as_deref()),
+        context::system_prompt_for(
+            cwd,
+            library.prompt_section().as_deref(),
+            &context::GitPrompt {
+                on: options.git_context || config.git_context.unwrap_or(false),
+                trusted: git_status_allowed(home, cwd, options),
+            },
+        ),
     );
     agent.effort = options
         .effort
@@ -746,6 +765,33 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_status_runs_only_when_the_project_is_trusted() {
+        let root = std::env::temp_dir().join(format!("axio-git-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(
+            !git_status_allowed(&home, &project, &Options::default()),
+            "an untrusted project does not run git"
+        );
+        assert!(git_status_allowed(
+            &home,
+            &project,
+            &Options {
+                trust: true,
+                ..Options::default()
+            }
+        ));
+        let mut trust = settings::Trust::load(&home);
+        trust
+            .record(&home, &settings::project_root(&project), true)
+            .unwrap();
+        assert!(git_status_allowed(&home, &project, &Options::default()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -245,18 +245,28 @@ pub fn system_prompt_for(cwd: &Path, skills: Option<&str>, git: &GitPrompt) -> S
     }
     prompt.push_str(&project_instructions(cwd));
     prompt.push_str(&place(cwd));
-    if git.on {
-        if let Some(section) = git_section(cwd, git.trusted) {
-            prompt.push_str(&section);
-        }
+    if git.on
+        && let Some(section) = git_section(cwd, git.trusted)
+    {
+        prompt.push_str(&section);
     }
     prompt
 }
 
 /// Branch, dirty counts and recent subjects, or nothing outside a repository.
 /// The dirty count is the only git command, and only when `trusted`.
-fn git_section(_cwd: &Path, _trusted: bool) -> Option<String> {
-    None
+fn git_section(cwd: &Path, trusted: bool) -> Option<String> {
+    crate::git::summary(cwd, trusted)
+}
+
+#[cfg(test)]
+pub(crate) fn note_git_spawn() {
+    GIT_SPAWNS.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn take_status_child() -> Option<std::process::Child> {
+    STATUS_CHILD.with(|slot| slot.borrow_mut().take())
 }
 
 #[cfg(test)]
@@ -287,6 +297,7 @@ fn clear_status_child() {
         let _ = child.wait();
     }
 }
+
 /// `/init`: asks the model to write or improve the project's AGENTS.md.
 pub fn init_prompt(root: &Path, extra: &str) -> String {
     let mut p = format!(
