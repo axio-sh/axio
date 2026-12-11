@@ -593,6 +593,35 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_closes_only_on_a_run_as_long_of_its_own_character() {
+        let bar = format!("{DIM}│{NO_BOLD} {CODE}");
+        let cases = [
+            (
+                "````md\n```rust\nx\n```\n````\nafter\n",
+                format!(
+                    "{DIM}  md{NO_BOLD}\n{bar}```rust{NO_COLOR}\n{bar}x{NO_COLOR}\n\
+                     {bar}```{NO_COLOR}\n\nafter\n"
+                ),
+            ),
+            (
+                "~~~\n```\n~~~~  \nafter\n",
+                format!("\n{bar}```{NO_COLOR}\n\nafter\n"),
+            ),
+            (
+                "```\n``` x\n`````\nafter\n",
+                format!("\n{bar}``` x{NO_COLOR}\n\nafter\n"),
+            ),
+        ];
+        for (doc, want) in cases {
+            for at in 0..=doc.len() {
+                let mut md = Markdown::new(true);
+                let out = md.push(&doc[..at]) + &md.push(&doc[at..]) + &md.flush();
+                assert_eq!(out, want, "{doc:?} split at {at}");
+            }
+        }
+    }
+
+    #[test]
     fn no_highlighting_without_color() {
         let mut md = Markdown::new(false);
         md.theme = crate::highlight::theme(None);
