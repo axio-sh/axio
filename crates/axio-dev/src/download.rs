@@ -1,0 +1,514 @@
+//! Prefer a published binary over a local build.
+//!
+//! Latest main uses the newest `-dev` prerelease (never GitHub's "latest"),
+//! checked against that release's SHA256SUMS. One pull request uses its
+//! Actions artifact when `gh` is installed and signed in. Combined pull
+//! requests, and anything missing, are built from source.
+//!
+//! A file ax-dev writes is not given `com.apple.quarantine` (that attribute
+//! is set by browsers and some other apps, not by ureq). If the attribute is
+//! present anyway, ax-dev stops and says how to clear it. It never strips
+//! attributes itself.
+
+use crate::github;
+use crate::hash;
+use serde_json::Value;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Main,
+    Pull,
+    Combine,
+}
+
+/// `gh` on PATH, and whether `gh auth status` succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gh {
+    Absent,
+    Present,
+    SignedIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    DownloadRelease,
+    DownloadArtifact,
+    Build,
+}
+
+/// What to do for this choice. `has_dev_release` is whether a `-dev`
+/// prerelease has this platform's asset. It only affects main.
+pub fn method(kind: Kind, gh: Gh, has_dev_release: bool) -> Method {
+    match kind {
+        Kind::Combine => Method::Build,
+        Kind::Pull => match gh {
+            Gh::SignedIn => Method::DownloadArtifact,
+            Gh::Absent | Gh::Present => Method::Build,
+        },
+        Kind::Main => {
+            if has_dev_release {
+                Method::DownloadRelease
+            } else {
+                Method::Build
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevRelease {
+    pub tag: String,
+    pub version: String,
+    pub asset_url: String,
+    pub sums_url: String,
+}
+
+/// The asset name in a release and in an Actions artifact. Same table as
+/// `axio_core::update::asset` and `.github/workflows/release.yml`.
+pub fn platform_asset() -> Option<&'static str> {
+    asset_name(std::env::consts::ARCH, std::env::consts::OS)
+}
+
+pub fn asset_name(arch: &str, os: &str) -> Option<&'static str> {
+    Some(match (arch, os) {
+        ("aarch64", "macos") => "axio-aarch64-apple-darwin",
+        ("x86_64", "macos") => "axio-x86_64-apple-darwin",
+        ("x86_64", "linux") => "axio-x86_64-unknown-linux-musl",
+        ("aarch64", "linux") => "axio-aarch64-unknown-linux-musl",
+        ("x86_64", "windows") => "axio-x86_64-pc-windows-msvc.exe",
+        _ => return None,
+    })
+}
+
+/// The Actions artifact name is `axio-<target>` with no `.exe`.
+pub fn artifact_name(asset: &str) -> &str {
+    asset.strip_suffix(".exe").unwrap_or(asset)
+}
+
+/// Newest non-draft `-dev` prerelease that publishes `asset` and SHA256SUMS.
+pub fn select_dev_release(list: &Value, asset: &str) -> Option<DevRelease> {
+    let releases = list.as_array()?;
+    let mut best: Option<((u64, u64, u64, u64), DevRelease)> = None;
+    for release in releases {
+        if release["draft"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let Some(tag) = release["tag_name"].as_str() else {
+            continue;
+        };
+        let Some(rank) = dev_rank(tag) else {
+            continue;
+        };
+        let Some(assets) = release["assets"].as_array() else {
+            continue;
+        };
+        let url = |name: &str| -> Option<String> {
+            assets.iter().find_map(|item| {
+                if item["name"].as_str() == Some(name) {
+                    item["browser_download_url"].as_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        };
+        let (Some(asset_url), Some(sums_url)) = (url(asset), url("SHA256SUMS")) else {
+            continue;
+        };
+        let found = DevRelease {
+            tag: tag.to_string(),
+            version: tag.trim_start_matches('v').to_string(),
+            asset_url,
+            sums_url,
+        };
+        if best.as_ref().is_none_or(|(have, _)| rank > *have) {
+            best = Some((rank, found));
+        }
+    }
+    best.map(|(_, release)| release)
+}
+
+/// `v0.13.2-dev.4` or `0.13.2-dev.4+ff5c632` as (major, minor, patch, dev).
+fn dev_rank(tag: &str) -> Option<(u64, u64, u64, u64)> {
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    let tag = tag.split_once('+').map(|(t, _)| t).unwrap_or(tag);
+    let (core, dev) = tag.split_once("-dev.")?;
+    let mut n = core.split('.');
+    let major = n.next()?.parse().ok()?;
+    let minor = n.next()?.parse().ok()?;
+    let patch = n.next()?.parse().ok()?;
+    if n.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, dev.parse().ok()?))
+}
+
+pub fn checksum_matches(bytes: &[u8], sums: &str, asset: &str) -> Result<(), String> {
+    let want = sums
+        .lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .find(|(_, file)| file.trim().trim_start_matches('*') == asset)
+        .map(|(sum, _)| sum.to_ascii_lowercase())
+        .ok_or_else(|| format!("SHA256SUMS does not list {asset}"))?;
+    let got = hash::hex(bytes);
+    if got != want {
+        return Err(format!("downloaded {asset} does not match SHA256SUMS"));
+    }
+    Ok(())
+}
+
+pub fn stops(err: &str) -> bool {
+    err.contains("com.apple.quarantine")
+}
+
+pub fn quarantine_notice(path: &Path) -> String {
+    format!(
+        "{} has com.apple.quarantine set, so macOS may refuse to run it. ax-dev does not remove it. Clear it with: xattr -d com.apple.quarantine '{}'",
+        path.display(),
+        path.display()
+    )
+}
+
+/// True when the attribute is set. Never deletes it.
+pub fn quarantine_present(path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    Command::new("xattr")
+        .args(["-p", "com.apple.quarantine"])
+        .arg(path)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+pub fn refuse_if_quarantined(present: bool, path: &Path) -> Result<(), String> {
+    if present {
+        Err(quarantine_notice(path))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn mark_executable(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+/// Writes `bytes` into place, marks it executable, and refuses a quarantined file.
+pub fn place_binary(bytes: &[u8], dest: &Path) -> Result<(), String> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = dest.with_extension("partial");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    if let Err(e) = mark_executable(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    refuse_if_quarantined(quarantine_present(dest), dest)
+}
+
+pub fn gh_auth() -> Gh {
+    let version = Command::new("gh").arg("--version").output();
+    if !version.is_ok_and(|out| out.status.success()) {
+        return Gh::Absent;
+    }
+    let status = Command::new("gh")
+        .args(["auth", "status"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .output();
+    if status.is_ok_and(|out| out.status.success()) {
+        Gh::SignedIn
+    } else {
+        Gh::Present
+    }
+}
+
+pub struct Artifact {
+    pub run_id: u64,
+    pub commit: String,
+    pub path: std::path::PathBuf,
+}
+
+/// Downloads the pull request's `axio-<target>` artifact. Fails when `gh`
+/// cannot see one, so the caller builds locally.
+pub fn download_pr_artifact(dir: &Path, commit: &str, asset: &str) -> Result<Artifact, String> {
+    let name = artifact_name(asset);
+    let out = Command::new("gh")
+        .args([
+            "run",
+            "list",
+            "--repo",
+            "axio-sh/axio",
+            "--commit",
+            commit,
+            "--status",
+            "success",
+            "--json",
+            "databaseId,headSha,conclusion",
+            "--limit",
+            "10",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "gh run list: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let runs: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("gh: {e}"))?;
+    let run = runs
+        .as_array()
+        .and_then(|list| list.first())
+        .ok_or("no successful Actions run for this commit")?;
+    let run_id = run["databaseId"]
+        .as_u64()
+        .ok_or("the Actions run has no id")?;
+    let head = run["headSha"].as_str().unwrap_or(commit).to_string();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let id = run_id.to_string();
+    let downloaded = Command::new("gh")
+        .args([
+            "run",
+            "download",
+            &id,
+            "--repo",
+            "axio-sh/axio",
+            "--name",
+            name,
+            "-D",
+        ])
+        .arg(dir)
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if !downloaded.status.success() {
+        return Err(format!(
+            "gh run download: {}",
+            String::from_utf8_lossy(&downloaded.stderr).trim()
+        ));
+    }
+    let path =
+        find_downloaded(dir, asset).ok_or("the artifact did not contain this platform's binary")?;
+    Ok(Artifact {
+        run_id,
+        commit: head,
+        path,
+    })
+}
+
+fn find_downloaded(dir: &Path, asset: &str) -> Option<std::path::PathBuf> {
+    let names = [
+        asset.to_string(),
+        format!("{asset}.exe"),
+        artifact_name(asset).to_string(),
+    ];
+    for name in &names {
+        let direct = dir.join(name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && names
+                .iter()
+                .any(|n| path.file_name().and_then(|s| s.to_str()) == Some(n))
+        {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find_downloaded(&path, asset)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Downloads the asset and its SHA256SUMS and installs `dest` only when they agree.
+pub fn install_release(
+    release: &DevRelease,
+    asset: &str,
+    dest: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    let bytes = github::get_bytes(&release.asset_url, timeout)?;
+    let sums = github::get_text(&release.sums_url, timeout)?;
+    checksum_matches(&bytes, &sums, asset)?;
+    place_binary(&bytes, dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn downloads_main_and_a_signed_in_pull_and_builds_the_rest() {
+        assert_eq!(
+            method(Kind::Main, Gh::Absent, true),
+            Method::DownloadRelease
+        );
+        assert_eq!(method(Kind::Main, Gh::SignedIn, false), Method::Build);
+        assert_eq!(
+            method(Kind::Pull, Gh::SignedIn, false),
+            Method::DownloadArtifact
+        );
+        assert_eq!(method(Kind::Pull, Gh::Absent, true), Method::Build);
+        assert_eq!(method(Kind::Pull, Gh::Present, true), Method::Build);
+        assert_eq!(method(Kind::Combine, Gh::SignedIn, true), Method::Build);
+    }
+
+    #[test]
+    fn newest_dev_prerelease_is_chosen_and_drafts_are_not() {
+        let list = json!([
+            {"tag_name": "v0.13.1", "draft": false, "prerelease": false, "assets": []},
+            {
+                "tag_name": "v0.13.2-dev.3",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "axio-test", "browser_download_url": "http://files/old"},
+                    {"name": "SHA256SUMS", "browser_download_url": "http://files/old-sums"}
+                ]
+            },
+            {
+                "tag_name": "v0.13.2-dev.4",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "axio-test", "browser_download_url": "http://files/new"},
+                    {"name": "SHA256SUMS", "browser_download_url": "http://files/new-sums"}
+                ]
+            },
+            {
+                "tag_name": "v0.13.3-dev.1",
+                "draft": true,
+                "prerelease": true,
+                "assets": [
+                    {"name": "axio-test", "browser_download_url": "http://files/draft"},
+                    {"name": "SHA256SUMS", "browser_download_url": "http://files/draft-sums"}
+                ]
+            }
+        ]);
+        let got = select_dev_release(&list, "axio-test").unwrap();
+        assert_eq!(got.version, "0.13.2-dev.4");
+        assert_eq!(got.asset_url, "http://files/new");
+        assert!(select_dev_release(&json!([]), "axio-test").is_none());
+        assert_eq!(
+            asset_name("aarch64", "macos"),
+            Some("axio-aarch64-apple-darwin")
+        );
+        assert_eq!(
+            artifact_name("axio-x86_64-pc-windows-msvc.exe"),
+            "axio-x86_64-pc-windows-msvc"
+        );
+    }
+
+    #[test]
+    fn checksum_match_and_mismatch() {
+        let body = b"axio-binary";
+        let good = format!("{}  axio-test\n", hash::hex(body));
+        checksum_matches(body, &good, "axio-test").unwrap();
+        let bad = format!("{:0>64}  axio-test\n", "ab");
+        let err = checksum_matches(body, &bad, "axio-test").unwrap_err();
+        assert!(err.contains("SHA256SUMS"), "{err}");
+        let missing = checksum_matches(body, "abc  other\n", "axio-test").unwrap_err();
+        assert!(missing.contains("does not list"), "{missing}");
+    }
+
+    #[test]
+    fn quarantine_is_reported_and_not_described_as_removed() {
+        let path = Path::new("/tmp/axio-dev/bin/axio");
+        let note = quarantine_notice(path);
+        assert!(note.contains("com.apple.quarantine"));
+        assert!(note.contains("xattr -d com.apple.quarantine"));
+        assert!(note.contains("does not remove"));
+        assert!(refuse_if_quarantined(false, path).is_ok());
+        assert!(stops(&refuse_if_quarantined(true, path).unwrap_err()));
+    }
+
+    #[test]
+    fn a_dev_release_from_the_api_is_installed_only_when_the_sums_match() {
+        let body = b"#!/bin/sh\necho axio\n";
+        let good = format!("{}  axio-test\n", hash::hex(body));
+        let base = crate::github::fake::serve_with(|base| {
+            vec![
+                (
+                    "/releases".into(),
+                    release_list(
+                        base,
+                        &format!("{base}/axio-test"),
+                        &format!("{base}/SHA256SUMS"),
+                    ),
+                ),
+                ("/axio-test".into(), body.to_vec()),
+                ("/SHA256SUMS".into(), good.into_bytes()),
+            ]
+        });
+        let list: Value = serde_json::from_str(
+            &crate::github::get_text(
+                &format!("{base}/repos/axio-sh/axio/releases?per_page=30"),
+                Duration::from_secs(2),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let release = select_dev_release(&list, "axio-test").unwrap();
+        assert_eq!(release.version, "0.13.2-dev.4");
+        let dest = std::env::temp_dir().join(format!("ax-dev-sum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        let file = dest.join("axio");
+        install_release(&release, "axio-test", &file, Duration::from_secs(2)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), body);
+
+        let bad_base = crate::github::fake::serve(vec![(
+            "/SHA256SUMS".into(),
+            format!("{:0>64}  axio-test\n", "ff").into_bytes(),
+        )]);
+        let bad = DevRelease {
+            sums_url: format!("{bad_base}/SHA256SUMS"),
+            ..release
+        };
+        let other = dest.join("bad");
+        let err = install_release(&bad, "axio-test", &other, Duration::from_secs(2)).unwrap_err();
+        assert!(err.contains("SHA256SUMS"), "{err}");
+        assert!(!other.exists(), "a mismatched download is not kept");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    fn release_list(base: &str, asset: &str, sums: &str) -> Vec<u8> {
+        let _ = base;
+        json!([{
+            "tag_name": "v0.13.2-dev.4",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {"name": "axio-test", "browser_download_url": asset},
+                {"name": "SHA256SUMS", "browser_download_url": sums}
+            ]
+        }])
+        .to_string()
+        .into_bytes()
+    }
+}

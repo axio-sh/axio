@@ -66,6 +66,70 @@ stay in `~/.axio/agent` (or `AXIO_HOME`), and the uninstaller says so.
 Delete that folder to erase them. A project's own `.axio/` folder stays
 with the project.
 
+## Try work in progress
+
+`ax-dev` runs axio from source, or from a dev build published for main or
+one pull request, without replacing the `axio` you have installed. Its
+settings, sessions and sign-ins stay in their own folder.
+
+```sh
+# macOS and Linux, beside the release
+curl -fsSL https://axio.sh/install | sh -s -- --dev
+```
+
+```powershell
+# Windows
+powershell -File scripts/get.ps1 -Dev
+# or, the same shape as uninstall:
+$env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null
+```
+
+```sh
+ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
+ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")
+ax-dev --status   # what is selected, and where its settings live
+ax-dev --update   # fetch again if that source moved
+```
+
+Latest main is the newest `-dev` prerelease when one is published for this
+platform (a prerelease, never GitHub's "latest"). ax-dev checks that file
+against the release's `SHA256SUMS` before it runs it. One pull request is
+its Actions artifact, and only when `gh` is installed and signed in;
+otherwise, and for several pull requests combined, ax-dev builds locally.
+On launch, at most once an hour, it checks whether the chosen source moved.
+If it did, it rebuilds in the background and the next launch uses the new
+build. A pull request that merged falls back to main. Offline, the current
+build runs.
+
+The first run can copy API keys from the release. ChatGPT and MCP sign-ins
+are not copied: those refresh tokens are single-use, so sign in once inside
+the dev build. Dev settings live in `~/.local/share/axio-dev/home` (on
+Windows, `%LOCALAPPDATA%\axio-dev\home`).
+
+A binary ax-dev downloads is not quarantined by the download itself: only
+browsers and some other apps set `com.apple.quarantine`. ax-dev does not
+strip attributes. It checks the SHA-256 (or, for a pull request, records the
+Actions run and commit), marks the file executable, and if
+`com.apple.quarantine` is set anyway it stops. Clear it yourself, then run
+ax-dev again:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/share/axio-dev/bin/<id>/axio
+```
+
+To remove ax-dev and leave the release:
+
+```sh
+curl -fsSL https://axio.sh/install | sh -s -- --dev --uninstall
+```
+
+```powershell
+$env:AXIO_DEV = '1'; $env:AXIO_UNINSTALL = '1'; irm https://axio.sh/install.ps1 | iex
+```
+
+That removes the `ax-dev` binary only. Delete the cache folder to erase dev
+builds and settings.
+
 Runs on macOS, Linux and Windows 11. On Windows it needs
 [Git for Windows](https://gitforwindows.org) for `Bash` and hooks
 (`AXIO_BASH` points at another bash). Windows has no `sandbox` module;

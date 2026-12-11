@@ -84,6 +84,38 @@ ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
 <NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
 
+/// `axio --version`. `AXIO_DEV` is either a short sha from a local build
+/// (`0.13.1-dev+<sha>`) or a full dev version that already contains `-dev`
+/// (`0.13.2-dev.4+ff5c632`), used as given. `AXIO_DEV_FROM` is `main`, `#173`
+/// or `#173+#175`, and `AXIO_DEV_BUILT` is the UTC time. Unset, the line is
+/// the release text.
+fn dev_version_line(
+    version: &str,
+    dev: Option<&str>,
+    from: Option<&str>,
+    built: Option<&str>,
+) -> String {
+    let Some(dev) = dev.filter(|s| !s.is_empty()) else {
+        return format!("axio {version}");
+    };
+    let from = from.filter(|s| !s.is_empty()).unwrap_or("main");
+    let built = built.filter(|s| !s.is_empty()).unwrap_or("unknown");
+    let shown = if dev.contains("-dev") {
+        dev.to_string()
+    } else {
+        format!("{version}-dev+{dev}")
+    };
+    format!("axio {shown} ({from}, built {built})")
+}
+
+/// The interactive header's name. A dev build adds a short `dev` tag.
+fn program_title(dev: Option<&str>) -> &'static str {
+    match dev {
+        Some(sha) if !sha.is_empty() => "axio dev",
+        _ => "axio",
+    }
+}
+
 #[derive(Default)]
 struct Args {
     print: bool,
@@ -123,7 +155,15 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("axio {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    dev_version_line(
+                        env!("CARGO_PKG_VERSION"),
+                        option_env!("AXIO_DEV"),
+                        option_env!("AXIO_DEV_FROM"),
+                        option_env!("AXIO_DEV_BUILT"),
+                    )
+                );
                 return Ok(None);
             }
             "-p" | "--print" => a.print = true,
@@ -1733,7 +1773,7 @@ fn run() -> Result<ExitCode, String> {
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
-        term.paint("\x1b[1m", "axio"),
+        term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
         term.dim(&format!(
             "{} · {} · {}",
             model_line(&agent),
@@ -2042,6 +2082,51 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_version_line_has_no_dev_suffix() {
+        assert_eq!(dev_version_line("0.13.1", None, None, None), "axio 0.13.1");
+        assert_eq!(
+            dev_version_line("0.13.1", Some(""), None, None),
+            "axio 0.13.1"
+        );
+        assert_eq!(program_title(None), "axio");
+        assert_eq!(program_title(Some("")), "axio");
+    }
+
+    #[test]
+    fn dev_version_line_names_the_source_and_the_build() {
+        assert_eq!(
+            dev_version_line(
+                "0.13.1",
+                Some("abc1234"),
+                Some("main"),
+                Some("2026-12-11 05:57:00Z")
+            ),
+            "axio 0.13.1-dev+abc1234 (main, built 2026-12-11 05:57:00Z)"
+        );
+        assert_eq!(
+            dev_version_line(
+                "0.13.1",
+                Some("abc1234"),
+                Some("#173+#175"),
+                Some("2026-12-11 05:57:00Z")
+            ),
+            "axio 0.13.1-dev+abc1234 (#173+#175, built 2026-12-11 05:57:00Z)"
+        );
+        // A dev release already carries the full version, including `-dev`.
+        assert_eq!(
+            dev_version_line(
+                "0.13.1",
+                Some("0.13.2-dev.4+ff5c632"),
+                Some("main"),
+                Some("2026-12-11 05:57:00Z")
+            ),
+            "axio 0.13.2-dev.4+ff5c632 (main, built 2026-12-11 05:57:00Z)"
+        );
+        assert_eq!(program_title(Some("abc1234")), "axio dev");
+        assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
+    }
 
     #[test]
     fn app_opens_the_desktop_app_by_its_identifier() {

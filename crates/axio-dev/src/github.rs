@@ -1,0 +1,217 @@
+//! The public GitHub API for axio-sh/axio. No token: pulls and releases are
+//! public. `AXIO_DEV_API` replaces the host in tests.
+
+use crate::picker::Pull;
+use serde_json::Value;
+use std::io::Read;
+use std::time::Duration;
+
+const MAX_BYTES: u64 = 256 << 20;
+
+pub fn api_base() -> String {
+    std::env::var("AXIO_DEV_API")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://api.github.com".into())
+}
+
+pub fn open_pulls(base: &str) -> Result<Vec<Pull>, String> {
+    let timeout = Duration::from_secs(15);
+    let mut url = format!(
+        "{}/repos/axio-sh/axio/pulls?state=open&per_page=100",
+        base.trim_end_matches('/')
+    );
+    let mut pulls = Vec::new();
+    for _ in 0..5 {
+        let (body, link) = get(&url, timeout, true)?;
+        let text = String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| format!("pulls: {e}"))?;
+        pulls.extend(parse_pulls(&value)?);
+        let Some(next) = next_link(&link) else {
+            break;
+        };
+        if !next.starts_with("http://") && !next.starts_with("https://") {
+            break;
+        }
+        url = next;
+    }
+    pulls.sort_by_key(|pr| pr.number);
+    pulls.retain(|pr| pr.state == "open" || pr.state.is_empty());
+    Ok(pulls)
+}
+
+pub fn commit_sha(base: &str, rev: &str, timeout: Duration) -> Result<String, String> {
+    let url = format!(
+        "{}/repos/axio-sh/axio/commits/{rev}",
+        base.trim_end_matches('/')
+    );
+    let (body, _) = get(&url, timeout, true)?;
+    let text = String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("commit: {e}"))?;
+    value["sha"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "commit has no sha".into())
+}
+
+pub struct PullStatus {
+    pub number: u64,
+    pub sha: String,
+    pub merged: bool,
+    pub state: String,
+}
+
+pub fn pull_status(base: &str, number: u64, timeout: Duration) -> Result<PullStatus, String> {
+    let url = format!(
+        "{}/repos/axio-sh/axio/pulls/{number}",
+        base.trim_end_matches('/')
+    );
+    let (body, _) = get(&url, timeout, true)?;
+    let text = String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("pull: {e}"))?;
+    Ok(PullStatus {
+        number: value["number"].as_u64().unwrap_or(number),
+        sha: value["head"]["sha"].as_str().unwrap_or("").to_string(),
+        merged: value["merged"].as_bool().unwrap_or(false),
+        state: value["state"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+pub fn releases(base: &str, timeout: Duration) -> Result<Value, String> {
+    let url = format!(
+        "{}/repos/axio-sh/axio/releases?per_page=30",
+        base.trim_end_matches('/')
+    );
+    let (body, _) = get(&url, timeout, true)?;
+    let text = String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))?;
+    serde_json::from_str(&text).map_err(|e| format!("releases: {e}"))
+}
+
+pub fn get_text(url: &str, timeout: Duration) -> Result<String, String> {
+    let (body, _) = get(url, timeout, false)?;
+    String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))
+}
+
+pub fn get_bytes(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    Ok(get(url, timeout, false)?.0)
+}
+
+fn get(url: &str, timeout: Duration, api: bool) -> Result<(Vec<u8>, String), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .https_only(url.starts_with("https://"))
+        .timeout_global(Some(timeout))
+        .max_redirects(5)
+        .build()
+        .into();
+    let accept = if api {
+        "application/vnd.github+json"
+    } else {
+        "application/octet-stream"
+    };
+    let resp = agent
+        .get(url)
+        .header("user-agent", "ax-dev")
+        .header("accept", accept)
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?;
+    let status = resp.status().as_u16();
+    let link = resp
+        .headers()
+        .get("link")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !(200..300).contains(&status) {
+        return Err(format!("{url}: HTTP {status}"));
+    }
+    let mut body = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_BYTES)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("{url}: {e}"))?;
+    Ok((body, link))
+}
+
+fn parse_pulls(value: &Value) -> Result<Vec<Pull>, String> {
+    let list = value.as_array().ok_or("pull list was not an array")?;
+    let mut out = Vec::new();
+    for item in list {
+        let number = item["number"].as_u64().ok_or("pull has no number")?;
+        out.push(Pull {
+            number,
+            title: item["title"].as_str().unwrap_or("").to_string(),
+            author: item["user"]["login"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string(),
+            draft: item["draft"].as_bool().unwrap_or(false),
+            state: item["state"].as_str().unwrap_or("open").to_string(),
+            sha: item["head"]["sha"].as_str().unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+fn next_link(header: &str) -> Option<String> {
+    header.split(',').find_map(|part| {
+        let part = part.trim();
+        if !part.contains("rel=\"next\"") {
+            return None;
+        }
+        let url = part.split('<').nth(1)?.split('>').next()?;
+        Some(url.to_string())
+    })
+}
+
+/// A loopback server for tests. `serve_with` builds the bodies once the base
+/// URL is known, so a release can point at its own asset URLs.
+#[cfg(test)]
+pub mod fake {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    pub fn serve(files: Vec<(String, Vec<u8>)>) -> String {
+        serve_with(move |_| files)
+    }
+
+    pub fn serve_with(make: impl FnOnce(&str) -> Vec<(String, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let files = make(&base);
+        std::thread::spawn(move || {
+            for _ in 0..12 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                });
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let path = head.split_whitespace().nth(1).unwrap_or("/");
+                let path = path.split('?').next().unwrap_or(path);
+                let body = files
+                    .iter()
+                    .find(|(key, _)| path.ends_with(key.as_str()))
+                    .map(|(_, body)| body.as_slice())
+                    .unwrap_or(b"");
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+}
