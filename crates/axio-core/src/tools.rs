@@ -58,6 +58,7 @@ pub fn specs_for(m: Modules) -> Vec<ToolSpec> {
     v
 }
 
+#[cold]
 pub(crate) fn ask_user(input: &Value, ui: &mut dyn FrontEnd) -> Result<String, String> {
     let prompt = str_arg(input, "question")?;
     if prompt.trim().is_empty() {
@@ -105,25 +106,26 @@ pub(crate) fn ask_user(input: &Value, ui: &mut dyn FrontEnd) -> Result<String, S
             other,
             current,
         })? {
-            Answer::Choice(i) if i < other && multi => {
+            Answer::Choice(i) if i < other => {
                 selected ^= 1 << i;
+                if !multi {
+                    break;
+                }
                 let mark = if selected & (1 << i) == 0 { " " } else { "x" };
                 options[i].0.replace_range(1..2, mark);
                 current = Some(i);
             }
-            Answer::Choice(i) if i < other => return Ok(json!([labels[i]]).to_string()),
-            Answer::Choice(i) if i == other + 1 && selected != 0 => {
-                let chosen: Vec<_> = labels
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, label)| (selected & (1 << i) != 0).then_some(label))
-                    .collect();
-                return Ok(json!(chosen).to_string());
-            }
+            Answer::Choice(i) if i == other + 1 && selected != 0 => break,
             Answer::Text(text) if !text.trim().is_empty() => return Ok(text),
             _ => return Err(DECLINED.into()),
         }
     }
+    labels.retain(|_| {
+        let keep = selected & 1 != 0;
+        selected >>= 1;
+        keep
+    });
+    Ok(json!(labels).to_string())
 }
 
 /// Runs a core or module tool. `poll` is called while a command runs, with

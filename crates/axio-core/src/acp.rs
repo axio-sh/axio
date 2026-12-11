@@ -1094,6 +1094,12 @@ impl Turn<'_> {
     }
 }
 
+// Both pickers use the same ACP option shape. Keep one copy in the binary.
+#[inline(never)]
+fn permission_option(i: usize, name: &str, kind: &str) -> Value {
+    json!({"optionId": i.to_string(), "name": name, "kind": kind})
+}
+
 impl Turn<'_> {
     fn request_options(&self, id: &str, question: &str, options: Vec<Value>) -> Option<Value> {
         let mut reply = self.peer.request(
@@ -1323,13 +1329,14 @@ impl FrontEnd for Turn<'_> {
             .iter()
             .enumerate()
             .map(|(i, (label, detail))| {
+                let described;
                 let name = if detail.is_empty() {
-                    label.clone()
+                    label
                 } else {
-                    format!("{label} — {detail}")
+                    described = format!("{label} — {detail}");
+                    &described
                 };
-                let mut option =
-                    json!({"optionId": i.to_string(), "name": name, "kind": "allow_once"});
+                let mut option = permission_option(i, name, "allow_once");
                 if i == q.other {
                     option["_meta"] = json!({"axio": {"freeText": true}});
                 }
@@ -1390,7 +1397,7 @@ impl FrontEnd for Turn<'_> {
                     _ if i == last && name.starts_with("No") => "reject_once",
                     _ => "allow_always",
                 };
-                json!({"optionId": i.to_string(), "name": name, "kind": kind})
+                permission_option(i, name, kind)
             })
             .collect();
         self.request_options(&id, question, opts)?["optionId"]
