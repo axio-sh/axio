@@ -5,7 +5,7 @@
 use crate::markdown::Markdown;
 use crate::provider::{Stop, Usage};
 use crate::term;
-use axio_core::front_end::{Event, FrontEnd, Permission};
+use axio_core::front_end::{Event, FrontEnd, InputWake, Permission};
 use serde_json::Value;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -949,6 +949,12 @@ impl FrontEnd for Term {
                 ..
             } => self.agent_done(label, result, summary),
             _ => {}
+        }
+    }
+
+    fn set_input_waker(&mut self, wake: Option<InputWake>) {
+        if let Some(keys) = &mut self.keys {
+            keys.set_input_waker(wake);
         }
     }
 
