@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 /// The error a turn ends with when the user stops it.
-pub const ABORTED: &str = "aborted";
+pub use crate::provider::ABORTED;
 
 const SUMMARY_SYSTEM: &str = "You write compaction summaries of a coding agent's session.";
 

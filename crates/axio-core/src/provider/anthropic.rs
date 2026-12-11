@@ -665,7 +665,7 @@ data: {"type":"message_stop"}
         );
         let stopped =
             super::super::with_request(true, |r| parse_stream(STREAM.as_bytes(), r, &mut |_| {}));
-        assert_eq!(stopped.unwrap_err(), crate::agent::ABORTED);
+        assert_eq!(stopped.unwrap_err(), crate::provider::ABORTED);
     }
 
     /// A reply with one search, as the API's streaming guide records it, cut

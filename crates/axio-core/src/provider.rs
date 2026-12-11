@@ -1,5 +1,5 @@
 use crate::message::{Block, Message};
-use crate::tools::ToolSpec;
+use crate::tool_types::ToolSpec;
 use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -9,6 +9,11 @@ pub mod openai;
 pub mod responses;
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
+
+/// The error a turn the user stopped returns, so a caller can tell a stop
+/// from a failure. Providers check it between events; the agent's turn loop
+/// and the front ends compare against it.
+pub const ABORTED: &str = "aborted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
@@ -231,7 +236,7 @@ pub struct Request<'a> {
 impl Request<'_> {
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
-            Err(crate::agent::ABORTED.into())
+            Err(ABORTED.into())
         } else {
             Ok(())
         }
@@ -262,7 +267,8 @@ pub(crate) fn http(timeout: Option<Duration>) -> ureq::Agent {
         .into()
 }
 
-pub(crate) fn env(name: &str) -> Option<String> {
+/// A set environment variable, with empty values treated as unset.
+pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 

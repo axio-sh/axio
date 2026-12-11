@@ -1,7 +1,7 @@
 //! Terminal input without a terminal library: `stty` switches modes, a thread
 //! reads raw bytes, and `parse` turns them into keys.
 
-pub use axio_core::text::clean;
+pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -441,35 +441,6 @@ impl Drop for RawMode {
     }
 }
 
-/// Columns a character takes in a terminal: 2 for wide East Asian
-/// characters and most emoji, 0 for combining marks, else 1.
-pub fn char_width(c: char) -> usize {
-    match c as u32 {
-        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
-        0x1100..=0x115F
-        | 0x2E80..=0x303E
-        | 0x3041..=0x33FF
-        | 0x3400..=0x4DBF
-        | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE4F
-        | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F
-        | 0x1F680..=0x1F6FF
-        | 0x1F900..=0x1F9FF
-        | 0x20000..=0x3FFFD => 2,
-        _ => 1,
-    }
-}
-
-/// Columns `s` takes in a terminal.
-pub fn text_width(s: &str) -> usize {
-    s.chars().map(char_width).sum()
-}
-
 pub fn width() -> usize {
     ioctl_width()
         .or_else(|| stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok()))
@@ -552,19 +523,6 @@ pub fn input_within(wait: std::time::Duration) -> bool {
     let ms = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
     // SAFETY: one valid pollfd for the length of the call.
     unsafe { poll(&mut fd, 1, ms) > 0 }
-}
-
-/// `clean` applied to every string inside a JSON value.
-pub fn clean_value(v: &serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match v {
-        Value::String(s) => Value::String(clean(s)),
-        Value::Array(a) => Value::Array(a.iter().map(clean_value).collect()),
-        Value::Object(o) => {
-            Value::Object(o.iter().map(|(k, v)| (clean(k), clean_value(v))).collect())
-        }
-        other => other.clone(),
-    }
 }
 
 #[cfg(test)]
