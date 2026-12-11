@@ -31,7 +31,7 @@ jobs:
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           code=true
-          if [ -n "$BASE" ] && [ "${BASE//0/}" != "" ] && files=$(git diff --name-only "$BASE...$HEAD"); then
+          if [ -n "$BASE" ] && [ "${BASE//0/}" != "" ] && files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
             code=false
             while IFS= read -r f; do
               [ -n "$f" ] || continue
