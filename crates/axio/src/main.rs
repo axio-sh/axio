@@ -337,12 +337,9 @@ fn sessions_main(
         return Ok(());
     }
     for s in rows {
-        let id = s.path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
-        let label: String = s
-            .label()
-            .lines()
-            .next()
-            .unwrap_or("")
+        let id = session::plain(s.path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
+        let shown = s.label();
+        let label: String = session::plain(shown.lines().next().unwrap_or(""))
             .chars()
             .take(80)
             .collect();

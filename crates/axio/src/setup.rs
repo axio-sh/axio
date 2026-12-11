@@ -65,19 +65,12 @@ impl SetupHost for Console {
                 3600..86_400 => format!("{}h ago", secs / 3600),
                 _ => format!("{}d ago", secs / 86_400),
             };
-            let first: String = s
-                .label()
-                .lines()
-                .next()
-                .unwrap_or("")
+            let shown = s.label();
+            let first: String = session::plain(shown.lines().next().unwrap_or(""))
                 .chars()
                 .take(70)
                 .collect();
-            eprintln!(
-                "{:>2}  {age:>8}  {first}  \x1b[2m({} messages)\x1b[0m",
-                i + 1,
-                s.messages
-            );
+            eprintln!("{:>2}  {age:>8}  {first}", i + 1);
         }
         let line = ask("Continue which? [1] ")?;
         let n = match line.trim() {

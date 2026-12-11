@@ -1406,11 +1406,8 @@ fn list(home: &Path, params: &Value) -> Value {
             let Some(cwd) = s.cwd.clone() else {
                 continue;
             };
-            let title: String = s
-                .label()
-                .lines()
-                .next()
-                .unwrap_or("")
+            let label = s.label();
+            let title: String = crate::session::plain(label.lines().next().unwrap_or(""))
                 .chars()
                 .take(80)
                 .collect();

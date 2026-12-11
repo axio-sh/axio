@@ -612,8 +612,8 @@ pub fn resume(agent: &mut Agent, term: &mut ui::Term, dir: &Path) {
         .map(|s| {
             let secs = now.duration_since(s.modified).map_or(0, |d| d.as_secs());
             Choice::new(
-                s.label().lines().next().unwrap_or("").to_string(),
-                format!("{} · {} messages", age(secs), s.messages),
+                session::plain(s.label().lines().next().unwrap_or("")),
+                age(secs),
             )
         })
         .collect();
@@ -677,6 +677,8 @@ pub fn fork(agent: &mut Agent, term: &ui::Term, home: &Path, cwd: &Path) {
             let label = session::title(&session.path).ok().flatten();
             agent.messages = messages;
             agent.context = agent.estimated_context();
+            // The parent's /undo and /rewind logs name the parent's files.
+            agent.detach_edits();
             agent.session = Some(session);
             match label {
                 Some(name) => note(term, &format!("forked: {name}")),
@@ -705,15 +707,12 @@ pub fn sessions(term: &ui::Term, dir: &Path, query: &str) {
         );
     }
     for s in &rows {
-        let label: String = s
-            .label()
-            .lines()
-            .next()
-            .unwrap_or("")
+        let shown = s.label();
+        let label: String = session::plain(shown.lines().next().unwrap_or(""))
             .chars()
             .take(70)
             .collect();
-        let id = s.path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+        let id = session::plain(s.path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
         note(term, &format!("{id}  {label}"));
     }
 }

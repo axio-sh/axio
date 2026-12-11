@@ -2,7 +2,7 @@ use crate::compact;
 use crate::message::{Block, Message};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// An append-only JSONL transcript: a header line, then one line per message.
@@ -69,48 +69,14 @@ impl Session {
         self.write_line(&json!({"type": "compaction", "summary": summary}))
     }
 
-    /// Stores `title` on the header. The field is new, so a reader that only
-    /// knows messages, compaction and rewind leaves it alone. The lines after
-    /// the header are copied unchanged: a title is not a change to history.
+    /// Stores `title` beside the transcript, never inside it. Another handle
+    /// can keep appending to the session file while this one renames.
     pub fn set_title(&mut self, title: &str) -> Result<(), String> {
         let title = sanitize_title(title);
         if title.is_empty() {
             return Err("a session name cannot be empty".into());
         }
-        let path = self.path.clone();
-        self.file
-            .flush()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        // Drop the transcript fd before replacing the file. Windows will not
-        // rename over an open file, and an append fd would keep writing to
-        // the inode this path used to name.
-        let hold_path = std::env::temp_dir().join(format!(
-            "axio-session-hold-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let hold = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&hold_path)
-            .map_err(|e| format!("{}: {e}", hold_path.display()))?;
-        drop(std::mem::replace(&mut self.file, hold));
-        let result = rewrite_title(&path, &title);
-        match crate::private::append(&path) {
-            Ok(file) => {
-                drop(std::mem::replace(&mut self.file, file));
-                let _ = std::fs::remove_file(&hold_path);
-                result
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&hold_path);
-                Err(format!("{}: {e}", path.display()))
-            }
-        }
+        write_sidecar(&self.path, &title)
     }
 
     fn write_line(&mut self, v: &Value) -> Result<(), String> {
@@ -272,32 +238,97 @@ pub fn named(home: &Path, given: &Path) -> Result<PathBuf, String> {
 /// The copy is titled `<title> (fork)`, or the first prompt when the parent
 /// was never named.
 pub fn fork(home: &Path, parent: &Path, cwd: &Path) -> Result<PathBuf, String> {
-    let original = std::fs::read(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let lines = std::str::from_utf8(&original)
-        .map_err(|_| format!("{}: session is not utf-8", parent.display()))?;
-    let mut session = Session::create(&dir_for(home, cwd), cwd)?;
-    if session.path == parent {
+    use std::io::Read;
+    let captured = std::fs::metadata(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?
+        .len() as usize;
+    let mut file = File::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let mut snapshot = vec![0u8; captured];
+    let mut got = 0;
+    while got < captured {
+        match file.read(&mut snapshot[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{}: {e}", parent.display())),
+        }
+    }
+    snapshot.truncate(got);
+    // Only complete records. A line the parent is still writing stays there.
+    if let Some(i) = snapshot.iter().rposition(|b| *b == b'\n') {
+        snapshot.truncate(i + 1);
+    } else {
+        snapshot.clear();
+    }
+    let body = match snapshot.iter().position(|b| *b == b'\n') {
+        Some(i) => &snapshot[i + 1..],
+        None => &[][..],
+    };
+    let dir = dir_for(home, cwd);
+    let child = reserve_session(&dir)?;
+    if child == parent {
+        let _ = std::fs::remove_file(&child);
         return Err("the fork would write over its parent".into());
     }
-    for line in lines.lines().skip(1).filter(|l| !l.trim().is_empty()) {
-        writeln!(session.file, "{line}").map_err(|e| format!("{}: {e}", session.path.display()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let header = json!({
+        "type": "session",
+        "version": 1,
+        "cwd": cwd.display().to_string(),
+        "created_ms": now.as_millis() as u64,
+    });
+    let mut out = Vec::new();
+    writeln!(out, "{header}").map_err(|e| e.to_string())?;
+    out.extend_from_slice(body);
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        child
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("session.jsonl"),
+        std::process::id()
+    );
+    let tmp = child.with_file_name(tmp_name);
+    if let Err(e) = crate::private::write(&tmp, &out) {
+        let _ = std::fs::remove_file(&child);
+        return Err(format!("{}: {e}", tmp.display()));
     }
-    session.set_title(&fork_title(lines))?;
-    let after = std::fs::read(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    if after != original {
-        return Err("fork changed the original session".into());
+    if let Err(e) = replace_file(&tmp, &child) {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&child);
+        return Err(e);
     }
-    Ok(session.path)
+    write_sidecar(&child, &fork_title(parent, &snapshot))?;
+    Ok(child)
 }
 
-/// The title stored on a session's header, if it has one.
+/// The title stored beside the session, or on its header for an older file.
 pub fn title(path: &Path) -> Result<Option<String>, String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut first = String::new();
-    BufReader::new(file)
-        .read_line(&mut first)
-        .map_err(|e| e.to_string())?;
-    Ok(header_title(&first))
+    if let Some(title) = read_sidecar(path) {
+        return Ok(Some(title));
+    }
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    use std::io::Read;
+    let mut byte = [0u8; 1];
+    loop {
+        match file.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => buf.push(byte[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let Ok(text) = std::str::from_utf8(&buf) else {
+        return Ok(None);
+    };
+    Ok(header_title(text))
 }
 
 /// Sessions are grouped by working directory, like `--Users-me-project--`.
@@ -366,13 +397,41 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// The title, or the first prompt when this session was never named.
-    pub fn label(&self) -> &str {
-        self.title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&self.first_prompt)
+    /// The title, the first prompt, or the session id when neither was readable.
+    pub fn label(&self) -> String {
+        if let Some(title) = self.title.as_deref().filter(|t| !t.is_empty()) {
+            return title.to_string();
+        }
+        if !self.first_prompt.is_empty() {
+            return self.first_prompt.clone();
+        }
+        self.path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session")
+            .to_string()
     }
+}
+
+/// One line, with control characters removed, for a label printed at the terminal.
+pub fn plain(text: &str) -> String {
+    let cleaned = crate::text::clean(text);
+    let mut out = String::with_capacity(cleaned.len());
+    let mut gap = false;
+    for c in cleaned.chars() {
+        if c == '\n' || c == '\r' || c == '\t' {
+            gap = true;
+            continue;
+        }
+        if gap {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            gap = false;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The sessions in `dir`, most recently used first.
@@ -380,7 +439,7 @@ pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
     // Only the newest few are opened, however many sessions there are.
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path))
+        .filter_map(|path| preview(&path).map(|found| found.summary))
         .take(limit)
         .collect()
 }
@@ -395,20 +454,27 @@ pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
     by_last_use(dir)
         .into_iter()
         .filter_map(|path| preview(&path))
-        .filter(|s| {
-            s.title.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                || s.first_prompt.to_lowercase().contains(&q)
+        .filter(|found| {
+            found
+                .summary
+                .title
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&q)
+                || found.prompt.to_lowercase().contains(&q)
         })
+        .map(|found| found.summary)
         .collect()
 }
 
 /// Newlines become a single space, then the ends are trimmed. A title stays
 /// one line in the picker.
 fn sanitize_title(title: &str) -> String {
-    let mut out = String::with_capacity(title.len());
+    let mut out = String::with_capacity(title.len().min(SUMMARY_CAP));
     let mut gap = false;
     for c in title.chars() {
-        if c == '\n' || c == '\r' {
+        if c.is_control() {
             gap = true;
             continue;
         }
@@ -419,8 +485,11 @@ fn sanitize_title(title: &str) -> String {
             gap = false;
         }
         out.push(c);
+        if out.len() >= SUMMARY_CAP {
+            break;
+        }
     }
-    out.trim().to_string()
+    cap_summary(out.trim())
 }
 
 fn header_title(line: &str) -> Option<String> {
@@ -434,72 +503,89 @@ fn header_title(line: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-fn fork_title(transcript: &str) -> String {
-    let mut stored = None;
-    let mut prompt = None;
-    for line in transcript.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if v["type"] == "session" {
-            stored = v["title"]
-                .as_str()
-                .map(sanitize_title)
-                .filter(|t| !t.is_empty());
-            if stored.is_some() {
-                break;
-            }
-            continue;
-        }
-        if let Some(text) = user_text_of(&v) {
-            prompt = text.lines().next().map(|l| l.trim().to_string());
-            break;
-        }
-    }
+fn fork_title(parent: &Path, snapshot: &[u8]) -> String {
+    let stored = read_sidecar(parent).or_else(|| {
+        let header = snapshot.split(|b| *b == b'\n').next().unwrap_or_default();
+        let text = std::str::from_utf8(header).ok()?;
+        header_title(text)
+    });
+    let prompt = if stored.is_none() {
+        snapshot.split(|b| *b == b'\n').skip(1).find_map(|line| {
+            let text = std::str::from_utf8(line).ok()?;
+            let v = serde_json::from_str::<Value>(text).ok()?;
+            user_text_of(&v)
+        })
+    } else {
+        None
+    };
     let base = stored.or(prompt).unwrap_or_default();
-    if base.is_empty() {
+    let named = if base.is_empty() {
         "(fork)".into()
     } else {
         format!("{base} (fork)")
-    }
+    };
+    sanitize_title(&named)
 }
 
-fn rewrite_title(path: &Path, title: &str) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let bytes = std::fs::read(path).map_err(err)?;
-    let nl = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
-    let mut header: Value = serde_json::from_slice(&bytes[..nl]).unwrap_or_else(|_| {
-        json!({
-            "type": "session",
-            "version": 1,
-        })
-    });
-    header["title"] = json!(title);
-    let mut out = Vec::new();
-    writeln!(out, "{header}").map_err(|e| e.to_string())?;
-    if nl < bytes.len() {
-        out.extend_from_slice(&bytes[nl + 1..]);
-    }
-    let name = path
+fn sidecar_path(session: &Path) -> PathBuf {
+    let stem = session
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session");
+    session.with_file_name(format!("{stem}.title"))
+}
+
+fn write_sidecar(session: &Path, title: &str) -> Result<(), String> {
+    let dest = sidecar_path(session);
+    let name = dest
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("session.jsonl");
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    if let Err(e) = crate::private::write(&tmp, &out) {
-        return Err(format!("{}: {e}", tmp.display()));
-    }
-    let replaced = replace_file(&tmp, path);
+        .unwrap_or("session.title");
+    let tmp = dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    crate::private::write(&tmp, title.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let replaced = replace_file(&tmp, &dest);
     if replaced.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     replaced
+}
+
+fn read_sidecar(session: &Path) -> Option<String> {
+    let bytes = std::fs::read(sidecar_path(session)).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let title = sanitize_title(text);
+    (!title.is_empty()).then_some(title)
+}
+
+/// An empty session file created exclusively, so two forks cannot share a path.
+fn reserve_session(dir: &Path) -> Result<PathBuf, String> {
+    crate::private::dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let millis = now.as_millis();
+    let pid = std::process::id();
+    for n in 0..1000 {
+        let name = if n == 0 {
+            format!("{millis:013}-{pid}.jsonl")
+        } else {
+            format!("{millis:013}-{pid}-{n}.jsonl")
+        };
+        let path = dir.join(name);
+        match crate::private::options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => {
+                drop(file);
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("{}: could not name a new session", dir.display()))
 }
 
 /// Moves `tmp` onto `dest`. Unix rename replaces `dest`. Windows will not,
@@ -538,109 +624,119 @@ fn cap_summary(text: &str) -> String {
     text[..end].to_string()
 }
 
-/// Title, directory and first prompt from the start of the file. Reading
-/// stops at the first user prompt, and never past [`LIST_BYTES`].
-fn preview(path: &Path) -> Option<Summary> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+/// Title, directory and first prompt from the start of the file. Metadata
+/// comes only from physical line 1, and only when that line is valid UTF-8.
+/// Reading stops at the first user prompt and never past [`LIST_BYTES`].
+/// `prompt` is the first user text before it is clipped for display.
+fn preview(path: &Path) -> Option<Found> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let oversized = meta.len() > LIST_BYTES as u64;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut left = LIST_BYTES;
-    let mut title = None;
+    let mut reader = BufReader::new(file.take(LIST_BYTES as u64));
+    let mut title = read_sidecar(path);
     let mut cwd = None;
-    let mut first_prompt = String::new();
+    let mut prompt = String::new();
     let mut messages = 0usize;
     let mut last_user = false;
-    while left > 0 {
-        let Some(line) = read_bounded_line(&mut reader, &mut left).ok()? else {
-            break;
-        };
-        if line.is_empty() {
+    let mut line_no = 0usize;
+    while let Some(raw) = read_capped_line(&mut reader).ok().flatten() {
+        if raw.is_empty() {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        line_no += 1;
+        let Ok(text) = std::str::from_utf8(&raw) else {
+            // A damaged header contributes no cwd or title. Later bad lines
+            // are skipped; the records after them can still be listed.
             continue;
         };
-        if v["type"] == "session" {
-            title = v["title"]
-                .as_str()
-                .map(sanitize_title)
-                .filter(|t| !t.is_empty())
-                .map(|t| cap_summary(&t));
+        let Ok(v) = serde_json::from_str::<Value>(text.trim()) else {
+            continue;
+        };
+        if line_no == 1 && v["type"] == "session" {
+            if title.is_none() {
+                title = header_title(text);
+            }
             cwd = v["cwd"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
+                .map(str::to_string);
+            continue;
+        }
+        if v["type"] == "session" {
             continue;
         }
         note_value(&v, &mut messages, &mut last_user);
         if let Some(text) = user_text_of(&v) {
-            first_prompt = cap_summary(&text);
+            prompt = text;
             break;
         }
     }
-    if messages == 0 && title.is_none() {
+    if messages == 0 && title.is_none() && prompt.is_empty() && !oversized {
         return None;
     }
-    Some(Summary {
-        path: path.to_path_buf(),
-        modified,
-        title,
-        cwd,
-        first_prompt,
-        messages,
+    Some(Found {
+        summary: Summary {
+            path: path.to_path_buf(),
+            modified,
+            title,
+            cwd,
+            first_prompt: cap_summary(&prompt),
+            messages,
+        },
+        prompt,
     })
 }
 
-/// The next line, stopping once `left` bytes have been taken. A line that
-/// would cross the bound is not returned, so a partial JSON object is not parsed.
-fn read_bounded_line(
-    reader: &mut BufReader<File>,
-    left: &mut usize,
-) -> std::io::Result<Option<String>> {
-    if *left == 0 {
-        return Ok(None);
-    }
+struct Found {
+    summary: Summary,
+    /// The first user text before the display cap, so search can match it.
+    prompt: String,
+}
+
+/// The next line. `reader` is already limited, and a short `read` is fine:
+/// the buffer asks again until a newline or the end.
+fn read_capped_line(reader: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
+    enum Step {
+        End,
+        Newline(usize),
+        More(usize),
+    }
     loop {
         let step = {
             let available = reader.fill_buf()?;
             if available.is_empty() {
-                None
+                Step::End
+            } else if let Some(i) = available.iter().position(|b| *b == b'\n') {
+                line.extend_from_slice(&available[..i]);
+                Step::Newline(i + 1)
             } else {
-                let take = available.len().min(*left);
-                if let Some(i) = available[..take].iter().position(|b| *b == b'\n') {
-                    line.extend_from_slice(&available[..i]);
-                    Some((i + 1, true))
-                } else if take < available.len() {
-                    Some((take, false))
-                } else {
-                    line.extend_from_slice(&available[..take]);
-                    Some((take, false))
+                let n = available.len();
+                line.extend_from_slice(available);
+                Step::More(n)
+            }
+        };
+        match step {
+            Step::End => {
+                if line.is_empty() {
+                    return Ok(None);
                 }
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(Some(line));
             }
-        };
-        let Some((used, newline)) = step else {
-            break;
-        };
-        reader.consume(used);
-        *left -= used;
-        if newline {
-            if line.last() == Some(&b'\r') {
-                line.pop();
+            Step::Newline(n) => {
+                reader.consume(n);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(Some(line));
             }
-            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
-        }
-        if *left == 0 {
-            return Ok(None);
+            Step::More(n) => reader.consume(n),
         }
     }
-    if line.is_empty() {
-        return Ok(None);
-    }
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
-    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
 fn note_value(v: &Value, messages: &mut usize, last_user: &mut bool) {
@@ -853,13 +949,6 @@ mod tests {
         dir
     }
 
-    fn body_after_header(bytes: &[u8]) -> &[u8] {
-        match bytes.iter().position(|b| *b == b'\n') {
-            Some(i) => &bytes[i + 1..],
-            None => &[],
-        }
-    }
-
     #[test]
     fn a_title_round_trips() {
         let dir = scratch("title");
@@ -869,27 +958,141 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         s.set_title("Ship the parser").unwrap();
         assert_eq!(title(&path).unwrap().as_deref(), Some("Ship the parser"));
-        let after = std::fs::read(&path).unwrap();
         assert_eq!(
-            body_after_header(&after),
-            body_after_header(&before),
-            "a title is a field on the header, and the transcript bytes stay"
+            std::fs::read(&path).unwrap(),
+            before,
+            "a title is not written into the transcript"
         );
-        let header: Value =
-            serde_json::from_slice(&after[..after.iter().position(|b| *b == b'\n').unwrap()])
-                .unwrap();
-        assert_eq!(header["type"], "session");
-        assert_eq!(header["title"], "Ship the parser");
-        assert_eq!(header["cwd"], "/w");
         assert_eq!(load(&path).unwrap()[0].text(), "hello");
         s.set_title("hello\nworld\r\nagain").unwrap();
         assert_eq!(title(&path).unwrap().as_deref(), Some("hello world again"));
-        let renamed = std::fs::read(&path).unwrap();
-        assert_eq!(
-            body_after_header(&renamed),
-            body_after_header(&before),
-            "renaming still leaves the transcript bytes"
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_read_still_reaches_the_first_prompt() {
+        struct OneByte<'a> {
+            data: &'a [u8],
+            at: usize,
+        }
+        impl Read for OneByte<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.at >= self.data.len() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.data[self.at];
+                self.at += 1;
+                Ok(1)
+            }
+        }
+        let raw = b"{\"type\":\"session\",\"version\":1,\"cwd\":\"/w\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n";
+        let mut reader = BufReader::new(OneByte { data: raw, at: 0 }.take(LIST_BYTES as u64));
+        let header = read_capped_line(&mut reader).unwrap().unwrap();
+        assert!(std::str::from_utf8(&header).unwrap().contains("/w"));
+        let message = read_capped_line(&mut reader).unwrap().unwrap();
+        assert!(std::str::from_utf8(&message).unwrap().contains("kept"));
+    }
+
+    #[test]
+    fn renaming_does_not_drop_an_append_on_another_handle() {
+        let dir = scratch("two-handles");
+        let mut writer = Session::create(&dir, Path::new("/w")).unwrap();
+        writer.append(&Message::user_text("before")).unwrap();
+        let path = writer.path.clone();
+        let mut other = Session::open(path.clone()).unwrap();
+        writer.set_title("Name").unwrap();
+        other.append(&Message::user_text("after")).unwrap();
+        drop(writer);
+        drop(other);
+        let loaded = load(&path).unwrap();
+        assert!(
+            loaded.iter().any(|m| m.text().contains("after")),
+            "an append after rename must still be in the file: {loaded:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_title_drops_controls_and_is_capped_before_it_is_stored() {
+        let dir = scratch("controls");
+        let mut s = Session::create(&dir, Path::new("/w")).unwrap();
+        s.append(&Message::user_text("hello")).unwrap();
+        let path = s.path.clone();
+        let huge = format!("\x1b[31m{}", "A".repeat(70_000));
+        s.set_title(&huge).unwrap();
+        drop(s);
+        let stored = title(&path).unwrap().unwrap();
+        assert!(stored.len() <= 1024, "{}", stored.len());
+        assert!(stored.chars().all(|c| !c.is_control()), "{stored:?}");
+        assert_eq!(
+            recent(&dir, 10).len(),
+            1,
+            "a long title must not hide the session"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fork_copies_complete_records_and_allows_the_parent_to_grow() {
+        let home = scratch("fork-race");
+        let cwd = home.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut parent = Session::create(&dir_for(&home, &cwd), &cwd).unwrap();
+        parent.append(&Message::user_text("kept")).unwrap();
+        let path = parent.path.clone();
+        drop(parent);
+        // An append that has not finished its line must not be copied.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"type\":\"mess PARTIAL")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let copy = fork(&home, &path, &cwd).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let child = std::fs::read_to_string(&copy).unwrap();
+        assert!(!child.contains("PARTIAL"), "{child}");
+        assert_eq!(load(&copy).unwrap()[0].text(), "kept");
+        // Growing the parent after the snapshot is not a failed fork.
+        let mut again = Session::open(path).unwrap();
+        again.append(&Message::user_text("later")).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_damaged_header_does_not_invent_cwd_or_take_a_later_one() {
+        let dir = scratch("damaged");
+        let path = dir.join("s.jsonl");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"{\"type\":\"session\",\"cwd\":\"/w\xff\"}\n");
+        bytes.extend_from_slice(b"{\"type\":\"session\",\"cwd\":\"/evil\",\"title\":\"stolen\"}\n");
+        bytes.extend_from_slice(
+            b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n",
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let listed = recent(&dir, 10);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].cwd, None);
+        assert!(listed[0].title.is_none());
+        assert_eq!(listed[0].first_prompt, "kept");
+        assert!(!listed[0].label().contains('\u{FFFD}'));
+        assert_eq!(load(&path).unwrap()[0].text(), "kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_first_prompt_is_still_listed() {
+        let dir = scratch("oversize");
+        let mut s = Session::create(&dir, Path::new("/w")).unwrap();
+        let id = s.path.file_stem().unwrap().to_str().unwrap().to_string();
+        s.append(&Message::user_text("x".repeat(LIST_BYTES + 80)))
+            .unwrap();
+        drop(s);
+        let listed = recent(&dir, 10);
+        assert_eq!(listed.len(), 1, "the session must stay in the list");
+        assert_eq!(listed[0].label(), id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
