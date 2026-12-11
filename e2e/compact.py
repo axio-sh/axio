@@ -1,5 +1,6 @@
 """Automatic compaction: a big context triggers a summary, then the turn goes on."""
 import re, http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 seen = []
 class Stub(http.server.BaseHTTPRequestHandler):

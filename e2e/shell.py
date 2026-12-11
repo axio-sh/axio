@@ -1,5 +1,6 @@
 """`!command` runs in the shell without the model; its output goes with the next message."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 bodies = []
 class Stub(http.server.BaseHTTPRequestHandler):

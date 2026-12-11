@@ -1,6 +1,7 @@
 """axio acp: a client on stdin/stdout against a stub model. Every stdout line
 must be JSON-RPC; a Bash call asks permission; closing stdin ends the process."""
 import http.server, json, os, subprocess, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 n = [0]
 class Stub(http.server.BaseHTTPRequestHandler):

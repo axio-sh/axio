@@ -1,6 +1,7 @@
 """First interactive run with no one signed in: every way to sign in is
 offered, a key is saved to auth.json, and leaving the list still gets a prompt."""
 import http.server, json, os, pty, select, stat, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 
 class Models(http.server.BaseHTTPRequestHandler):

@@ -1,4 +1,5 @@
 import http.server, json, os, subprocess, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 script = [
     ('TodoWrite', {'todos': [{'content': 'find the bug', 'status': 'in_progress'}, {'content': 'fix it', 'status': 'pending'}]}),

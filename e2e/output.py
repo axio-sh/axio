@@ -1,5 +1,6 @@
 """/output prints the whole result the tool header summarized."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 n = [0]
 class Stub(http.server.BaseHTTPRequestHandler):

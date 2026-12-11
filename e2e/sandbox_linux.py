@@ -1,5 +1,6 @@
 """The sandbox module on Linux: Bash and Write limits under -p full."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME, PROJ = sys.argv[1], sys.argv[2], sys.argv[3]
 outside = os.path.expanduser('~/outside.txt')
 calls = [

@@ -1,5 +1,6 @@
 """-p with a prompt argument must not hang on a stdin that stays open, and must still read late input."""
 import http.server, json, os, subprocess, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 seen = []
 class Stub(http.server.BaseHTTPRequestHandler):
