@@ -160,6 +160,10 @@ pub fn replace_exe(new: &Path, exe: &Path) -> Result<(), String> {
         drop(file);
         std::fs::set_permissions(&tmp, meta.permissions())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        // The mode is metadata the data flush above did not cover.
+        std::fs::File::open(&tmp)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
         swap(&tmp, exe)
     })();
     if written.is_err() {
@@ -172,7 +176,17 @@ pub fn replace_exe(new: &Path, exe: &Path) -> Result<(), String> {
 fn swap(tmp: &Path, exe: &Path) -> Result<(), String> {
     // rename replaces the path in one step; the running process keeps the
     // old file open until it exits.
-    std::fs::rename(tmp, exe).map_err(|e| format!("{}: {e}", exe.display()))
+    std::fs::rename(tmp, exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    // Flush the directory so the rename itself survives a crash.
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    std::fs::File::open(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| {
+            format!(
+                "{}: {e} (the new ax-dev is in place but may not survive a crash)",
+                dir.display()
+            )
+        })
 }
 
 #[cfg(windows)]
@@ -185,13 +199,28 @@ fn swap(tmp: &Path, exe: &Path) -> Result<(), String> {
 /// take its place.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn swap_aside(tmp: &Path, exe: &Path) -> Result<(), String> {
+    swap_aside_with(tmp, exe, |from, to| std::fs::rename(from, to))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn swap_aside_with(
+    tmp: &Path,
+    exe: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let dir = exe
         .parent()
         .ok_or_else(|| format!("refusing to replace {}", exe.display()))?;
     let aside = paths::unique_temp(dir, ASIDE);
-    std::fs::rename(exe, &aside).map_err(|e| format!("{}: {e}", exe.display()))?;
-    if let Err(e) = std::fs::rename(tmp, exe) {
-        let _ = std::fs::rename(&aside, exe);
+    rename(exe, &aside).map_err(|e| format!("{}: {e}", exe.display()))?;
+    if let Err(e) = rename(tmp, exe) {
+        if let Err(back) = rename(&aside, exe) {
+            return Err(format!(
+                "the old ax-dev is not at {exe} any more: the new one could not be moved there ({e}) and the old one could not be moved back ({back}). It is at {aside}; restore it with: Move-Item -LiteralPath '{aside}' -Destination '{exe}'",
+                exe = exe.display(),
+                aside = aside.display()
+            ));
+        }
         return Err(format!("{}: {e}", exe.display()));
     }
     // Fails while the old copy is still running; `remove_aside` retries later.
@@ -387,6 +416,35 @@ mod tests {
         assert!(err.contains("missing"), "{err}");
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(names(&root.0), ["ax-dev", "built"]);
+    }
+
+    #[test]
+    fn a_failed_rollback_says_where_the_old_binary_is_and_how_to_restore_it() {
+        let root = temp("rollback");
+        let exe = root.0.join("ax-dev.exe");
+        let tmp = root.0.join("next");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&tmp, b"new").unwrap();
+        // Moving the old binary aside works; moving anything onto exe fails.
+        let err = swap_aside_with(&tmp, &exe, |from, to| {
+            if to == exe {
+                Err(std::io::Error::other("denied"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        let aside: Vec<String> = names(&root.0)
+            .into_iter()
+            .filter(|n| n.starts_with(".ax-dev-old."))
+            .collect();
+        assert_eq!(aside.len(), 1, "{:?}", names(&root.0));
+        let aside = root.0.join(&aside[0]);
+        assert_eq!(std::fs::read(&aside).unwrap(), b"old");
+        assert!(!exe.exists());
+        assert!(err.contains("is not at"), "{err}");
+        assert!(err.contains(&aside.display().to_string()), "{err}");
+        assert!(err.contains("Move-Item"), "{err}");
     }
 
     #[test]
