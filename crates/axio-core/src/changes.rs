@@ -5,7 +5,7 @@
 //! their own.
 
 use crate::crypto::sha256;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, Read, Seek, Write};
@@ -405,8 +405,11 @@ impl Log {
 /// A record as a session line. The old bytes go in while the bounds allow,
 /// counted in `kept`; otherwise the line says why only the hash is there.
 fn line(c: &FileChange, kept: &mut usize) -> Value {
-    let hex =
-        |h: &Hash| json!({"sha256": h.iter().map(|b| format!("{b:02x}")).collect::<String>()});
+    let hex = |h: &Hash| -> Value {
+        let mut v = Map::new();
+        v.insert("sha256".into(), crate::crypto::hex(h).into());
+        v.into()
+    };
     let before = match &c.before {
         Base::Absent => Value::Null,
         Base::Hashed(h) | Base::Stored(h, _) => hex(h),
@@ -426,14 +429,28 @@ fn line(c: &FileChange, kept: &mut usize) -> Value {
             v
         }
     };
-    let mut v = json!({"type": "change", "n": c.n, "at": c.at, "call": c.call,
-        "path": c.path.display().to_string(), "before": before,
-        "after": c.after.as_ref().map(hex), "file": c.file.map(|(d, i)| [d, i]),
-        "remote": c.remote});
-    if let Some(of) = c.of {
-        v["of"] = of.into();
+    let fields = [
+        ("type", "change".into()),
+        ("n", c.n.into()),
+        ("at", c.at.into()),
+        ("call", c.call.as_str().into()),
+        ("path", c.path.display().to_string().into()),
+        ("before", before),
+        ("after", c.after.as_ref().map_or(Value::Null, hex)),
+        (
+            "file",
+            c.file.map_or(Value::Null, |(d, i)| vec![d, i].into()),
+        ),
+        ("remote", c.remote.into()),
+        ("of", c.of.map_or(Value::Null, Value::from)),
+    ];
+    let mut v = Map::new();
+    for (k, x) in fields {
+        if k != "of" || !x.is_null() {
+            v.insert(k.into(), x);
+        }
     }
-    v
+    v.into()
 }
 
 /// A file's identity, and its link count.
