@@ -7,6 +7,13 @@ requests in `axio-sh/axio` (formerly `umbra-me/axio`). Versions follow
 
 ## Unreleased
 
+### Changed
+
+- Axio opens before its MCP servers have connected. A server that takes
+  more than 30 seconds in total to connect is left out of the first turn
+  with a visible line, and its tools join from the next turn. Before,
+  Axio waited up to 60 seconds at start (#229).
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
