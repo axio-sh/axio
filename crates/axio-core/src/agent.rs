@@ -30,10 +30,10 @@ fn spec_size(t: &ToolSpec) -> usize {
 }
 
 fn load_tools_spec() -> ToolSpec {
-    ToolSpec {
-        name: LOAD_TOOLS.into(),
-        description: "Loads MCP tools from the list in the system prompt. Call them in your next reply; nothing else is needed in between. They stay loaded for the rest of the session.".into(),
-        schema: json!({
+    ToolSpec::with_schema(
+        LOAD_TOOLS,
+        "Loads MCP tools from the list in the system prompt. Call them in your next reply; nothing else is needed in between. They stay loaded for the rest of the session.",
+        r#"{
             "type": "object",
             "properties": {
                 "names": {
@@ -43,8 +43,8 @@ fn load_tools_spec() -> ToolSpec {
                 }
             },
             "required": ["names"]
-        }),
-    }
+        }"#,
+    )
 }
 
 /// The system prompt's list of held-back tools: each name with the first

@@ -4,7 +4,7 @@ pub use crate::path::resolve;
 pub use crate::process::kill;
 pub use crate::text::strip_ansi;
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
@@ -58,10 +58,10 @@ pub fn run_with(
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
-        ToolSpec {
-            name: "Read".into(),
-            description: "Read a text file, or look at an image (PNG, JPEG, GIF or WebP). Text is cut at 2000 lines or 50KB; use offset and limit to page through larger files.".into(),
-            schema: json!({
+        ToolSpec::with_schema(
+            "Read",
+            "Read a text file, or look at an image (PNG, JPEG, GIF or WebP). Text is cut at 2000 lines or 50KB; use offset and limit to page through larger files.",
+            r#"{
                 "type": "object",
                 "properties": {
                     "file_path": {"type": "string", "description": "File path, relative to the working directory or absolute"},
@@ -70,12 +70,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 },
                 "required": ["file_path"],
                 "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: "Write".into(),
-            description: "Write a file, creating parent directories and replacing any existing content.".into(),
-            schema: json!({
+            }"#,
+        ),
+        ToolSpec::with_schema(
+            "Write",
+            "Write a file, creating parent directories and replacing any existing content.",
+            r#"{
                 "type": "object",
                 "properties": {
                     "file_path": {"type": "string"},
@@ -83,12 +83,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 },
                 "required": ["file_path", "content"],
                 "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: "Edit".into(),
-            description: "Replace exact text in a file. old_string must match exactly once, whitespace included; add surrounding lines to make it unique, or set replace_all to change every occurrence (handy for renames). An empty old_string creates a new file containing new_string.".into(),
-            schema: json!({
+            }"#,
+        ),
+        ToolSpec::with_schema(
+            "Edit",
+            "Replace exact text in a file. old_string must match exactly once, whitespace included; add surrounding lines to make it unique, or set replace_all to change every occurrence (handy for renames). An empty old_string creates a new file containing new_string.",
+            r#"{
                 "type": "object",
                 "properties": {
                     "file_path": {"type": "string"},
@@ -98,12 +98,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 },
                 "required": ["file_path", "old_string", "new_string"],
                 "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: "Bash".into(),
-            description: "Run a bash command in the working directory. Returns stdout and stderr combined. Long output keeps its beginning and end, and the result names a log file holding the full output, which you can read or search.".into(),
-            schema: json!({
+            }"#,
+        ),
+        ToolSpec::with_schema(
+            "Bash",
+            "Run a bash command in the working directory. Returns stdout and stderr combined. Long output keeps its beginning and end, and the result names a log file holding the full output, which you can read or search.",
+            r#"{
                 "type": "object",
                 "properties": {
                     "command": {"type": "string"},
@@ -111,8 +111,8 @@ pub fn specs() -> Vec<ToolSpec> {
                 },
                 "required": ["command"],
                 "additionalProperties": false
-            }),
-        },
+            }"#,
+        ),
     ]
 }
 
@@ -448,6 +448,7 @@ fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::path::PathBuf;
 
     fn tmp() -> PathBuf {
@@ -703,6 +704,33 @@ mod tests {
                 "TaskStop"
             ]
         );
+    }
+
+    #[test]
+    fn optional_tools_keep_their_wire_schemas() {
+        let tools = specs_for(Modules {
+            plan: true,
+            web: true,
+            background: true,
+            ..Modules::default()
+        });
+        for (name, expected) in [
+            (
+                "TodoWrite",
+                r#"{"additionalProperties":false,"properties":{"todos":{"items":{"properties":{"activeForm":{"type":"string"},"content":{"type":"string"},"status":{"enum":["pending","in_progress","completed"],"type":"string"}},"required":["content","status"],"type":"object"},"type":"array"}},"required":["todos"],"type":"object"}"#,
+            ),
+            (
+                "WebFetch",
+                r#"{"additionalProperties":false,"properties":{"prompt":{"description":"What to find on the page; leave out for the whole text","type":"string"},"url":{"description":"An http or https URL","type":"string"}},"required":["url"],"type":"object"}"#,
+            ),
+            (
+                "TaskStop",
+                r#"{"additionalProperties":false,"properties":{"task_id":{"type":"string"}},"required":["task_id"],"type":"object"}"#,
+            ),
+        ] {
+            let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+            assert_eq!(tool.schema.to_string(), expected, "{name}");
+        }
     }
 
     #[test]
