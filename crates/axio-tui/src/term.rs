@@ -317,7 +317,7 @@ impl Keys {
     /// Save other input for the prompt or dialog that will receive it.
     pub fn unfocused(&mut self) -> bool {
         while self.refill(Some(Duration::ZERO)).is_some() {
-            if let Some(key) = self.read_key(Duration::ZERO)
+            if let Some(key) = self.read_key(ESC_WAIT)
                 && key != Key::Other
             {
                 self.typed_ahead.push_back(key);
@@ -1011,8 +1011,8 @@ mod tests {
     fn focus_reports_update_state_without_eating_text() {
         let (tx, mut keys) = input();
         assert!(!keys.unfocused());
-        tx.send(b"\x1b[".to_vec()).unwrap();
-        tx.send(b"Oa".to_vec()).unwrap();
+        tx.send(b"\x1b".to_vec()).unwrap();
+        tx.send(b"[Oa".to_vec()).unwrap();
         assert!(keys.unfocused());
         assert_eq!(keys.next(), Some(Key::Char('a')));
         tx.send(b"\x1b[Ib".to_vec()).unwrap();
