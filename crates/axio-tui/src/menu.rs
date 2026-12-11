@@ -758,7 +758,8 @@ fn draw(lines: &[String], up: usize, (row, col): (usize, usize)) -> usize {
     if col > 0 {
         s.push_str(&format!("\x1b[{col}C"));
     }
-    print!("{s}");
+    // One frame, same mode as the prompt redraw.
+    print!("\x1b[?2026h{s}\x1b[?2026l");
     let _ = std::io::stdout().flush();
     row
 }
