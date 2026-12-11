@@ -243,6 +243,23 @@ fn mcp_commands_round_trip_without_revealing_environment() {
 }
 
 #[test]
+fn concurrent_mcp_adds_preserve_both_entries() {
+    let f = Fixture::new("mcp-concurrent");
+    std::thread::scope(|scope| {
+        for name in ["one", "two"] {
+            let f = &f;
+            scope.spawn(move || {
+                let out = f.run(&["mcp", "add", name, "--", "stub"], "");
+                assert!(out.status.success(), "{}", f.text(&out.stderr));
+            });
+        }
+    });
+    let out = f.run(&["mcp", "list"], "");
+    assert!(out.status.success(), "{}", f.text(&out.stderr));
+    assert_eq!(f.text(&out.stdout), "one  stub\ntwo  stub\n");
+}
+
+#[test]
 fn mcp_and_agents_listings_stop_where_they_did() {
     let f = Fixture::new("listings");
     f.noisy();

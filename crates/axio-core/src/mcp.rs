@@ -214,6 +214,7 @@ pub enum ConfigEdit {
 }
 
 /// Changes only the named entry, preserving config fields Axio does not use.
+#[cold]
 pub fn edit_config(path: &Path, name: &str, edit: ConfigEdit) -> Result<(), String> {
     let _held = crate::auth::hold(path)?;
     let mut doc = crate::auth::read_whole(path)?;
@@ -277,13 +278,16 @@ impl StdioConn {
     fn spawn(cfg: &ServerConfig, cwd: &Path) -> Result<StdioConn, String> {
         let mut child = Command::new(&cfg.command)
             .args(&cfg.args)
-            .envs(cfg.env.iter().filter_map(|(key, value)| {
-                if let Some(name) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-                    std::env::var_os(name).map(|v| (key, v))
-                } else {
-                    Some((key, value.into()))
-                }
-            }))
+            // A name saved by `mcp add --env` keeps its inherited value.
+            .envs(
+                cfg.env
+                    .iter()
+                    .filter(|(key, value)| {
+                        value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+                            != Some(key.as_str())
+                    })
+                    .map(|(key, value)| (key, value)),
+            )
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -916,10 +920,11 @@ impl Mcp {
         mcp
     }
 
+    #[cold]
     pub(crate) fn set_enabled(&mut self, config: &ServerConfig, enabled: bool) {
         let name = &config.name;
-        self.failed
-            .retain(|line| !line.starts_with(&format!("{name}: ")));
+        let prefix = format!("{name}: ");
+        self.failed.retain(|line| !line.starts_with(&prefix));
         if enabled {
             let mut server = Server::new(config.clone());
             let tools = server.connect(&self.cwd);
@@ -928,15 +933,14 @@ impl Mcp {
             server
                 .get_mut()
                 .is_ok_and(|server| &server.config.name == name)
-        }) {
-            if let Ok(server) = self.servers.remove(index).into_inner() {
-                self.specs
-                    .retain(|spec| !server.tools.iter().any(|(tool, _)| tool == &spec.name));
-                // A suspended tool's name must not change owners while it is off.
-                for (tool, original) in server.tools {
-                    if !self.reserved.iter().any(|(_, _, old)| old == &tool) {
-                        self.reserved.push((name.clone(), original, tool));
-                    }
+        }) && let Ok(server) = self.servers.remove(index).into_inner()
+        {
+            self.specs
+                .retain(|spec| !server.tools.iter().any(|(tool, _)| tool == &spec.name));
+            // A suspended tool's name must not change owners while it is off.
+            for (tool, original) in server.tools {
+                if !self.reserved.iter().any(|(_, _, old)| old == &tool) {
+                    self.reserved.push((name.clone(), original, tool));
                 }
             }
         }

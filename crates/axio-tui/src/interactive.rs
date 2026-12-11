@@ -647,6 +647,7 @@ fn panel(term: &ui::Term, title: &str, lines: &[String]) {
 }
 
 /// Lists configured MCP servers and their session controls.
+#[cold]
 pub fn mcp(agent: &mut Agent, term: &mut ui::Term, config: &mut crate::mcp::Config) {
     if config.servers.is_empty() && config.disabled.is_empty() {
         return note(

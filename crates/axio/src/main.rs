@@ -230,6 +230,7 @@ const MCP_USAGE: &str =
        axio mcp list [--project]
        axio mcp login|logout <name>";
 
+#[cold]
 fn mcp_config(action: &str, args: &[String]) -> Result<ExitCode, String> {
     let mut args = args.iter().map(String::as_str);
     let mut project = false;
