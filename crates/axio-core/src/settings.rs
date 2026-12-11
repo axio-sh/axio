@@ -318,6 +318,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn set_path_does_not_panic_when_a_parent_is_not_an_object() {
+        let home = tmp("set-path-shape");
+        let file = home.join("settings.json");
+        let original = r#"{"subagents":"nope","a":{"b":1}}"#;
+        std::fs::write(&file, original).unwrap();
+        // A string where an object is required used to abort in serde_json's
+        // index assignment (`cannot access key "parallel" in JSON string`).
+        let err = set_path(&home, &["subagents", "parallel"], serde_json::json!(true))
+            .expect_err("a string cannot hold a nested setting");
+        assert!(err.contains("not an object"), "{err}");
+        let err = set_path(&home, &["a", "b", "c"], serde_json::json!(1))
+            .expect_err("a number cannot hold a nested setting");
+        assert!(err.contains("not an object"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("axio-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
