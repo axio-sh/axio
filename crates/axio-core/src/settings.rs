@@ -182,12 +182,38 @@ pub fn set_path(home: &Path, path: &[&str], value: serde_json::Value) -> Result<
         .get(*first)
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
+    let nested = |keys: &[&str]| {
+        format!(
+            "settings.json: {} is not an object, so it cannot hold a nested setting",
+            keys.join(".")
+        )
+    };
+    // Index assignment aborts when the value is a string, number, or array.
+    // A missing key or null can become an object; anything else is the user's
+    // setting and is left as it is.
     let mut at = &mut section;
+    let mut walked = vec![*first];
     for key in &rest[..rest.len() - 1] {
-        if !at[*key].is_object() {
+        if !(at.is_object() || at.is_null()) {
+            return Err(nested(&walked));
+        }
+        let child = at.get(*key);
+        if !matches!(child, None | Some(serde_json::Value::Null))
+            && !child.is_some_and(serde_json::Value::is_object)
+        {
+            walked.push(*key);
+            return Err(nested(&walked));
+        }
+        if !at.get(*key).is_some_and(serde_json::Value::is_object) {
             at[*key] = serde_json::json!({});
         }
-        at = at.get_mut(*key).expect("just set");
+        at = at
+            .get_mut(*key)
+            .ok_or_else(|| format!("settings.json: {first}.{key} could not be stored"))?;
+        walked.push(*key);
+    }
+    if !(at.is_object() || at.is_null()) {
+        return Err(nested(&walked));
     }
     at[rest[rest.len() - 1]] = value;
     set(home, first, section)
