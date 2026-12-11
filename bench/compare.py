@@ -115,6 +115,7 @@ def measure_round(exe, into, a):
         add(into, "tui.first_frame_mcp.prompt_ready", mcp_frame["prompt_ready"]["samples"])
         heavy = bench.bench_heavy_frame(root, a.frame_runs, exe)
         add(into, "tui.first_frame_heavy.prompt_ready", heavy["prompt_ready"]["samples"])
+        add(into, "tui.first_frame_heavy.key_echo", heavy["key_echo"]["samples"])
         typing = bench.bench_typing(root, a.queue_samples, a.tokens, exe)
         for k in ("enter_to_queued_notice", "stream_token_to_screen"):
             add(into, f"tui.typing_while_streaming.{k}", typing[k]["samples"])

@@ -313,6 +313,8 @@ class Model(http.server.BaseHTTPRequestHandler):
         srv = self.server
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         srv.requests.append({"bytes": int(self.headers["content-length"]), "messages": len(body["messages"])})
+        if getattr(srv, "record_text", False):
+            srv.texts.append(json.dumps(body["messages"]))
         last = json.dumps(body["messages"][-1])
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -661,6 +663,21 @@ def bench_heavy_frame(root, runs, exe=RELEASE_BIN):
             )
             (plug / "hooks").mkdir()
             (plug / "hooks" / "hooks.json").write_text('{"hooks":{}}\n')
+            if i == 0:
+                skill = plug / "skills" / "plug-skill"
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text(
+                    "---\nname: plug-skill\ndescription: From a plugin.\n---\nUse the plugin skill.\n"
+                )
+            if i == 1:
+                (plug / "agents").mkdir()
+                (plug / "agents" / "helper.md").write_text(
+                    "---\nname: helper\ndescription: From a plugin.\n---\nHelp.\n"
+                )
+            if i == 2:
+                (plug / ".mcp.json").write_text(
+                    json.dumps({"mcpServers": {"plug": {"command": sys.executable, "args": [str(script)]}}})
+                )
             servers[f"stub-{i}"] = {"command": sys.executable, "args": [str(script)]}
         (axio / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
         (axio / "AGENTS.md").write_text("Global instructions.\n")
@@ -675,12 +692,26 @@ def bench_heavy_frame(root, runs, exe=RELEASE_BIN):
             d.mkdir(parents=True, exist_ok=True)
             (d / "AGENTS.md").write_text(text)
 
-    ready = []
+    model.record_text = True
+    model.texts = []
+    ready, echo = [], []
     for i in range(runs + 2):
         tui = Tui(root, model, ["--no-session"], cwd=project, exe=exe, configure=configure)
-        t, _ = tui.wait_for(READY)
+        t, ready_at = tui.wait_for(READY)
+        if i == 0:
+            del model.requests[:]
+            model.texts.clear()
+            tui.send("hi\r")
+            tui.wait_for("ok", ready_at, timeout=30)
+            text = "\n".join(model.texts)
+            if "skill-00" not in text or "Keep changes small" not in text:
+                raise RuntimeError("the heavy home was not in the first request")
         if i >= 2:
             ready.append((t - tui.t0) * 1000)
+            mark = len(tui.out)
+            t_key = tui.send("zq")
+            seen, _ = tui.wait_for("zq", mark, timeout=30)
+            echo.append((seen - t_key) * 1000)
         tui.close()
     model.shutdown()
     return {
@@ -688,6 +719,9 @@ def bench_heavy_frame(root, runs, exe=RELEASE_BIN):
             "what": "fork to the prompt with 50 skills, 5 plugins, 5 stdio MCP "
                     "connectors that wait 0.3s on initialize, a 50 KB AGENTS.md "
                     "and nested instruction files",
+        }),
+        "key_echo": stats(echo, "ms", {
+            "what": "a character typed as soon as the heavy prompt is drawn, until it is echoed",
         }),
     }
 
