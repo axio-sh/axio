@@ -1784,6 +1784,28 @@ mod tests {
     }
 
     #[test]
+    fn a_permissions_file_that_is_not_an_object_is_never_overwritten() {
+        // JSON, but not the object axio writes: indexing it to add a rule
+        // used to abort the process.
+        for (i, body) in ["[]\n", "\"rules\"\n", "3\n", "null\n"].iter().enumerate() {
+            let home =
+                std::env::temp_dir().join(format!("axio-perm-shape-{}-{i}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("permissions.json"), body).unwrap();
+            let err =
+                save_project_rule(&home, Path::new("/work/app"), &rule("Bash(ls:*)")).unwrap_err();
+            assert!(err.contains("permissions.json"), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(home.join("permissions.json")).unwrap(),
+                *body,
+                "the file is left exactly as it was"
+            );
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
     fn a_permissions_file_that_does_not_parse_is_never_overwritten() {
         let home = std::env::temp_dir().join(format!("axio-perm-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
