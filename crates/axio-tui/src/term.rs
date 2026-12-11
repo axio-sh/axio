@@ -5,9 +5,35 @@ use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 use std::process::{Command, Stdio};
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -286,7 +312,20 @@ fn typed_text(keys: impl Iterator<Item = Key>) -> String {
 }
 
 /// `stty` remains only where the `termios` layout is not spelled out below.
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 fn stty(args: &[&str]) -> Option<String> {
     let out = Command::new("stty")
         .args(args)
@@ -299,7 +338,20 @@ fn stty(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 static SAVED: OnceLock<String> = OnceLock::new();
 
 /// Character-at-a-time input with signals off, so Ctrl-C reaches the editor
@@ -469,12 +521,38 @@ pub fn width() -> usize {
         .unwrap_or(80)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+))]
 fn stty_columns() -> Option<usize> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 fn stty_columns() -> Option<usize> {
     stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
 }
@@ -518,10 +596,24 @@ fn ioctl_width() -> Option<usize> {
     None
 }
 
-/// Linux and macOS: the same flags `stty -icanon -echo -isig -ixon -iexten
+/// Linux on the common architectures, and macOS: the same flags `stty -icanon -echo -isig -ixon -iexten
 /// min 1 time 0` sets, through `tcgetattr` / `tcsetattr`. The `termios`
-/// layout is not the same on the two, so each has its own struct.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// layout is not the same on the two, so each has its own struct. Linux on
+/// PowerPC, MIPS, SPARC and Alpha uses other flag values and layouts, so it
+/// keeps `stty`.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos"
+))]
 mod mode {
     use std::sync::OnceLock;
 
@@ -663,7 +755,22 @@ mod mode {
 }
 
 /// Other Unix: `stty`, because its `termios` layout is not declared here.
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(
+    unix,
+    not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))
+))]
 mod mode {
     use super::{SAVED, stty};
 
@@ -685,7 +792,19 @@ mod mode {
 
 /// Get, set the same flags `stty -icanon -echo -isig -ixon -iexten min 1 time 0`
 /// sets, get, restore the saved state, get. Used by the pty test.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos"
+))]
 pub(crate) fn raw_mode_round_trip(fd: i32) -> bool {
     mode::round_trip(fd)
 }
@@ -785,7 +904,19 @@ mod tests {
 
     /// A pty's mode survives get → raw → get → restore → get. No pty (a
     /// test run with no `/dev/ptmx`) skips; CI has one.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
     #[test]
     fn raw_mode_round_trips_on_a_pty() {
         let Some((master, slave)) = open_pty() else {
@@ -809,7 +940,19 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
     fn open_pty() -> Option<(i32, i32)> {
         use std::ffi::c_char;
         unsafe extern "C" {
@@ -848,7 +991,19 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
     fn close_fd(fd: i32) {
         unsafe extern "C" {
             fn close(fd: i32) -> i32;
