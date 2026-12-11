@@ -2,10 +2,16 @@ name: ci
 
 # Every PR runs this workflow, so `gate` can be a required check. Docs- and
 # config-only changes skip the build jobs: nothing here builds from them.
+# Pull requests skip macOS only when scripts/ci-scope.sh (the base branch's
+# copy) finds nothing but macOS-neutral files, and no ci:macos label. Main, the
+# nightly run and a run by hand always run everything.
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      macos: ${{ steps.scope.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +54,28 @@ jobs:
             done <<< "$files"
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+      # Fails, rather than skipping macOS, when it cannot read the change.
+      - id: scope
+        shell: bash
+        env:
+          PR: ${{ github.event_name == 'pull_request' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          MACOS_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') && 'the ci:macos label' || '' }}
+        run: |
+          if [ "$PR" != true ]; then
+            echo "macos=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The base branch's copy, so a pull request cannot rewrite the rule
+          # that decides its own macOS run. Without one, macOS runs.
+          if ! git cat-file -e "$BASE:scripts/ci-scope.sh" 2> /dev/null; then
+            echo "the base branch has no scripts/ci-scope.sh; macOS jobs run"
+            echo "macos=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git show "$BASE:scripts/ci-scope.sh" > "$RUNNER_TEMP/ci-scope.sh"
+          bash "$RUNNER_TEMP/ci-scope.sh" "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
 
   # One job per OS rather than a matrix: a matrix leg cancelled before it
   # gets a runner can still report success in needs.<job>.result, which
@@ -86,10 +115,12 @@ jobs:
           cargo tree -p axio --no-default-features --locked -e features > "$RUNNER_TEMP/axio-cli-tree.txt"
           ! grep -F axio-tui "$RUNNER_TEMP/axio-cli-tree.txt"
 
+  # The macOS jobs wait for the Linux check: a run that a newer push replaces,
+  # or that fails on Linux, never takes one of the few macOS runners.
   check-macos:
     name: check (macos-latest)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, check-ubuntu]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false'
     runs-on: macos-latest
     steps: *check-steps
 
@@ -120,14 +151,19 @@ jobs:
       - run: sh e2e/all.sh target/release/axio
       # Deny-rule checker against the real bash on this runner.
       - run: cargo test --locked -p axio-core --lib -- --ignored allowed_lines_never_run_a_denied_program
-      - run: cargo build --release --no-default-features --locked
-      - run: python3 e2e/cli_only.py target/release/axio
-      - run: python3 e2e/stdin_wait.py target/release/axio "$RUNNER_TEMP/cli-stdin"
+      # CLI-only release build. Every check job builds and tests CLI-only axio
+      # on its OS; pull requests run these release checks on Linux only.
+      - if: runner.os == 'Linux' || github.event_name != 'pull_request'
+        run: cargo build --release --no-default-features --locked
+      - if: runner.os == 'Linux' || github.event_name != 'pull_request'
+        run: python3 e2e/cli_only.py target/release/axio
+      - if: runner.os == 'Linux' || github.event_name != 'pull_request'
+        run: python3 e2e/stdin_wait.py target/release/axio "$RUNNER_TEMP/cli-stdin"
 
   terminal-macos:
     name: terminal (macos-latest)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, check-ubuntu]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos != 'false'
     runs-on: macos-latest
     steps: *terminal-steps
 
@@ -153,7 +189,8 @@ jobs:
       - run: cargo deny --locked check
 
   # The one required check. It passes when every build job passed, or when
-  # `changes` found a docs-only change and they were skipped.
+  # `changes` found a docs-only change and they were skipped, or found no
+  # macOS-specific change and the macOS jobs were skipped.
   gate:
     if: always()
     needs: [changes, check-ubuntu, check-macos, check-windows, terminal-ubuntu, terminal-macos, supply-chain]
@@ -162,17 +199,26 @@ jobs:
       - shell: bash
         env:
           CODE: ${{ needs.changes.outputs.code }}
+          MACOS: ${{ needs.changes.outputs.macos }}
           CHANGES: ${{ needs.changes.result }}
           RESULTS: >-
-            ${{ needs.check-ubuntu.result }} ${{ needs.check-macos.result }}
-            ${{ needs.check-windows.result }} ${{ needs.terminal-ubuntu.result }}
-            ${{ needs.terminal-macos.result }} ${{ needs.supply-chain.result }}
+            ${{ needs.check-ubuntu.result }} ${{ needs.check-windows.result }}
+            ${{ needs.terminal-ubuntu.result }} ${{ needs.supply-chain.result }}
+          MACOS_RESULTS: >-
+            ${{ needs.check-macos.result }} ${{ needs.terminal-macos.result }}
         run: |
-          echo "changes=$CHANGES code=$CODE jobs: $RESULTS"
+          echo "changes=$CHANGES code=$CODE macos=$MACOS jobs: $RESULTS macOS: $MACOS_RESULTS"
           [ "$CHANGES" = success ] || exit 1
           for r in $RESULTS; do
             case $CODE/$r in
               */success|false/skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
+          # macOS may be skipped only when changes said so in as many words.
+          for r in $MACOS_RESULTS; do
+            case $CODE/$MACOS/$r in
+              */*/success|false/*/skipped|true/false/skipped) ;;
               *) exit 1 ;;
             esac
           done

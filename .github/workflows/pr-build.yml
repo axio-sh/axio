@@ -53,10 +53,10 @@ jobs:
       built: ${{ needs.prepare.outputs.built }}
       retention-days: 7
       upload: ${{ needs.prepare.outputs.trusted == 'true' }}
-      # No Intel Mac build, the slowest leg, cross-compiled on the same Apple
-      # Silicon runners. Dev releases and releases still build it.
+      # No macOS builds: the free plan allows only a few macOS runners at a
+      # time, and ci needs them. axd builds a pull request locally on a Mac,
+      # and dev releases and releases still build both macOS targets.
       targets: >-
-        [{"target": "aarch64-apple-darwin", "os": "macos-latest"},
-         {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
+        [{"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
          {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-24.04-arm"},
          {"target": "x86_64-pc-windows-msvc", "os": "windows-latest"}]
