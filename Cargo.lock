@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "axio"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "axio-core",
  "axio-tui",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "axio-core"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "axio-dev"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "axio-core",
  "serde",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "axio-tui"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "axio-core",
  "serde_json",
