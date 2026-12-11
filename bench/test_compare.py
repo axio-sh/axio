@@ -3,6 +3,7 @@
     python3 -m unittest discover -s bench
 """
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -83,6 +84,44 @@ class Report(unittest.TestCase):
         code, text, _ = self.run_main({"size": {"release_bytes": 1000}}, {"size": {"release_bytes": 2000}})
         self.assertEqual(code, 1)
         self.assertIn("**FAIL: over**", text)
+
+
+class Budgets(unittest.TestCase):
+    def test_existing_compare_rules_keep_their_level_and_slack(self):
+        rules = compare.load_rules()
+        held = {
+            "tui.first_frame.prompt_ready": ("block", 0.5, 5.0),
+            "version.python_spawn": ("block", 0.5, 1.0),
+            "memory.session_long.peak_rss": ("block", 0.15, 2.0),
+            "size.release_bytes": ("block", 0.05, 0),
+        }
+        for key, (level, margin, slack) in held.items():
+            self.assertEqual(rules[key]["level"], level, key)
+            self.assertEqual(rules[key]["margin"], margin, key)
+            self.assertEqual(rules[key]["slack"], slack, key)
+        added = rules["tui.first_frame_mcp.prompt_ready"]
+        self.assertEqual(added["level"], "block")
+        self.assertEqual(added["unit"], "ms")
+        self.assertEqual(added["margin"], 0.5)
+        self.assertEqual(added["slack"], 5.0)
+
+    def test_the_delayed_mcp_stub_answers_initialize(self):
+        import run
+        srv = run.mcp_http(0)
+        try:
+            import urllib.request
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).encode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_port}/mcp",
+                data=body,
+                headers={"content-type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                payload = json.loads(resp.read())
+                self.assertEqual(resp.headers["mcp-session-id"], "s1")
+            self.assertEqual(payload["result"]["protocolVersion"], "2025-06-18")
+        finally:
+            srv.shutdown()
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@
   "e2e/firstrun.py": 2,
   "e2e/fkey.py": 1,
   "e2e/golden_tui.py": 1,
+  "e2e/mcp_prompt.py": 1,
   "e2e/pick.py": 1,
   "e2e/progress.py": 1,
   "e2e/pty_check.py": 2,

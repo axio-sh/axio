@@ -6,7 +6,7 @@ pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -267,6 +267,22 @@ impl Keys {
     fn byte(&mut self, wait: Option<Duration>) -> Option<u8> {
         self.refill(wait)?;
         self.pending.pop_front()
+    }
+
+    /// The next key, or `Some(None)` if none arrives within `wait`. `None`
+    /// means stdin closed.
+    pub fn next_for(&mut self, wait: Duration) -> Option<Option<Key>> {
+        if let Some(k) = self.typed_ahead.pop_front() {
+            return Some(Some(k));
+        }
+        if self.pending.is_empty() {
+            match self.rx.recv_timeout(wait) {
+                Ok(bytes) => self.pending = bytes.into(),
+                Err(RecvTimeoutError::Timeout) => return Some(None),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        Some(parse(&mut |w| self.byte(w), ESC_WAIT))
     }
 
     /// Blocks for the next key, typed-ahead keys first; `None` when stdin closed.
