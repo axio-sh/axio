@@ -85,9 +85,9 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String
             _ => return Err(format!("unknown option {arg} ({USAGE})")),
         }
     }
-    // Reserved for explicit online checks. The local checks below are the
-    // same either way and, importantly, never use a provider's model list.
-    let _ = online;
+    if online {
+        return Err("--online is not yet implemented; local checks run without it".into());
+    }
     let mut checks = vec![version_check()];
     settings_check(home, &mut checks);
     let root = crate::settings::project_root(cwd);
@@ -97,7 +97,7 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<ExitCode, String
     permissions_check(home, &mut checks);
     sign_ins_check(home, &mut checks);
     checks.push(terminal_check());
-    mcp_checks(home, &root, &mut checks);
+    mcp_checks(home, cwd, &mut checks);
     checks.push(sandbox_check());
     checks.push(session_check(home, cwd));
 
@@ -237,6 +237,7 @@ fn unknown_settings(document: &Value) -> Vec<String> {
             "statusLine",
             "permissions",
             "subagents",
+            "hooks",
         ]
         .contains(&key.as_str())
         {
@@ -428,7 +429,10 @@ fn terminal_check() -> Check {
             std::env::var("COLORTERM").unwrap_or_else(|_| "unset".into())
         )
     };
-    let (kitty, synchronized) = if tty {
+    // A reply that arrives after the probe returns would be typed at the
+    // shell. SSH makes that late, so the query is skipped there.
+    let ssh = std::env::var_os("SSH_TTY").is_some();
+    let (kitty, synchronized) = if tty && !ssh {
         probe_terminal().unwrap_or((None, None))
     } else {
         (None, None)
@@ -438,11 +442,14 @@ fn terminal_check() -> Check {
         Some(false) => "no",
         None => "unknown (not answered within 100 ms or not queried)",
     };
-    let message = format!(
+    let mut message = format!(
         "TTY={tty}; TERM={term}; colour {colour}; kitty keyboard={}; mode 2026={}",
         support(kitty),
         support(synchronized)
     );
+    if ssh {
+        message.push_str("; capability queries skipped because SSH_TTY is set");
+    }
     if !tty {
         Check::warn(
             "terminal",
@@ -482,26 +489,27 @@ fn probe_terminal() -> Option<(Option<bool>, Option<bool>)> {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
     let saved = stty(&["-g"])?;
-    stty(&["-icanon", "-echo", "min", "1", "time", "0"])?;
+    // `time` is tenths of a second: one read returns within 100 ms.
+    stty(&["-icanon", "-echo", "min", "0", "time", "1"])?;
     let response = (|| {
         let mut reader = tty.try_clone().ok()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buffer = [0u8; 128];
-            while let Ok(count) = reader.read(&mut buffer) {
-                if count == 0 || tx.send(buffer[..count].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
         let mut writer = tty.try_clone().ok()?;
-        writer.write_all(b"\x1b[?u\x1b[?2026$p").ok()?;
+        // DA1 (`CSI c`) is the sentinel. Its reply means this query is done,
+        // so a later report is not left for the shell to read.
+        writer.write_all(b"\x1b[?u\x1b[?2026$p\x1b[c").ok()?;
         writer.flush().ok()?;
         let deadline = Instant::now() + Duration::from_millis(100);
         let mut response = Vec::new();
-        while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
-            match rx.recv_timeout(wait) {
-                Ok(bytes) => response.extend(bytes),
+        let mut buffer = [0u8; 128];
+        while Instant::now() < deadline {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    response.extend_from_slice(&buffer[..count]);
+                    if answered_report(&String::from_utf8_lossy(&response)).0 {
+                        break;
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -510,18 +518,49 @@ fn probe_terminal() -> Option<(Option<bool>, Option<bool>)> {
     let _ = stty(&[&saved]);
     let response = response?;
     let response = String::from_utf8_lossy(&response);
-    let kitty = response.split("\x1b[?").find_map(|part| {
-        let flags = part.split_once('u')?.0;
-        flags
-            .chars()
-            .all(|c| c.is_ascii_digit())
-            .then_some(flags != "0")
+    Some(terminal_capabilities(&response))
+}
+
+/// The primary device-attributes reply ends the query. Bytes after it are
+/// ignored, and `(true, prefix)` is that reply included.
+fn answered_report(response: &str) -> (bool, &str) {
+    let mut from = 0;
+    while let Some(at) = response[from..].find("\u{1b}[") {
+        let start = from + at;
+        let body = &response[start + 2..];
+        if let Some(end) = body.find(['c', '\u{1b}'])
+            && body.as_bytes().get(end) == Some(&b'c')
+        {
+            return (true, &response[..start + 2 + end + 1]);
+        }
+        from = start + 2;
+        if from >= response.len() {
+            break;
+        }
+    }
+    (false, response)
+}
+
+/// Kitty keyboard and synchronised-output replies in one terminal answer.
+///
+/// Any `CSI ? <digits> u` reply means the kitty protocol is supported,
+/// including `?0u`. For `CSI ? 2026 ; <n> $ y`, 1 to 4 mean the mode is
+/// supported (set or reset) and 0 means the terminal does not recognise it.
+fn terminal_capabilities(response: &str) -> (Option<bool>, Option<bool>) {
+    let (_, response) = answered_report(response);
+    let kitty = response.split("\u{1b}[?").find_map(|part| {
+        let (flags, _) = part.split_once('u')?;
+        (!flags.is_empty() && flags.chars().all(|c| c.is_ascii_digit())).then_some(true)
     });
-    let synchronized = response.split("\x1b[?2026;").find_map(|part| {
-        let mode = part.split_once("$y")?.0;
-        matches!(mode, "1" | "2" | "3" | "4").then_some(matches!(mode, "1" | "3"))
+    let synchronized = response.split("\u{1b}[?2026;").find_map(|part| {
+        let (mode, _) = part.split_once("$y")?;
+        match mode {
+            "0" => Some(false),
+            "1" | "2" | "3" | "4" => Some(true),
+            _ => None,
+        }
     });
-    Some((kitty, synchronized))
+    (kitty, synchronized)
 }
 
 #[cfg(not(unix))]
@@ -529,18 +568,17 @@ fn probe_terminal() -> Option<(Option<bool>, Option<bool>)> {
     None
 }
 
-fn mcp_checks(home: &Path, root: &Path, checks: &mut Vec<Check>) {
-    let mut config = crate::mcp::Config::default();
-    let mut files = vec![home.join("mcp.json"), root.join(".mcp.json")];
-    for plugin in crate::plugins::list(&home.join("plugins"), None) {
-        files.push(plugin.root.join(".mcp.json"));
-    }
-    for file in files {
-        if let Err(error) = config.add_file(&file, Some(root)) {
-            checks
-                .push(Check::fail("mcp", format!("{error}; fix the MCP configuration")).at(&file));
+fn mcp_checks(home: &Path, cwd: &Path, checks: &mut Vec<Check>) {
+    let config = match crate::workspace::configured_servers(home, cwd) {
+        Ok(config) => config,
+        Err(error) => {
+            checks.push(Check::fail(
+                "mcp",
+                format!("{error}; fix the MCP configuration"),
+            ));
+            return;
         }
-    }
+    };
     for skipped in config.skipped {
         checks.push(Check::warn(
             "mcp",
@@ -583,28 +621,18 @@ fn command_exists(command: &str) -> bool {
     let Some(paths) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&paths).any(|dir| executable_in(&dir, command))
+    std::env::split_paths(&paths).any(|dir| program_on_path(&dir, command, cfg!(windows)))
 }
 
-fn executable_in(dir: &Path, command: &str) -> bool {
-    if dir.join(command).is_file() {
-        return true;
+/// Whether `dir` holds the program `Command::new(command)` would start.
+/// `windows` selects that platform's lookup so tests can cover it anywhere.
+fn program_on_path(dir: &Path, command: &str, windows: bool) -> bool {
+    // `Command::new` appends `.exe` when the name has no extension, and it
+    // does not search PATHEXT, so `npx.cmd` is not a program it can start.
+    if windows && !command.contains('.') {
+        return dir.join(format!("{command}.exe")).is_file();
     }
-    windows_pathext(dir, command)
-}
-
-#[cfg(windows)]
-fn windows_pathext(dir: &Path, command: &str) -> bool {
-    std::env::var_os("PATHEXT")
-        .unwrap_or_else(|| ".EXE;.CMD;.BAT;.COM".into())
-        .to_string_lossy()
-        .split(';')
-        .any(|extension| dir.join(format!("{command}{extension}")).is_file())
-}
-
-#[cfg(not(windows))]
-fn windows_pathext(_dir: &Path, _command: &str) -> bool {
-    false
+    dir.join(command).is_file()
 }
 
 fn sandbox_check() -> Check {
@@ -662,4 +690,49 @@ fn folder_size(path: PathBuf) -> u64 {
         .flatten()
         .map(|entry| folder_size(entry.path()))
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghostty_kitty_and_wezterm_replies_mean_both_protocols_are_supported() {
+        let (kitty, synchronized) =
+            terminal_capabilities("\u{1b}[?0u\u{1b}[?2026;2$y\u{1b}[?64;1;2c");
+        assert_eq!(kitty, Some(true), "CSI ? 0 u means kitty is supported");
+        assert_eq!(
+            synchronized,
+            Some(true),
+            "2026;2$y means mode 2026 is supported"
+        );
+        assert_eq!(
+            terminal_capabilities("\u{1b}[?2026;0$y"),
+            (None, Some(false)),
+            "2026;0$y means the mode is not recognised"
+        );
+    }
+
+    #[test]
+    fn bytes_after_the_da1_reply_are_ignored() {
+        assert_eq!(
+            terminal_capabilities("\u{1b}[?6c\u{1b}[?0u\u{1b}[?2026;2$y"),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn windows_lookup_matches_the_exe_spawn_and_ignores_cmd_shims() {
+        let dir = std::env::temp_dir().join(format!("axio-which-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("npx.CMD"), b"@echo off\n").unwrap();
+        assert!(
+            !program_on_path(&dir, "npx", true),
+            "npx.cmd would not be started by Command::new"
+        );
+        std::fs::write(dir.join("npx.exe"), b"MZ").unwrap();
+        assert!(program_on_path(&dir, "npx", true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

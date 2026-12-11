@@ -442,6 +442,14 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     result
 }
 
+/// Slash commands the terminal understands, including aliases.
+pub fn builtin_slash_commands() -> Vec<String> {
+    BUILTINS
+        .iter()
+        .map(|(name, ..)| format!("/{name}"))
+        .collect()
+}
+
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
 const BUILTINS: [(&str, &str, &str, &str); 30] = [

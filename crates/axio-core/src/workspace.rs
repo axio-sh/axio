@@ -148,6 +148,59 @@ fn trusted_project(
     Ok(trusted.then_some(root))
 }
 
+/// Notices and questions with no answers. Doctor uses this so it can load
+/// the same servers a non-interactive run would, without asking or starting
+/// them.
+struct Quiet;
+
+impl SetupHost for Quiet {
+    fn notice(&mut self, _: Notice<'_>) {}
+    fn trust_project(&mut self, _: &Path, _: &[PathBuf]) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn pick_session(&mut self, _: &[session::Summary]) -> Result<usize, String> {
+        Err("no session to pick".into())
+    }
+    fn review_imports(&mut self, _: ImportReview<'_>) -> Result<ImportDecision, String> {
+        Ok(ImportDecision::Later)
+    }
+    fn choose_import(&mut self, _: &import::Item) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn executable(&mut self) -> Result<PathBuf, String> {
+        Err("no executable".into())
+    }
+}
+
+/// MCP servers a non-interactive run in `cwd` would start. Nothing is started.
+/// An untrusted project's servers are left out, and plugin commands are
+/// expanded from the plugin directory, matching [`Sources::mcp`].
+pub fn configured_servers(home: &Path, cwd: &Path) -> Result<mcp::Config, String> {
+    let options = Options {
+        interactive: false,
+        ..Options::default()
+    };
+    let project = trusted_project(home, cwd, &options, &mut Quiet)?;
+    let config = settings::Settings::load(home, project.as_deref())?;
+    let profile_name = std::env::var("AXIO_PROFILE")
+        .ok()
+        .or(config.profile.clone())
+        .unwrap_or_else(|| profile::DEFAULT.into());
+    let profile = profile::load(home, &profile_name)?;
+    let imported = if config.import_from_other_harnesses.as_deref() == Some("ask") {
+        imports(home, false, false, &mut Quiet)?
+    } else {
+        Vec::new()
+    };
+    Sources {
+        home: home.to_path_buf(),
+        project,
+        allowed: profile.plugins,
+        imported,
+    }
+    .mcp()
+}
+
 /// Where configuration comes from: `~/.axio/agent`, then a trusted project,
 /// with plugins limited to those the profile allows.
 pub struct Sources {
@@ -264,7 +317,7 @@ impl Sources {
     }
 
     /// MCP servers from `mcp.json` and plugins, then a trusted project's.
-    fn mcp(&self) -> Result<mcp::Config, String> {
+    pub fn mcp(&self) -> Result<mcp::Config, String> {
         let mut c = mcp::Config::default();
         let mut add = |file: std::path::PathBuf, dir: std::path::PathBuf| {
             c.add_file(&file, None)?;

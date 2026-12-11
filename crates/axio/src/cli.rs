@@ -118,6 +118,8 @@ pub struct Command {
     pub name: &'static str,
     pub subcommands: &'static [&'static str],
     pub flags: &'static [&'static str],
+    /// Hidden commands stay runnable. Completions do not offer them.
+    pub offered: bool,
 }
 
 const fn command(
@@ -125,22 +127,36 @@ const fn command(
     subcommands: &'static [&'static str],
     flags: &'static [&'static str],
 ) -> Command {
+    command_offered(name, subcommands, flags, true)
+}
+
+const fn command_offered(
+    name: &'static str,
+    subcommands: &'static [&'static str],
+    flags: &'static [&'static str],
+    offered: bool,
+) -> Command {
     Command {
         name,
         subcommands,
         flags,
+        offered,
     }
+}
+
+fn offered_commands() -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter().filter(|command| command.offered)
 }
 
 /// Every subcommand. `command_help` and the completion generators both read
 /// this table; adding a command without its completion is a test failure.
 pub const COMMANDS: &[Command] = &[
     command("import", &[], &[]),
-    command("agent", &[], &["--attached"]),
+    command_offered("agent", &[], &["--attached"], false),
     command("acp", &[], &["--profile", "--trust"]),
     command("update", &[], &["--check"]),
     command("app", &[], &[]),
-    command("gui", &[], &[]),
+    command_offered("gui", &[], &[], cfg!(feature = "gui")),
     command(
         "export",
         &[],
@@ -256,9 +272,22 @@ pub fn completion(shell: Shell) -> Result<String, String> {
     })
 }
 
+fn valued_flags() -> String {
+    FLAGS
+        .iter()
+        .filter(|flag| flag.value.is_some())
+        .flat_map(|flag| flag.names.iter().copied())
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn offered_names() -> Vec<&'static str> {
+    offered_commands().map(|command| command.name).collect()
+}
+
 fn bash() -> String {
     let mut cases = String::new();
-    for command in COMMANDS {
+    for command in offered_commands() {
         let choices = words(
             &command
                 .subcommands
@@ -280,15 +309,18 @@ fn bash() -> String {
         writeln!(value_cases, "    {names}) values=\"{value}\" ;;").unwrap();
     }
     let mut script = r#"_axio() {
-  local cur prev command values i
+  local cur prev command word values i
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   command=""
-  for ((i=1; i<COMP_CWORD; i++)); do
-    case "${COMP_WORDS[i]}" in
-      -*) ;;
-      *) command="${COMP_WORDS[i]}"; break ;;
+  i=1
+  while [ "$i" -lt "$COMP_CWORD" ]; do
+    word="${COMP_WORDS[i]}"
+    case "$word" in
+      @@VALUED@@) i=$((i + 2)); continue ;;
+      -*) i=$((i + 1)); continue ;;
+      *) command="$word"; break ;;
     esac
   done
   case "$prev" in
@@ -313,16 +345,14 @@ fn bash() -> String {
   fi
   COMPREPLY=( $(compgen -W "$values" -- "$cur") )
 }
-complete -F _axio axio ax axio-full axio-min
+complete -o default -F _axio axio ax axio-full axio-min
 "#
     .to_string();
     for (from, to) in [
+        ("@@VALUED@@", valued_flags().as_str()),
         ("@@VALUE_CASES@@", value_cases.trim_end()),
         ("@@SLASH@@", &words(SLASH_COMMANDS)),
-        (
-            "@@COMMANDS@@",
-            &words(&COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>()),
-        ),
+        ("@@COMMANDS@@", &words(&offered_names())),
         ("@@FLAGS@@", &flags()),
         ("@@COMMAND_CASES@@", cases.trim_end()),
     ] {
@@ -333,7 +363,7 @@ complete -F _axio axio ax axio-full axio-min
 
 fn zsh() -> String {
     let mut cases = String::new();
-    for command in COMMANDS {
+    for command in offered_commands() {
         let choices = words(
             &command
                 .subcommands
@@ -344,28 +374,31 @@ fn zsh() -> String {
         );
         writeln!(cases, "    {}) values=({choices}) ;;", command.name).unwrap();
     }
-    let commands = COMMANDS
-        .iter()
-        .map(|c| c.name)
-        .collect::<Vec<_>>()
-        .join(" ");
     format!(
         r#"#compdef axio ax axio-full axio-min
 _axio() {{
   local -a values
+  local i=2 command=""
+  while (( i < CURRENT )); do
+    case "${{words[i]}}" in
+      {valued}) i=$((i + 2)); continue ;;
+      -*) i=$((i + 1)); continue ;;
+      *) command="${{words[i]}}"; break ;;
+    esac
+  done
   case "${{words[CURRENT-1]}}" in
     --model|-m) values=({models}) ;;
     --effort|-e) values=({effort}) ;;
-    --output-format) values=(text json stream-json) ;;
-    --permission-mode) values=(default acceptEdits plan bypassPermissions) ;;
-    --profile) values=(minimal standard full) ;;
+    --output-format) values=({formats}) ;;
+    --permission-mode) values=({modes}) ;;
+    --profile) values=({profiles}) ;;
     *)
       if [[ "${{words[CURRENT]}}" == /* ]]; then
         values=({slash})
-      elif (( CURRENT == 2 )); then
+      elif [[ -z "$command" ]]; then
         values=({commands} {flags})
       else
-        case "${{words[2]}}" in
+        case "$command" in
 {cases}          *) values=() ;;
         esac
       fi
@@ -375,9 +408,14 @@ _axio() {{
 }}
 _axio "$@"
 "#,
+        valued = valued_flags(),
         models = words(MODELS),
         effort = words(values(Value::Effort)),
+        formats = words(values(Value::Format)),
+        modes = words(values(Value::PermissionMode)),
+        profiles = words(values(Value::Profile)),
         slash = words(SLASH_COMMANDS),
+        commands = words(&offered_names()),
         flags = flags(),
         cases = cases,
     )
@@ -389,11 +427,7 @@ fn fish() -> String {
     writeln!(
         script,
         "  complete -c $program -n '__fish_use_subcommand' -a '{}'",
-        COMMANDS
-            .iter()
-            .map(|c| c.name)
-            .collect::<Vec<_>>()
-            .join(" ")
+        offered_names().join(" ")
     )
     .unwrap();
     writeln!(
@@ -423,7 +457,7 @@ fn fish() -> String {
         }
         script.push('\n');
     }
-    for command in COMMANDS {
+    for command in offered_commands() {
         if !command.subcommands.is_empty() {
             writeln!(
                 script,
@@ -442,6 +476,10 @@ fn fish() -> String {
                 write!(script, " -s {}", flag.trim_start_matches('-')).unwrap();
             }
             write!(script, " -d '{flag}'").unwrap();
+            if command.name == "export" && matches!(*flag, "-o" | "--output") {
+                script.push_str(" -r -F\n");
+                continue;
+            }
             let value = match (command.name, *flag) {
                 ("work", "--session") => None,
                 _ => flag_named(flag).and_then(|flag| flag.value),
@@ -463,7 +501,7 @@ fn fish() -> String {
 
 fn powershell() -> String {
     let mut cases = String::new();
-    for command in COMMANDS {
+    for command in offered_commands() {
         let choices = command
             .subcommands
             .iter()
@@ -480,25 +518,40 @@ fn powershell() -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let mut valued_names = Vec::new();
+    for flag in FLAGS {
+        if flag.value.is_some() {
+            valued_names.extend(flag.names.iter().copied());
+        }
+    }
     format!(
         r#"Register-ArgumentCompleter -Native -CommandName axio, ax, axio-full, axio-min -ScriptBlock {{
   param($wordToComplete, $commandAst, $cursorPosition)
   $words = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }})
+  if ([string]::IsNullOrEmpty($wordToComplete)) {{ $words += '' }}
   $previous = if ($words.Count -gt 1) {{ $words[$words.Count - 2] }} else {{ '' }}
+  $command = ''
+  for ($i = 1; $i -lt ($words.Count - 1); $i++) {{
+    $word = $words[$i]
+    if ($word -in @({valued})) {{ $i++; continue }}
+    if ($word -like '-*') {{ continue }}
+    $command = $word
+    break
+  }}
   $values = @()
   switch ($previous) {{
     {{ $_ -in '--model', '-m' }} {{ $values = @({models}); break }}
     {{ $_ -in '--effort', '-e' }} {{ $values = @({effort}); break }}
-    '--output-format' {{ $values = @('text', 'json', 'stream-json'); break }}
-    '--permission-mode' {{ $values = @('default', 'acceptEdits', 'plan', 'bypassPermissions'); break }}
-    '--profile' {{ $values = @('minimal', 'standard', 'full'); break }}
+    '--output-format' {{ $values = @({formats}); break }}
+    '--permission-mode' {{ $values = @({modes}); break }}
+    '--profile' {{ $values = @({profiles}); break }}
     default {{
       if ($wordToComplete -like '/*') {{
         $values = @({slash})
-      }} elseif ($words.Count -le 2) {{
+      }} elseif ([string]::IsNullOrEmpty($command)) {{
         $values = @({commands}, {flags})
       }} else {{
-        switch ($words[1]) {{
+        switch ($command) {{
 {cases}        }}
       }}
     }}
@@ -508,10 +561,14 @@ fn powershell() -> String {
   }}
 }}
 "#,
+        valued = quote(&valued_names),
         models = quote(MODELS),
         effort = quote(values(Value::Effort)),
+        formats = quote(values(Value::Format)),
+        modes = quote(values(Value::PermissionMode)),
+        profiles = quote(values(Value::Profile)),
         slash = quote(SLASH_COMMANDS),
-        commands = quote(&COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>()),
+        commands = quote(&offered_names()),
         flags = quote(
             &FLAGS
                 .iter()
@@ -564,6 +621,19 @@ mod tests {
         assert!(
             !session.contains(" -r") && !session.contains(" -x"),
             "work --session takes no value: {session}"
+        );
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn slash_commands_are_the_tui_builtins() {
+        assert_eq!(
+            SLASH_COMMANDS,
+            axio_tui::builtin_slash_commands()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
         );
     }
 
