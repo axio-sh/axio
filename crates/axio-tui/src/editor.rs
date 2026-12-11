@@ -673,6 +673,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_redraw_is_one_synchronized_frame() {
+        let frame = Editor::default().layout(40).redraw(0);
+        assert!(
+            frame.starts_with("\u{1b}[?2026h") && frame.ends_with("\u{1b}[?2026l"),
+            "a redraw must be one synchronized update, got {frame:?}"
+        );
+    }
+
+    #[test]
     fn wide_characters_take_two_columns() {
         let mut e = Editor::default();
         e.handle(Key::Paste("日本語".into()));
