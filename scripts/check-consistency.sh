@@ -1,0 +1,106 @@
+#!/bin/sh
+# Checks the parts of the release that can drift apart on a pull request:
+# the version in Cargo.toml, the changelog, the Homebrew formula, the names
+# of the release assets and the old repository name. Everything is read from
+# the checkout; nothing is fetched and nothing is built, so it can run on any
+# pull request.
+#
+#   sh scripts/check-consistency.sh
+set -eu
+cd "$(dirname "$0")/.."
+
+fail() {
+  echo "consistency: $*" >&2
+  exit 1
+}
+
+# The workspace version, read the way scripts/release-notes.sh reads it.
+version=$(sh scripts/release-notes.sh --version)
+
+# The newest released version: the first "## [x.y.z]" heading in the
+# changelog, which is written newest first.
+latest=$(sed -n 's/^## \[\([^][]*\)\].*/\1/p' CHANGELOG.md | head -1)
+[ -n "$latest" ] || fail "CHANGELOG.md has no \"## [x.y.z]\" section"
+
+# 1. The version in Cargo.toml has a section in the changelog, or is the one
+#    already released.
+pattern=$(printf '%s' "$version" | sed 's/\./\\./g')
+if grep -q "^## \[$pattern\]" CHANGELOG.md; then
+  echo "consistency: Cargo.toml is $version and CHANGELOG.md has its section"
+elif [ "$version" = "$latest" ]; then
+  echo "consistency: Cargo.toml is $version, the version already released"
+else
+  fail "Cargo.toml says $version but CHANGELOG.md has no \"## [$version]\" section (the newest released version is $latest)"
+fi
+
+# 2. The Homebrew formula names the newest released version, and every
+#    GitHub URL in it points at this repository.
+formula=Formula/axio.rb
+[ -f "$formula" ] || fail "$formula is missing"
+formula_version=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$formula")
+[ -n "$formula_version" ] || fail "$formula has no version line"
+[ "$formula_version" = "$latest" ] ||
+  fail "$formula says $formula_version but the newest released version is $latest"
+other=$(grep -o 'https://github.com/[A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*' "$formula" |
+  grep -v '^https://github.com/axio-sh/axio$' || true)
+[ -z "$other" ] || fail "$formula points at another repository: $other"
+echo "consistency: $formula is $formula_version and points at axio-sh/axio"
+
+# 3. The release assets are named the same way everywhere: the release
+#    workflow builds them, `axio update` downloads them, the installers and
+#    the formula point at them.
+targets=$(sed -n 's/.*target: \([A-Za-z0-9_.-]*\).*/\1/p' .github/workflows/release.yml | sort -u)
+[ -n "$targets" ] || fail ".github/workflows/release.yml has no build targets"
+# The naming rule the release workflow follows: axio-<target>, .exe on
+# Windows.
+assets=$(echo "$targets" | tr ' ' '\n' |
+  sed -e 's/^\(.*\)$/axio-\1/' -e 's/\(.*windows.*\)$/\1.exe/' | sort -u)
+unix_assets=$(echo "$assets" | grep -v windows || true)
+windows_assets=$(echo "$assets" | grep windows || true)
+
+# crates/axio-core/src/update.rs: the name for this platform.
+update_assets=$(sed -n '/pub fn asset()/,/^}/p' crates/axio-core/src/update.rs |
+  grep -o 'axio-[A-Za-z0-9_.-]*' | sort -u)
+[ "$update_assets" = "$assets" ] ||
+  fail "crates/axio-core/src/update.rs names [$update_assets], the release builds [$assets]"
+
+# scripts/get.sh: the release binary for macOS and Linux.
+sh_targets=$(grep -o 'download [a-z0-9][a-z0-9_-]*' scripts/get.sh | sed 's/^download //' | sort -u)
+sh_assets=$(echo "$sh_targets" | tr ' ' '\n' | sed 's/^\(.*\)$/axio-\1/' | sort -u)
+[ "$sh_assets" = "$unix_assets" ] ||
+  fail "scripts/get.sh names [$sh_assets], the release builds [$unix_assets] for macOS and Linux"
+
+# scripts/get.ps1: the release binary for Windows.
+ps_assets=$(sed -n "s/^ *\$asset *= *'\(axio-[A-Za-z0-9_.-]*\)'.*/\1/p" scripts/get.ps1 | sort -u)
+[ "$ps_assets" = "$windows_assets" ] ||
+  fail "scripts/get.ps1 names [$ps_assets], the release builds [$windows_assets] for Windows"
+
+# scripts/formula.sh: the release binary for macOS and Linux, and the sums
+# it reads for them.
+# shellcheck disable=SC2016 # the "$url" here is the literal text in the script
+formula_assets=$(sed -n 's/.*url "\$url\/\(axio-[A-Za-z0-9_.-]*\)".*/\1/p' scripts/formula.sh | sort -u)
+[ "$formula_assets" = "$unix_assets" ] ||
+  fail "scripts/formula.sh names [$formula_assets], the release builds [$unix_assets] for macOS and Linux"
+sha_targets=$(sed -n 's/.*sha \([a-z0-9_-]*\)).*/\1/p' scripts/formula.sh | sort -u)
+[ "$sha_targets" = "$sh_targets" ] ||
+  fail "scripts/formula.sh reads the sums of [$sha_targets], scripts/get.sh installs [$sh_targets]"
+echo "consistency: the release assets are $(echo "$assets" | tr '\n' ' ')"
+
+# 4. The repository was renamed; the old name is only allowed in the
+#    changelog, which keeps the history of the old links. The name is
+#    written with a character class so that this script does not name it
+#    itself.
+stale=$(
+  git ls-files | while read -r f; do
+    if [ "$f" = "CHANGELOG.md" ]; then
+      continue
+    fi
+    if grep -q 'umbra-me[/]axio' "$f" 2>/dev/null; then
+      printf '%s\n' "$f"
+    fi
+  done
+)
+[ -z "$stale" ] || fail "these files still name the old repository: $(echo "$stale" | tr '\n' ' ')"
+echo "consistency: no file outside CHANGELOG.md names the old repository"
+
+echo "consistency: everything agrees"

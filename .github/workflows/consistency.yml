@@ -1,0 +1,24 @@
+name: consistency
+
+# Runs on every change, Markdown included: ci.yml skips "*.md", but a
+# changelog or AGENTS.md edit is exactly what these checks are for. They read
+# the checkout only; nothing is fetched and nothing is built.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  consistency:
+    # The version, the changelog, the formula, the release assets and the
+    # size of the instruction files.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-consistency.sh
+      - run: sh scripts/check-instruction-size.sh
