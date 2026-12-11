@@ -745,9 +745,10 @@ fn copy_binary(from: &Path, to: &Path) -> Result<String, String> {
 
 /// Deletes a build's tree and binary. A bad id or a symlink anywhere inside
 /// the cache is an error, and nothing outside the cache is removed.
-/// The link check runs again immediately before each delete.
-pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
-    remove_tree(cache, id)?;
+/// The link check runs again immediately before each delete. The lock keeps
+/// a build of the same commit from staging that tree meanwhile.
+pub fn discard(cache: &Path, id: &str, lock: &BuildLock) -> Result<(), String> {
+    remove_tree(cache, id, lock)?;
     let bin = paths::managed(cache, "bin", id)?;
     if std::fs::symlink_metadata(&bin).is_ok() {
         paths::recheck(cache, &bin)?;
@@ -758,7 +759,7 @@ pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
 
 /// Removes one build's tree: `git worktree remove --force`, then whatever
 /// is left, each step behind the link checks of `paths`.
-fn remove_tree(cache: &Path, id: &str) -> Result<(), String> {
+fn remove_tree(cache: &Path, id: &str, _lock: &BuildLock) -> Result<(), String> {
     let tree = paths::managed(cache, "trees", id)?;
     if std::fs::symlink_metadata(&tree).is_ok() {
         paths::recheck(cache, &tree)?;
@@ -803,9 +804,14 @@ fn kept_trees(state: &State) -> Vec<String> {
 /// nothing is removed then; the sweep takes that lock itself so no build
 /// starts inside it. Returns the ids removed.
 pub fn sweep_trees(cache: &Path) -> Result<Vec<String>, String> {
-    let Some(_lock) = try_lock(cache)? else {
+    let Some(lock) = try_lock(cache)? else {
         return Ok(Vec::new());
     };
+    sweep_trees_locked(cache, &lock)
+}
+
+/// [`sweep_trees`] for a caller that already holds the build lock.
+pub fn sweep_trees_locked(cache: &Path, lock: &BuildLock) -> Result<Vec<String>, String> {
     let keep = kept_trees(&state::load(cache));
     let trees = paths::absolute_dir(cache.to_path_buf()).join("trees");
     let entries = match std::fs::read_dir(&trees) {
@@ -821,10 +827,36 @@ pub fn sweep_trees(cache: &Path) -> Result<Vec<String>, String> {
         if !paths::valid_id(&id) || keep.contains(&id) {
             continue;
         }
-        remove_tree(cache, &id)?;
+        remove_tree(cache, &id, lock)?;
         removed.push(id);
     }
     Ok(removed)
+}
+
+/// Takes the build lock, gets a build from `get`, records it as the
+/// running build, deletes the builds that pushed out and sweeps old trees,
+/// all under that one lock: no other build can stage a tree between the
+/// build and the deletes. A tree that cannot be swept is reported, not
+/// fatal: the build itself is ready.
+pub fn build_and_install(
+    cache: &Path,
+    get: impl FnOnce(&BuildLock) -> Result<Build, String>,
+) -> Result<Build, String> {
+    let lock = lock_builds(cache)?;
+    let built = get(&lock)?;
+    let dropped = state::edit(cache, |state| {
+        state.generation = state.generation.saturating_add(1);
+        let dropped = install(state, built.clone());
+        state.fallback = None;
+        dropped
+    })?;
+    for old in dropped {
+        discard(cache, &old.id, &lock)?;
+    }
+    if let Err(err) = sweep_trees_locked(cache, &lock) {
+        eprintln!("ax-dev: {err}");
+    }
+    Ok(built)
 }
 
 /// Records `built` as the running build. The caller clears a fallback and
@@ -1140,7 +1172,7 @@ pub fn worker() -> Result<(), String> {
         state::publish_pending(state, job.generation, built.clone(), job.fallback)
     })?;
     if !published {
-        let _ = discard(&cache, &built.id);
+        let _ = discard(&cache, &built.id, &lock);
     }
     Ok(())
 }
@@ -1180,7 +1212,8 @@ mod tests {
         std::fs::write(victim.join("secret"), b"keep").unwrap();
         std::fs::create_dir_all(cache.join("bin")).unwrap();
         std::fs::create_dir_all(cache.join("trees")).unwrap();
-        let err = discard(&cache, "../../victim").unwrap_err();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let err = discard(&cache, "../../victim", &lock).unwrap_err();
         assert!(err.contains("refusing"), "{err}");
         assert!(
             victim.join("secret").is_file(),
@@ -1198,7 +1231,8 @@ mod tests {
         std::fs::write(outside.join("abcd").join("secret"), b"keep").unwrap();
         std::fs::create_dir_all(&cache).unwrap();
         std::os::unix::fs::symlink(&outside, cache.join("bin")).unwrap();
-        let err = discard(&cache, "abcd").unwrap_err();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let err = discard(&cache, "abcd", &lock).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(
             outside.join("abcd").join("secret").is_file(),
@@ -1215,7 +1249,9 @@ mod tests {
         std::fs::write(real.join("bin").join("abcd").join("secret"), b"keep").unwrap();
         let cache = root.0.join("cache");
         std::os::unix::fs::symlink(&real, &cache).unwrap();
-        let err = discard(&cache, "abcd").unwrap_err();
+        // The lock lives elsewhere so taking it writes nothing through the link.
+        let lock = try_lock(&root.0.join("lock")).unwrap().unwrap();
+        let err = discard(&cache, "abcd", &lock).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(
             real.join("bin").join("abcd").join("secret").is_file(),
@@ -1318,6 +1354,63 @@ mod tests {
         assert_eq!(removed, [orphan.as_str()]);
         assert!(!cache.join("trees").join(&orphan).exists());
         assert!(sweep_trees(&cache).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tree_another_build_stages_after_provide_returns_survives_the_install() {
+        let (_root, cache, repo, s) = planted("install-race", 3);
+        saved(&cache, Some(&s[0]), &[&s[0], &s[1], &s[2]], None);
+        std::fs::write(repo.join("b"), b"b").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "b"]);
+        let b = rev(&repo);
+        let bin = paths::binary(&cache, &b);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"axio").unwrap();
+        let built = Build {
+            id: b.clone(),
+            sha: b.clone(),
+            label: "main".into(),
+            built: "t".into(),
+            pulls: vec![],
+            dev_version: None,
+            run_id: None,
+            commit: None,
+            digest: None,
+        };
+        // Installing B pushes s[2] out. Another build of s[2] starts the
+        // moment this build stops providing, and stages its tree as soon as
+        // it holds the lock.
+        let mut other = None;
+        build_and_install(&cache, |_lock| {
+            let (cache, repo, evicted) = (cache.clone(), repo.clone(), s[2].clone());
+            other = Some(std::thread::spawn(move || {
+                loop {
+                    // Claim the moment the lock file is gone.
+                    if !lock_path(&cache).exists()
+                        && let Some(lock) = try_lock(&cache).unwrap()
+                    {
+                        let seen = state::load(&cache).current;
+                        stage(&cache, &repo, &evicted, &lock).unwrap();
+                        return seen;
+                    }
+                    std::hint::spin_loop();
+                }
+            }));
+            Ok(built)
+        })
+        .unwrap();
+        let seen = other.unwrap().join().unwrap();
+        assert_eq!(
+            seen.as_deref(),
+            Some(b.as_str()),
+            "another build took the lock before the install finished"
+        );
+        let tree = cache.join("trees").join(&s[2]);
+        assert!(
+            tree.join("f2").is_file(),
+            "the tree another build staged was deleted"
+        );
     }
 
     #[test]
