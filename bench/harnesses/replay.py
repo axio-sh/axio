@@ -10,11 +10,11 @@ MODEL = "test"
 KEY = "bench-dummy"
 
 
-def chunks(first, count):
-    # Match the existing Axio stub's word and paragraph boundaries.
+def chunks(first, count, *, newline_rich=False):
+    # Keep the same markers and paragraph separator in both fixtures.
     for offset in range(count):
         word = f"w{first + offset:05d}"
-        yield word, word + ("\n\n" if offset % 12 == 11 else " ")
+        yield word, word + ("\n\n" if newline_rich or offset % 12 == 11 else " ")
 
 
 class Replay(Model):
@@ -66,7 +66,7 @@ class Replay(Model):
             count, reply = 1, [("", "Benchmark session")]
         elif index < len(srv.turns) and last == f"{PROMPT} {index + 1:02d}":
             count = srv.turns[index]
-            reply = chunks(sum(srv.turns[:index]), count)
+            reply = chunks(sum(srv.turns[:index]), count, newline_rich=srv.newline_rich)
         else:
             self.send_error(400, "Unexpected benchmark turn")
             return

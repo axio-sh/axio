@@ -57,7 +57,7 @@ def latency_measurement(stat):
     return f"{stat['median']:.2f} / {p95} {spread(stat['run_medians'])} ({stat['runs']})"
 
 
-def table(report):
+def table(report, pair=None):
     tools = report["tools"]
     records = list(tools.values())
     turns = len(report["session_chunks_per_turn"])
@@ -68,24 +68,41 @@ def table(report):
     yield row("Measure", [NAMES[name] for name in tools])
     yield row("---", ["---:"] * len(tools))
     for label, field in ROWS:
+        if pair is not None and field == "prompt_ready_ms":
+            yield row(label, [measurement(pair["tools"][name]["summaries"]["paragraph"][field])
+                              for name in tools])
+            yield row("Pi first-run TUI ready (ms)", [
+                measurement(tools[name]["summary"][field]) if name == "pi" else "—" for name in tools
+            ])
+            continue
         yield row(label.format(turns=turns), [measurement(record["summary"][field]) for record in records])
     yield row("Install payload (MiB, one reading)",
               [f"{record['install']['allocated_bytes'] / 2**20:.2f}" for record in records])
-    yield row("Chunk to PTY (ms)",
-              [latency_measurement(record["summary"]["token_to_pty_ms"]) for record in records])
+    if pair is None:
+        yield row("Chunk to PTY (ms)",
+                  [latency_measurement(record["summary"]["token_to_pty_ms"]) for record in records])
+    else:
+        for stream, label in (("paragraph", "paragraph"), ("newline", "newline-rich")):
+            yield row(f"Chunk to PTY, {label} (ms)", [
+                latency_measurement(pair["tools"][name]["summaries"][stream]["token_to_pty_ms"])
+                for name in tools
+            ])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--slim", action="store_true", help="print JSON with per-run summaries")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--slim", action="store_true", help="print JSON with per-run summaries")
+    output.add_argument("--latency-pair", type=Path, help="combine session and paired-latency reports")
     args = parser.parse_args()
     report = json.loads(args.report.read_text())
     if args.slim:
         slim_report(report)
         print(json.dumps(report, indent=2, allow_nan=False))
     else:
-        print("\n".join(table(report)))
+        pair = json.loads(args.latency_pair.read_text()) if args.latency_pair else None
+        print("\n".join(table(report, pair)))
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ QUIT = {"axio": b"\x15\x04", "fx": b"\x03\x03", "pi": b"\x03\x03",
 TIME = "/usr/bin/time"
 INTERVAL = 0.008
 TURNS = (1200,) + (120,) * 9
+STREAMS = ("paragraph", "newline")
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 MIB = 1024**2
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])")
@@ -79,6 +80,8 @@ def configure(tool, root, env, base):
         path = root / destination
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(config)
+        if tool == "pi":
+            path.with_name("settings.json").write_bytes((HERE / "config/pi-settings.json").read_bytes())
 
 
 def children(pid):
@@ -203,32 +206,8 @@ class MeteredTui(Tui):
                     if ": " in line)
 
 
-def wait_for_pi_intro(tui):
-    # The animation styles its caption in runs that can split the words
-    # across ANSI escapes, even though the displayed label is contiguous.
-    deadline = time.perf_counter() + 15
-    tail = b""
-    while time.perf_counter() < deadline:
-        offset = len(tui.out)
-        if not tui.pump(0.05):
-            continue
-        frame = tail + tui.out[offset:]
-        if b"extends your Pi" in ANSI.sub(b"", frame):
-            return
-        tail = frame[-96:]
-    raise TimeoutError("Pi did not draw the Radius overlay title")
-
-
 def wait_for_prompt(tui, tool):
-    offset = 0
-    if tool == "pi":
-        wait_for_pi_intro(tui)
-        # The first Escape starts the rewind and the second dismisses it.
-        tui.send(b"\x1b")
-        tui.drain(0.15)
-        offset = len(tui.out)
-        tui.send(b"\x1b")
-    ready, offset = tui.wait_for(PROMPT_READY[tool], offset)
+    ready, offset = tui.wait_for(PROMPT_READY[tool])
     if tool != "axio":
         frame_end = b"\x1b[?2026l\x1b[?25h" if tool == "fx" else b"\x1b[?2026l"
         ready, _ = tui.wait_for(frame_end, offset)
@@ -303,24 +282,26 @@ def token_delays(tui, output_end, sent):
             for word, written_at in sent]
 
 
-def interactive(tool, turns, settle, idle_seconds):
+def interactive(tool, turns, settle, idle_seconds, stream):
     with tempfile.TemporaryDirectory() as work, stub(handler=Replay, interval=INTERVAL) as server:
         server.turns, server.auxiliary = turns, []
+        server.newline_rich = stream == "newline"
         tui = MeteredTui(Path(work), server, tool)
-        result = {}
+        result = {"stream": stream}
         try:
             ready = wait_for_prompt(tui, tool)
             result["prompt_ready_ms"] = (ready - tui.t0) * 1000
             pump_until(tui, ready + settle)
-            rss, ticks_start = tui.measure()
-            idle_start = time.perf_counter()
-            result["idle_rss_mib"] = rss / MIB
-            pump_until(tui, idle_start + idle_seconds)
-            _, ticks_end = tui.measure()
-            result["idle_cpu_msec_per_second"] = (
-                (ticks_end - ticks_start) / CLOCK_TICKS * 1000 / (tui.last_sample - idle_start)
-            )
-            result["idle_peak_mib"] = tui.peak / MIB
+            if idle_seconds:
+                rss, ticks_start = tui.measure()
+                idle_start = time.perf_counter()
+                result["idle_rss_mib"] = rss / MIB
+                pump_until(tui, idle_start + idle_seconds)
+                _, ticks_end = tui.measure()
+                result["idle_cpu_msec_per_second"] = (
+                    (ticks_end - ticks_start) / CLOCK_TICKS * 1000 / (tui.last_sample - idle_start)
+                )
+                result["idle_peak_mib"] = tui.peak / MIB
             if server.requests:
                 raise RuntimeError("a model request preceded the first prompt")
 
@@ -404,6 +385,11 @@ def summarize(versions, runs, first_reply_count):
         ("session_peak_mib", "MiB"), ("idle_cpu_msec_per_second", "ms CPU/s"),
     ):
         summary[field] = stats([run[field] for run in runs if field in run], unit)
+    summary["token_to_pty_ms"] = summarize_latency(runs, first_reply_count)
+    return summary
+
+
+def summarize_latency(runs, first_reply_count):
     token_runs = [[delay for delay in run["token_delays_ms"] if delay is not None]
                   for run in runs if "token_delays_ms" in run]
     pooled = [delay for run in token_runs for delay in run]
@@ -412,8 +398,7 @@ def summarize(versions, runs, first_reply_count):
     tokens["runs"] = len(token_runs)
     tokens["eligible_chunks"] = len(token_runs) * first_reply_count
     tokens["run_medians"] = stats([stats(run, "ms")["median"] for run in token_runs if run], "ms")
-    summary["token_to_pty_ms"] = tokens
-    return summary
+    return tokens
 
 
 def main():
@@ -423,6 +408,8 @@ def main():
     parser.add_argument("--only", choices=TOOLS, nargs="+", default=list(TOOLS))
     parser.add_argument("--quick", action="store_true", help="short functional smoke check")
     parser.add_argument("--raw", action="store_true", help="include individual chunk timings")
+    parser.add_argument("--latency-pair", action="store_true",
+                        help="interleave paragraph and newline-rich first replies")
     parser.add_argument("--image-digest", required=True)
     parser.add_argument("--axio-commit", required=True)
     parser.add_argument("--host-cpu", required=True)
@@ -434,6 +421,8 @@ def main():
     tools = args.only
     turns, settle, idle_seconds = ((36, 24, 24), 0.6, 0.5) if args.quick else (TURNS, 2, 10)
     version_rounds = 1 if args.quick else args.version_runs
+    if args.latency_pair:
+        turns, idle_seconds, version_rounds = turns[:1], 0, 0
     rounds = 1 if args.quick else args.runs
     out = {
         "schema": 1,
@@ -455,13 +444,14 @@ def main():
             name: disk_usage(Path("/usr/bin", name).resolve()) for name in ("fdfind", "rg")
         },
         "terminal": {"columns": 100, "rows": 30, "term": "xterm-256color"},
-        "pi_startup_action": "Dismiss the Radius overlay with two Esc keys once its title is visible.",
+        "pi_startup_action": "Seed radiusIntroShown in the fresh home before starting the clock.",
         "session_chunks_per_turn": turns,
         "chunk_interval_ms": INTERVAL * 1000,
         "idle_rss_delay_s": settle,
         "idle_cpu_window_s": idle_seconds,
         "version_orders": [],
         "tui_orders": [],
+        "latency_pair": args.latency_pair,
         "tools": {},
     }
     for tool in tools:
@@ -485,17 +475,30 @@ def main():
     for index in range(rounds):
         order = rotated(tools, index)
         out["tui_orders"].append(order)
-        for tool in order:
-            log(f"round {index + 1}/{rounds}: {tool}")
-            result = interactive(tool, turns, settle, idle_seconds)
-            out["tools"][tool]["runs"].append(result)
-            if "error" in result:
-                log(result["error"])
-            else:
-                visible = sum(delay is not None for delay in result["token_delays_ms"])
-                log(f"{tool}: ready {result['prompt_ready_ms']:.1f} ms, {visible}/{turns[0]} chunks seen")
+        for position, tool in enumerate(order):
+            streams = rotated(STREAMS, index + position) if args.latency_pair else STREAMS[:1]
+            for stream in streams:
+                log(f"round {index + 1}/{rounds}: {tool} ({stream})")
+                result = interactive(tool, turns, settle, idle_seconds, stream)
+                out["tools"][tool]["runs"].append(result)
+                if "error" in result:
+                    log(result["error"])
+                else:
+                    visible = sum(delay is not None for delay in result["token_delays_ms"])
+                    log(f"{tool}: ready {result['prompt_ready_ms']:.1f} ms, {visible}/{turns[0]} chunks seen")
     for record in out["tools"].values():
-        record["summary"] = summarize(record.pop("version_samples"), record["runs"], turns[0])
+        versions = record.pop("version_samples")
+        if args.latency_pair:
+            record["summaries"] = {}
+            for stream in STREAMS:
+                runs = [run for run in record["runs"] if run["stream"] == stream]
+                record["summaries"][stream] = {
+                    "prompt_ready_ms": stats([run["prompt_ready_ms"] for run in runs
+                                              if "prompt_ready_ms" in run], "ms"),
+                    "token_to_pty_ms": summarize_latency(runs, turns[0]),
+                }
+        else:
+            record["summary"] = summarize(versions, record["runs"], turns[0])
     out["load_after"] = list(os.getloadavg())
     if not args.raw:
         slim_report(out)
