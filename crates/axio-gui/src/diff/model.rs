@@ -1513,9 +1513,7 @@ mod tests {
     }
 
     fn lone(range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
-        let mut spans = Vec::new();
-        spans.push(range);
-        spans
+        std::iter::once(range).collect()
     }
 
     fn ids(file: &FileDiff) -> Vec<HunkId> {
