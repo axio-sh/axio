@@ -591,7 +591,7 @@ fn fence_aliases() {
         assert_eq!(Lang::from_fence(info), lang, "{info:?}");
     }
     assert_eq!(Lang::from_path("src/main.rs"), Lang::Rust);
-    assert_eq!(Lang::from_path("/home/a/.zshrc"), Lang::Shell);
+    assert_eq!(Lang::from_path("/etc/skel/.zshrc"), Lang::Shell);
     assert_eq!(Lang::from_path("Makefile"), Lang::Plain);
     assert_eq!(Lang::from_path(".gitignore"), Lang::Plain);
 }
