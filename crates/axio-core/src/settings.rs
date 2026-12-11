@@ -355,6 +355,147 @@ mod tests {
     }
 
     #[test]
+    fn dotted_keys_get_set_and_list() {
+        let dir = tmp("dotted");
+        let (user, project) = (dir.join("settings.json"), dir.join("project.json"));
+        std::fs::write(
+            &user,
+            r#"{"effort": "high", "statusLine": {"underPrompt": ["model"]}, "permissions": {"allow": ["Read"]}}"#,
+        )
+        .unwrap();
+        write(
+            &user,
+            "statusLine.afterTurn",
+            serde_json::json!(["context", "speed"]),
+        )
+        .unwrap();
+        write(
+            &user,
+            "subagents.roles.review.model",
+            serde_json::json!("fast"),
+        )
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&user).unwrap()).unwrap();
+        assert_eq!(
+            doc["statusLine"],
+            serde_json::json!({"underPrompt": ["model"], "afterTurn": ["context", "speed"]}),
+            "nested, beside the key already there"
+        );
+        assert_eq!(doc["subagents"]["roles"]["review"]["model"], "fast");
+        assert_eq!(doc["effort"], "high");
+        let files = [user.clone()];
+        assert_eq!(
+            get(&files, "statusLine.afterTurn").unwrap(),
+            Some(serde_json::json!(["context", "speed"]))
+        );
+        assert_eq!(get(&files, "model").unwrap(), None);
+        // A later file wins, and permission rules from every file apply.
+        std::fs::write(
+            &project,
+            r#"{"effort": "low", "permissions": {"allow": ["Bash(ls:*)"]}}"#,
+        )
+        .unwrap();
+        let both = [user.clone(), project.clone()];
+        assert_eq!(
+            get(&both, "effort").unwrap(),
+            Some(serde_json::json!("low"))
+        );
+        assert_eq!(
+            get(&both, "permissions.allow").unwrap(),
+            Some(serde_json::json!(["Read", "Bash(ls:*)"]))
+        );
+        let rows = flat(&merged(&both).unwrap());
+        for (key, value) in [
+            ("effort", serde_json::json!("low")),
+            ("statusLine.underPrompt", serde_json::json!(["model"])),
+            (
+                "statusLine.afterTurn",
+                serde_json::json!(["context", "speed"]),
+            ),
+            ("subagents.roles.review.model", serde_json::json!("fast")),
+        ] {
+            assert!(
+                rows.iter().any(|(k, v)| k == key && *v == value),
+                "{key} in {rows:?}"
+            );
+        }
+        // Null takes a key out.
+        write(&user, "effort", serde_json::Value::Null).unwrap();
+        assert_eq!(get(&files, "effort").unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_keys_name_the_closest_known_one() {
+        let e = check_key("statusline.afterturn").unwrap_err();
+        assert!(e.contains("`statusLine.afterTurn`"), "{e}");
+        let e = check_key("efort").unwrap_err();
+        assert!(e.contains("`effort`"), "{e}");
+        let e = check_key("subagents.paralel").unwrap_err();
+        assert!(e.contains("`subagents.parallel`"), "{e}");
+        for known in [
+            "model",
+            "statusLine.afterTurn",
+            "permissions.defaultMode",
+            "subagents.roles.review.maxTurns",
+            "hooks.PreToolUse",
+        ] {
+            assert_eq!(check_key(known), Ok(()), "{known}");
+        }
+        let dir = tmp("unknown");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{\"effort\": \"high\"}").unwrap();
+        let e = write(&file, "efort", serde_json::json!("low")).unwrap_err();
+        assert!(e.contains("`effort`"), "{e}");
+        // A value of the wrong kind would stop axio starting: refused too.
+        let e = write(&file, "subagents.parallel", serde_json::json!("lots")).unwrap_err();
+        assert!(e.contains("subagents.parallel"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"effort\": \"high\"}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_or_odd_file_is_never_overwritten() {
+        let dir = tmp("broken");
+        let file = dir.join("settings.json");
+        for text in ["{\"effort\": ", "[1, 2]", "\"high\""] {
+            std::fs::write(&file, text).unwrap();
+            let e = write(&file, "effort", serde_json::json!("low")).unwrap_err();
+            assert!(e.contains(&file.display().to_string()), "{e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert!(get(&[file.clone()], "effort").is_err(), "{text}");
+        }
+        // A key in the way of a nested one is not replaced either.
+        std::fs::write(&file, r#"{"statusLine": "off"}"#).unwrap();
+        assert!(write(&file, "statusLine.afterTurn", serde_json::json!([])).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"statusLine": "off"}"#
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn values_are_json_or_else_text() {
+        assert_eq!(value("true"), serde_json::json!(true));
+        assert_eq!(value("4"), serde_json::json!(4));
+        assert_eq!(
+            value(r#"["context","speed"]"#),
+            serde_json::json!(["context", "speed"])
+        );
+        assert_eq!(value("light"), serde_json::json!("light"));
+        assert_eq!(
+            value("anthropic/claude-opus-5-5"),
+            serde_json::json!("anthropic/claude-opus-5-5")
+        );
+        assert_eq!(value("{"), serde_json::json!("{"));
+    }
+
+    #[test]
     fn finds_the_project_root_above_cwd() {
         let root = tmp("root");
         std::fs::create_dir_all(root.join(".git")).unwrap();
