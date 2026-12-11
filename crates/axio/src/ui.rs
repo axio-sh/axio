@@ -11,6 +11,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// The pure text helpers live in the core; the binary keeps their old paths.
+use axio_core::text::clip;
+pub use axio_core::text::{short_path, tokens, tool_title, without_cd};
+
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const RED: &str = "\x1b[31m";
 const GREEN: &str = "\x1b[32m";
@@ -418,67 +422,6 @@ fn term_width() -> usize {
     term::width()
 }
 
-pub fn tokens(n: u64) -> String {
-    // Bands end where one decimal would round up into the next unit.
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..999_950 => format!("{:.1}k", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
-    }
-}
-
-/// A path relative to the working directory when it is inside it, with
-/// `~` for home, and the middle cut from very long ones.
-pub fn short_path(p: &str, cwd: &Path) -> String {
-    let short = relative_path(p, cwd);
-    let parts: Vec<&str> = short.split('/').collect();
-    if term::text_width(&short) > 48 && parts.len() > 3 {
-        return format!("…/{}", parts[parts.len() - 2..].join("/"));
-    }
-    short
-}
-
-fn relative_path(p: &str, cwd: &Path) -> String {
-    let path = Path::new(p);
-    match path.strip_prefix(cwd) {
-        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
-        _ => match std::env::var_os("HOME").map(std::path::PathBuf::from) {
-            Some(home) if path.starts_with(&home) => match path.strip_prefix(&home) {
-                Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-                Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => p.to_string(),
-            },
-            _ => p.to_string(),
-        },
-    }
-}
-
-/// Drops a leading `cd <working directory> &&`, which says nothing new.
-pub(crate) fn without_cd<'a>(command: &'a str, cwd: &Path) -> &'a str {
-    let dir = cwd.display().to_string();
-    let Some(rest) = command.trim_start().strip_prefix("cd ") else {
-        return command;
-    };
-    let rest = rest.trim_start();
-    let rest = [format!("'{dir}'"), format!("\"{dir}\""), dir]
-        .iter()
-        .find_map(|d| rest.strip_prefix(d.as_str()))
-        .map(str::trim_start);
-    match rest.and_then(|r| r.strip_prefix("&&").or_else(|| r.strip_prefix(';'))) {
-        Some(r) => r.trim_start(),
-        None => command,
-    }
-}
-
-fn clip(s: &str, n: usize) -> String {
-    let first = s.lines().next().unwrap_or("");
-    if first.chars().count() > n || s.lines().count() > 1 {
-        format!("{}…", first.chars().take(n).collect::<String>())
-    } else {
-        first.to_string()
-    }
-}
-
 /// The mark before a tool call's header: what kind of work it is, in one
 /// column of a common terminal font.
 pub fn tool_mark(name: &str) -> &'static str {
@@ -495,52 +438,6 @@ pub fn tool_mark(name: &str) -> &'static str {
         _ if name.starts_with("mcp__") => "◇",
         _ => "●",
     }
-}
-
-/// The name and detail shown when a tool starts.
-pub fn tool_title(name: &str, input: &Value, cwd: &Path) -> (String, String) {
-    let s = |k: &str| input[k].as_str().unwrap_or("");
-    let detail = match name {
-        "Bash" => {
-            let command = without_cd(s("command"), cwd);
-            let more = command.trim_end().lines().count().saturating_sub(1);
-            let first = command.lines().next().unwrap_or("");
-            match more {
-                0 => clip(first, 90),
-                n => format!(
-                    "{} (+{n} line{})",
-                    clip(first, 70),
-                    if n == 1 { "" } else { "s" }
-                ),
-            }
-        }
-        "Read" | "Write" | "Edit" => short_path(s("file_path"), cwd),
-        "Grep" => format!(
-            "{}{}",
-            s("pattern"),
-            match s("path") {
-                "" => String::new(),
-                p => format!(" in {}", short_path(p, cwd)),
-            }
-        ),
-        "Glob" => s("pattern").to_string(),
-        "WebFetch" => s("url").to_string(),
-        "WebSearch" => s("query").to_string(),
-        "TaskStop" => s("task_id").to_string(),
-        "TodoWrite" => String::new(),
-        "Agent" => s("description").to_string(),
-        _ => String::new(),
-    };
-    let title = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some((server, tool)) => format!("{server} · {tool}"),
-        None if name == "TodoWrite" => "Plan".into(),
-        None if name == "Agent" => match s("subagent_type") {
-            "" => "Agent".into(),
-            role => format!("Agent {role}"),
-        },
-        None => name.to_string(),
-    };
-    (title, detail)
 }
 
 /// Whole changed lines with their numbers and one line of context, found

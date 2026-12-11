@@ -131,7 +131,7 @@ impl Spend {
         if self.unpriced_tokens > 0 {
             parts.push(format!(
                 "{} tokens unpriced",
-                crate::ui::tokens(self.unpriced_tokens)
+                crate::text::tokens(self.unpriced_tokens)
             ));
         }
         if self.on_plan {

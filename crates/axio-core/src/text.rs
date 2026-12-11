@@ -1,5 +1,7 @@
 //! Text from outside axio, made safe to print.
 
+use std::path::Path;
+
 /// Text from outside axio (the model, tools, MCP servers, error bodies)
 /// made safe to print: every escape sequence goes, whether CSI, OSC, DCS,
 /// SOS, PM, APC or two-byte, in 7- or 8-bit form, as do control characters
@@ -63,6 +65,158 @@ fn skip_string(it: &mut std::iter::Peekable<std::str::Chars>) {
             _ => {}
         }
     }
+}
+
+/// Columns a character takes in a terminal: 2 for wide East Asian
+/// characters and most emoji, 0 for combining marks, else 1.
+pub fn char_width(c: char) -> usize {
+    match c as u32 {
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F680..=0x1F6FF
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+/// Columns `s` takes in a terminal.
+pub fn text_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
+}
+
+/// `clean` applied to every string inside a JSON value.
+pub fn clean_value(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => Value::String(clean(s)),
+        Value::Array(a) => Value::Array(a.iter().map(clean_value).collect()),
+        Value::Object(o) => {
+            Value::Object(o.iter().map(|(k, v)| (clean(k), clean_value(v))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Token counts as people write them: `999.9k`, `1.0M`.
+pub fn tokens(n: u64) -> String {
+    // Bands end where one decimal would round up into the next unit.
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..999_950 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// A path relative to the working directory when it is inside it, with
+/// `~` for home, and the middle cut from very long ones.
+pub fn short_path(p: &str, cwd: &Path) -> String {
+    let short = relative_path(p, cwd);
+    let parts: Vec<&str> = short.split('/').collect();
+    if text_width(&short) > 48 && parts.len() > 3 {
+        return format!("…/{}", parts[parts.len() - 2..].join("/"));
+    }
+    short
+}
+
+fn relative_path(p: &str, cwd: &Path) -> String {
+    let path = Path::new(p);
+    match path.strip_prefix(cwd) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+            Some(home) if path.starts_with(&home) => match path.strip_prefix(&home) {
+                Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+                Ok(rest) => format!("~/{}", rest.display()),
+                Err(_) => p.to_string(),
+            },
+            _ => p.to_string(),
+        },
+    }
+}
+
+/// Drops a leading `cd <working directory> &&`, which says nothing new.
+pub fn without_cd<'a>(command: &'a str, cwd: &Path) -> &'a str {
+    let dir = cwd.display().to_string();
+    let Some(rest) = command.trim_start().strip_prefix("cd ") else {
+        return command;
+    };
+    let rest = rest.trim_start();
+    let rest = [format!("'{dir}'"), format!("\"{dir}\""), dir]
+        .iter()
+        .find_map(|d| rest.strip_prefix(d.as_str()))
+        .map(str::trim_start);
+    match rest.and_then(|r| r.strip_prefix("&&").or_else(|| r.strip_prefix(';'))) {
+        Some(r) => r.trim_start(),
+        None => command,
+    }
+}
+
+/// The first line of `s`, cut to `n` characters with an ellipsis when
+/// there is more.
+pub fn clip(s: &str, n: usize) -> String {
+    let first = s.lines().next().unwrap_or("");
+    if first.chars().count() > n || s.lines().count() > 1 {
+        format!("{}…", first.chars().take(n).collect::<String>())
+    } else {
+        first.to_string()
+    }
+}
+
+/// The name and detail shown when a tool starts.
+pub fn tool_title(name: &str, input: &serde_json::Value, cwd: &Path) -> (String, String) {
+    let s = |k: &str| input[k].as_str().unwrap_or("");
+    let detail = match name {
+        "Bash" => {
+            let command = without_cd(s("command"), cwd);
+            let more = command.trim_end().lines().count().saturating_sub(1);
+            let first = command.lines().next().unwrap_or("");
+            match more {
+                0 => clip(first, 90),
+                n => format!(
+                    "{} (+{n} line{})",
+                    clip(first, 70),
+                    if n == 1 { "" } else { "s" }
+                ),
+            }
+        }
+        "Read" | "Write" | "Edit" => short_path(s("file_path"), cwd),
+        "Grep" => format!(
+            "{}{}",
+            s("pattern"),
+            match s("path") {
+                "" => String::new(),
+                p => format!(" in {}", short_path(p, cwd)),
+            }
+        ),
+        "Glob" => s("pattern").to_string(),
+        "WebFetch" => s("url").to_string(),
+        "WebSearch" => s("query").to_string(),
+        "TaskStop" => s("task_id").to_string(),
+        "TodoWrite" => String::new(),
+        "Agent" => s("description").to_string(),
+        _ => String::new(),
+    };
+    let title = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        Some((server, tool)) => format!("{server} · {tool}"),
+        None if name == "TodoWrite" => "Plan".into(),
+        None if name == "Agent" => match s("subagent_type") {
+            "" => "Agent".into(),
+            role => format!("Agent {role}"),
+        },
+        None => name.to_string(),
+    };
+    (title, detail)
 }
 
 #[cfg(test)]
