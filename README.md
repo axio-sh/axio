@@ -404,7 +404,6 @@ sandbox is never looser than the main agent's. Settings, all optional:
 ```json
 {"subagents": {
   "nesting": 0,
-  "parallel": 4,
   "fastModel": "anthropic/claude-haiku-4-5",
   "choices": ["anthropic/claude-haiku-4-5", "chatgpt/gpt-6-luna"],
   "resultLimit": 8000,

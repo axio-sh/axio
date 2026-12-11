@@ -1,6 +1,5 @@
 //! The `Agent` tool: the main agent hands a task to a sub-agent, which runs
-//! as its own `axio agent --attached` process. Several calls in one reply run
-//! at once, up to `subagents.parallel`. The host is told where axio is.
+//! as its own `axio agent --attached` process. The host is told where axio is.
 
 use crate::child::{Sees, Spec};
 use crate::front_end::{Event, FrontEnd, Permission};

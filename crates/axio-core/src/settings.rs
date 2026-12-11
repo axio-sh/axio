@@ -52,7 +52,7 @@ pub struct StatusLine {
 pub struct Subagents {
     /// Levels below the main agent that may start sub-agents (0 by default).
     pub nesting: Option<u32>,
-    /// Sub-agents that may run at once (4 by default).
+    /// Host concurrency limit when it runs multiple plans.
     pub parallel: Option<usize>,
     /// The model a role's `fast` means.
     pub fast_model: Option<String>,
