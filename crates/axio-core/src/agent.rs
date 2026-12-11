@@ -1515,7 +1515,7 @@ impl Agent {
     }
 
     /// The one write path for a review: puts `bytes` in `path` (`None`
-    /// removes it) for turn `of`, only while the file still hashes to
+    /// removes it), a file turn `of` changed, only while it still hashes to
     /// `expected`, its `TurnFile::expected`. Already holding `bytes` is not
     /// an error. A write is recorded, so a rewind past it still puts back
     /// what it replaced. Returns the file's new hash.
@@ -1538,13 +1538,10 @@ impl Agent {
         expected: Option<Hash>,
         bytes: Option<&[u8]>,
     ) -> Result<bool, Refusal> {
-        if self
-            .log()
-            .turn(of)
-            .iter()
-            .any(|g| g.path == path && g.remote)
-        {
-            return Err(Refusal::Remote);
+        match self.log().turn(of).iter().find(|g| g.path == path) {
+            None => return Err(Refusal::NotInTurn),
+            Some(g) if g.remote => return Err(Refusal::Remote),
+            Some(_) => {}
         }
         let Some(old) = self.put(path, expected, bytes, true)? else {
             return Ok(false);

@@ -94,6 +94,8 @@ pub enum Refusal {
     NotKept,
     /// An editor wrote it through its buffers.
     Remote,
+    /// The turn did not write or edit it.
+    NotInTurn,
     Io(String),
 }
 
@@ -184,6 +186,7 @@ impl std::fmt::Display for Refusal {
             Refusal::OutsideRoots => "is outside the working folder",
             Refusal::NotKept => "cannot be put back: only its hash was kept",
             Refusal::Remote => "was written through the editor; undo it there",
+            Refusal::NotInTurn => "was not changed by that turn",
             Refusal::Io(e) => return write!(f, "failed: {e}"),
         })
     }
@@ -482,6 +485,16 @@ fn contents(f: &mut File) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// A new temporary file, readable by this user only until the old file's
+/// permissions are copied onto it.
+fn temp(path: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+}
+
 /// Writes `bytes` beside `path` in `tmp`, then renames it over `path`.
 fn swap(
     tmp: &Path,
@@ -490,9 +503,7 @@ fn swap(
     open: Option<(Id, File)>,
     expected: Option<Hash>,
 ) -> Result<(), Refusal> {
-    let mut t = (std::fs::OpenOptions::new().write(true).create_new(true))
-        .open(tmp)
-        .map_err(io)?;
+    let mut t = temp(tmp).map_err(io)?;
     t.write_all(bytes).map_err(io)?;
     if let Some((_, f)) = &open {
         t.set_permissions(f.metadata().map_err(io)?.permissions())
@@ -704,6 +715,70 @@ mod tests {
         assert!(matches!(failed, Err(Refusal::Io(_))), "{failed:?}");
         assert_eq!(std::fs::read(&f).unwrap(), b"old");
         assert!(leftovers(&d).is_empty(), "no temporary file after failure");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The new bytes are never readable by others before the old file's
+    /// permissions are copied onto them.
+    #[cfg(unix)]
+    #[test]
+    fn temporary_files_start_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("private-temp");
+        let t = d.join(".a.tmp");
+        drop(temp(&t).unwrap());
+        let mode = std::fs::metadata(&t).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(
+            temp(&t).is_err(),
+            "never opens a file that is already there"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Just before the rename, the file read is read again through its
+    /// handle: an edit that landed since is not written over.
+    #[test]
+    fn the_hash_is_checked_again_just_before_the_rename() {
+        let d = dir("recheck");
+        let f = d.join("a.txt");
+        let opened = |f: &Path| {
+            let file = File::open(f).unwrap();
+            Some((id(&file).unwrap(), file))
+        };
+        std::fs::write(&f, "one").unwrap();
+        let open = opened(&f);
+        assert_eq!(recheck(&f, open, Some(sha256(b"one"))), Ok(()));
+        // Written in place after the first read.
+        let open = opened(&f);
+        std::fs::write(&f, "two").unwrap();
+        assert_eq!(
+            recheck(&f, open, Some(sha256(b"one"))),
+            Err(Refusal::Changed {
+                expected: Some(sha256(b"one")),
+                found: Some(sha256(b"two"))
+            })
+        );
+        // Replaced by a new file, as editors save.
+        std::fs::write(&f, "one").unwrap();
+        let open = opened(&f);
+        std::fs::write(d.join("b.txt"), "three").unwrap();
+        // Windows may refuse to replace a file this process holds open.
+        match std::fs::rename(d.join("b.txt"), &f) {
+            Ok(()) => assert!(matches!(
+                recheck(&f, open, Some(sha256(b"one"))),
+                Err(Refusal::Changed { .. })
+            )),
+            Err(e) => eprintln!("no rename over an open file here: {e}"),
+        }
+        // Removed, or appeared where nothing was.
+        std::fs::remove_file(&f).unwrap();
+        assert!(recheck(&f, None, None).is_ok());
+        std::fs::write(&f, "new").unwrap();
+        assert!(matches!(
+            recheck(&f, None, None),
+            Err(Refusal::Changed { .. })
+        ));
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1019,6 +1094,22 @@ mod tests {
             Err(Refusal::Changed { .. })
         ));
         assert_eq!(read(&f), "fresh\nand the user's line\n");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn discard_refuses_a_path_the_turn_did_not_change() {
+        let d = dir("not-in-turn");
+        let (f, other) = (d.join("a.txt"), d.join("other.txt"));
+        std::fs::write(&f, "one\n").unwrap();
+        std::fs::write(&other, "theirs\n").unwrap();
+        let g = f.clone();
+        let mut a = scripted(&d, move |_| vec![edit(&g, "one", "two")]);
+        a.prompt("go", &mut Quiet).unwrap();
+        let at = last_turn(&a);
+        let r = a.put_file(at, &other, Some(sha256(b"theirs\n")), Some(b"x"));
+        assert_eq!(r, Err(Refusal::NotInTurn));
+        assert_eq!(read(&other), "theirs\n");
         std::fs::remove_dir_all(d).unwrap();
     }
 
