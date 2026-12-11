@@ -897,7 +897,7 @@ impl Mcp {
     }
 
     /// A server that never started, for tests of what the model sees.
-    #[cfg(any(test, feature = "test-fixtures"))]
+    #[cfg(test)]
     pub fn fake_server(&mut self, name: &str, tools: &[&str], instructions: Option<&str>) {
         let config = ServerConfig {
             name: name.into(),
