@@ -28,7 +28,8 @@ Picking a pull request approves that exact commit. When a later check finds
 new commits, ax-dev prints a notice and does not build them:
     ax-dev: #173 has new commits (abc1234); run ax-dev --update to build them
 --update builds that new commit. Main may still update in the background,
-preferring a checksummed -dev prerelease and otherwise building locally.
+preferring a checksummed -dev prerelease when its commit is still main's
+head, and building main locally when main has moved past it.
 A merged or closed pull request falls back to main once that main build is
 installed. Until then, ax-dev keeps running the pull request build.
 "

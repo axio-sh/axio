@@ -40,6 +40,30 @@ pub fn open_pulls(base: &str) -> Result<Vec<Pull>, String> {
     Ok(pulls)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compare {
+    pub status: String,
+    pub ahead_by: u64,
+    pub behind_by: u64,
+}
+
+/// `base...head` on the public compare API. `ahead_by` is how many commits
+/// `head` is ahead of `base`.
+pub fn compare(base: &str, from: &str, to: &str, timeout: Duration) -> Result<Compare, String> {
+    let url = format!(
+        "{}/repos/axio-sh/axio/compare/{from}...{to}",
+        base.trim_end_matches('/')
+    );
+    let (body, _) = get(&url, timeout, true)?;
+    let text = String::from_utf8(body).map_err(|_| format!("{url}: response was not utf-8"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("compare: {e}"))?;
+    Ok(Compare {
+        status: value["status"].as_str().unwrap_or("").to_string(),
+        ahead_by: value["ahead_by"].as_u64().unwrap_or(0),
+        behind_by: value["behind_by"].as_u64().unwrap_or(0),
+    })
+}
+
 pub fn commit_sha(base: &str, rev: &str, timeout: Duration) -> Result<String, String> {
     let url = format!(
         "{}/repos/axio-sh/axio/commits/{rev}",

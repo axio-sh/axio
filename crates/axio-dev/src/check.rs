@@ -1,9 +1,11 @@
 //! Whether the chosen source moved, at most once an hour.
 //!
-//! Main may be rebuilt in the background: it is reviewed code. A pull request
-//! is approved only at the commit that was picked, so a newer head is a notice
-//! and `--update` is what builds it. A merged pull keeps running until a main
-//! build is actually installed.
+//! Main may be rebuilt in the background: it is reviewed code. The newest
+//! `-dev` prerelease is used only when its commit is still main's head.
+//! When main has moved past that commit, main is built locally. A pull
+//! request is approved only at the commit that was picked, so a newer head
+//! is a notice and `--update` is what builds it. A merged pull keeps running
+//! until a main build is actually installed.
 
 use crate::github::{self, PullStatus};
 use crate::state::{Pin, Source};
@@ -29,6 +31,16 @@ pub enum Notice {
         number: u64,
         merged: bool,
         main_sha: Option<String>,
+    },
+    /// Main's head is not the commit the newest dev prerelease was built from.
+    /// `sha` is main's head. Build that commit locally.
+    Local {
+        line: String,
+        sha: String,
+    },
+    /// The dev prerelease could not be compared with main's head.
+    Unchecked {
+        line: String,
     },
 }
 
@@ -138,12 +150,244 @@ pub fn follow_up(source: &Source, notice: Notice) -> FollowUp {
             merged,
             sha: main_sha.unwrap_or_default(),
         },
+        Notice::Local { line, .. } => {
+            if source.pulls.is_empty() {
+                FollowUp::BuildMain { line }
+            } else {
+                FollowUp::Notice(line)
+            }
+        }
+        Notice::Unchecked { line } => FollowUp::Notice(line),
+    }
+}
+
+/// What to do with main once its head has been compared with the dev release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainChoice {
+    /// The release commit is main's head. Install that prerelease.
+    Release,
+    /// Build `sha` locally. `line` is the sentence shown to the user.
+    Local { sha: String, line: String },
+    /// Main's head could not be read. Do not call the release up to date.
+    Unchecked { line: String },
+}
+
+/// `compare` is absent when that request failed. The ahead line then has no count.
+pub fn choose_main(
+    version: &str,
+    release_sha: Option<&str>,
+    head: Option<&str>,
+    compare: Option<&github::Compare>,
+) -> MainChoice {
+    let (Some(release_sha), Some(head)) = (release_sha, head) else {
+        return MainChoice::Unchecked {
+            line: unchecked_line(version),
+        };
+    };
+    if same_commit(release_sha, head) {
+        return MainChoice::Release;
+    }
+    let line = match compare.map(relation) {
+        Some(Relation::Behind) => behind_line(version, head),
+        Some(Relation::Diverged) => diverged_line(version, head),
+        Some(Relation::Ahead(n)) => ahead_of_dev(version, head, n),
+        None => ahead_of_dev(version, head, None),
+    };
+    MainChoice::Local {
+        sha: head.to_string(),
+        line,
+    }
+}
+
+pub fn main_choice(
+    base: &str,
+    version: &str,
+    release_sha: Option<&str>,
+    timeout: Duration,
+) -> MainChoice {
+    let head = github::commit_sha(base, "main", timeout)
+        .ok()
+        .and_then(|sha| github::full_sha(&sha));
+    let compare = match (release_sha, head.as_deref()) {
+        (Some(from), Some(to)) if !same_commit(from, to) => {
+            github::compare(base, from, to, timeout).ok()
+        }
+        _ => None,
+    };
+    choose_main(version, release_sha, head.as_deref(), compare.as_ref())
+}
+
+pub fn unchecked_line(version: &str) -> String {
+    format!("ax-dev: could not check whether main has moved past {version}")
+}
+
+fn ahead_of_dev(version: &str, head: &str, ahead_by: Option<u64>) -> String {
+    let at = short_sha(head);
+    match ahead_by {
+        Some(n) => {
+            let word = if n == 1 { "commit" } else { "commits" };
+            format!(
+                "ax-dev: main is {n} {word} ahead of the newest dev build ({version}); building main at {at} locally"
+            )
+        }
+        None => format!(
+            "ax-dev: main is ahead of the newest dev build ({version}); building main at {at} locally"
+        ),
+    }
+}
+
+fn behind_line(version: &str, head: &str) -> String {
+    format!(
+        "ax-dev: main is behind the newest dev build ({version}); building main at {} locally",
+        short_sha(head)
+    )
+}
+
+fn diverged_line(version: &str, head: &str) -> String {
+    format!(
+        "ax-dev: main has diverged from the newest dev build ({version}); building main at {} locally",
+        short_sha(head)
+    )
+}
+
+enum Relation {
+    Ahead(Option<u64>),
+    Behind,
+    Diverged,
+}
+
+fn relation(compare: &github::Compare) -> Relation {
+    if compare.ahead_by > 0 && compare.behind_by > 0 || compare.status == "diverged" {
+        Relation::Diverged
+    } else if compare.behind_by > 0 || compare.status == "behind" {
+        Relation::Behind
+    } else if compare.ahead_by > 0 {
+        Relation::Ahead(Some(compare.ahead_by))
+    } else {
+        Relation::Ahead(None)
+    }
+}
+
+/// Lines `--status` adds for main: the commit that is running, when the
+/// stored id is a dev version, and whether main's head has moved past it.
+pub fn main_status(base: &str, source: &Source, recorded: Option<&str>) -> Vec<String> {
+    if source.label != "main" {
+        return Vec::new();
+    }
+    let timeout = Duration::from_secs(2);
+    let release = crate::download::platform_asset().and_then(|asset| {
+        github::releases(base, timeout)
+            .ok()
+            .and_then(|list| crate::download::select_dev_release(&list, asset))
+    });
+    let head = github::commit_sha(base, "main", timeout)
+        .ok()
+        .and_then(|sha| github::full_sha(&sha));
+    let release_sha = release
+        .as_ref()
+        .and_then(|release| release.commit.clone())
+        .or_else(|| recorded_commit(recorded));
+    let running = if is_hex_sha(&source.sha) {
+        Some(source.sha.clone())
+    } else {
+        release_sha
+    };
+    let mut lines = Vec::new();
+    if !is_hex_sha(&source.sha)
+        && let Some(sha) = running.as_deref()
+    {
+        lines.push(format!("commit  {}", short_sha(sha)));
+    }
+    let Some(head) = head else {
+        lines.push("main    could not be checked".into());
+        return lines;
+    };
+    let Some(running) = running else {
+        lines.push("main    could not be checked".into());
+        return lines;
+    };
+    if same_commit(&running, &head) {
+        lines.push("main    matches this build".into());
+        return lines;
+    }
+    let compare = github::compare(base, &running, &head, timeout).ok();
+    lines.push(format!(
+        "main    {}",
+        status_phrase(&head, compare.as_ref())
+    ));
+    lines
+}
+
+fn recorded_commit(recorded: Option<&str>) -> Option<String> {
+    let recorded = recorded?;
+    github::full_sha(recorded).or_else(|| is_hex_sha(recorded).then(|| recorded.to_string()))
+}
+
+fn is_hex_sha(sha: &str) -> bool {
+    let sha = sha.trim();
+    (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn status_phrase(head: &str, compare: Option<&github::Compare>) -> String {
+    let at = short_sha(head);
+    match compare.map(relation) {
+        Some(Relation::Ahead(Some(n))) => {
+            let word = if n == 1 { "commit" } else { "commits" };
+            format!("{n} {word} ahead ({at})")
+        }
+        Some(Relation::Behind) => format!("behind the dev build ({at})"),
+        Some(Relation::Diverged) => format!("diverged from the dev build ({at})"),
+        Some(Relation::Ahead(None)) | None => format!("ahead ({at})"),
     }
 }
 
 pub fn fallback_line(number: u64, merged: bool) -> String {
     let why = if merged { "merged" } else { "closed" };
     format!("ax-dev: #{number} {why}; falling back to main")
+}
+
+fn notice_main_release(
+    source: &Source,
+    release: &crate::download::DevRelease,
+    choice: MainChoice,
+) -> Notice {
+    match choice {
+        MainChoice::Release => {
+            if on_this_release(source, release) {
+                Notice::None
+            } else {
+                Notice::Rebuild {
+                    label: "main".into(),
+                    sha: release.version.clone(),
+                }
+            }
+        }
+        MainChoice::Local { sha, line } => {
+            if same_commit(&source.sha, &sha) {
+                Notice::None
+            } else {
+                Notice::Local { line, sha }
+            }
+        }
+        MainChoice::Unchecked { line } => {
+            if source.dev_version.as_deref() != Some(release.version.as_str()) {
+                Notice::Rebuild {
+                    label: "main".into(),
+                    sha: release.version.clone(),
+                }
+            } else {
+                Notice::Unchecked { line }
+            }
+        }
+    }
+}
+
+fn on_this_release(source: &Source, release: &crate::download::DevRelease) -> bool {
+    source.dev_version.as_deref() == Some(release.version.as_str())
+        || release
+            .commit
+            .as_deref()
+            .is_some_and(|sha| same_commit(&source.sha, sha))
 }
 
 pub fn notice_main(built: &str, remote: &str) -> Notice {
@@ -202,13 +446,8 @@ pub fn inspect(base: &str, source: &Source) -> Result<Notice, String> {
             && let Some(asset) = crate::download::platform_asset()
             && let Some(release) = crate::download::select_dev_release(&list, asset)
         {
-            if source.dev_version.as_deref() != Some(release.version.as_str()) {
-                return Ok(Notice::Rebuild {
-                    label: "main".into(),
-                    sha: release.version,
-                });
-            }
-            return Ok(Notice::None);
+            let choice = main_choice(base, &release.version, release.commit.as_deref(), timeout);
+            return Ok(notice_main_release(source, &release, choice));
         }
         let sha = github::commit_sha(base, "main", timeout)?;
         return Ok(notice_main(&source.sha, &sha));
@@ -379,5 +618,240 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    fn pad(prefix: &str) -> String {
+        let mut sha = prefix.to_string();
+        while sha.len() < 40 {
+            sha.push('a');
+        }
+        sha
+    }
+
+    fn dev_release(asset: &str, commit: &str) -> Vec<u8> {
+        serde_json::json!([{
+            "tag_name": "v0.13.2-dev.22",
+            "draft": false,
+            "prerelease": true,
+            "target_commitish": commit,
+            "body": "Development build - not a release\n\nCommit `7b6081f`\n",
+            "assets": [
+                {"name": asset, "browser_download_url": "http://127.0.0.1/axio"},
+                {"name": "SHA256SUMS", "browser_download_url": "http://127.0.0.1/SHA256SUMS"}
+            ]
+        }])
+        .to_string()
+        .into_bytes()
+    }
+
+    fn on_dev_release() -> Source {
+        Source {
+            label: "main".into(),
+            sha: "0.13.2-dev.22".into(),
+            pulls: vec![],
+            dev_version: Some("0.13.2-dev.22".into()),
+        }
+    }
+
+    #[test]
+    fn main_equal_to_the_dev_release_keeps_that_release() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let sha = pad("7b6081f");
+        let base = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &sha)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{sha}"}}"#).into_bytes(),
+            ),
+        ]);
+        let source = on_dev_release();
+        match inspect(&base, &source).unwrap() {
+            Notice::None => {}
+            other => panic!("expected the verified dev release, got {other:?}"),
+        }
+        let text = main_status(&base, &source, None).join("\n");
+        assert!(text.contains("commit  7b6081f"), "{text}");
+        assert!(text.contains("main    matches this build"), "{text}");
+        assert!(!text.contains("ahead"), "{text}");
+    }
+
+    #[test]
+    fn a_newer_dev_release_is_still_taken_when_main_cannot_be_checked() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let base = crate::github::fake::serve(vec![(
+            "/releases".into(),
+            dev_release(asset, &pad("7b6081f")),
+        )]);
+        let older = source("main", "0000000aaaaaaaa", vec![]);
+        match inspect(&base, &older).unwrap() {
+            Notice::Rebuild { label, sha } => {
+                assert_eq!(label, "main");
+                assert_eq!(sha, "0.13.2-dev.22");
+            }
+            other => panic!("expected the newer dev release, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn main_ahead_of_the_dev_release_builds_locally() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let release = pad("7b6081f");
+        let head = pad("abc1234");
+        let compare = format!("/compare/{release}...{head}");
+        let base = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &release)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{head}"}}"#).into_bytes(),
+            ),
+            (
+                compare,
+                br#"{"status":"ahead","ahead_by":5,"behind_by":0}"#.to_vec(),
+            ),
+        ]);
+        let source = on_dev_release();
+        match inspect(&base, &source).unwrap() {
+            Notice::Local { line, sha } => {
+                assert_eq!(
+                    line,
+                    "ax-dev: main is 5 commits ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+                );
+                assert_eq!(sha, head);
+                assert!(
+                    !line.contains("up to date"),
+                    "an ahead main was called up to date: {line}"
+                );
+                match follow_up(&source, Notice::Local { line, sha }) {
+                    FollowUp::BuildMain { line } => {
+                        assert!(line.contains("5 commits ahead"), "{line}");
+                        assert!(line.contains("building main at abc1234 locally"), "{line}");
+                    }
+                    other => panic!("expected a local build, got {other:?}"),
+                }
+            }
+            other => panic!("expected a local build, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn main_ahead_without_a_compare_count_omits_the_number() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let release = pad("7b6081f");
+        let head = pad("abc1234");
+        let base = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &release)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{head}"}}"#).into_bytes(),
+            ),
+        ]);
+        let line = match inspect(&base, &on_dev_release()).unwrap() {
+            Notice::Local { line, sha } => {
+                assert_eq!(sha, head);
+                line
+            }
+            other => panic!("expected a local build, got {other:?}"),
+        };
+        assert_eq!(
+            line,
+            "ax-dev: main is ahead of the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+        );
+        assert!(!line.contains("commits ahead"), "{line}");
+    }
+
+    #[test]
+    fn main_behind_or_diverged_from_the_dev_release_builds_locally() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let release = pad("7b6081f");
+        let head = pad("abc1234");
+        let behind = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &release)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{head}"}}"#).into_bytes(),
+            ),
+            (
+                format!("/compare/{release}...{head}"),
+                br#"{"status":"behind","ahead_by":0,"behind_by":2}"#.to_vec(),
+            ),
+        ]);
+        match inspect(&behind, &on_dev_release()).unwrap() {
+            Notice::Local { line, .. } => assert_eq!(
+                line,
+                "ax-dev: main is behind the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+            ),
+            other => panic!("{other:?}"),
+        }
+        let diverged = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &release)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{head}"}}"#).into_bytes(),
+            ),
+            (
+                format!("/compare/{release}...{head}"),
+                br#"{"status":"diverged","ahead_by":1,"behind_by":1}"#.to_vec(),
+            ),
+        ]);
+        match inspect(&diverged, &on_dev_release()).unwrap() {
+            Notice::Local { line, .. } => assert_eq!(
+                line,
+                "ax-dev: main has diverged from the newest dev build (0.13.2-dev.22); building main at abc1234 locally"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreachable_main_api_is_not_called_up_to_date() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let base = crate::github::fake::serve(vec![(
+            "/releases".into(),
+            dev_release(asset, &pad("7b6081f")),
+        )]);
+        match inspect(&base, &on_dev_release()).unwrap() {
+            Notice::Unchecked { line } => {
+                assert_eq!(
+                    line,
+                    "ax-dev: could not check whether main has moved past 0.13.2-dev.22"
+                );
+                assert!(!line.contains("up to date"), "{line}");
+            }
+            other => panic!("expected an unchecked main, got {other:?}"),
+        }
+        let lines = main_status(&base, &on_dev_release(), None);
+        let text = lines.join("\n");
+        assert!(text.contains("could not be checked"), "{text}");
+        assert!(!text.contains("up to date"), "{text}");
+    }
+
+    #[test]
+    fn status_names_the_running_commit_and_how_far_main_moved() {
+        let asset = crate::download::platform_asset().expect("platform asset");
+        let release = pad("7b6081f");
+        let head = pad("abc1234");
+        let base = crate::github::fake::serve(vec![
+            ("/releases".into(), dev_release(asset, &release)),
+            (
+                "/commits/main".into(),
+                format!(r#"{{"sha":"{head}"}}"#).into_bytes(),
+            ),
+            (
+                format!("/compare/{release}...{head}"),
+                br#"{"status":"ahead","ahead_by":5,"behind_by":0}"#.to_vec(),
+            ),
+        ]);
+        let source = on_dev_release();
+        let lines = main_status(&base, &source, None);
+        let text = format!(
+            "source  {}\nsha     {}\n{}",
+            source.label,
+            short_sha(&source.sha),
+            lines.join("\n")
+        );
+        assert!(text.contains("source  main"), "{text}");
+        assert!(text.contains("sha     0.13.2-dev.22"), "{text}");
+        assert!(text.contains("commit  7b6081f"), "{text}");
+        assert!(text.contains("main    5 commits ahead (abc1234)"), "{text}");
     }
 }

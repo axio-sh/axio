@@ -1,5 +1,6 @@
-//! Get a dev binary: a checked download when one exists, otherwise
-//! `cargo build --release --locked -p axio` in this cache's clone.
+//! Get a dev binary: a checked download when the dev prerelease is still
+//! main's head, otherwise `cargo build --release --locked -p axio` in this
+//! cache's clone.
 //! The binary is always named `axio`, so axio does not read it as an
 //! `axio-<profile>` command.
 //!
@@ -63,6 +64,16 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
         Method::Build => Ok(None),
         Method::DownloadRelease => {
             let release = listed.ok_or("no dev release")?;
+            let choice = check::main_choice(
+                &github::api_base(),
+                &release.version,
+                release.commit.as_deref(),
+                timeout,
+            );
+            if let Some((sha, line)) = local_main(&choice) {
+                eprintln!("{line}");
+                return build_pinned_main(cache, &sha).map(Some);
+            }
             let name = asset.unwrap_or("");
             let id = release_id(&release.version)?;
             paths::managed(cache, "bin", &id)?;
@@ -76,7 +87,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
                     pulls: vec![],
                     dev_version: Some(release.version),
                     run_id: None,
-                    commit: None,
+                    commit: release.commit.clone(),
                     digest: Some(digest),
                 })),
                 Err(e) if download::stops(&e) => Err(e),
@@ -148,6 +159,16 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
     }
 }
 
+/// The full SHA to compile, and the sentence that says why, when main has
+/// moved past the dev prerelease. A matching release, or a check that could
+/// not reach main, still downloads.
+fn local_main(choice: &check::MainChoice) -> Option<(String, String)> {
+    match choice {
+        check::MainChoice::Local { sha, line } => Some((sha.clone(), line.clone())),
+        check::MainChoice::Release | check::MainChoice::Unchecked { .. } => None,
+    }
+}
+
 fn github_release(base: &str, asset: &str, timeout: Duration) -> Option<download::DevRelease> {
     let list = crate::github::releases(base, timeout).ok()?;
     download::select_dev_release(&list, asset)
@@ -210,14 +231,24 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         let sha = commit_id(&git::ok(&tree, &["rev-parse", "HEAD"])?)?;
         (sha, pins, tree)
     };
-    let id = commit_id(&sha)?;
+    finish_build(cache, &sha, &label, pins, tree)
+}
+
+fn finish_build(
+    cache: &Path,
+    sha: &str,
+    label: &str,
+    pins: Vec<Pin>,
+    tree: PathBuf,
+) -> Result<Build, String> {
+    let id = commit_id(sha)?;
     paths::managed(cache, "bin", &id)?;
     let dest = paths::binary(cache, &id);
     let digest = match reusable_digest(cache, &dest, &id)? {
         Some(digest) => digest,
         None => {
             remove_installed(&dest)?;
-            cargo(&tree, &sha, &label)?;
+            cargo(&tree, sha, label)?;
             let from = tree
                 .join("target")
                 .join("release")
@@ -227,8 +258,8 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
     };
     Ok(Build {
         id,
-        sha,
-        label,
+        sha: sha.to_string(),
+        label: label.to_string(),
         built: check::format_utc(check::now()),
         pulls: pins,
         dev_version: None,
@@ -236,6 +267,16 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         commit: None,
         digest: Some(digest),
     })
+}
+
+/// Compile one already-chosen commit of main. The cache key is that full SHA.
+fn build_pinned_main(cache: &Path, sha: &str) -> Result<Build, String> {
+    ensure_tool("git")?;
+    ensure_tool("cargo")?;
+    let repo = ensure_repo(cache)?;
+    let sha = fetch_pinned(&repo, sha)?;
+    let tree = stage(cache, &repo, &sha)?;
+    finish_build(cache, &sha, "main", Vec::new(), tree)
 }
 
 /// A file already on disk is reused only when state recorded its digest and
@@ -459,6 +500,33 @@ pub fn fetch_exact(repo: &Path, number: u64, sha: &str) -> Result<String, String
         Err(err) => {
             return Err(format!(
                 "refusing to build a newer head of #{number}; the approved commit {want} is not available ({err})"
+            ));
+        }
+    };
+    let got = github::full_sha(&got).ok_or_else(|| format!("git did not resolve {want}"))?;
+    if got != want {
+        return Err(format!(
+            "refusing to build {got}; the approved commit is {want}"
+        ));
+    }
+    Ok(want)
+}
+
+/// The commit `sha` from the trusted axio URL, not whatever main points at
+/// after the fetch. A short id is refused.
+fn fetch_pinned(repo: &Path, sha: &str) -> Result<String, String> {
+    let want =
+        github::full_sha(sha).ok_or_else(|| "refusing to cache a short commit id".to_string())?;
+    prepare_for_fetch(repo)?;
+    let _ = run_fetch(repo, &want);
+    let got = match git::ok(
+        repo,
+        &["rev-parse", "--verify", &format!("{want}^{{commit}}")],
+    ) {
+        Ok(got) => got,
+        Err(err) => {
+            return Err(format!(
+                "refusing to build {want}; that commit is not available ({err})"
             ));
         }
     };
@@ -958,6 +1026,31 @@ mod tests {
         assert_ne!(fetch_exact(&repo, 173, &first).unwrap(), second);
         assert!(fetch_exact(&repo, 173, "abc1234").is_err());
         assert!(fetch_exact(&repo, 173, &"b".repeat(40)).is_err());
+        assert_eq!(fetch_pinned(&repo, &first).unwrap(), first);
+        assert_ne!(fetch_pinned(&repo, &first).unwrap(), second);
+        assert!(fetch_pinned(&repo, "abc1234").is_err());
+        assert!(fetch_pinned(&repo, &"c".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn a_main_that_moved_is_compiled_instead_of_downloaded() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            local_main(&check::MainChoice::Local {
+                sha: sha.into(),
+                line: "ax-dev: main is 5 commits ahead".into(),
+            })
+            .as_ref()
+            .map(|(sha, _)| sha.as_str()),
+            Some(sha)
+        );
+        assert!(local_main(&check::MainChoice::Release).is_none());
+        assert!(
+            local_main(&check::MainChoice::Unchecked {
+                line: "ax-dev: could not check".into(),
+            })
+            .is_none()
+        );
     }
 
     fn git(dir: &Path, args: &[&str]) {
