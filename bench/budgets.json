@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "baseline": "bench/baseline/macos-arm64.json",
+  "commit": "f959d5c3761d00faa4aa200bec2e1a8f30d2771a",
+  "machine": "Apple M5 Max, macOS 27.3 (26C60), rustc 1.98.1 (48a229cea 2026-09-01)",
+  "rule": "budget = baseline + max(baseline * margin, minimum slack). Keys are paths into a run.py report's results. Budgets are absolute for the baseline machine; on CI, compare a pull request with main on the same runner using the same margins (bench/README.md).",
+  "budgets": {
+    "build.clean_release.median": {
+      "unit": "s",
+      "baseline": 34.005,
+      "margin": "+15%",
+      "budget": 39.106
+    },
+    "build.clean_debug.median": {
+      "unit": "s",
+      "baseline": 7.667,
+      "margin": "+15%",
+      "budget": 8.817
+    },
+    "incremental.core-leaf/debug.median": {
+      "unit": "s",
+      "baseline": 0.818,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 1.068
+    },
+    "incremental.core-leaf/test-no-run.median": {
+      "unit": "s",
+      "baseline": 1.234,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 1.542
+    },
+    "incremental.core-central/debug.median": {
+      "unit": "s",
+      "baseline": 0.843,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 1.093
+    },
+    "incremental.core-central/test-no-run.median": {
+      "unit": "s",
+      "baseline": 1.474,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 1.842
+    },
+    "incremental.tui/debug.median": {
+      "unit": "s",
+      "baseline": 0.469,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 0.719
+    },
+    "incremental.tui/test-no-run.median": {
+      "unit": "s",
+      "baseline": 0.634,
+      "margin": "+25%, at least +0.25 s",
+      "budget": 0.884
+    },
+    "test.workspace.median": {
+      "unit": "s",
+      "baseline": 8.712,
+      "margin": "+30%",
+      "budget": 11.325
+    },
+    "size.release_bytes": {
+      "unit": "bytes",
+      "baseline": 3369744,
+      "margin": "+5%",
+      "budget": 3538231
+    },
+    "version.hyperfine.median": {
+      "unit": "ms",
+      "baseline": 1.704,
+      "margin": "+50%, at least +1 ms",
+      "budget": 2.704
+    },
+    "tui.first_frame.prompt_ready.median": {
+      "unit": "ms",
+      "baseline": 7.983,
+      "margin": "+50%, at least +5 ms",
+      "budget": 12.983
+    },
+    "tui.typing_while_streaming.enter_to_queued_notice.p95": {
+      "unit": "ms",
+      "baseline": 22.168,
+      "margin": "+25%, at least +5 ms",
+      "budget": 27.71
+    },
+    "tui.typing_while_streaming.stream_token_to_screen.p95": {
+      "unit": "ms",
+      "baseline": 0.183,
+      "margin": "+50%, at least +2 ms",
+      "budget": 2.183
+    },
+    "tui.esc_to_stopped.median": {
+      "unit": "ms",
+      "baseline": 46.264,
+      "margin": "+25%, at least +5 ms",
+      "budget": 57.829
+    },
+    "memory.idle_rss.median": {
+      "unit": "MiB",
+      "baseline": 3.312,
+      "margin": "+15%, at least +1 MiB",
+      "budget": 4.312
+    },
+    "memory.session_in_context.peak_rss.median": {
+      "unit": "MiB",
+      "baseline": 7.594,
+      "margin": "+15%, at least +1 MiB",
+      "budget": 8.733
+    },
+    "memory.session_long.resume_to_prompt.median": {
+      "unit": "ms",
+      "baseline": 18.493,
+      "margin": "+50%, at least +5 ms",
+      "budget": 27.739
+    },
+    "memory.session_long.rss_after_resume.median": {
+      "unit": "MiB",
+      "baseline": 10.406,
+      "margin": "+15%, at least +1 MiB",
+      "budget": 11.967
+    },
+    "memory.session_long.peak_rss.median": {
+      "unit": "MiB",
+      "baseline": 28.781,
+      "margin": "+15%, at least +2 MiB",
+      "budget": 33.098
+    }
+  }
+}

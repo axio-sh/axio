@@ -290,12 +290,42 @@ pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ErrorDetails {
+    Provider,
+    ChatGpt,
+}
+
+impl ErrorDetails {
+    pub(crate) fn body(self, status: u16, text: &str) -> String {
+        if !matches!(self, Self::ChatGpt) || status != 401 {
+            return error_body(text);
+        }
+        let reply: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let error = &reply["error"];
+        let candidates = [
+            &error["code"],
+            &error["type"],
+            &reply["code"],
+            &reply["type"],
+        ];
+        candidates
+            .into_iter()
+            .filter_map(serde_json::Value::as_str)
+            .find_map(crate::oauth::known_error_code)
+            .or_else(|| candidates.iter().any(|v| v.is_string()).then_some("other"))
+            .unwrap_or_default()
+            .into()
+    }
+}
+
 /// Sends a JSON body and returns a reader over the event stream, or the
 /// provider's error body when the status is not 2xx.
 pub(crate) fn post_stream(
     url: &str,
     headers: &[(&str, String)],
     body: &serde_json::Value,
+    errors: ErrorDetails,
 ) -> Result<BufReader<impl Read + use<>>, String> {
     let mut req = agent().post(url);
     for (k, v) in headers {
@@ -317,7 +347,7 @@ pub(crate) fn post_stream(
         let text = body.read_to_string().unwrap_or_default();
         return Err(format!(
             "{status} from {url}{retry_after}: {}",
-            error_body(&text)
+            errors.body(status, &text)
         ));
     }
     Ok(BufReader::new(body.into_reader()))
@@ -327,14 +357,19 @@ pub(crate) fn post_stream(
 pub(crate) type Connection = (String, Vec<(&'static str, String)>);
 
 /// Fetches a JSON document, with the provider's error when the status is not 2xx.
-pub(crate) fn get_json(url: &str, headers: &[(&str, String)]) -> Result<serde_json::Value, String> {
-    get_json_within(url, headers, Duration::from_secs(15))
+pub(crate) fn get_json(
+    url: &str,
+    headers: &[(&str, String)],
+    errors: ErrorDetails,
+) -> Result<serde_json::Value, String> {
+    get_json_within(url, headers, errors, Duration::from_secs(15))
 }
 
 /// [`get_json`] giving up after `wait`.
 pub(crate) fn get_json_within(
     url: &str,
     headers: &[(&str, String)],
+    errors: ErrorDetails,
     wait: Duration,
 ) -> Result<serde_json::Value, String> {
     let mut req = http(Some(wait)).get(url);
@@ -347,7 +382,10 @@ pub(crate) fn get_json_within(
     let status = resp.status().as_u16();
     let text = resp.into_body().read_to_string().unwrap_or_default();
     if !(200..300).contains(&status) {
-        return Err(format!("{status} from {url}: {}", error_body(&text)));
+        return Err(format!(
+            "{status} from {url}: {}",
+            errors.body(status, &text)
+        ));
     }
     serde_json::from_str(&text).map_err(|_| format!("{url} did not return JSON"))
 }
@@ -520,8 +558,15 @@ mod tests {
         let first = serve(move |_| redirect(&to));
         let key = [("x-api-key", "secret".to_string())];
         let url = format!("{}/v1/messages", first.base);
-        assert!(post_stream(&url, &key, &serde_json::json!({})).is_err());
-        assert!(get_json(&format!("{}/v1/models", first.base), &key).is_err());
+        assert!(post_stream(&url, &key, &serde_json::json!({}), ErrorDetails::Provider).is_err());
+        assert!(
+            get_json(
+                &format!("{}/v1/models", first.base),
+                &key,
+                ErrorDetails::Provider
+            )
+            .is_err()
+        );
         assert!(
             other.seen.lock().unwrap().is_empty(),
             "nothing reached the other origin"
@@ -880,6 +925,7 @@ mod tests {
         let err = get_json_within(
             &format!("{}/v1/models", silent()),
             &[],
+            ErrorDetails::Provider,
             Duration::from_millis(200),
         )
         .unwrap_err();

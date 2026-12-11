@@ -5,7 +5,9 @@
 //! service asks a client to name itself and to send one session id for a
 //! conversation: https://opencode.ai/docs/console/go#where-can-i-use-it
 
-use super::{Connection, Delta, Info, LIST_WAIT, Reply, Request, get_json_within, post_stream};
+use super::{
+    Connection, Delta, ErrorDetails, Info, LIST_WAIT, Reply, Request, get_json_within, post_stream,
+};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -42,7 +44,12 @@ fn connection() -> Result<Connection, String> {
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
     let (root, headers) = connection()?;
     let url = format!("{root}/openai/v1/chat/completions");
-    let reader = post_stream(&url, &headers, &super::openai::body(req))?;
+    let reader = post_stream(
+        &url,
+        &headers,
+        &super::openai::body(req),
+        ErrorDetails::Provider,
+    )?;
     super::openai::parse_stream(reader, req, on)
 }
 
@@ -51,7 +58,7 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
 pub fn models() -> Result<Vec<String>, String> {
     let (root, headers) = connection()?;
     let url = format!("{root}/v1/models");
-    let list = get_json_within(&url, &headers, LIST_WAIT)?;
+    let list = get_json_within(&url, &headers, ErrorDetails::Provider, LIST_WAIT)?;
     let data = list["data"]
         .as_array()
         .ok_or("the model list had no data")?;

@@ -47,7 +47,12 @@ pub(crate) fn built_in(provider: &str) -> Option<&'static str> {
 
 pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, String> {
     let (base, headers) = connection(&req.model.provider)?;
-    let reader = post_stream(&format!("{base}/chat/completions"), &headers, &body(req))?;
+    let reader = post_stream(
+        &format!("{base}/chat/completions"),
+        &headers,
+        &body(req),
+        super::ErrorDetails::Provider,
+    )?;
     parse_stream(reader, req, on)
 }
 
@@ -56,9 +61,10 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
 pub fn models(provider: &str) -> Result<Vec<String>, String> {
     let (base, headers) = connection(provider)?;
     let url = format!("{base}/models");
+    let errors = super::ErrorDetails::Provider;
     let list = match provider {
-        super::OLLAMA_CLOUD => super::get_json_within(&url, &headers, super::LIST_WAIT),
-        _ => super::get_json(&url, &headers),
+        super::OLLAMA_CLOUD => super::get_json_within(&url, &headers, errors, super::LIST_WAIT),
+        _ => super::get_json(&url, &headers, errors),
     }?;
     let ids = super::model_ids(&list)?;
     if provider != "openai" {
