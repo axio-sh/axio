@@ -65,9 +65,16 @@ pub fn text(
 /// unless `NO_COLOR` is set.
 fn term_for(cwd: &Path) -> ui::Term {
     let no_color = std::env::var_os("NO_COLOR").is_some();
-    ui::Term::new(
+    let mut term = ui::Term::new(
         cwd,
         io::stderr().is_terminal() && !no_color,
         io::stdout().is_terminal() && !no_color,
-    )
+    );
+    // Unset means on. A pipe has nowhere to click, so links stay off there.
+    let enabled = settings::Settings::load(&context::home(), None)
+        .ok()
+        .and_then(|s| s.hyperlinks)
+        .unwrap_or(true);
+    term.set_links(enabled && io::stdout().is_terminal());
+    term
 }

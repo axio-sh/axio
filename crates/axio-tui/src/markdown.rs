@@ -24,6 +24,8 @@ pub struct Markdown {
     /// Terminal columns, so a table too wide for them prints as written.
     pub width: usize,
     pub color: bool,
+    /// OSC 8 around links. The visible characters stay the same.
+    pub links: bool,
 }
 
 impl Markdown {
@@ -87,7 +89,7 @@ impl Markdown {
         let mut out = self.end_table();
         out += &match self.open.take() {
             Some(close) if self.in_code => format!("{rest}{close}"),
-            Some(close) => format!("{}{close}", inline_in(rest, base(close))),
+            Some(close) => format!("{}{close}", inline_in(rest, base(close), self.links)),
             None => self.line(rest),
         };
         out.push('\n');
@@ -112,9 +114,10 @@ impl Markdown {
                 .iter()
                 .all(|c| !c.is_empty() && c.chars().all(|ch| "-: ".contains(ch)))
         };
+        let links = self.links;
         let raw = || {
             rows.iter()
-                .map(|r| format!("{}\n", inline(r)))
+                .map(|r| format!("{}\n", inline_in(r, "", links)))
                 .collect::<String>()
         };
         if rows.len() < 2 || !is_rule(&rows[1]) {
@@ -128,7 +131,7 @@ impl Markdown {
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != 1)
-            .map(|(_, r)| cells(r).iter().map(|c| inline(c)).collect())
+            .map(|(_, r)| cells(r).iter().map(|c| inline_in(c, "", links)).collect())
             .collect();
         let columns = body.iter().map(Vec::len).max().unwrap_or(0);
         let visible = |s: &str| crate::term::text_width(&crate::tools::strip_ansi(s));
@@ -210,7 +213,7 @@ impl Markdown {
             .find(|&i| balanced(&self.pending[..i]));
         if let Some(end) = safe {
             let done: String = self.pending.drain(..end).collect();
-            out.push_str(&inline_in(&done, base(self.open.unwrap_or(""))));
+            out.push_str(&inline_in(&done, base(self.open.unwrap_or("")), self.links));
         }
         out
     }
@@ -235,7 +238,7 @@ impl Markdown {
         let (prefix, skip, close) = block(trimmed);
         format!(
             "{indent}{prefix}{}{close}",
-            inline_in(&trimmed[skip..], base(close))
+            inline_in(&trimmed[skip..], base(close), self.links)
         )
     }
 }
@@ -348,13 +351,140 @@ fn heading(line: &str) -> Option<&str> {
 }
 
 /// `**bold**`, `*italic*`, `` `code` `` and `[text](url)` in one line.
+fn osc_link(uri: &str, visible: &str) -> String {
+    if uri.is_empty() || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return visible.to_string();
+    }
+    format!("\x1b]8;;{uri}\x1b\\{visible}\x1b]8;;\x1b\\")
+}
+
+/// URLs, and file paths that contain a slash and exist under `cwd`, become
+/// OSC 8 links. The characters on screen stay the same, and colour sequences
+/// are copied through.
+pub(crate) fn linkify(text: &str, cwd: &std::path::Path) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.starts_with('\u{1b}') {
+            let end = escape_end(rest);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if let Some(url) = leading_url(rest) {
+            let (shown, n) = trim_tail(url);
+            out.push_str(&osc_link(shown, shown));
+            rest = &rest[n..];
+            continue;
+        }
+        if let Some((shown, n)) = leading_path(rest, cwd) {
+            out.push_str(&osc_link(&file_uri(cwd, shown), shown));
+            rest = &rest[n..];
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+fn escape_end(s: &str) -> usize {
+    let mut chars = s.chars();
+    chars.next();
+    match chars.next() {
+        Some('[') => {
+            let mut n = 2;
+            for c in s.chars().skip(2) {
+                n += c.len_utf8();
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+            n
+        }
+        Some(']') => {
+            let bytes = s.char_indices().skip(2);
+            let mut end = 2;
+            let mut prev_esc = false;
+            for (i, c) in bytes {
+                end = i + c.len_utf8();
+                if c == '\u{7}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\u{1b}';
+            }
+            end
+        }
+        Some(c) => 1 + c.len_utf8(),
+        None => 1,
+    }
+}
+
+fn leading_url(s: &str) -> Option<&str> {
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))?;
+    let head = if s.starts_with("https://") { 8 } else { 7 };
+    let extra = rest
+        .find(|c: char| c.is_whitespace() || c == '<' || c == '"' || c == '\'')
+        .unwrap_or(rest.len());
+    (extra > 0).then(|| &s[..head + extra])
+}
+
+fn trim_tail(url: &str) -> (&str, usize) {
+    let shown =
+        url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'));
+    if shown.is_empty() {
+        (url, url.len())
+    } else {
+        (shown, shown.len())
+    }
+}
+
+fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize)> {
+    let token_len = s.find(char::is_whitespace).unwrap_or(s.len());
+    if token_len == 0 {
+        return None;
+    }
+    let token = &s[..token_len];
+    let shown = token
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'));
+    if shown.is_empty() || (!shown.contains('/') && !shown.contains('\\')) {
+        return None;
+    }
+    let path = if let Some(home) = shown.strip_prefix("~/") {
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(home))?
+    } else if std::path::Path::new(shown).is_absolute() {
+        std::path::PathBuf::from(shown)
+    } else {
+        cwd.join(shown)
+    };
+    path.is_file().then_some((shown, shown.len()))
+}
+
+fn file_uri(cwd: &std::path::Path, shown: &str) -> String {
+    let path = if let Some(home) = shown.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(home))
+            .unwrap_or_else(|| cwd.join(shown))
+    } else if std::path::Path::new(shown).is_absolute() {
+        std::path::PathBuf::from(shown)
+    } else {
+        cwd.join(shown)
+    };
+    let text = path.to_string_lossy().replace(' ', "%20");
+    format!("file://{text}")
+}
+
 fn inline(s: &str) -> String {
-    inline_in(s, "")
+    inline_in(s, "", true)
 }
 
 /// `inline` inside text already styled with `base`, such as a bold
-/// heading: closing an inner span turns `base` back on.
-fn inline_in(s: &str, base: &str) -> String {
+/// heading: closing an inner span turns `base` back on. `links` wraps a
+/// markdown link in OSC 8 without changing its visible characters.
+fn inline_in(s: &str, base: &str, links: bool) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -379,7 +509,7 @@ fn inline_in(s: &str, base: &str) -> String {
             let inner: String = chars[i + 2..end].iter().collect();
             out.push_str(&format!(
                 "{BOLD}{}{NO_BOLD}{base}",
-                inline_in(&inner, &format!("{BOLD}{base}"))
+                inline_in(&inner, &format!("{BOLD}{base}"), links)
             ));
             i = end + 2;
             continue;
@@ -402,13 +532,18 @@ fn inline_in(s: &str, base: &str) -> String {
         {
             let text: String = chars[i + 1..close].iter().collect();
             let url: String = chars[close + 2..end].iter().collect();
-            if url == text {
-                out.push_str(&format!("{CODE}{url}{NO_COLOR}"));
+            let visible = if url == text {
+                format!("{CODE}{url}{NO_COLOR}")
             } else {
-                out.push_str(&format!(
+                format!(
                     "{}{DIM} ({url}){NO_BOLD}{base}",
-                    inline_in(&text, base)
-                ));
+                    inline_in(&text, base, links)
+                )
+            };
+            if links {
+                out.push_str(&osc_link(&url, &visible));
+            } else {
+                out.push_str(&visible);
             }
             i = end + 1;
             continue;
@@ -554,5 +689,30 @@ mod tests {
         assert_eq!(md.push("# Title\n```\nco"), "# Title\n```\nco");
         assert_eq!(md.flush(), "\n");
         assert_eq!(md.flush(), "");
+    }
+
+    #[test]
+    fn tool_text_links_a_url_and_an_existing_path() {
+        let dir = std::env::temp_dir().join(format!("axio-osc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let shown = file.display().to_string();
+        let line = format!("see {shown} and https://x.dev/a.");
+        let out = linkify(&line, &dir);
+        let visible = out
+            .replace("\u{1b}]8;;https://x.dev/a\u{1b}\\", "")
+            .replace("\u{1b}]8;;\u{1b}\\", "");
+        let visible = visible.replace(&format!("\u{1b}]8;;file://{shown}\u{1b}\\"), "");
+        assert_eq!(visible, line);
+        assert!(out.contains("\u{1b}]8;;https://x.dev/a\u{1b}\\"), "{out:?}");
+        assert!(out.contains("\u{1b}]8;;file://"), "{out:?}");
+        assert_eq!(
+            crate::term::text_width(&out),
+            crate::term::text_width(&line),
+            "the OSC 8 bytes must not count toward the width"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

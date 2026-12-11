@@ -18,6 +18,9 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
+    /// Clickable terminal links (OSC 8). Unset means on; `false` turns them
+    /// off. They are also off when stdout is not a terminal.
+    pub hyperlinks: Option<bool>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -121,6 +124,7 @@ impl Settings {
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
+            hyperlinks: over.hyperlinks.or(self.hyperlinks),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions

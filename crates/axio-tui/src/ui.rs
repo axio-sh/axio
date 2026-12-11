@@ -57,6 +57,8 @@ pub struct Term {
     writing: Option<Writing>,
     /// What the turn printed last, to put a blank line between text and tools.
     last: Shown,
+    /// OSC 8 around URLs and existing paths. The visible text stays.
+    links: bool,
 }
 
 impl Term {
@@ -83,7 +85,13 @@ impl Term {
             writing: None,
             thought: String::new(),
             last: Shown::Nothing,
+            links: false,
         }
+    }
+
+    pub fn set_links(&mut self, on: bool) {
+        self.links = on;
+        self.md.links = on;
     }
 
     pub fn paint(&self, code: &str, s: &str) -> String {
@@ -514,6 +522,11 @@ impl Term {
         let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
         if !shown {
             for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
+                let line = if self.links {
+                    crate::markdown::linkify(&line, &self.cwd)
+                } else {
+                    line
+                };
                 eprintln!("  {line}");
             }
         }
