@@ -167,9 +167,10 @@ two medians, against each allowance (macOS / Linux):
 At five rounds several measures come close to or past their allowance, so
 an unchanged pull request would fail by chance; at ten every measure keeps
 at least a quarter of it. The queued notice has the wider 8 ms floor: its
-samples spread evenly over the 20 ms input check, so its median moves by up
-to 6 ms between identical builds on Linux, while the regressions it guards
-(a slower or missing input check) move it by 10 ms or more. Hosted runners
+samples used to spread evenly over the 20 ms input poll, so its median moved
+by up to 6 ms between identical builds on Linux. Since the terminal reader
+wakes the turn loop on Enter it sits near 0.1 ms, and a regression to the
+poll would move it by 10 ms or more. Hosted runners
 are noisier than either machine: raise `--rounds` (a `workflow_dispatch`
 input) before widening a margin.
 
@@ -225,4 +226,5 @@ Nothing is cached between runs.
 
 It runs on Linux only. Windows has no pty for the terminal and memory
 measures, and Linux runs every measure; a macOS job would repeat the same
-code paths at ten times the per-minute cost of a Linux runner.
+code paths and lengthen the queue. Cost is not the reason: hosted runners,
+macOS included, are free for this public repository.

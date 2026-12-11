@@ -33,7 +33,8 @@ concurrency:
 jobs:
   compare:
     # Linux only: it runs every measure (the terminal ones need a pty, which
-    # Windows lacks), and macOS runners cost ten times as much per minute.
+    # Windows lacks), and one job keeps the queue short. Hosted runners are
+    # free for this public repository, macOS included.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
