@@ -115,8 +115,12 @@ if not WIN:
     args = open(log).read() if os.path.exists(log) else ''
     ok('without a binary, builds from source', r.returncode == 0 and 'install --git https://github.com/axio-sh/axio --locked' in args
        and 'axio 9.9.9' in r.stdout and os.path.islink(os.path.join(built, 'ax')))
+    # The repository is a workspace with two binary packages (axio and axd's
+    # axio-dev), so cargo refuses an install --git that names neither.
+    ok('builds the axio package by name', args.split()[-1:] == ['axio'])
     r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin', CARGO_LOG=log, AXIO_VERSION='1.2.3')
-    ok('builds the version asked for', r.returncode == 0 and '--tag v1.2.3' in open(log).read())
+    args = open(log).read()
+    ok('builds the version asked for', r.returncode == 0 and '--tag v1.2.3' in args and args.split()[-1:] == ['axio'])
     tool(fake, 'uname', 'case "$1" in -s) echo MINGW64_NT-10.0 ;; -m) echo x86_64 ;; esac\n')
     r = run(built, PATH=fake + os.pathsep + '/usr/bin:/bin')
     ok('in a Windows shell, points at the PowerShell installer', r.returncode != 0 and 'install.ps1' in r.stderr)
