@@ -8,7 +8,7 @@
 use crate::message::{Block, Message};
 
 /// Roughly how many tokens of the user's own recent requests stay verbatim.
-pub const KEEP_USER_TOKENS: usize = 20_000;
+pub(crate) const KEEP_USER_TOKENS: usize = 20_000;
 const RESULT_CHARS: usize = 2_000;
 pub const SUMMARY_MARK: &str = "This session was compacted.";
 

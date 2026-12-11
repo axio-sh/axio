@@ -2,7 +2,7 @@
 //! `minimal` and `standard` are built in; `~/.axio/agent/profiles/<name>.json`
 //! adds or adjusts others.
 
-use crate::tools::Modules;
+use crate::tool_types::Modules;
 use serde_json::Value;
 use std::path::Path;
 
@@ -64,7 +64,7 @@ pub fn from_program(argv0: &str) -> Option<String> {
 }
 
 /// `min` is short for `minimal`.
-pub fn canonical(name: &str) -> &str {
+pub(crate) fn canonical(name: &str) -> &str {
     if name == "min" { "minimal" } else { name }
 }
 

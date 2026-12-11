@@ -69,8 +69,8 @@ The rule and its backlog are in the [desktop roadmap](https://github.com/axio-sh
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 For changes to the terminal, keys or the turn loop, also run the terminal
@@ -80,23 +80,25 @@ disposable container. See `e2e/README.md`.
 
 ## Layout
 
+- `crates/axio-core/`: the harness without a front end: messages, sessions, settings, the built-in modules and the tools' primitives
 - `crates/axio/src/main.rs`: arguments, terminal output, interactive loop
 - `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
 - `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
 - `crates/axio/src/menu.rs`: pickers, the model browser (providers and their models) and the effort slider
 - `crates/axio/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
-- `crates/axio/src/import.rs`, `crates/axio/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
+- `crates/axio-core/src/import.rs`, `crates/axio-core/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
 - `crates/axio/src/plugin_cli.rs`: `axio plugin install | list | update | remove`
-- `crates/axio/src/profile.rs`, `crates/axio/src/plugins.rs`: profiles and plugin folders
-- `crates/axio/src/search.rs`, `crates/axio/src/plan.rs`, `crates/axio/src/background.rs`, `crates/axio/src/web.rs`, `crates/axio/src/sandbox.rs`: the built-in modules
+- `crates/axio-core/src/profile.rs`, `crates/axio-core/src/plugins.rs`: profiles and plugin folders
+- `crates/axio-core/src/search.rs`, `crates/axio-core/src/plan.rs`, `crates/axio-core/src/background.rs`, `crates/axio-core/src/sandbox.rs`: the built-in modules
+- `crates/axio/src/web.rs`: the built-in module that fetches a page
 - `crates/axio/src/skills.rs`: skills, slash commands and the small frontmatter reader
 - `crates/axio/src/auth.rs`: `auth.json` keys and tokens, `axio auth`
-- `crates/axio/src/oauth.rs`, `crates/axio/src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs
+- `crates/axio/src/oauth.rs`, `crates/axio-core/src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs
 - `crates/axio/src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
 - `crates/axio/src/mcp.rs`: MCP stdio client (tests run the test binary as a stub server)
-- `crates/axio/src/hooks.rs`: hook loading, matching, running and merging replies
-- `crates/axio/src/settings.rs`: settings files and project trust
-- `crates/axio/src/compact.rs`: compaction to recent user requests plus a summary
+- `crates/axio-core/src/hooks.rs`: hook loading, matching, running and merging replies
+- `crates/axio-core/src/settings.rs`: settings files and project trust
+- `crates/axio-core/src/compact.rs`: compaction to recent user requests plus a summary
 - `crates/axio/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
 - `crates/axio/src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
 - `crates/axio/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
@@ -104,11 +106,11 @@ disposable container. See `e2e/README.md`.
 - `crates/axio/src/subagent.rs`, `crates/axio/src/roles.rs`, `crates/axio/agents/`: the Agent tool, role files and the four built-in roles
 - `crates/axio/src/provider.rs`: model names, what model lists report (context, effort levels), retries
 - `crates/axio/src/provider/`: Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins
-- `crates/axio/src/message.rs`, `crates/axio/src/sse.rs`: message and block types; the server-sent events reader
+- `crates/axio-core/src/message.rs`, `crates/axio-core/src/sse.rs`: message and block types; the server-sent events reader
 - `crates/axio/src/tools.rs`: read, write, edit, bash
-- `crates/axio/src/session.rs`: append-only JSONL transcripts
+- `crates/axio-core/src/session.rs`: append-only JSONL transcripts
 - `crates/axio/src/export.rs`: `axio export`, a saved session as Markdown
-- `crates/axio/src/context.rs`: system prompt and AGENTS.md discovery
+- `crates/axio-core/src/context.rs`: system prompt and AGENTS.md discovery
 
 ## Docs
 

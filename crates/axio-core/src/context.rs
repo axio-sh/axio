@@ -99,7 +99,7 @@ pub fn mentions(prompt: &str, cwd: &Path) -> Vec<(Block, String)> {
             continue;
         }
         seen.push(name.to_string());
-        let path = crate::tools::resolve(cwd, name);
+        let path = crate::path::resolve(cwd, name);
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };

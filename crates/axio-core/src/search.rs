@@ -10,9 +10,9 @@ const GLOB_LIMIT: usize = 100;
 /// Directories the fallback walk never enters.
 const SKIP: &[&str] = &[".git", "node_modules", "target", ".venv", "__pycache__"];
 
-pub fn specs() -> Vec<crate::tools::ToolSpec> {
+pub fn specs() -> Vec<crate::tool_types::ToolSpec> {
     vec![
-        crate::tools::ToolSpec {
+        crate::tool_types::ToolSpec {
             name: "Grep".into(),
             description: "Search file contents with a regular expression (ripgrep syntax). Prefer this over grep or rg in Bash. output_mode is files_with_matches (default), content or count.".into(),
             schema: json!({
@@ -31,7 +31,7 @@ pub fn specs() -> Vec<crate::tools::ToolSpec> {
                 "additionalProperties": false
             }),
         },
-        crate::tools::ToolSpec {
+        crate::tool_types::ToolSpec {
             name: "Glob".into(),
             description: "Find files by name pattern, such as **/*.rs or src/**/test_*.py. Returns paths, most recently changed first.".into(),
             schema: json!({
@@ -69,7 +69,7 @@ fn base(cwd: &Path, input: &Value) -> PathBuf {
 }
 
 /// Glob matching for `*`, `**`, `?` and `{a,b}` against a `/`-separated path.
-pub fn glob_match(pattern: &str, path: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, path: &str) -> bool {
     if let Some(open) = pattern.find('{')
         && let Some(close) = pattern[open..].find('}')
     {

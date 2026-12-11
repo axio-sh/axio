@@ -1,48 +1,37 @@
 mod acp;
 mod agent;
 mod auth;
-mod background;
 mod chatgpt;
 mod child;
-mod compact;
-mod context;
 mod cost;
-mod crypto;
 mod editor;
 mod export;
-mod hooks;
-mod import;
 mod interactive;
 mod markdown;
 mod mcp;
 mod menu;
-mod message;
 mod oauth;
 mod panels;
 mod permissions;
-mod plan;
 mod plugin_cli;
-mod plugins;
 mod print;
-mod private;
-mod profile;
 mod provider;
 mod roles;
-mod sandbox;
-mod search;
-mod session;
-mod settings;
 mod skills;
-mod sse;
 mod subagent;
 mod term;
 #[cfg(test)]
 mod testserve;
-mod toml_lite;
 mod tools;
 mod ui;
 mod update;
 mod web;
+
+// The core crate holds the leaves; the binary keeps their old paths.
+pub use axio_core::{
+    background, compact, context, crypto, hooks, import, message, plan, plugins, private, profile,
+    sandbox, search, session, settings, sse, toml_lite,
+};
 
 use agent::Agent;
 use provider::Model;

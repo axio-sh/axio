@@ -3,8 +3,8 @@
 
 use serde_json::{Value, json};
 
-pub fn spec() -> crate::tools::ToolSpec {
-    crate::tools::ToolSpec {
+pub fn spec() -> crate::tool_types::ToolSpec {
+    crate::tool_types::ToolSpec {
         name: "TodoWrite".into(),
         description: "Keep a short plan for multi-step work. Send the whole list each time; mark one item in_progress while you work on it and completed as soon as it is done. Skip it for simple tasks.".into(),
         schema: json!({
