@@ -2152,6 +2152,16 @@ mod tests {
             ),
             "{sign_in}"
         );
+        let legacy = serde_json::json!({
+            "time": "2026-12-11T06:24:09Z",
+            "what": "refresh",
+            "status": 400,
+            "error": "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer",
+            "error_description": "fixture-description"
+        });
+        std::fs::write(&log, legacy.to_string()).unwrap();
+        let legacy_lines = status_lines(&a, &profile, None, &term, &[], &[]);
+        std::fs::write(&log, entry).unwrap();
         // Other models never show it, and without a log nothing is added.
         let other = Agent::new(
             Model::parse("anthropic/claude-opus-5-5"),
@@ -2170,6 +2180,13 @@ mod tests {
                 .all(|l| !l.starts_with("sign-in")),
             "no log, no line"
         );
+        let sign_in = legacy_lines
+            .iter()
+            .find(|l| l.starts_with("sign-in"))
+            .unwrap();
+        assert!(!sign_in.contains("fixture-"));
+        assert!(!sign_in.contains("Authorization: Bearer"));
+        assert!(sign_in.ends_with("refresh 400 other"));
     }
 
     #[test]

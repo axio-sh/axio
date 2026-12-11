@@ -191,13 +191,32 @@ fn discover(url: &str, challenge: &str) -> Result<AuthServer, String> {
     })
 }
 
-/// A token endpoint failure: the error the caller shows, plus what the
-/// reply held. `body` is the parsed JSON, never raw text, so diagnostics
-/// can name its fields without ever copying their values; `status` is 0
-/// when the endpoint could not be reached.
+/// A code safe to copy from an OAuth or ChatGPT API error.
+pub(crate) fn known_error_code(code: &str) -> Option<&'static str> {
+    [
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "access_denied",
+        "server_error",
+        "temporarily_unavailable",
+        "invalid_token",
+        "invalid_request_error",
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_user_not_eligible",
+    ]
+    .into_iter()
+    .find(|&known| known == code)
+}
+
+/// A token endpoint failure with a safe user-facing message and the parsed
+/// reply for diagnostics.
 pub(crate) struct Refusal {
     pub message: String,
-    pub status: u16,
+    pub status: Option<u16>,
     pub body: Option<Value>,
 }
 
@@ -208,29 +227,35 @@ pub(crate) fn token_request_full(endpoint: &str, pairs: &[(&str, &str)]) -> Resu
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
         .send(form(pairs))
-        .map_err(|e| Refusal {
-            message: format!("could not reach {endpoint}: {e}"),
-            status: 0,
+        .map_err(|_| Refusal {
+            message: "could not reach the token endpoint".into(),
+            status: None,
             body: None,
         })?;
     let status = resp.status().as_u16();
     let body = resp.into_body().read_to_string().unwrap_or_default();
-    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+    token_response(status, &body)
+}
+
+fn token_response(status: u16, body: &str) -> Result<Value, Refusal> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
         return Err(Refusal {
-            message: format!("{endpoint} returned {status}: {body}"),
-            status,
+            message: format!("the token endpoint returned HTTP {status} without a JSON reply"),
+            status: Some(status),
             body: None,
         });
     };
     if !(200..300).contains(&status) || v.get("access_token").is_none() {
-        let why = v["error_description"]
-            .as_str()
-            .or(v["error"].as_str())
-            .unwrap_or(&body)
-            .to_string();
+        let message = match v.get("error") {
+            Some(error) => {
+                let code = error.as_str().and_then(known_error_code).unwrap_or("other");
+                format!("the sign-in was refused: {code} (HTTP {status})")
+            }
+            None => format!("the sign-in was refused (HTTP {status})"),
+        };
         return Err(Refusal {
-            message: format!("the sign-in was refused: {why}"),
-            status,
+            message,
+            status: Some(status),
             body: Some(v),
         });
     }
@@ -499,6 +524,26 @@ mod tests {
             Some(&json!("a/b c"))
         );
         assert_eq!(decode("100%"), "100%");
+    }
+
+    #[test]
+    fn diagnostics_token_errors_do_not_echo_response_text() {
+        const TEXT: &str =
+            "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer";
+        for (body, expected) in [
+            (json!({"error": TEXT}).to_string(), "other"),
+            (
+                json!({"error": "invalid_grant", "error_description": TEXT}).to_string(),
+                "invalid_grant",
+            ),
+            (json!({(TEXT): "hidden"}).to_string(), "HTTP 400"),
+            (TEXT.to_string(), "HTTP 400"),
+        ] {
+            let message = token_response(400, &body).err().unwrap().message;
+            assert!(!message.contains("fixture-"));
+            assert!(!message.contains("Authorization: Bearer"));
+            assert!(message.contains(expected));
+        }
     }
 
     /// An MCP server behind a fake authorization server, all on one port.

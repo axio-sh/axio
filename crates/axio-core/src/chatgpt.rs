@@ -178,10 +178,12 @@ fn returned(
 ) -> Result<(String, String), String> {
     let query = &Value::Object(query.clone());
     if let Some(e) = query["error"].as_str() {
-        let why = query["error_description"].as_str().unwrap_or(e);
         return Err(match e {
             "access_denied" => "axio was not allowed to use ChatGPT".to_string(),
-            _ => format!("ChatGPT sign-in was not completed: {why}"),
+            _ => {
+                let code = crate::oauth::known_error_code(e).unwrap_or("other");
+                format!("ChatGPT sign-in was not completed: {code}")
+            }
         });
     }
     if query["state"].as_str() != Some(state) {
@@ -482,10 +484,9 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
     ) {
         Ok(token) => token,
         Err(r) => {
-            // Field names and OpenAI's own error strings only, never values.
-            crate::authlog::refresh((r.status != 0).then_some(r.status), r.body.as_ref());
+            crate::authlog::refresh(r.status, r.body.as_ref());
             return Err(format!(
-                "the ChatGPT sign-in has ended (signed out, disconnected in ChatGPT settings, or unused for 30 days); run /login chatgpt ({})",
+                "ChatGPT token refresh failed: {}; run /login chatgpt to sign in again",
                 r.message
             ));
         }
@@ -523,15 +524,25 @@ pub fn explain(err: &str) -> Option<String> {
 pub fn models() -> Result<Vec<String>, String> {
     let url = format!("{API}/models");
     let get = |token: &str| {
-        crate::provider::get_json(&url, &[("authorization", format!("Bearer {token}"))])
+        crate::provider::get_json(
+            &url,
+            &[("authorization", format!("Bearer {token}"))],
+            crate::provider::ErrorDetails::ChatGpt,
+        )
     };
-    model_slugs(&with_retry(bearer()?, &get, bearer_after_rejection)?)
+    model_slugs(&with_retry(
+        "models-401",
+        bearer()?,
+        &get,
+        bearer_after_rejection,
+    )?)
 }
 
 /// Sends with `token`; when the API refuses it before its expiry time (a
 /// clock change, or a sign-in revoked and redone), sends once more with
 /// the token `again` gives.
-fn with_retry<T>(
+pub(crate) fn with_retry<T>(
+    kind: &'static str,
     token: String,
     send: &dyn Fn(&str) -> Result<T, String>,
     again: impl FnOnce(&str) -> Result<String, String>,
@@ -542,8 +553,16 @@ fn with_retry<T>(
             match send(&token) {
                 // Still refused with a fresh token: a sign-in problem.
                 Err(retried) if retried.starts_with("401 ") => {
-                    crate::authlog::refused("models-401", &retried);
-                    Err(retried)
+                    let code = retried
+                        .split_once(": ")
+                        .map(|(_, code)| code)
+                        .filter(|code| !code.is_empty())
+                        .map(|code| crate::oauth::known_error_code(code).unwrap_or("other"));
+                    crate::authlog::refused(kind, code);
+                    let detail = code.map(|code| format!(": {code}")).unwrap_or_default();
+                    Err(format!(
+                        "401 from ChatGPT{detail}; run /login chatgpt to sign in again"
+                    ))
                 }
                 other => other,
             }
@@ -751,6 +770,13 @@ mod tests {
     fn rotating_token_server_granting(
         scope: Option<&'static str>,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        rotating_token_server_reply(scope, json!({"error": "invalid_grant"}))
+    }
+
+    fn rotating_token_server_reply(
+        scope: Option<&'static str>,
+        refusal: Value,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::Read;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -787,10 +813,7 @@ mod tests {
                     }
                     ("200 OK", reply.to_string())
                 } else {
-                    (
-                        "400 Bad Request",
-                        json!({"error": "invalid_grant"}).to_string(),
-                    )
+                    ("400 Bad Request", refusal.to_string())
                 };
                 let _ = write!(
                     &stream,
@@ -874,11 +897,15 @@ mod tests {
                 Ok(t.len())
             }
         };
-        assert_eq!(with_retry("old".into(), &send, |_| Ok("new".into())), Ok(3));
+        assert_eq!(
+            with_retry("models-401", "old".into(), &send, |_| Ok("new".into())),
+            Ok(3)
+        );
         assert_eq!(*sent.borrow(), ["old", "new"]);
-        let refused = |_: &str| -> Result<usize, String> { Err("401 from api: no".into()) };
+        let refused =
+            |_: &str| -> Result<usize, String> { Err("401 from api: invalid_token".into()) };
         assert!(
-            with_retry("a".into(), &refused, |_| Ok("b".into())).is_err(),
+            with_retry("models-401", "a".into(), &refused, |_| Ok("b".into())).is_err(),
             "only once"
         );
         // A 401 that survives the retry is a sign-in problem worth a line.
@@ -887,10 +914,12 @@ mod tests {
         let v: Value = serde_json::from_str(text.trim_end()).unwrap();
         assert_eq!(v["what"], "models-401");
         assert_eq!(v["status"], 401);
-        assert_eq!(v["error"], "no");
+        assert_eq!(v["error"], "invalid_token");
         let other = |_: &str| -> Result<usize, String> { Err("500 from api".into()) };
         assert_eq!(
-            with_retry("a".into(), &other, |_| panic!("not on other errors")),
+            with_retry("models-401", "a".into(), &other, |_| panic!(
+                "not on other errors"
+            )),
             Err("500 from api".into())
         );
         assert_eq!(log_text().lines().count(), 1, "other errors are not signed");
@@ -991,6 +1020,82 @@ mod tests {
 
     fn log_entry() -> Value {
         serde_json::from_str(log_text().trim_end()).unwrap()
+    }
+
+    #[test]
+    fn diagnostics_browser_callback_shows_only_a_known_error_code() {
+        let reply = crate::oauth::query(
+            "error=fixture-access&error_description=fixture-refresh+fixture-id+Authorization%3A+Bearer+fixture-bearer",
+        );
+        let error = returned(&reply, "s", None).unwrap_err();
+        let html = page(&Err(error));
+        assert!(!html.contains("fixture-"));
+        assert!(!html.contains("Authorization: Bearer"));
+        assert!(html.contains("ChatGPT sign-in was not completed: other"));
+    }
+
+    #[test]
+    fn diagnostics_a_second_401_hides_the_body_in_the_log_and_returned_error() {
+        let _guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        clean_log();
+        let raw = json!({"error": {
+            "code": "fixture-access", "type": "fixture-refresh",
+            "message": "fixture-id Authorization: Bearer fixture-bearer"
+        }});
+        let body = crate::provider::ErrorDetails::ChatGpt.body(401, &raw.to_string());
+        let rejected = |_: &str| -> Result<(), String> { Err(format!("401 from api: {body}")) };
+        let error =
+            with_retry("api-401", "old".into(), &rejected, |_| Ok("new".into())).unwrap_err();
+        let log = log_text();
+        clean_log();
+        assert!(!log.contains("fixture-"));
+        assert!(!log.contains("Authorization: Bearer"));
+        assert!(!error.contains("fixture-"));
+        assert!(!error.contains("Authorization: Bearer"));
+        assert_eq!(
+            error,
+            "401 from ChatGPT: other; run /login chatgpt to sign in again"
+        );
+        let record: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(record["status"], 401);
+        assert_eq!(record["error"], "other");
+        let known_type = r#"{"error":{"code":"fixture-access","type":"invalid_request_error"}}"#;
+        let details = crate::provider::ErrorDetails::ChatGpt;
+        assert_eq!(details.body(401, known_type), "invalid_request_error");
+        assert_eq!(
+            details.body(401, r#"{"error":{"message":"invalid_token"}}"#),
+            ""
+        );
+        assert_eq!(
+            details.body(401, "Authorization: Bearer fixture-bearer"),
+            ""
+        );
+    }
+
+    #[test]
+    fn diagnostics_refresh_error_and_log_keep_only_safe_metadata() {
+        const TOKENS: &str =
+            "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer";
+        let _guard = LOG.lock().unwrap();
+        clean_log();
+        let (url, _) = rotating_token_server_reply(
+            Some(DIRECT),
+            json!({"error": TOKENS, "error_description": TOKENS, (TOKENS): "hidden"}),
+        );
+        let path = signed_in_home_as("filtered-refresh", "spent", 0);
+        let error = bearer_at(&path, &url, None).unwrap_err();
+        let log = log_text();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        clean_log();
+        for text in [&error, &log] {
+            assert!(!text.contains("fixture-"));
+            assert!(!text.contains("Authorization: Bearer"));
+        }
+        assert!(error.contains("other"));
+        assert!(error.contains("run /login chatgpt to sign in again"));
+        let entry: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(entry["error"], "other");
+        assert_eq!(entry["other_fields"], 1);
     }
 
     #[test]

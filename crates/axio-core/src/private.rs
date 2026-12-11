@@ -18,7 +18,7 @@ pub fn dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn options() -> std::fs::OpenOptions {
+pub(crate) fn options() -> std::fs::OpenOptions {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut o = std::fs::OpenOptions::new();
     #[cfg(unix)]

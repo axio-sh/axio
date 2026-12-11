@@ -1,14 +1,17 @@
 //! One line per ChatGPT sign-in failure, at `<axio home>/agent/logs/
 //! auth.log`. The owner was signed out once without knowing why; the next
-//! failure explains itself. A line is JSON and never holds token values:
-//! only the *names* of the fields a token reply had, OpenAI's own error
-//! strings, and whether the grant still allows direct use. Writing it must
-//! never change the error the user sees, so every write error is ignored.
+//! failure explains itself. Records hold known error codes and token field
+//! names. Writing it must never change the error the user sees.
 
-use serde_json::{Map, Value, json};
-use std::io::Write;
+use crate::oauth::known_error_code;
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const FILE_CAP: u64 = 64 * 1024;
+const RECORD_CAP: usize = 1024;
 
 /// How this axio process was started; the binary sets it once at startup.
 static LAUNCH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
@@ -30,11 +33,9 @@ pub(crate) fn refresh(status: Option<u16>, reply: Option<&Value>) {
     append(line_refresh(status, reply));
 }
 
-/// A 401 that a retry with a fresh token did not fix, from a provider
-/// error string `"{status} from {url}: {body}"`. `kind` tells which API
-/// call refused: "api-401" or "models-401".
-pub(crate) fn refused(kind: &'static str, err: &str) {
-    append(line_refused(kind, err));
+/// A 401 that a retry with a fresh token did not fix.
+pub(crate) fn refused(kind: &'static str, code: Option<&'static str>) {
+    append(line_refused(kind, code));
 }
 
 fn append(line: String) {
@@ -43,104 +44,136 @@ fn append(line: String) {
     }
 }
 
-/// Appends `line`, keeping the file bounded: past 64 KiB the old file
-/// becomes `auth.log.1`, replacing any older one. Never fails.
-pub(crate) fn write(dir: &Path, line: &str) {
-    const CAP: u64 = 64 * 1024;
+/// Rotates before a record would cross the cap. The credential store's
+/// file lock is released by the OS even if the process exits unexpectedly.
+fn write(dir: &Path, line: &str) {
+    if line.len() >= RECORD_CAP {
+        return;
+    }
     let path = dir.join("auth.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > CAP) {
-        let _ = std::fs::remove_file(dir.join("auth.log.1"));
-        let _ = std::fs::rename(&path, dir.join("auth.log.1"));
+    let _ = (|| -> io::Result<()> {
+        let _held = crate::auth::hold(&path).map_err(io::Error::other)?;
+        let mut file = open_regular(&path, true)?;
+        if file.metadata()?.len().saturating_add(line.len() as u64 + 1) > FILE_CAP {
+            drop(file);
+            fs::rename(&path, dir.join("auth.log.1"))?;
+            file = open_regular(&path, true)?;
+        }
+        writeln!(file, "{line}")
+    })();
+}
+
+fn open_regular(path: &Path, append: bool) -> io::Result<File> {
+    let not_regular =
+        || io::Error::new(io::ErrorKind::InvalidData, "auth log is not a regular file");
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(not_regular()),
+        Ok(_) => {}
+        Err(e) if append && e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    if let Ok(mut file) = crate::private::append(&path) {
-        let _ = writeln!(file, "{line}");
+    let mut options = crate::private::options();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW and O_NONBLOCK. The latter keeps a substituted FIFO
+        // from blocking before the file type can be checked.
+        #[cfg(target_os = "macos")]
+        const FLAGS: i32 = 0x100 | 0x4;
+        #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+        const FLAGS: i32 = 0x8000 | 0x800;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "arm", target_arch = "aarch64"))
+        ))]
+        const FLAGS: i32 = 0x20000 | 0x800;
+        options.custom_flags(FLAGS);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options
+        .read(!append)
+        .append(append)
+        .create(append)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
 }
 
 /// One entry for a failed refresh.
 fn line_refresh(status: Option<u16>, reply: Option<&Value>) -> String {
-    let object = reply.filter(|v| v.is_object());
-    let field = |k: &str| object.and_then(|v| v[k].as_str()).map(truncate);
-    let fields = object.map(|v| {
-        v.as_object()
-            .map(|o| o.keys().cloned().collect())
-            .unwrap_or_default()
+    const FIELDS: [&str; 8] = [
+        "access_token",
+        "error",
+        "error_description",
+        "expires_in",
+        "id_token",
+        "refresh_token",
+        "scope",
+        "token_type",
+    ];
+    let error = reply.and_then(|v| v.get("error")).map(safe_error);
+    let mut record = line("refresh", status, error);
+    if let Some(object) = reply.and_then(Value::as_object) {
+        let fields: Vec<_> = FIELDS
+            .into_iter()
+            .filter(|&key| object.contains_key(key))
+            .collect();
+        record["other_fields"] = json!(object.len() - fields.len());
+        record["fields"] = json!(fields);
+        if let Some(scope) = object.get("scope").and_then(Value::as_str) {
+            record["direct"] = json!(
+                scope
+                    .split_whitespace()
+                    .any(|s| s == crate::chatgpt::DIRECT)
+            );
+        }
+    }
+    record.to_string()
+}
+
+fn safe_error(error: &Value) -> &'static str {
+    error.as_str().and_then(known_error_code).unwrap_or("other")
+}
+
+fn line_refused(kind: &str, code: Option<&str>) -> String {
+    line(kind, Some(401), code).to_string()
+}
+
+fn line(what: &str, status: Option<u16>, error: Option<&str>) -> Value {
+    let mut record = json!({
+        "time": time(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "launch": launch(),
+        "what": what,
     });
-    let direct = object
-        .and_then(|v| v["scope"].as_str())
-        .map(|s| s.split_whitespace().any(|x| x == crate::chatgpt::DIRECT));
-    line(
-        "refresh",
-        status,
-        field("error"),
-        field("error_description"),
-        fields,
-        direct,
-    )
+    if let Some(status) = status {
+        record["status"] = json!(status);
+    }
+    if let Some(error) = error {
+        record["error"] = json!(error);
+    }
+    record
 }
 
-/// One entry for a 401 that survived its retry.
-fn line_refused(kind: &str, err: &str) -> String {
-    // Provider errors read "{status} from {url}: {body}"; the body is
-    // OpenAI's own error text, never a token.
-    let (status, rest) = err.split_once(' ').unwrap_or(("", err));
-    let body = rest.split_once(": ").map_or(err, |(_, b)| b);
-    line(
-        kind,
-        status.parse().ok(),
-        Some(truncate(body)),
-        None,
-        None,
-        None,
-    )
-}
-
-/// The entry as one JSON line, its fields alphabetical as serde_json
-/// writes them.
-fn line(
-    what: &str,
-    status: Option<u16>,
-    error: Option<String>,
-    error_description: Option<String>,
-    fields: Option<Vec<String>>,
-    direct: Option<bool>,
-) -> String {
-    let mut m = Map::new();
-    m.insert("time".into(), json!(time()));
-    m.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
-    m.insert("launch".into(), json!(launch()));
-    m.insert("what".into(), json!(what));
-    if let Some(s) = status {
-        m.insert("status".into(), json!(s));
-    }
-    if let Some(e) = error {
-        m.insert("error".into(), json!(e));
-    }
-    if let Some(e) = error_description {
-        m.insert("error_description".into(), json!(e));
-    }
-    if let Some(f) = fields {
-        m.insert("fields".into(), json!(f));
-    }
-    if let Some(d) = direct {
-        m.insert("direct".into(), json!(d));
-    }
-    Value::Object(m).to_string()
-}
-
-/// The latest entry, for /status; `None` without a log. `auth.log` always
-/// holds the newest line, so the rotated file is only a fallback for a
+/// The latest entry, for /status. The rotated file is a fallback for a
 /// write that never finished.
 pub fn latest() -> Option<String> {
     let dir = crate::private::logs().ok()?;
-    let text = ["auth.log", "auth.log.1"]
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(dir.join(f)).ok())
-        .find(|t| !t.trim().is_empty())?;
-    text.lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .map(String::from)
+    ["auth.log", "auth.log.1"].into_iter().find_map(|name| {
+        let mut file = open_regular(&dir.join(name), false).ok()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text).ok()?;
+        text.lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(String::from)
+    })
 }
 
 /// The latest entry in one short line for /status, or `None` if `entry`
@@ -155,8 +188,9 @@ pub fn brief(entry: &str) -> Option<String> {
     if let Some(status) = v["status"].as_u64() {
         s.push_str(&format!(" {status}"));
     }
-    if let Some(e) = v["error"].as_str() {
-        s.push_str(&format!(" {e}"));
+    if let Some(error) = v.get("error") {
+        s.push(' ');
+        s.push_str(safe_error(error));
     }
     Some(s)
 }
@@ -196,11 +230,6 @@ fn time_at(secs: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-/// At most 300 characters, never splitting a character.
-fn truncate(s: &str) -> String {
-    s.chars().take(300).collect()
 }
 
 #[cfg(test)]
@@ -254,24 +283,21 @@ mod tests {
     }
 
     #[test]
-    fn openai_error_strings_are_kept_but_truncated() {
+    fn unrecognised_error_strings_are_replaced() {
         let long = "x".repeat(400);
         let reply = json!({"error": long, "error_description": long});
         let v: Value = serde_json::from_str(&line_refresh(Some(400), Some(&reply))).unwrap();
-        assert_eq!(v["error"].as_str().unwrap().len(), 300);
-        assert_eq!(v["error_description"].as_str().unwrap().len(), 300);
+        assert_eq!(v["error"], "other");
+        assert!(v.get("error_description").is_none());
     }
 
     #[test]
-    fn a_401_line_comes_from_the_provider_error_string() {
-        let l = line_refused(
-            "api-401",
-            "401 from https://api.openai.com/v1/responses: invalid_request_error: bad token",
-        );
+    fn a_401_line_shows_only_its_status_and_code() {
+        let l = line_refused("api-401", Some("invalid_request_error"));
         let v: Value = serde_json::from_str(&l).unwrap();
         assert_eq!(v["what"], "api-401");
         assert_eq!(v["status"], 401);
-        assert_eq!(v["error"], "invalid_request_error: bad token");
+        assert_eq!(v["error"], "invalid_request_error");
         assert!(v.get("fields").is_none() && v.get("direct").is_none());
     }
 
@@ -310,15 +336,116 @@ mod tests {
             std::fs::read_to_string(dir.join("auth.log")).unwrap(),
             "{\"new\":1}\n"
         );
-        // At the cap exactly, nothing moves.
-        std::fs::write(dir.join("auth.log"), "x".repeat(64 * 1024)).unwrap();
+        let exact_cap = "x".repeat(64 * 1024);
+        std::fs::write(dir.join("auth.log"), &exact_cap).unwrap();
         write(&dir, "{\"new\":2}");
         assert_eq!(
             std::fs::read_to_string(dir.join("auth.log.1")).unwrap(),
-            filler,
-            "not rotated at the cap exactly"
+            exact_cap
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("auth.log")).unwrap(),
+            "{\"new\":2}\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostics_server_text_and_unknown_keys_never_reach_the_written_log() {
+        const TOKENS: &str =
+            "fixture-access fixture-refresh fixture-id Authorization: Bearer fixture-bearer";
+        let dir = std::env::temp_dir().join(format!("axio-authlog-filter-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let reply = json!({
+            "error": TOKENS,
+            "error_description": TOKENS,
+            "access_token": "hidden",
+            (TOKENS): true,
+            ("arbitrary".repeat(300)): 0
+        });
+        write(&dir, &line_refresh(Some(400), Some(&reply)));
+        let written = std::fs::read_to_string(dir.join("auth.log")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!written.contains("fixture-"));
+        assert!(!written.contains("Authorization: Bearer"));
+        assert!(written.len() <= 1024);
+        let record: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(record["error"], "other");
+        assert_eq!(
+            record["fields"],
+            json!(["access_token", "error", "error_description"])
+        );
+        assert_eq!(record["other_fields"], 2);
+        assert!(record.get("error_description").is_none());
+    }
+
+    #[test]
+    fn diagnostics_records_over_one_kib_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("axio-authlog-record-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let record = format!(r#"{{"test":"{}"}}"#, "x".repeat(1024));
+        write(&dir, &record);
+        let wrote = dir.join("auth.log").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!wrote);
+    }
+
+    #[test]
+    fn diagnostics_rotation_accounts_for_the_record_and_newline() {
+        let dir =
+            std::env::temp_dir().join(format!("axio-authlog-projected-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let log = dir.join("auth.log");
+        let filler = "x".repeat(64 * 1024 - 3);
+        std::fs::write(&log, &filler).unwrap();
+        write(&dir, "{}");
+        let exact_size = std::fs::metadata(&log).unwrap().len();
+        write(&dir, "{}");
+        let active = std::fs::read_to_string(&log).unwrap();
+        let rotated = std::fs::read_to_string(dir.join("auth.log.1"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(exact_size, 64 * 1024);
+        assert_eq!(active.len(), 3);
+        assert_eq!(rotated.unwrap(), format!("{filler}{{}}\n"));
+    }
+
+    #[test]
+    fn diagnostics_writers_share_the_lock() {
+        let dir = std::env::temp_dir().join(format!("axio-authlog-lock-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let held = crate::auth::hold(&dir.join("auth.log")).unwrap();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let writer_dir = dir.clone();
+        let writer = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            write(&writer_dir, "{}");
+            done.send(()).unwrap();
+        });
+        ready.recv().unwrap();
+        let waited = finished
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err();
+        drop(held);
+        writer.join().unwrap();
+        let log = std::fs::read_to_string(dir.join("auth.log")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(waited);
+        assert_eq!(log, "{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnostics_do_not_append_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("axio-authlog-symlink-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("unrelated");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("auth.log")).unwrap();
+        write(&dir, "{}");
+        let content = std::fs::read_to_string(&target).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(content, "untouched");
     }
 
     #[test]
