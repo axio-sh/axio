@@ -84,6 +84,8 @@ powershell -File scripts/get.ps1 -Dev
 $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $null
 ```
 
+`--dev` builds ax-dev from the main branch with `cargo install --locked`.
+
 ```sh
 ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
 ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")

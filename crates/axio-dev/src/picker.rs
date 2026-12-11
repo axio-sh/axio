@@ -168,6 +168,7 @@ mod tests {
             dev_version: None,
             run_id: None,
             commit: None,
+            digest: None,
         }
     }
 

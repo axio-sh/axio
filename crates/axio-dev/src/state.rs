@@ -46,6 +46,10 @@ pub struct Build {
     pub run_id: Option<u64>,
     #[serde(default)]
     pub commit: Option<String>,
+    /// SHA-256 of the installed binary. Absent on state written before
+    /// checksums were stored; that build must be fetched again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +208,7 @@ mod tests {
             dev_version: None,
             run_id: None,
             commit: None,
+            digest: None,
         }
     }
 
@@ -308,5 +313,16 @@ mod tests {
         waiting.pending = None;
         assert!(!publish_pending(&mut waiting, 1, main, true));
         assert_eq!(waiting.source.as_ref().unwrap().label, "#173");
+    }
+
+    #[test]
+    fn a_build_saved_before_checksums_has_no_digest() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let text = format!(
+            r#"{{"current":"{id}","builds":[{{"id":"{id}","sha":"{id}","label":"main","built":"t"}}]}}"#
+        );
+        let state: State = serde_json::from_str(&text).unwrap();
+        assert_eq!(state.current.as_deref(), Some(id));
+        assert!(state.builds[0].digest.is_none());
     }
 }

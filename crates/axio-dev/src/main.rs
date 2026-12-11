@@ -43,7 +43,9 @@ fn run() -> Result<(), String> {
 
 fn cache() -> Result<PathBuf, String> {
     let dir = paths::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if let Some(warning) = paths::prepare_cache(&dir)? {
+        eprintln!("ax-dev: {warning}");
+    }
     Ok(dir)
 }
 
@@ -267,10 +269,33 @@ fn launch(args: &[String]) -> Result<(), String> {
         .ok_or("no build chosen; run ax-dev --pick")?;
     paths::managed(&cache, "bin", &id)?;
     let bin = paths::binary(&cache, &id);
-    if !bin.is_file() {
-        return Err("the chosen build is missing; run ax-dev --pick".into());
+    let digest = state
+        .builds
+        .iter()
+        .find(|build| build.id == id)
+        .and_then(|build| build.digest.clone());
+    if let Err(err) = download::guard_cached(&bin, digest.as_deref()) {
+        if download::rejects_cached(&err) {
+            let discarded = compile::discard(&cache, &id);
+            let _ = state::edit(&cache, |st| {
+                if st.current.as_deref() == Some(id.as_str()) {
+                    st.current = None;
+                }
+                st.builds.retain(|build| build.id != id);
+                if st.pending.as_ref().is_some_and(|build| build.id == id) {
+                    st.pending = None;
+                }
+            });
+            if let Err(discard_err) = discarded {
+                return Err(format!("{err} ({discard_err})"));
+            }
+        }
+        return Err(err);
     }
-    download::guard_launch(&bin)?;
+    // The digest was just compared to the file. The cache root is private to
+    // this user, so another account cannot swap the binary before exec.
+    // A process running as this user still can: exec takes a path, not the
+    // file descriptor that was hashed. That remaining window is accepted.
     exec(&bin, args, &home)
 }
 
@@ -402,8 +427,9 @@ fn switch_to_installed_main(state: &mut State, cache: &Path, sha: &str) -> bool 
     else {
         return false;
     };
+    let bin = paths::binary(cache, &existing.id);
     if paths::managed(cache, "bin", &existing.id).is_err()
-        || !paths::binary(cache, &existing.id).is_file()
+        || download::guard_cached(&bin, existing.digest.as_deref()).is_err()
     {
         return false;
     }
@@ -515,6 +541,7 @@ mod tests {
             dev_version: None,
             run_id: None,
             commit: None,
+            digest: None,
         });
         state.fallback = Some(Fallback {
             number: 173,
@@ -569,6 +596,7 @@ mod tests {
                 dev_version: None,
                 run_id: None,
                 commit: None,
+                digest: Some(axio_dev::hash::hex(b"axio")),
             }],
             ..State::default()
         };
@@ -593,6 +621,54 @@ mod tests {
             state.current.as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cached_binary_is_not_treated_as_installed() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-switch-link-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        let bin = paths::binary(&cache, sha);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let outside = root.join("outside");
+        std::fs::write(&outside, b"other").unwrap();
+        std::os::unix::fs::symlink(&outside, &bin).unwrap();
+        let mut state = State {
+            source: Some(Source {
+                label: "#173".into(),
+                sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                pulls: vec![],
+                dev_version: None,
+            }),
+            current: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            builds: vec![Build {
+                id: sha.into(),
+                sha: sha.into(),
+                label: "main".into(),
+                built: "2026-12-11 00:00:00Z".into(),
+                pulls: vec![],
+                dev_version: None,
+                run_id: None,
+                commit: None,
+                digest: Some(axio_dev::hash::hex(b"other")),
+            }],
+            ..State::default()
+        };
+        assert!(
+            !switch_to_installed_main(&mut state, &cache, sha),
+            "a symlink was accepted as the installed binary"
+        );
+        assert_eq!(state.source.as_ref().unwrap().label, "#173");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"other");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

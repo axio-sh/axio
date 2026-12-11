@@ -12,7 +12,9 @@
 
 use crate::github;
 use crate::hash;
+use crate::paths;
 use serde_json::Value;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -216,17 +218,38 @@ pub fn mark_executable(path: &Path) -> Result<(), String> {
 }
 
 /// Writes `bytes` into place, marks it executable, and refuses a quarantined file.
+///
+/// The bytes go to a new temporary name (`create_new`, then rename). A
+/// predictable `axio.partial` is not used: `std::fs::write` would follow a
+/// symlink planted at that path.
 pub fn place_binary(bytes: &[u8], dest: &Path) -> Result<(), String> {
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let Some(dir) = dest.parent() else {
+        return Err(format!("refusing to write {}", dest.display()));
+    };
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| paths::metadata_is_link(&meta)) {
+        return Err(format!(
+            "refusing to use {}: it is a symlink",
+            dir.display()
+        ));
     }
-    let tmp = dest.with_extension("partial");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if let Err(e) = mark_executable(&tmp) {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = paths::unique_temp(dir, "partial");
+    let written = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        mark_executable(&tmp)?;
+        paths::replace_file(&tmp, dest)
+    })();
+    if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e);
     }
-    std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    written?;
     refuse_if_quarantined(quarantine_present(dest), dest)
 }
 
@@ -414,10 +437,19 @@ pub fn download_pr_artifact(parent: &Path, commit: &str, asset: &str) -> Result<
 
 /// Refuses a quarantined source, then writes `dest`. The attribute is left
 /// in place; the error tells the user the `xattr -d` command.
-pub fn copy_artifact(src: &Path, dest: &Path) -> Result<(), String> {
+/// Returns the SHA-256 of the bytes that were written.
+pub fn copy_artifact(src: &Path, dest: &Path) -> Result<String, String> {
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if paths::metadata_is_link(&meta) || !meta.is_file() {
+        return Err(format!(
+            "refusing to install {}: it is not a regular file",
+            src.display()
+        ));
+    }
     refuse_if_quarantined(quarantine_present(src), src)?;
     let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    place_binary(&bytes, dest)
+    place_binary(&bytes, dest)?;
+    Ok(hash::hex(&bytes))
 }
 
 /// Quarantine check for a binary that is about to be executed, including one
@@ -426,17 +458,65 @@ pub fn guard_launch(path: &Path) -> Result<(), String> {
     refuse_if_quarantined(quarantine_present(path), path)
 }
 
+/// Binds a cached binary to the digest stored when it was installed.
+/// A missing digest is a build from before checksums were recorded.
+pub fn guard_cached(path: &Path, digest: Option<&str>) -> Result<(), String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("the chosen build is missing; run ax-dev --pick".into());
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if paths::metadata_is_link(&meta) {
+        return Err(format!(
+            "refusing to run {}: it is a symlink; removed that build",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!(
+            "refusing to run {}: it is not a regular file",
+            path.display()
+        ));
+    }
+    let Some(want) = digest.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Err(
+            "this build has no checksum, so it must be fetched again; run ax-dev --update".into(),
+        );
+    };
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !hash::hex(&bytes).eq_ignore_ascii_case(want) {
+        return Err(format!(
+            "cached binary {} does not match its checksum and will not run; removed it, run ax-dev --update to fetch it again",
+            path.display()
+        ));
+    }
+    guard_launch(path)
+}
+
+/// True when the cached build should be discarded instead of executed.
+/// A quarantine stop is not one of these: the file is still the approved bytes.
+pub fn rejects_cached(err: &str) -> bool {
+    err.contains("symlink")
+        || err.contains("no checksum")
+        || err.contains("checksum")
+        || err.contains("not a regular file")
+}
+
 /// Downloads the asset and its SHA256SUMS and installs `dest` only when they agree.
+/// Returns the SHA-256 of the checksum-verified bytes.
 pub fn install_release(
     release: &DevRelease,
     asset: &str,
     dest: &Path,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let bytes = github::get_bytes(&release.asset_url, timeout)?;
     let sums = github::get_text(&release.sums_url, timeout)?;
     checksum_matches(&bytes, &sums, asset)?;
-    place_binary(&bytes, dest)
+    place_binary(&bytes, dest)?;
+    Ok(hash::hex(&bytes))
 }
 
 #[cfg(test)]
@@ -707,6 +787,87 @@ mod tests {
             .unwrap();
         assert!(marked.success());
         assert!(guard_launch(&cached).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn placing_a_binary_does_not_follow_a_partial_symlink() {
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-partial-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("bin").join("axio");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let victim = root.join("victim");
+        std::fs::write(&victim, b"secret").unwrap();
+        std::os::unix::fs::symlink(&victim, dest.with_extension("partial")).unwrap();
+        place_binary(b"approved-bytes", &dest).unwrap();
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"secret",
+            "the partial path was a symlink and its target was written"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"approved-bytes");
+        assert!(
+            std::fs::symlink_metadata(&dest)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cached_binary_must_match_its_recorded_digest() {
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-digest-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("axio");
+        std::fs::write(&path, b"approved").unwrap();
+        let digest = hash::hex(b"approved");
+        guard_cached(&path, Some(&digest)).unwrap();
+        std::fs::write(&path, b"tampered").unwrap();
+        let err = guard_cached(&path, Some(&digest)).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(rejects_cached(&err), "{err}");
+        let missing = guard_cached(&path, None).unwrap_err();
+        assert!(missing.contains("no checksum"), "{missing}");
+        assert!(missing.contains("fetched again"), "{missing}");
+        assert!(rejects_cached(&missing), "{missing}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cached_binary_is_not_run() {
+        let root = std::env::temp_dir().join(format!(
+            "ax-dev-run-link-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = root.join("outside");
+        std::fs::write(&outside, b"approved").unwrap();
+        let path = root.join("axio");
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        let err = guard_cached(&path, Some(&hash::hex(b"approved"))).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(rejects_cached(&err), "{err}");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"approved");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

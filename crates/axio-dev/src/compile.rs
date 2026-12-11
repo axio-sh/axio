@@ -10,6 +10,7 @@ use crate::check::{self, short_sha};
 use crate::download::{self, Kind, Method};
 use crate::git;
 use crate::github;
+use crate::hash;
 use crate::merge::{self, MergeError};
 use crate::paths;
 use crate::picker;
@@ -20,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-const ORIGIN: &str = "https://github.com/axio-sh/axio";
+const TRUSTED_URL: &str = "https://github.com/axio-sh/axio.git";
+const TRUSTED_URL_ALT: &str = "https://github.com/axio-sh/axio";
 const STALE_AFTER: Duration = Duration::from_secs(2 * 3600);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +35,7 @@ pub struct Job {
 }
 
 pub fn provide(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
+    let _ = paths::prepare_cache(cache)?;
     match obtain(cache, pulls)? {
         Some(built) => Ok(built),
         None => build_local(cache, pulls),
@@ -65,7 +68,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
             paths::managed(cache, "bin", &id)?;
             let dest = paths::binary(cache, &id);
             match download::install_release(&release, name, &dest, timeout) {
-                Ok(()) => Ok(Some(Build {
+                Ok(digest) => Ok(Some(Build {
                     id,
                     sha: release.version.clone(),
                     label: "main".into(),
@@ -74,6 +77,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
                     dev_version: Some(release.version),
                     run_id: None,
                     commit: None,
+                    digest: Some(digest),
                 })),
                 Err(e) if download::stops(&e) => Err(e),
                 Err(e) => {
@@ -106,7 +110,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
                     paths::managed(cache, "bin", &id)?;
                     let dest = paths::binary(cache, &id);
                     match download::copy_artifact(&artifact.path, &dest) {
-                        Ok(()) => {
+                        Ok(digest) => {
                             if let Some(dir) = artifact.path.parent() {
                                 let _ = std::fs::remove_dir_all(dir);
                             }
@@ -123,6 +127,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
                                 dev_version: None,
                                 run_id: Some(artifact.run_id),
                                 commit: Some(artifact.commit),
+                                digest: Some(digest),
                             }))
                         }
                         Err(e) if download::stops(&e) => Err(e),
@@ -208,14 +213,18 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
     let id = commit_id(&sha)?;
     paths::managed(cache, "bin", &id)?;
     let dest = paths::binary(cache, &id);
-    if !dest.is_file() {
-        cargo(&tree, &sha, &label)?;
-        let from = tree
-            .join("target")
-            .join("release")
-            .join(paths::axio_bin_name());
-        copy_binary(&from, &dest)?;
-    }
+    let digest = match reusable_digest(cache, &dest, &id)? {
+        Some(digest) => digest,
+        None => {
+            remove_installed(&dest)?;
+            cargo(&tree, &sha, &label)?;
+            let from = tree
+                .join("target")
+                .join("release")
+                .join(paths::axio_bin_name());
+            copy_binary(&from, &dest)?
+        }
+    };
     Ok(Build {
         id,
         sha,
@@ -225,7 +234,56 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         dev_version: None,
         run_id: None,
         commit: None,
+        digest: Some(digest),
     })
+}
+
+/// A file already on disk is reused only when state recorded its digest and
+/// the bytes still match. A build from before checksums were stored, or a
+/// file that no longer matches, is rebuilt from the compiler output.
+fn reusable_digest(cache: &Path, dest: &Path, id: &str) -> Result<Option<String>, String> {
+    let meta = match std::fs::symlink_metadata(dest) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", dest.display())),
+    };
+    if paths::metadata_is_link(&meta) || !meta.is_file() {
+        return Ok(None);
+    }
+    let Some(digest) = recorded_digest(cache, id) else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    if hash::hex(&bytes).eq_ignore_ascii_case(&digest) {
+        Ok(Some(digest))
+    } else {
+        Ok(None)
+    }
+}
+
+fn recorded_digest(cache: &Path, id: &str) -> Option<String> {
+    let state = state::load(cache);
+    state
+        .builds
+        .iter()
+        .chain(state.pending.iter())
+        .find(|build| build.id == id)
+        .and_then(|build| build.digest.clone())
+        .filter(|digest| !digest.is_empty())
+}
+
+fn remove_installed(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(meta) if paths::metadata_is_link(&meta) || meta.is_file() => {
+            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        Ok(_) => Err(format!(
+            "refusing to replace {}: it is not a file",
+            path.display()
+        )),
+    }
 }
 
 fn ensure_tool(name: &str) -> Result<(), String> {
@@ -236,31 +294,148 @@ fn ensure_tool(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_repo(cache: &Path) -> Result<PathBuf, String> {
-    let repo = paths::repo_dir(cache);
-    if repo.join(".git").is_dir() {
-        git::ok(&repo, &["fetch", "-q", "origin"])?;
-        return Ok(repo);
+fn origin_is_trusted(url: &str) -> bool {
+    let url = url.trim();
+    url == TRUSTED_URL || url == TRUSTED_URL_ALT
+}
+
+#[derive(Debug)]
+enum SrcPlan {
+    Fetch,
+    Clone,
+    Replace,
+}
+
+/// Decides what to do with `cache/src` before any fetch. A symlink is refused
+/// and left in place. A repository whose `remote.origin.url` is not the
+/// trusted axio URL is replaced.
+fn plan_src(repo: &Path) -> Result<SrcPlan, String> {
+    match std::fs::symlink_metadata(repo) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SrcPlan::Clone),
+        Err(e) => return Err(format!("{}: {e}", repo.display())),
+        Ok(meta) if paths::metadata_is_link(&meta) => {
+            return Err(format!(
+                "refusing to use {}: it is a symlink",
+                repo.display()
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(format!(
+                "refusing to use {}: it is not a directory",
+                repo.display()
+            ));
+        }
+        Ok(_) => {}
     }
-    if repo.exists() {
-        std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())?;
+    let git_dir = repo.join(".git");
+    match std::fs::symlink_metadata(&git_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SrcPlan::Replace),
+        Err(e) => return Err(format!("{}: {e}", git_dir.display())),
+        Ok(meta) if paths::metadata_is_link(&meta) || !meta.is_dir() => {
+            // A `.git` file or symlink would make git use another directory.
+            return Ok(SrcPlan::Replace);
+        }
+        Ok(_) => {}
     }
-    if let Some(parent) = repo.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let url = match git::ok(repo, &["config", "--get", "remote.origin.url"]) {
+        Ok(url) => url,
+        Err(_) => return Ok(SrcPlan::Replace),
+    };
+    if origin_is_trusted(&url) {
+        Ok(SrcPlan::Fetch)
+    } else {
+        Ok(SrcPlan::Replace)
     }
-    let out = Command::new("git")
-        .args(["clone", "-q", "--origin", "origin", ORIGIN])
-        .arg(&repo)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    if !out.status.success() {
+}
+
+fn delete_src(repo: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(repo) {
+        Ok(meta) if paths::metadata_is_link(&meta) => Err(format!(
+            "refusing to use {}: it is a symlink",
+            repo.display()
+        )),
+        Ok(meta) if !meta.is_dir() => Err(format!(
+            "refusing to remove {}: it is not a directory",
+            repo.display()
+        )),
+        Ok(_) => std::fs::remove_dir_all(repo).map_err(|e| format!("{}: {e}", repo.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", repo.display())),
+    }
+}
+
+fn clone_trusted(repo: &Path) -> Result<(), String> {
+    let parent = repo.parent().ok_or("the cache has no parent directory")?;
+    if std::fs::symlink_metadata(parent).is_ok_and(|meta| paths::metadata_is_link(&meta)) {
         return Err(format!(
-            "git clone: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "refusing to use {}: it is a symlink",
+            parent.display()
         ));
     }
-    Ok(repo)
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let dest = repo.display().to_string();
+    git::ok(
+        parent,
+        &["clone", "-q", "--origin", "origin", TRUSTED_URL, &dest],
+    )?;
+    Ok(())
+}
+
+fn prepare_for_fetch(repo: &Path) -> Result<(), String> {
+    match plan_src(repo)? {
+        SrcPlan::Fetch => Ok(()),
+        SrcPlan::Clone => Err(format!(
+            "refusing to fetch {}: the dev source is missing",
+            repo.display()
+        )),
+        SrcPlan::Replace => {
+            delete_src(repo)?;
+            clone_trusted(repo)?;
+            Ok(())
+        }
+    }
+}
+
+fn fetch_args(spec: &str) -> Vec<String> {
+    vec!["fetch".into(), "-q".into(), TRUSTED_URL.into(), spec.into()]
+}
+
+fn run_fetch(repo: &Path, spec: &str) -> Result<std::process::Output, String> {
+    let args = fetch_args(spec);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git::run(repo, &refs)
+}
+
+/// Checks the clone, then fetches `spec` from the constant trusted URL.
+/// A failed fetch is returned; the caller decides whether it is fatal.
+fn fetch_from_trusted(repo: &Path, spec: &str) -> Result<std::process::Output, String> {
+    prepare_for_fetch(repo)?;
+    run_fetch(repo, spec)
+}
+
+fn ensure_repo(cache: &Path) -> Result<PathBuf, String> {
+    let repo = paths::repo_dir(cache);
+    match plan_src(&repo)? {
+        SrcPlan::Fetch => {
+            let out = fetch_from_trusted(&repo, "+refs/heads/main:refs/remotes/origin/main")?;
+            if !out.status.success() {
+                return Err(format!(
+                    "git fetch: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            Ok(repo)
+        }
+        SrcPlan::Clone => {
+            clone_trusted(&repo)?;
+            Ok(repo)
+        }
+        SrcPlan::Replace => {
+            delete_src(&repo)?;
+            clone_trusted(&repo)?;
+            Ok(repo)
+        }
+    }
 }
 
 /// The approved commit, not the branch's current head. A short id is refused
@@ -269,9 +444,13 @@ pub fn fetch_exact(repo: &Path, number: u64, sha: &str) -> Result<String, String
     let want = github::full_sha(sha).ok_or_else(|| {
         format!("pull request #{number} is not pinned to a full commit; run ax-dev --update")
     })?;
-    let _ = git::run(repo, &["fetch", "-q", "origin", &want]);
+    // The fetch itself may fail offline. A wrong origin or a symlinked
+    // source is an error either way, and is not ignored.
+    prepare_for_fetch(repo)?;
+    let _ = run_fetch(repo, &want);
     let spec = format!("pull/{number}/head");
-    let _ = git::run(repo, &["fetch", "-q", "origin", &spec]);
+    prepare_for_fetch(repo)?;
+    let _ = run_fetch(repo, &spec);
     let got = match git::ok(
         repo,
         &["rev-parse", "--verify", &format!("{want}^{{commit}}")],
@@ -353,24 +532,28 @@ fn cargo(tree: &Path, sha: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_binary(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_binary(from: &Path, to: &Path) -> Result<String, String> {
     download::copy_artifact(from, to)
 }
 
 /// Deletes a build's tree and binary. A bad id or a symlink anywhere inside
 /// the cache is an error, and nothing outside the cache is removed.
+/// The link check runs again immediately before each delete.
 pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
     let tree = paths::managed(cache, "trees", id)?;
     let bin = paths::managed(cache, "bin", id)?;
     if std::fs::symlink_metadata(&tree).is_ok() {
+        paths::recheck(cache, &tree)?;
         let shown = tree.display().to_string();
         let _ = git::run(
             &paths::repo_dir(cache),
             &["worktree", "remove", "--force", &shown],
         );
+        paths::recheck(cache, &tree)?;
         remove_dir(&tree)?;
     }
     if std::fs::symlink_metadata(&bin).is_ok() {
+        paths::recheck(cache, &bin)?;
         remove_dir(&bin)?;
     }
     Ok(())
@@ -412,7 +595,22 @@ pub fn write_job(
         fallback,
     })
     .map_err(|e| e.to_string())?;
-    std::fs::write(cache.join("job.json"), text).map_err(|e| e.to_string())
+    let tmp = paths::unique_temp(cache, "job");
+    let written = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        paths::replace_file(&tmp, &cache.join("job.json"))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn read_job(cache: &Path) -> Result<Job, String> {
@@ -426,19 +624,37 @@ fn lock_path(cache: &Path) -> PathBuf {
 
 /// `true` when this process created the lock. A live worker, recorded by pid,
 /// keeps it; a dead pid or a lock older than two hours can be taken over.
+///
+/// Reclaim renames the stale lock to a unique name and then `create_new`s
+/// the lock path. Only the rename that succeeds may go on to create it.
 pub fn claim_worker(cache: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
     let path = lock_path(cache);
     if try_create(&path).is_ok() {
         return Ok(true);
     }
-    if stale_lock(&path) {
-        let _ = std::fs::remove_file(&path);
-        return try_create(&path)
-            .map(|()| true)
-            .map_err(|_| "a rebuild is already running".into());
+    if !stale_lock(&path) {
+        return Ok(false);
     }
-    Ok(false)
+    reclaim_stale(&path)
+}
+
+fn reclaim_stale(path: &Path) -> Result<bool, String> {
+    let Some(dir) = path.parent() else {
+        return Err("the worker lock has no directory".into());
+    };
+    let junk = paths::unique_temp(dir, "stale");
+    if std::fs::rename(path, &junk).is_err() {
+        return Ok(try_create(path).is_ok());
+    }
+    if !stale_lock(&junk) {
+        if std::fs::rename(&junk, path).is_err() {
+            let _ = std::fs::remove_file(&junk);
+        }
+        return Ok(false);
+    }
+    let _ = std::fs::remove_file(&junk);
+    Ok(try_create(path).is_ok())
 }
 
 fn try_create(path: &Path) -> std::io::Result<()> {
@@ -497,7 +713,18 @@ fn pid_alive(pid: u32) -> bool {
 
 pub fn note_worker(cache: &Path, pid: u32) -> Result<(), String> {
     let path = lock_path(cache);
-    std::fs::write(&path, format!("{pid}\n")).map_err(|e| format!("{}: {e}", path.display()))
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| paths::metadata_is_link(&meta)) {
+        return Err(format!(
+            "refusing to update {}: it is a symlink",
+            path.display()
+        ));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(file, "{pid}").map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn release_worker(cache: &Path) {
@@ -523,6 +750,27 @@ impl Drop for WorkerGuard {
     }
 }
 
+fn open_log(path: &Path) -> Result<std::fs::File, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| paths::metadata_is_link(&meta)) {
+        return Err(format!(
+            "refusing to write {}: it is a symlink",
+            path.display()
+        ));
+    }
+    match std::fs::OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(path)
+    {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(|err| format!("{}: {err}", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 pub fn spawn_rebuild(
     cache: &Path,
     pulls: &[Pin],
@@ -538,11 +786,7 @@ pub fn spawn_rebuild(
     };
     write_job(cache, pulls, generation, fallback)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(cache.join("rebuild.log"))
-        .map_err(|e| e.to_string())?;
+    let log = open_log(&cache.join("rebuild.log"))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
     cmd.arg("--ax-dev-rebuild")
@@ -571,6 +815,9 @@ pub fn spawn_rebuild(
 
 pub fn worker() -> Result<(), String> {
     let cache = paths::cache_dir();
+    if let Some(warning) = paths::prepare_cache(&cache)? {
+        eprintln!("ax-dev: {warning}");
+    }
     let _guard = WorkerGuard {
         cache: cache.clone(),
         release: true,
@@ -659,6 +906,23 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn pruning_refuses_a_symlinked_cache_root() {
+        let root = temp("root-link");
+        let real = root.0.join("real");
+        std::fs::create_dir_all(real.join("bin").join("abcd")).unwrap();
+        std::fs::write(real.join("bin").join("abcd").join("secret"), b"keep").unwrap();
+        let cache = root.0.join("cache");
+        std::os::unix::fs::symlink(&real, &cache).unwrap();
+        let err = discard(&cache, "abcd").unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(
+            real.join("bin").join("abcd").join("secret").is_file(),
+            "pruning followed a symlinked cache root"
+        );
+    }
+
     #[test]
     fn a_commit_is_cached_by_its_full_sha() {
         let full = "0123456789abcdef0123456789abcdef01234567";
@@ -685,6 +949,11 @@ mod tests {
         let repo = root.0.join("clone");
         let origin_arg = origin.display().to_string();
         git(&root.0, &["clone", "-q", &origin_arg, "clone"]);
+        // The approved commit is already in this clone. Point origin at the
+        // trusted URL and fail the network fetch locally, so the pin is
+        // checked without contacting GitHub.
+        git(&repo, &["remote", "set-url", "origin", TRUSTED_URL]);
+        git(&repo, &["config", "http.proxy", "http://127.0.0.1:9"]);
         assert_eq!(fetch_exact(&repo, 173, &first).unwrap(), first);
         assert_ne!(fetch_exact(&repo, 173, &first).unwrap(), second);
         assert!(fetch_exact(&repo, 173, "abc1234").is_err());
@@ -746,5 +1015,97 @@ mod tests {
             claim_worker(cache).unwrap(),
             "a lock older than two hours is stale"
         );
+    }
+
+    #[test]
+    fn only_one_reclaimer_takes_a_stale_worker_lock() {
+        let root = temp("lock-race");
+        let cache = root.0.clone();
+        std::fs::create_dir_all(&cache).unwrap();
+        for _ in 0..24 {
+            std::fs::write(cache.join("rebuilding"), "4294967294\n").unwrap();
+            let left = cache.clone();
+            let right = cache.clone();
+            let a = std::thread::spawn(move || claim_worker(&left).unwrap());
+            let b = std::thread::spawn(move || claim_worker(&right).unwrap());
+            let got = u8::from(a.join().unwrap()) + u8::from(b.join().unwrap());
+            assert_eq!(got, 1, "both reclaimers took the stale lock");
+            release_worker(&cache);
+        }
+    }
+
+    #[test]
+    fn a_cached_clone_must_point_at_the_axio_repository() {
+        assert!(origin_is_trusted("https://github.com/axio-sh/axio.git"));
+        assert!(origin_is_trusted("https://github.com/axio-sh/axio"));
+        assert!(origin_is_trusted("  https://github.com/axio-sh/axio.git\n"));
+        assert!(!origin_is_trusted(
+            "https://github.com/axio-sh/axio.git.attacker"
+        ));
+        assert!(!origin_is_trusted("https://example.com/axio.git"));
+        assert!(!origin_is_trusted("git@github.com:axio-sh/axio.git"));
+        assert!(!origin_is_trusted("file:///tmp/axio.git"));
+        assert_eq!(
+            fetch_args("pull/173/head"),
+            [
+                "fetch",
+                "-q",
+                "https://github.com/axio-sh/axio.git",
+                "pull/173/head"
+            ]
+        );
+
+        let root = temp("origin");
+        let repo = root.0.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/not-axio.git",
+            ],
+        );
+        assert!(matches!(plan_src(&repo).unwrap(), SrcPlan::Replace));
+        assert!(
+            repo.join(".git").is_dir(),
+            "planning a replace deleted the clone"
+        );
+        git(
+            &repo,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/axio-sh/axio",
+            ],
+        );
+        assert!(matches!(plan_src(&repo).unwrap(), SrcPlan::Fetch));
+        git(&repo, &["remote", "set-url", "origin", TRUSTED_URL]);
+        assert!(matches!(plan_src(&repo).unwrap(), SrcPlan::Fetch));
+
+        let scratch = root.0.join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("f"), b"x").unwrap();
+        delete_src(&scratch).unwrap();
+        assert!(!scratch.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_src_is_refused_without_deleting_the_target() {
+        let root = temp("src-link");
+        let real = root.0.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("keep"), b"keep").unwrap();
+        let link = root.0.join("src");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = plan_src(&link).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        let err = delete_src(&link).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(std::fs::read(real.join("keep")).unwrap(), b"keep");
     }
 }
