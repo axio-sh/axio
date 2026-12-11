@@ -52,6 +52,13 @@
       "slack": 0,
       "source": "cargo test",
       "what": "system prompt and tool list of a turn, axio work with Read, Edit and Grep, empty project"
+    },
+    "tui.first_frame_heavy.prompt_ready": {
+      "unit": "ms",
+      "held": 13.93,
+      "slack": 2,
+      "source": "bench",
+      "what": "fork to the prompt with 50 skills, 5 plugins, 5 slow MCP connectors and nested instruction files. Held is the hosted median on #245 (13.93 ms, 40 samples). Slack is 2 ms for runner noise; the same build measured 14.44 ms on the base side"
     }
   }
 }

@@ -225,6 +225,7 @@ down:
 | `memory.idle_rss` | `bench.yml` (`ratchet.py`) | 0.25 MiB |
 | `memory.session_in_context.peak_rss` | `bench.yml` (`ratchet.py`) | 0.25 MiB |
 | `memory.session_long.peak_rss` | `bench.yml` (`ratchet.py`) | 0.75 MiB |
+| `tui.first_frame_heavy.prompt_ready` | `bench.yml` (`ratchet.py`) | 2 ms |
 | `overhead.minimal.tokens` | `crates/axio/tests/golden.rs`, every platform | none |
 | `overhead.standard.tokens` | `crates/axio/tests/golden.rs`, every platform | none |
 
@@ -233,7 +234,8 @@ down:
   baseline. The head's median may not pass `held + slack`; the slack covers
   the runner's noise (about 0.2 MiB between two runs of one build). Timings
   are not held: they vary between hosted runners far more than a ratchet
-  could bear, so they stay fenced by the comparison alone.
+  could bear, so they stay fenced by the comparison alone. The heavy first
+  frame is the exception. Its hosted median is held, with 2 ms of slack.
 - **Per-turn overhead** is the system prompt plus the tool list that every
   request carries, for the built-in `minimal` and `standard` profiles in an
   empty project, at four bytes a token (as `/context` and compaction
