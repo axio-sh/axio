@@ -2747,6 +2747,82 @@ mod tests {
     }
 
     #[test]
+    fn parallel_fetches_return_results_in_call_order() {
+        use std::io::{BufRead, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (fast_done, wait_for_fast) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            std::thread::scope(|scope| {
+                let mut wait_for_fast = Some(wait_for_fast);
+                for _ in 0..2 {
+                    let (client, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&client).read_line(&mut line).unwrap();
+                    let send = |mut client: std::net::TcpStream, body: &str| {
+                        write!(
+                            client,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .unwrap();
+                    };
+                    if line.starts_with("GET /slow ") {
+                        let wait = wait_for_fast.take().unwrap();
+                        scope.spawn(move || {
+                            let body = match wait.recv_timeout(Duration::from_secs(3)) {
+                                Ok(()) => "slow finished second",
+                                Err(_) => "the other call did not run",
+                            };
+                            send(client, body);
+                        });
+                    } else {
+                        assert!(line.starts_with("GET /fast "), "{line}");
+                        send(client, "fast finished first");
+                        let _ = fast_done.send(());
+                    }
+                }
+            });
+        });
+        let mut agent = agent(move |req, _| {
+            if req.messages.len() == 1 {
+                let calls = ["slow", "fast"]
+                    .into_iter()
+                    .map(|id| Block::ToolCall {
+                        id: id.into(),
+                        name: "WebFetch".into(),
+                        input: json!({"url": format!("{url}/{id}")}),
+                    })
+                    .collect();
+                return reply(calls, Stop::ToolUse, 1);
+            }
+            reply(Vec::new(), Stop::EndTurn, 1)
+        });
+        agent.set_tools(
+            Modules {
+                web: true,
+                ..Modules::default()
+            },
+            Mcp::default(),
+        );
+        agent
+            .prompt("fetch both pages", &mut Log::default())
+            .unwrap();
+        server.join().unwrap();
+        let Message::User { content } = &agent.messages[2] else {
+            panic!("expected tool results");
+        };
+        assert!(
+            matches!(&content[..], [
+                Block::ToolResult { id: first, output: slow, is_error: false },
+                Block::ToolResult { id: second, output: fast, is_error: false }
+            ] if first == "slow" && second == "fast"
+                && slow.ends_with("slow finished second") && fast.ends_with("fast finished first")),
+            "{content:?}"
+        );
+    }
+
+    #[test]
     fn stopping_during_a_reply_keeps_a_valid_history() {
         let mut agent = agent(|req, _| {
             while !req.cancel.load(Ordering::Relaxed) {
