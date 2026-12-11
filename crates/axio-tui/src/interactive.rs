@@ -755,7 +755,7 @@ fn mcp_sign_in(term: &mut ui::Term, name: &str, url: &str, loaded: bool) {
     let (tx, rx) = std::sync::mpsc::channel();
     let target = url.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::oauth::login(&target, &crate::oauth::open_browser));
+        let _ = tx.send(crate::oauth::login(&target, &open_browser));
     });
     note(term, "Waiting for the browser. Esc stops waiting.");
     let result = loop {
@@ -778,6 +778,12 @@ fn mcp_sign_in(term: &mut ui::Term, name: &str, url: &str, loaded: bool) {
         ),
         Err(e) => note(term, &format!("axio: {e}")),
     }
+}
+
+/// Opens `url` in the user's browser and prints it in case that fails.
+fn open_browser(url: &str) {
+    eprintln!("Opening your browser to sign in. If it does not open, visit:\n{url}");
+    crate::oauth::open_url(url);
 }
 
 /// `/skills`: skills and commands; Enter on one you can run returns it as a

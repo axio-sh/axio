@@ -33,7 +33,7 @@ and `stdev`, plus `p95` when there are at least 10 samples. `--runs`
 |---|---|---|
 | `build` | `clean_release`, `clean_debug` | `cargo build [--release] --locked` after `cargo clean`, dependencies included. |
 | | `timings_release`, `timings_debug` | One more clean build with `--timings`: the ten slowest units and their front-end (type-check) share. The HTML report stays in `target/cargo-timings/`. |
-| `incremental` | `<file>/<profile>` | A comment line inserted at the top of a file, then `cargo build --locked` (`debug`) or `cargo test --workspace --locked --no-run` (`test-no-run`), from warm builds. Each run inserts a different comment. Files: `core-leaf` is `axio-core/src/toml_lite.rs` (only `import.rs` uses it), `core-central` is `axio-core/src/agent.rs`, `tui` is `axio/src/ui.rs`. |
+| `incremental` | `<file>/<profile>` | A comment line inserted at the top of a file, then `cargo build --locked` (`debug`) or `cargo test --workspace --locked --no-run` (`test-no-run`), from warm builds. Each run inserts a different comment. Files: `core-leaf` is `axio-core/src/toml_lite.rs` (only `import.rs` uses it), `core-central` is `axio-core/src/agent.rs`, `tui` is `axio-tui/src/ui.rs`. |
 | `test` | `workspace` | `cargo test --workspace --locked` with the tests already built, and each test binary's own time from the last run. |
 | `size` | `release_bytes` | Size of `target/release/axio`. `[profile.release]` sets `strip = true`, so this is already the stripped size. |
 | `version` | `python_spawn`, `hyperfine` | Wall time of `axio --version`: 300 runs from Python (includes Python's spawn cost), and `hyperfine -N` when installed. |

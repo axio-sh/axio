@@ -3,7 +3,7 @@
 //! The sub-agent itself, its JSON lines and the protocol types are in
 //! axio-core.
 
-pub use axio_core::child::{Confine, RESULT_LIMIT, Sees, Spec};
+pub use axio_core::child::{Confine, Spec};
 use axio_core::child::{
     agent, attach, drive, nested_host, perm_spec, permissions_of, without_sandbox,
 };

@@ -1,0 +1,13 @@
+[package]
+name = "axio-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The terminal front end of axio: raw keys, the prompt editor, pickers and drawing"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axio-core = { path = "../axio-core" }
+serde_json = "1.0.149"

@@ -1,9 +1,10 @@
 //! The core of axio: everything that does not draw, read keys or talk to the
-//! terminal. The binary crate holds the front end; this crate holds the
-//! harness underneath it, so a second front end can reuse it.
+//! terminal. axio-tui holds the terminal front end and the binary its
+//! commands; this crate holds the harness underneath them, so another front
+//! end can reuse it.
 //!
-//! The binary still calls these modules by their old paths: it re-exports
-//! them, so `crate::message` in the binary is `axio_core::message` here. The
+//! The binary and axio-tui still call these modules by their old paths: they
+//! import them, so `crate::message` there is `axio_core::message` here. The
 //! modules with a command-line half — `acp`, `auth`, `child`, `export`,
 //! `oauth`, `print`, `update`, `workspace` — keep that half in the binary.
 

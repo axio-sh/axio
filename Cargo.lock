@@ -13,6 +13,7 @@ name = "axio"
 version = "0.13.1"
 dependencies = [
  "axio-core",
+ "axio-tui",
  "serde",
  "serde_json",
  "ureq",
@@ -35,6 +36,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "axio-tui"
+version = "0.13.1"
+dependencies = [
+ "axio-core",
+ "serde_json",
 ]
 
 [[package]]

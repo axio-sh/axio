@@ -3,7 +3,7 @@
 //! this holds what talks to the terminal: listing entries, reading a value
 //! from stdin without echo, and never printing one in full.
 
-pub use axio_core::auth::{forget, key_names, missing_key, path, read, save, saved, set_home};
+pub use axio_core::auth::{forget, read, save, set_home};
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
