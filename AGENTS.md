@@ -91,6 +91,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio/src/main.rs`, `stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
 - `crates/axio-gui/`: the GPUI app behind the `gui` feature (`axio gui`), checked by the `gui` workflow; `bench/gui.py` measures it
+- `apps/ios/`: the iPhone app's SwiftUI shell, against demo data until the UniFFI core lands; outside the Cargo workspace, built with `xcodebuild` (its `README.md`)
 - `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
 - `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
 - `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through termios, the prompt editor and its slash-command menu
