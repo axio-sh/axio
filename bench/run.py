@@ -48,7 +48,7 @@ EDITS = {
 }
 INCREMENTAL = {
     "debug": ["cargo", "build", "--locked"],
-    "test-no-run": ["cargo", "test", "--workspace", "--locked", "--no-run"],
+    "test-no-run": ["cargo", "test", "--workspace", "--exclude", "axio-gui", "--locked", "--no-run"],
 }
 
 
@@ -213,10 +213,10 @@ def bench_incremental(runs):
 
 
 def bench_test(runs):
-    run(["cargo", "test", "--workspace", "--locked", "--no-run"])
+    run(["cargo", "test", "--workspace", "--exclude", "axio-gui", "--locked", "--no-run"])
     samples, text = [], ""
     for i in range(runs):
-        wall, text = run(["cargo", "test", "--workspace", "--locked"])
+        wall, text = run(["cargo", "test", "--workspace", "--exclude", "axio-gui", "--locked"])
         samples.append(wall)
         log(f"cargo test {i + 1}/{runs}: {wall:.1f}s")
     # Per test binary, from the last run: "Running <target>" then "finished in".
@@ -231,7 +231,7 @@ def bench_test(runs):
                                "seconds": float(found.group(2))})
             current = None
     per_binary.sort(key=lambda b: -b["seconds"])
-    return {"workspace": stats(samples, "s", {"command": "cargo test --workspace --locked",
+    return {"workspace": stats(samples, "s", {"command": "cargo test --workspace --exclude axio-gui --locked",
                                               "per_binary_last_run": per_binary})}
 
 
