@@ -704,8 +704,13 @@ def bench_heavy_frame(root, runs, exe=RELEASE_BIN):
             tui.send("hi\r")
             tui.wait_for("ok", ready_at, timeout=30)
             text = "\n".join(model.texts)
-            if "skill-00" not in text or "Keep changes small" not in text:
-                raise RuntimeError("the heavy home was not in the first request")
+            skills = sum(f"skill-{i:02d}" in text for i in range(50))
+            instructions = text.count("<project-instructions ")
+            if skills != 50 or "plug-skill" not in text or instructions != 5:
+                raise RuntimeError(
+                    f"the heavy home was not loaded: {skills} skills, "
+                    f"{instructions} instruction files"
+                )
         if i >= 2:
             ready.append((t - tui.t0) * 1000)
             mark = len(tui.out)
