@@ -644,6 +644,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd);
+    // Live speed is part of the default status line only. A settings file
+    // that sets statusLine keeps the spinner it has today.
+    term.live_speed = status_line.after_turn.is_none();
 
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
     term.keys = Some(term::Keys::spawn());
@@ -846,6 +849,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 // Status line changes apply at once.
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
+                    term.live_speed = status_line.after_turn.is_none();
                 }
             }
             ("/rewind", _) => {

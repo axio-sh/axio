@@ -25,9 +25,13 @@ pub const DIM: &str = "\x1b[2m";
 
 /// Live output speed for the spinner. `custom` means settings.json sets
 /// `statusLine`: that file must not gain a mark it does not have today.
+/// The same floor as [`axio_core::agent::Speed::rate`]: too little output
+/// is not a speed.
 pub fn live_speed_mark(custom: bool, tokens: u64, secs: f64) -> Option<String> {
-    let _ = (custom, tokens, secs);
-    None
+    if custom || tokens < 20 || secs < 0.2 {
+        return None;
+    }
+    Some(format!("{:.0} tok/s", tokens as f64 / secs))
 }
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
@@ -38,6 +42,11 @@ pub struct Term {
     pub keys: Option<term::Keys>,
     pub turn: Usage,
     pub turn_started: Instant,
+    /// Live speed on the spinner. Off when settings.json sets `statusLine`,
+    /// so that file is not given a mark it did not have.
+    pub live_speed: bool,
+    live_since: Option<Instant>,
+    live_rate: Option<String>,
     /// Totals for the whole session, for the summary on exit.
     pub turns: u32,
     pub total_out: u64,
@@ -73,6 +82,9 @@ impl Term {
             keys: None,
             turn: Usage::default(),
             turn_started: Instant::now(),
+            live_speed: true,
+            live_since: None,
+            live_rate: None,
             turns: 0,
             total_out: 0,
             started: Instant::now(),
@@ -113,6 +125,8 @@ impl Term {
         self.turns += 1;
         self.md.reset();
         self.last = Shown::Nothing;
+        self.live_since = None;
+        self.live_rate = None;
     }
 
     /// A tool call's header line: its name and what it works on.
@@ -160,8 +174,16 @@ impl Term {
         } else {
             String::new()
         };
+        let speed = if self.live_speed {
+            self.live_rate
+                .as_deref()
+                .map(|r| format!(" · {r}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let width = term_width().saturating_sub(4);
-        let mut text = fit(&format!("{label}{time}"), width);
+        let mut text = fit(&format!("{label}{time}{speed}"), width);
         let room = width.saturating_sub(term::text_width(&text) + 3);
         let typing = self.keys.as_ref().map(|k| k.typing()).unwrap_or_default();
         let note = if typing.is_empty() {
@@ -545,6 +567,11 @@ impl Term {
         self.turn.input = u.input;
         self.turn.cache_read = u.cache_read;
         self.turn.cache_write = u.cache_write;
+        let secs = self
+            .live_since
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        self.live_rate = live_speed_mark(false, self.turn.output, secs);
     }
 
     fn notice(&mut self, text: &str) {
@@ -575,6 +602,9 @@ impl FrontEnd for Term {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Text(t) => {
+                if self.live_since.is_none() {
+                    self.live_since = Some(Instant::now());
+                }
                 self.unspin();
                 self.md.width = term_width();
                 let out = self.md.push(&term::clean(t));
