@@ -1,5 +1,6 @@
 """Drive the axio binary in a pseudo-terminal against a local stub provider."""
 import http.server
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 import json
 import os
 import pty

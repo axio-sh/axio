@@ -1,5 +1,6 @@
 """Compare axio's complete 100x30 pseudo-terminal session against the golden."""
 import difflib
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 import errno
 import fcntl
 import http.server

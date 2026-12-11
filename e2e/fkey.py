@@ -1,5 +1,6 @@
 """Enter during a turn: at a tool boundary the model gets it; otherwise it is the next prompt."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 seen, n = [], [0]
 class Stub(http.server.BaseHTTPRequestHandler):

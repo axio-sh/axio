@@ -111,4 +111,13 @@ stale=$(
 [ -z "$stale" ] || fail "these files still name the old repository: $(echo "$stale" | tr '\n' ' ')"
 echo "consistency: no file outside CHANGELOG.md names the old repository"
 
+# 5. e2e stub servers skip the reverse lookup http.server does on bind: on
+#    hosted macOS it waits 35 s per script for a DNS answer that never comes.
+#    e2e/loopback.py does that; every script that starts a server imports it.
+slow=$(grep -l 'HTTPServer(' e2e/*.py | while read -r f; do
+  grep -q '^import loopback' "$f" || printf '%s ' "$f"
+done)
+[ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
+echo "consistency: every e2e stub server skips the reverse lookup"
+
 echo "consistency: everything agrees"

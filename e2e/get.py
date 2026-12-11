@@ -2,6 +2,7 @@
 only when SHA256SUMS agrees. Serves a fake release from a local folder;
 nothing is downloaded and nothing is compiled."""
 import functools, hashlib, http.server, os, platform, shutil, subprocess, sys, threading
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 WIN = sys.platform == 'win32'

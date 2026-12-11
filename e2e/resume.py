@@ -1,5 +1,6 @@
 """A saved session, then -c shows where it left off."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 work = os.path.join(HOME, 'w'); os.makedirs(work)
 class Stub(http.server.BaseHTTPRequestHandler):

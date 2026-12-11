@@ -1,5 +1,6 @@
 """The guard plugin's `ask` decision, answered in a pseudo-terminal."""
 import http.server, json, os, pty, select, sys, threading, time
+import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 
 BIN, HOME, PLUGINS = sys.argv[1], sys.argv[2], sys.argv[3]
 requests = []
