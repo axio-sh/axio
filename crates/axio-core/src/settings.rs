@@ -695,6 +695,166 @@ mod tests {
     }
 
     #[test]
+    fn writers_on_different_keys_keep_both() {
+        let dir = tmp("writers");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{\"effort\": \"high\"}").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        let key = format!("subagents.roles.r{t}x{i}.model");
+                        write(&file, &key, serde_json::json!("fast")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let roles = doc["subagents"]["roles"].as_object().unwrap();
+        assert_eq!(roles.len(), 80, "every writer's change is kept");
+        assert_eq!(doc["effort"], "high");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The new file is written beside the old one and takes its name, so a
+    /// write that cannot finish leaves the old file as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("failed-write");
+        let file = dir.join("settings.json");
+        let before = "{\"effort\": \"high\", \"model\": \"anthropic/a\"}";
+        std::fs::write(&file, before).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root writes anywhere; there is nothing to show then.
+        let root = std::fs::write(dir.join("probe"), "").is_ok();
+        if !root {
+            assert!(write(&file, "effort", serde_json::json!("low")).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_private_and_an_old_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("modes");
+        let file = dir.join("settings.json");
+        write(&file, "effort", serde_json::json!("high")).unwrap();
+        let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write(&file, "effort", serde_json::json!("low")).unwrap();
+        assert_eq!(mode(&file), 0o644);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn values_that_stop_or_break_startup_are_refused() {
+        let dir = tmp("startup");
+        let file = dir.join("settings.json");
+        // Already there and only noticed at start: it does not block a change.
+        let before = r#"{"hooks": {"Nonsense": []}}"#;
+        std::fs::write(&file, before).unwrap();
+        write(&file, "effort", serde_json::json!("high")).unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        for (key, value) in [
+            ("permissions.defaultMode", serde_json::json!("acceptedits")),
+            ("permissions.allow", serde_json::json!(["Bash(echo"])),
+            ("profile", serde_json::json!("no-such-profile")),
+            ("importFromOtherHarnesses", serde_json::json!("maybe")),
+            (
+                "hooks.Stop",
+                serde_json::json!([{"hooks": [{"type": "prompt", "prompt": "x"}]}]),
+            ),
+        ] {
+            let e = write(&file, key, value.clone()).unwrap_err();
+            assert!(e.contains(key), "{key}: {e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after, "{key}");
+        }
+        for (key, value) in [
+            ("permissions.defaultMode", serde_json::json!("acceptEdits")),
+            ("permissions.allow", serde_json::json!(["Bash(echo:*)"])),
+            ("profile", serde_json::json!("full")),
+            (
+                "hooks.Stop",
+                serde_json::json!([{"hooks": [{"type": "command", "command": "true"}]}]),
+            ),
+        ] {
+            assert_eq!(write(&file, key, value), Ok(()), "{key}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn effective_values_follow_the_runtime_merge() {
+        let dir = tmp("effective");
+        let (user, project) = (dir.join("user.json"), dir.join("project.json"));
+        let hook = |c: &str| serde_json::json!({"hooks": [{"type": "command", "command": c}]});
+        std::fs::write(
+            &user,
+            serde_json::json!({"model": "anthropic/a", "hooks": {"Stop": [hook("one")]}})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            &project,
+            serde_json::json!({"model": null, "hooks": {"Stop": [hook("two")]}}).to_string(),
+        )
+        .unwrap();
+        let both = [user.clone(), project.clone()];
+        // A null leaves the user's value in effect, as at start.
+        assert_eq!(
+            get(&both, "model").unwrap(),
+            Some(serde_json::json!("anthropic/a"))
+        );
+        assert_eq!(
+            Settings::load(&dir, None).unwrap_or_default().model,
+            None,
+            "sanity: no settings.json in dir"
+        );
+        // Hooks from both files run.
+        assert_eq!(
+            get(&both, "hooks.Stop").unwrap(),
+            Some(serde_json::json!([hook("one"), hook("two")]))
+        );
+        let all = merged(&both).unwrap();
+        assert_eq!(all["model"], "anthropic/a");
+        assert!(all.get("fastMode").is_none(), "unset keys stay out: {all}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hook_events_are_checked_and_suggestions_are_valid_keys() {
+        assert_eq!(check_key("hooks.PreToolUse"), Ok(()));
+        let e = check_key("hooks.pretooluse").unwrap_err();
+        assert!(e.contains("`hooks.PreToolUse`"), "{e}");
+        let e = check_key("hooks.Nonsense").unwrap_err();
+        assert!(!e.contains("did you mean `hooks.Nonsense`"), "{e}");
+        for bad in [
+            "hooks.Nonsense",
+            "hooks.pretooluse",
+            "subagents.roles..model",
+            "subagents.roles.review.modle",
+            "statusline",
+            "x.y.z.w.v",
+            "",
+        ] {
+            let e = check_key(bad).unwrap_err();
+            let suggested = e.split('`').nth(3).unwrap_or_else(|| panic!("{bad}: {e}"));
+            assert_eq!(check_key(suggested), Ok(()), "{bad} -> {suggested}");
+        }
+    }
+
+    #[test]
     fn values_are_json_or_else_text() {
         assert_eq!(value("true"), serde_json::json!(true));
         assert_eq!(value("4"), serde_json::json!(4));
