@@ -342,7 +342,7 @@ impl WithPalette {
         let palette = cx.new(|cx| Palette::new(model, cx));
         let events = cx.subscribe_in(&palette, window, |root, _, event, window, cx| match event {
             PaletteEvent::Dismissed => root.close(window, cx),
-            PaletteEvent::Run(id) => root.run(*id, window, cx),
+            PaletteEvent::Run(id) => root.run(id, window, cx),
         });
         window.focus(&palette.focus_handle(cx), cx);
         self.open = Some(Open {

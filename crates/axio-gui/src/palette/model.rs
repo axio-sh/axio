@@ -156,11 +156,11 @@ impl Model {
                 positions,
             };
             let rank = self.recency(entry.id);
-            if query.is_empty() {
-                if let Some(rank) = rank {
-                    recent.push((rank, shown));
-                    continue;
-                }
+            if query.is_empty()
+                && let Some(rank) = rank
+            {
+                recent.push((rank, shown));
+                continue;
             }
             let bonus = rank.map_or(0, |r| (RECENT_BONUS - 3 * r as i32).max(0));
             match groups.iter_mut().find(|(g, _)| *g == entry.group) {
