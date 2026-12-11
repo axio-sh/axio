@@ -15,6 +15,8 @@
 //! and the parent and child always speak the same version of the child
 //! protocol. A `--features gui` build run as `axio gui` is its own helper.
 
+#[allow(dead_code)]
+mod acp;
 pub mod bench;
 pub mod components;
 pub mod theme;
