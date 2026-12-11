@@ -1,0 +1,4043 @@
+{
+  "schema": 2,
+  "image_digest": "sha256:f6737ac91e2432b71852b98293613c6f06d331c629426a7c28390c2a64a1cf00",
+  "axio_source_commit": "b2e28a9b866b1f99d9a62592ba472bb28e834751",
+  "started_at_utc": "2026-12-11T09:33:45.004356+00:00",
+  "host_cpu": "Apple M5 Max",
+  "platform": "Linux-7.2.12-orbstack-00394-gbecdd6130068-aarch64-with-glibc2.36",
+  "libc": [
+    "glibc",
+    "2.36"
+  ],
+  "cpu_quota": "400000 100000",
+  "memory_limit_bytes": 4294967296,
+  "load_before": [
+    0.1142578125,
+    0.22998046875,
+    0.47509765625
+  ],
+  "hyperfine": "hyperfine 1.15.0",
+  "gnu_time": "time (GNU Time) UNKNOWN",
+  "node": "v26.15.0",
+  "node_distribution": {
+    "allocated_bytes": 238927872,
+    "apparent_bytes": 227572007
+  },
+  "node_executable": {
+    "allocated_bytes": 153186304,
+    "apparent_bytes": 153185128
+  },
+  "shared_search_dependencies": {
+    "fdfind": {
+      "allocated_bytes": 2560000,
+      "apparent_bytes": 2558544
+    },
+    "rg": {
+      "allocated_bytes": 3936256,
+      "apparent_bytes": 3935592
+    }
+  },
+  "terminal": {
+    "columns": 100,
+    "rows": 30,
+    "term": "xterm-256color"
+  },
+  "pi_startup_action": "Seed radiusIntroShown in the fresh home before starting the clock.",
+  "session_chunks_per_turn": [
+    1200
+  ],
+  "chunk_interval_ms": 8.0,
+  "idle_rss_delay_s": 2,
+  "idle_cpu_window_s": 0,
+  "version_orders": [],
+  "tui_orders": [
+    [
+      "axio",
+      "pi",
+      "fx",
+      "opencode",
+      "codex"
+    ],
+    [
+      "pi",
+      "fx",
+      "opencode",
+      "codex",
+      "axio"
+    ],
+    [
+      "fx",
+      "opencode",
+      "codex",
+      "axio",
+      "pi"
+    ],
+    [
+      "opencode",
+      "codex",
+      "axio",
+      "pi",
+      "fx"
+    ],
+    [
+      "codex",
+      "axio",
+      "pi",
+      "fx",
+      "opencode"
+    ]
+  ],
+  "latency_pair": true,
+  "tools": {
+    "axio": {
+      "version": "axio 0.13.1",
+      "install": {
+        "allocated_bytes": 3743744,
+        "apparent_bytes": 3740816
+      },
+      "first_frame_marker": "\r\u001b[2C",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1.6207089993258705,
+          "long_reply_rss_mib": 4.60546875,
+          "session_peak_mib": 4.67578125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3944,
+            "min": 8.0485,
+            "max": 11.048,
+            "stdev": 0.4993,
+            "p95": 9.7103
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.02",
+            "System time (seconds)": "0.02",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.35",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4272",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "347",
+            "Voluntary context switches": "2832",
+            "Involuntary context switches": "585",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.0911,
+            "min": 0.0181,
+            "max": 0.6673,
+            "stdev": 0.0749,
+            "p95": 0.2716,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 2.1826259999215836,
+          "long_reply_rss_mib": 4.59765625,
+          "session_peak_mib": 4.66796875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3449,
+            "min": 8.0429,
+            "max": 11.5007,
+            "stdev": 0.5,
+            "p95": 9.6838
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.02",
+            "System time (seconds)": "0.02",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.48",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4152",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "4",
+            "Minor (reclaiming a frame) page faults": "583",
+            "Voluntary context switches": "2876",
+            "Involuntary context switches": "792",
+            "Swaps": "0",
+            "File system inputs": "1104",
+            "File system outputs": "40",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.0799,
+            "min": 0.0181,
+            "max": 1.1784,
+            "stdev": 0.0734,
+            "p95": 0.2461,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 4.605915999491117,
+          "long_reply_rss_mib": 4.61328125,
+          "session_peak_mib": 4.68359375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3663,
+            "min": 8.053,
+            "max": 11.5088,
+            "stdev": 0.5459,
+            "p95": 9.7699
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.05",
+            "System time (seconds)": "0.03",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.51",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4080",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "3",
+            "Minor (reclaiming a frame) page faults": "342",
+            "Voluntary context switches": "2717",
+            "Involuntary context switches": "501",
+            "Swaps": "0",
+            "File system inputs": "7872",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1803,
+            "min": 0.026,
+            "max": 1.3636,
+            "stdev": 0.1032,
+            "p95": 0.3714,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 2.114291000907542,
+          "long_reply_rss_mib": 4.6015625,
+          "session_peak_mib": 4.671875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2028,
+            "min": 8.039,
+            "max": 11.5079,
+            "stdev": 0.5537,
+            "p95": 9.6885
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.03",
+            "System time (seconds)": "0.04",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.10",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4388",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "347",
+            "Voluntary context switches": "2821",
+            "Involuntary context switches": "548",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1578,
+            "min": 0.041,
+            "max": 5.5523,
+            "stdev": 0.1838,
+            "p95": 0.3678,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 4.351708999820403,
+          "long_reply_rss_mib": 4.609375,
+          "session_peak_mib": 4.6796875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3679,
+            "min": 8.0722,
+            "max": 11.6304,
+            "stdev": 0.5341,
+            "p95": 9.7203
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.02",
+            "System time (seconds)": "0.04",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.32",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4276",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "570",
+            "Voluntary context switches": "2842",
+            "Involuntary context switches": "453",
+            "Swaps": "0",
+            "File system inputs": "10128",
+            "File system outputs": "40",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1419,
+            "min": 0.0685,
+            "max": 0.4433,
+            "stdev": 0.0413,
+            "p95": 0.2284,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 2.6827510009752586,
+          "long_reply_rss_mib": 4.59375,
+          "session_peak_mib": 4.6640625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3523,
+            "min": 8.0824,
+            "max": 11.9615,
+            "stdev": 0.5345,
+            "p95": 9.7227
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.03",
+            "System time (seconds)": "0.03",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.49",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4388",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "2",
+            "Minor (reclaiming a frame) page faults": "345",
+            "Voluntary context switches": "2817",
+            "Involuntary context switches": "437",
+            "Swaps": "0",
+            "File system inputs": "360",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1444,
+            "min": 0.0538,
+            "max": 0.909,
+            "stdev": 0.0501,
+            "p95": 0.2246,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 3.6229590004950296,
+          "long_reply_rss_mib": 4.60546875,
+          "session_peak_mib": 4.67578125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3221,
+            "min": 8.0214,
+            "max": 14.5235,
+            "stdev": 0.6137,
+            "p95": 9.7395
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.04",
+            "System time (seconds)": "0.03",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.47",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4276",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "523",
+            "Voluntary context switches": "2829",
+            "Involuntary context switches": "582",
+            "Swaps": "0",
+            "File system inputs": "6232",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1506,
+            "min": 0.0525,
+            "max": 5.2152,
+            "stdev": 0.2562,
+            "p95": 0.3348,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 2.872416998798144,
+          "long_reply_rss_mib": 4.58203125,
+          "session_peak_mib": 4.65234375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3975,
+            "min": 8.0855,
+            "max": 12.7164,
+            "stdev": 0.5472,
+            "p95": 9.7681
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.03",
+            "System time (seconds)": "0.02",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.36",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4340",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "2",
+            "Minor (reclaiming a frame) page faults": "346",
+            "Voluntary context switches": "2811",
+            "Involuntary context switches": "488",
+            "Swaps": "0",
+            "File system inputs": "1784",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1406,
+            "min": 0.034,
+            "max": 2.4085,
+            "stdev": 0.1351,
+            "p95": 0.2753,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 6.454125999880489,
+          "long_reply_rss_mib": 4.62109375,
+          "session_peak_mib": 4.69140625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3075,
+            "min": 8.0483,
+            "max": 19.8812,
+            "stdev": 0.6822,
+            "p95": 9.9603
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.04",
+            "System time (seconds)": "0.04",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.26",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4276",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "6",
+            "Minor (reclaiming a frame) page faults": "529",
+            "Voluntary context switches": "2705",
+            "Involuntary context switches": "373",
+            "Swaps": "0",
+            "File system inputs": "8440",
+            "File system outputs": "32",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.2131,
+            "min": 0.1229,
+            "max": 5.2405,
+            "stdev": 0.2285,
+            "p95": 0.4265,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 3.619417000663816,
+          "long_reply_rss_mib": 4.6171875,
+          "session_peak_mib": 4.6875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3499,
+            "min": 8.0349,
+            "max": 12.9455,
+            "stdev": 0.5872,
+            "p95": 9.7232
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/axio/axio\"",
+            "User time (seconds)": "0.03",
+            "System time (seconds)": "0.04",
+            "Percent of CPU this job got": "0%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.49",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "4276",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "2",
+            "Minor (reclaiming a frame) page faults": "342",
+            "Voluntary context switches": "2731",
+            "Involuntary context switches": "481",
+            "Swaps": "0",
+            "File system inputs": "1784",
+            "File system outputs": "40",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 11523,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 0.1754,
+            "min": 0.0664,
+            "max": 2.805,
+            "stdev": 0.1514,
+            "p95": 0.2853,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summaries": {
+        "paragraph": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 2.8724,
+            "min": 1.6207,
+            "max": 6.4541,
+            "stdev": 1.9555,
+            "samples": [
+              1.6207,
+              2.1143,
+              4.3517,
+              2.8724,
+              6.4541
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 0.1501,
+            "min": 0.0181,
+            "max": 5.5523,
+            "stdev": 0.1565,
+            "p95": 0.3144,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 0.1419,
+              "min": 0.0911,
+              "max": 0.2131,
+              "stdev": 0.0438,
+              "samples": [
+                0.0911,
+                0.1578,
+                0.1419,
+                0.1406,
+                0.2131
+              ]
+            }
+          }
+        },
+        "newline": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 3.6194,
+            "min": 2.1826,
+            "max": 4.6059,
+            "stdev": 0.9397,
+            "samples": [
+              2.1826,
+              4.6059,
+              2.6828,
+              3.623,
+              3.6194
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 0.1505,
+            "min": 0.0181,
+            "max": 5.2152,
+            "stdev": 0.1513,
+            "p95": 0.3148,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 0.1506,
+              "min": 0.0799,
+              "max": 0.1803,
+              "stdev": 0.0401,
+              "samples": [
+                0.0799,
+                0.1803,
+                0.1444,
+                0.1506,
+                0.1754
+              ]
+            }
+          }
+        }
+      }
+    },
+    "pi": {
+      "version": "1.9.1",
+      "install": {
+        "allocated_bytes": 173375488,
+        "apparent_bytes": 126814975
+      },
+      "first_frame_marker": "0.0%/128k (auto)",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 183.18533300043782,
+          "long_reply_rss_mib": 192.18359375,
+          "session_peak_mib": 192.18359375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2128,
+            "min": 8.0158,
+            "max": 11.6878,
+            "stdev": 0.8202,
+            "p95": 10.9826
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.92",
+            "System time (seconds)": "0.10",
+            "Percent of CPU this job got": "12%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.85",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "196084",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "54",
+            "Minor (reclaiming a frame) page faults": "17119",
+            "Voluntary context switches": "4270",
+            "Involuntary context switches": "748",
+            "Swaps": "0",
+            "File system inputs": "227080",
+            "File system outputs": "6088",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.7361,
+            "min": 0.5403,
+            "max": 20.6507,
+            "stdev": 4.9783,
+            "p95": 17.5246,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 158.72161299921572,
+          "long_reply_rss_mib": 155.12109375,
+          "session_peak_mib": 155.12109375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1996,
+            "min": 8.0303,
+            "max": 15.3064,
+            "stdev": 0.7501,
+            "p95": 10.6043
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.40",
+            "System time (seconds)": "0.06",
+            "Percent of CPU this job got": "9%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.50",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "157580",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "15453",
+            "Voluntary context switches": "3560",
+            "Involuntary context switches": "553",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "6048",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.0741,
+            "min": 0.3935,
+            "max": 22.9834,
+            "stdev": 4.8938,
+            "p95": 16.5154,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 211.02464599971427,
+          "long_reply_rss_mib": 156.73046875,
+          "session_peak_mib": 156.73046875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1335,
+            "min": 8.0187,
+            "max": 14.0492,
+            "stdev": 0.791,
+            "p95": 10.9262
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.52",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.51",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "159580",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "52",
+            "Minor (reclaiming a frame) page faults": "15397",
+            "Voluntary context switches": "3486",
+            "Involuntary context switches": "421",
+            "Swaps": "0",
+            "File system inputs": "223944",
+            "File system outputs": "6176",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.4807,
+            "min": 0.3735,
+            "max": 22.1403,
+            "stdev": 4.8886,
+            "p95": 16.6218,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 157.90601600019727,
+          "long_reply_rss_mib": 188.984375,
+          "session_peak_mib": 188.984375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.214,
+            "min": 8.0159,
+            "max": 12.2783,
+            "stdev": 0.7901,
+            "p95": 10.8313
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.46",
+            "System time (seconds)": "0.07",
+            "Percent of CPU this job got": "16%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.80",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "195372",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "17803",
+            "Voluntary context switches": "4695",
+            "Involuntary context switches": "721",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "6184",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 10.4168,
+            "min": 0.6302,
+            "max": 28.7543,
+            "stdev": 5.1259,
+            "p95": 18.7589,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 220.08331899996847,
+          "long_reply_rss_mib": 189.22265625,
+          "session_peak_mib": 189.22265625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2146,
+            "min": 8.0191,
+            "max": 12.1613,
+            "stdev": 0.8364,
+            "p95": 11.0294
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.00",
+            "System time (seconds)": "0.10",
+            "Percent of CPU this job got": "13%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.93",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "193192",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "55",
+            "Minor (reclaiming a frame) page faults": "18035",
+            "Voluntary context switches": "4295",
+            "Involuntary context switches": "661",
+            "Swaps": "0",
+            "File system inputs": "226656",
+            "File system outputs": "6248",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.7851,
+            "min": 0.8383,
+            "max": 20.9618,
+            "stdev": 4.9367,
+            "p95": 17.4807,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 221.04390200001944,
+          "long_reply_rss_mib": 156.2421875,
+          "session_peak_mib": 156.2421875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.019,
+            "min": 8.0205,
+            "max": 11.5685,
+            "stdev": 0.7324,
+            "p95": 10.7779
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.34",
+            "System time (seconds)": "0.10",
+            "Percent of CPU this job got": "9%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.47",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "159124",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "13",
+            "Minor (reclaiming a frame) page faults": "14961",
+            "Voluntary context switches": "3531",
+            "Involuntary context switches": "511",
+            "Swaps": "0",
+            "File system inputs": "31880",
+            "File system outputs": "6048",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.6178,
+            "min": 0.6715,
+            "max": 23.1222,
+            "stdev": 4.8603,
+            "p95": 16.0718,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 202.0711509994726,
+          "long_reply_rss_mib": 155.19921875,
+          "session_peak_mib": 155.19921875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1152,
+            "min": 8.0301,
+            "max": 14.2535,
+            "stdev": 0.7959,
+            "p95": 10.9036
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.23",
+            "System time (seconds)": "0.09",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.53",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "157924",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "53",
+            "Minor (reclaiming a frame) page faults": "14966",
+            "Voluntary context switches": "3530",
+            "Involuntary context switches": "576",
+            "Swaps": "0",
+            "File system inputs": "193288",
+            "File system outputs": "6176",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.8983,
+            "min": 0.575,
+            "max": 19.1473,
+            "stdev": 4.9151,
+            "p95": 16.3275,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 261.7227410009946,
+          "long_reply_rss_mib": 188.61328125,
+          "session_peak_mib": 188.61328125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1651,
+            "min": 8.0211,
+            "max": 13.4676,
+            "stdev": 0.8777,
+            "p95": 11.1146
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.38",
+            "System time (seconds)": "0.10",
+            "Percent of CPU this job got": "15%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:16.00",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "196284",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "20719",
+            "Voluntary context switches": "4297",
+            "Involuntary context switches": "722",
+            "Swaps": "0",
+            "File system inputs": "10480",
+            "File system outputs": "6184",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 10.2279,
+            "min": 0.8269,
+            "max": 24.6986,
+            "stdev": 5.0113,
+            "p95": 18.0522,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 223.12881899961212,
+          "long_reply_rss_mib": 189.69140625,
+          "session_peak_mib": 189.69140625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2247,
+            "min": 8.0136,
+            "max": 13.7345,
+            "stdev": 0.8676,
+            "p95": 11.0437
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "2.12",
+            "System time (seconds)": "0.08",
+            "Percent of CPU this job got": "13%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:16.01",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "194080",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "17",
+            "Minor (reclaiming a frame) page faults": "17133",
+            "Voluntary context switches": "4198",
+            "Involuntary context switches": "542",
+            "Swaps": "0",
+            "File system inputs": "50016",
+            "File system outputs": "6088",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.5029,
+            "min": 0.787,
+            "max": 20.0993,
+            "stdev": 4.9638,
+            "p95": 17.3207,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 212.40431799924409,
+          "long_reply_rss_mib": 156.35546875,
+          "session_peak_mib": 156.35546875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1525,
+            "min": 8.0155,
+            "max": 15.7185,
+            "stdev": 0.7748,
+            "p95": 10.8334
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/pi/node_modules/.bin/pi --provider stub --model test\"",
+            "User time (seconds)": "1.29",
+            "System time (seconds)": "0.08",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.51",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "159156",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "5",
+            "Minor (reclaiming a frame) page faults": "17982",
+            "Voluntary context switches": "3497",
+            "Involuntary context switches": "389",
+            "Swaps": "0",
+            "File system inputs": "8664",
+            "File system outputs": "6144",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 5434,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.7206,
+            "min": 0.5309,
+            "max": 33.1039,
+            "stdev": 4.9282,
+            "p95": 16.2336,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summaries": {
+        "paragraph": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 211.0246,
+            "min": 158.7216,
+            "max": 221.0439,
+            "stdev": 24.6013,
+            "samples": [
+              158.7216,
+              211.0246,
+              221.0439,
+              202.0712,
+              212.4043
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 8.9798,
+            "min": 0.3735,
+            "max": 33.1039,
+            "stdev": 4.8975,
+            "p95": 16.3918,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 8.8983,
+              "min": 8.6178,
+              "max": 9.4807,
+              "stdev": 0.34,
+              "samples": [
+                9.0741,
+                9.4807,
+                8.6178,
+                8.8983,
+                8.7206
+              ]
+            }
+          }
+        },
+        "newline": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 220.0833,
+            "min": 157.906,
+            "max": 261.7227,
+            "stdev": 39.9341,
+            "samples": [
+              183.1853,
+              157.906,
+              220.0833,
+              261.7227,
+              223.1288
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 9.9813,
+            "min": 0.5403,
+            "max": 28.7543,
+            "stdev": 5.0121,
+            "p95": 17.8538,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 9.7851,
+              "min": 9.5029,
+              "max": 10.4168,
+              "stdev": 0.3764,
+              "samples": [
+                9.7361,
+                10.4168,
+                9.7851,
+                10.2279,
+                9.5029
+              ]
+            }
+          }
+        }
+      }
+    },
+    "fx": {
+      "version": "0.0.20",
+      "install": {
+        "allocated_bytes": 8036352,
+        "apparent_bytes": 8034119
+      },
+      "first_frame_marker": "Run /help for commands",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 4.49712699992233,
+          "long_reply_rss_mib": 20.33984375,
+          "session_peak_mib": 20.5546875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.1839,
+            "min": 8.0318,
+            "max": 13.3126,
+            "stdev": 0.5592,
+            "p95": 9.825
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.78",
+            "System time (seconds)": "0.18",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.29",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "20068",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "9",
+            "Minor (reclaiming a frame) page faults": "27530",
+            "Voluntary context switches": "3617",
+            "Involuntary context switches": "308",
+            "Swaps": "0",
+            "File system inputs": "20560",
+            "File system outputs": "856",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 125.3604,
+            "min": 11.453,
+            "max": 147.516,
+            "stdev": 15.3876,
+            "p95": 138.0412,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 3.243792998546269,
+          "long_reply_rss_mib": 22.875,
+          "session_peak_mib": 23.04296875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2015,
+            "min": 8.0163,
+            "max": 12.347,
+            "stdev": 0.6269,
+            "p95": 10.1508
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.65",
+            "System time (seconds)": "0.15",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.44",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "22928",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "1",
+            "Minor (reclaiming a frame) page faults": "36802",
+            "Voluntary context switches": "3622",
+            "Involuntary context switches": "345",
+            "Swaps": "0",
+            "File system inputs": "104",
+            "File system outputs": "992",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 110.2869,
+            "min": 13.1084,
+            "max": 126.9793,
+            "stdev": 13.8489,
+            "p95": 121.2817,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 5.585834000157774,
+          "long_reply_rss_mib": 29.73828125,
+          "session_peak_mib": 29.76953125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.353,
+            "min": 8.0475,
+            "max": 11.6343,
+            "stdev": 0.584,
+            "p95": 10.092
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.79",
+            "System time (seconds)": "0.20",
+            "Percent of CPU this job got": "6%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.52",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "30044",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "8",
+            "Minor (reclaiming a frame) page faults": "37365",
+            "Voluntary context switches": "3623",
+            "Involuntary context switches": "422",
+            "Swaps": "0",
+            "File system inputs": "16872",
+            "File system outputs": "992",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 111.5688,
+            "min": 15.8194,
+            "max": 129.5006,
+            "stdev": 13.3918,
+            "p95": 122.6622,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 3.771334000703064,
+          "long_reply_rss_mib": 22.125,
+          "session_peak_mib": 22.22265625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2891,
+            "min": 8.0926,
+            "max": 11.66,
+            "stdev": 0.5568,
+            "p95": 9.9021
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.50",
+            "System time (seconds)": "0.13",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.35",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "21940",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "1",
+            "Minor (reclaiming a frame) page faults": "28067",
+            "Voluntary context switches": "3654",
+            "Involuntary context switches": "503",
+            "Swaps": "0",
+            "File system inputs": "40",
+            "File system outputs": "952",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 123.3469,
+            "min": 15.5067,
+            "max": 143.7145,
+            "stdev": 20.0801,
+            "p95": 137.1738,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 5.372707999413251,
+          "long_reply_rss_mib": 24.9921875,
+          "session_peak_mib": 25.02734375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2395,
+            "min": 8.0533,
+            "max": 12.054,
+            "stdev": 0.5568,
+            "p95": 9.7216
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.61",
+            "System time (seconds)": "0.15",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.30",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "25384",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "29032",
+            "Voluntary context switches": "3632",
+            "Involuntary context switches": "464",
+            "Swaps": "0",
+            "File system inputs": "14272",
+            "File system outputs": "856",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 122.4609,
+            "min": 12.9417,
+            "max": 145.1525,
+            "stdev": 15.8757,
+            "p95": 137.7476,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 4.408291999425273,
+          "long_reply_rss_mib": 27.8359375,
+          "session_peak_mib": 27.953125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.0366,
+            "min": 8.0463,
+            "max": 11.6328,
+            "stdev": 0.5968,
+            "p95": 9.7557
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.62",
+            "System time (seconds)": "0.19",
+            "Percent of CPU this job got": "5%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.27",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "28116",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "1",
+            "Minor (reclaiming a frame) page faults": "37301",
+            "Voluntary context switches": "3628",
+            "Involuntary context switches": "451",
+            "Swaps": "0",
+            "File system inputs": "392",
+            "File system outputs": "1056",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 107.922,
+            "min": 15.8033,
+            "max": 127.9248,
+            "stdev": 14.6294,
+            "p95": 119.5125,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 7.850042000427493,
+          "long_reply_rss_mib": 25.91015625,
+          "session_peak_mib": 25.9453125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3343,
+            "min": 8.0278,
+            "max": 13.0165,
+            "stdev": 0.5723,
+            "p95": 9.7621
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.46",
+            "System time (seconds)": "0.16",
+            "Percent of CPU this job got": "4%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.48",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "25796",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "37580",
+            "Voluntary context switches": "3643",
+            "Involuntary context switches": "315",
+            "Swaps": "0",
+            "File system inputs": "16432",
+            "File system outputs": "992",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 109.3056,
+            "min": 16.4713,
+            "max": 125.1948,
+            "stdev": 18.7599,
+            "p95": 120.9439,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 3.6259999997128034,
+          "long_reply_rss_mib": 22.640625,
+          "session_peak_mib": 22.671875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.778,
+            "min": 8.0123,
+            "max": 11.8943,
+            "stdev": 0.6772,
+            "p95": 9.8692
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.42",
+            "System time (seconds)": "0.12",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:14.92",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "22212",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "27526",
+            "Voluntary context switches": "3663",
+            "Involuntary context switches": "314",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "1008",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 117.8472,
+            "min": 14.2248,
+            "max": 142.1797,
+            "stdev": 16.9778,
+            "p95": 132.9804,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 5.4728340001020115,
+          "long_reply_rss_mib": 24.63671875,
+          "session_peak_mib": 24.8671875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.8284,
+            "min": 8.0133,
+            "max": 11.5937,
+            "stdev": 0.6983,
+            "p95": 10.0276
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.44",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:14.96",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "24404",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "6",
+            "Minor (reclaiming a frame) page faults": "27546",
+            "Voluntary context switches": "3664",
+            "Involuntary context switches": "499",
+            "Swaps": "0",
+            "File system inputs": "16264",
+            "File system outputs": "872",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 112.9264,
+            "min": 10.0406,
+            "max": 138.9361,
+            "stdev": 22.1555,
+            "p95": 131.6421,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 3.1330420006270288,
+          "long_reply_rss_mib": 26.84375,
+          "session_peak_mib": 27.3828125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.9215,
+            "min": 8.0178,
+            "max": 11.6826,
+            "stdev": 0.6607,
+            "p95": 10.0074
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/fx/fx\"",
+            "User time (seconds)": "0.46",
+            "System time (seconds)": "0.12",
+            "Percent of CPU this job got": "3%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.15",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "27120",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "36575",
+            "Voluntary context switches": "3648",
+            "Involuntary context switches": "405",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "1168",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 0,
+          "max_observed_processes": 1,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 21667,
+              "items": 8,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 103.4202,
+            "min": 13.3408,
+            "max": 126.5018,
+            "stdev": 27.8407,
+            "p95": 116.5236,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summaries": {
+        "paragraph": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 4.4971,
+            "min": 3.626,
+            "max": 5.4728,
+            "stdev": 0.8648,
+            "samples": [
+              4.4971,
+              3.7713,
+              5.3727,
+              3.626,
+              5.4728
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 120.5393,
+            "min": 10.0406,
+            "max": 147.516,
+            "stdev": 19.0896,
+            "p95": 136.654,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 122.4609,
+              "min": 112.9264,
+              "max": 125.3604,
+              "stdev": 4.9977,
+              "samples": [
+                125.3604,
+                123.3469,
+                122.4609,
+                117.8472,
+                112.9264
+              ]
+            }
+          }
+        },
+        "newline": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 4.4083,
+            "min": 3.133,
+            "max": 7.85,
+            "stdev": 1.9535,
+            "samples": [
+              3.2438,
+              5.5858,
+              4.4083,
+              7.85,
+              3.133
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 108.6635,
+            "min": 13.1084,
+            "max": 129.5006,
+            "stdev": 19.68,
+            "p95": 120.8003,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 109.3056,
+              "min": 103.4202,
+              "max": 111.5688,
+              "stdev": 3.1384,
+              "samples": [
+                110.2869,
+                111.5688,
+                107.922,
+                109.3056,
+                103.4202
+              ]
+            }
+          }
+        }
+      }
+    },
+    "opencode": {
+      "version": "opencode v2.5.1",
+      "install": {
+        "allocated_bytes": 267833344,
+        "apparent_bytes": 267832328
+      },
+      "first_frame_marker": "Benchmark stub",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 428.48394400061807,
+          "long_reply_rss_mib": 487.13671875,
+          "session_peak_mib": 568.171875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3413,
+            "min": 8.014,
+            "max": 11.5222,
+            "stdev": 0.5455,
+            "p95": 9.775
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.76",
+            "System time (seconds)": "0.14",
+            "Percent of CPU this job got": "12%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.86",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "271912",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "57",
+            "Minor (reclaiming a frame) page faults": "36925",
+            "Voluntary context switches": "6570",
+            "Involuntary context switches": "995",
+            "Swaps": "0",
+            "File system inputs": "292720",
+            "File system outputs": "15344",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1164,
+            "median": 71.5884,
+            "min": 15.0763,
+            "max": 132.8609,
+            "stdev": 29.6528,
+            "p95": 117.6151,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 373.3229189983831,
+          "long_reply_rss_mib": 446.41015625,
+          "session_peak_mib": 539.484375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3285,
+            "min": 8.0294,
+            "max": 11.531,
+            "stdev": 0.5553,
+            "p95": 9.7971
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.25",
+            "System time (seconds)": "0.09",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.87",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "242116",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "9",
+            "Minor (reclaiming a frame) page faults": "31108",
+            "Voluntary context switches": "6233",
+            "Involuntary context switches": "932",
+            "Swaps": "0",
+            "File system inputs": "23464",
+            "File system outputs": "15344",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.6855,
+            "min": 12.5739,
+            "max": 131.8039,
+            "stdev": 30.6971,
+            "p95": 116.9658,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 580.274723999537,
+          "long_reply_rss_mib": 449.11328125,
+          "session_peak_mib": 555.8515625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.4085,
+            "min": 8.049,
+            "max": 11.5709,
+            "stdev": 0.5539,
+            "p95": 10.0244
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.25",
+            "System time (seconds)": "0.13",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:16.19",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "244596",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "17",
+            "Minor (reclaiming a frame) page faults": "30666",
+            "Voluntary context switches": "6396",
+            "Involuntary context switches": "956",
+            "Swaps": "0",
+            "File system inputs": "49424",
+            "File system outputs": "15344",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.4733,
+            "min": 14.5016,
+            "max": 131.7449,
+            "stdev": 30.2033,
+            "p95": 116.4206,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 487.09896500076866,
+          "long_reply_rss_mib": 482.23828125,
+          "session_peak_mib": 556.9375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.322,
+            "min": 8.033,
+            "max": 11.7035,
+            "stdev": 0.5549,
+            "p95": 9.7061
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.47",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "9%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.89",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "268804",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "1",
+            "Minor (reclaiming a frame) page faults": "36481",
+            "Voluntary context switches": "6525",
+            "Involuntary context switches": "910",
+            "Swaps": "0",
+            "File system inputs": "5936",
+            "File system outputs": "15344",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1162,
+            "median": 69.9592,
+            "min": 12.3418,
+            "max": 130.9131,
+            "stdev": 29.5286,
+            "p95": 115.8971,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 458.21442200031015,
+          "long_reply_rss_mib": 487.86328125,
+          "session_peak_mib": 571.34375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2992,
+            "min": 8.0125,
+            "max": 11.4574,
+            "stdev": 0.5522,
+            "p95": 9.7222
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.53",
+            "System time (seconds)": "0.14",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.84",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "273952",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "17",
+            "Minor (reclaiming a frame) page faults": "37951",
+            "Voluntary context switches": "6292",
+            "Involuntary context switches": "557",
+            "Swaps": "0",
+            "File system inputs": "49720",
+            "File system outputs": "15312",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1161,
+            "median": 70.0863,
+            "min": 13.2165,
+            "max": 130.8339,
+            "stdev": 29.5093,
+            "p95": 116.2103,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 478.4125079986552,
+          "long_reply_rss_mib": 446.94921875,
+          "session_peak_mib": 550.37890625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3474,
+            "min": 8.0217,
+            "max": 11.6115,
+            "stdev": 0.5531,
+            "p95": 9.8276
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.27",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.99",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "243528",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "30312",
+            "Voluntary context switches": "6514",
+            "Involuntary context switches": "885",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "15408",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 69.7746,
+            "min": 12.7944,
+            "max": 131.941,
+            "stdev": 30.5212,
+            "p95": 116.6046,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 617.3565770004643,
+          "long_reply_rss_mib": 446.2421875,
+          "session_peak_mib": 541.859375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2811,
+            "min": 8.0309,
+            "max": 14.0841,
+            "stdev": 0.5614,
+            "p95": 9.7032
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.26",
+            "System time (seconds)": "0.14",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:16.07",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "242908",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "15",
+            "Minor (reclaiming a frame) page faults": "29502",
+            "Voluntary context switches": "6286",
+            "Involuntary context switches": "950",
+            "Swaps": "0",
+            "File system inputs": "52728",
+            "File system outputs": "15440",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.3811,
+            "min": 12.2779,
+            "max": 130.366,
+            "stdev": 30.8023,
+            "p95": 116.9845,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 470.0466840004083,
+          "long_reply_rss_mib": 480.8203125,
+          "session_peak_mib": 559.0625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3138,
+            "min": 8.0601,
+            "max": 11.6799,
+            "stdev": 0.5596,
+            "p95": 9.7305
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.77",
+            "System time (seconds)": "0.14",
+            "Percent of CPU this job got": "12%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.86",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "268844",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "7",
+            "Minor (reclaiming a frame) page faults": "36531",
+            "Voluntary context switches": "6543",
+            "Involuntary context switches": "929",
+            "Swaps": "0",
+            "File system inputs": "20992",
+            "File system outputs": "15344",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1154,
+            "median": 70.8755,
+            "min": 13.9796,
+            "max": 132.1684,
+            "stdev": 29.6481,
+            "p95": 116.6837,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 445.9524030007742,
+          "long_reply_rss_mib": 481.03515625,
+          "session_peak_mib": 556.5390625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.7378,
+            "min": 8.0088,
+            "max": 12.1163,
+            "stdev": 0.7259,
+            "p95": 10.1625
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.40",
+            "System time (seconds)": "0.11",
+            "Percent of CPU this job got": "9%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.47",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "269268",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "67",
+            "Minor (reclaiming a frame) page faults": "38063",
+            "Voluntary context switches": "7014",
+            "Involuntary context switches": "2659",
+            "Swaps": "0",
+            "File system inputs": "322480",
+            "File system outputs": "15568",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1110,
+            "median": 67.1055,
+            "min": 13.175,
+            "max": 131.5768,
+            "stdev": 28.573,
+            "p95": 110.5777,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 469.8027419999562,
+          "long_reply_rss_mib": 447.04296875,
+          "session_peak_mib": 562.6484375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.937,
+            "min": 8.0283,
+            "max": 14.3646,
+            "stdev": 0.7743,
+            "p95": 10.3885
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/opencode/opencode\"",
+            "User time (seconds)": "1.29",
+            "System time (seconds)": "0.09",
+            "Percent of CPU this job got": "8%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:15.79",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "243500",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "5",
+            "Minor (reclaiming a frame) page faults": "30050",
+            "Voluntary context switches": "6623",
+            "Involuntary context switches": "1840",
+            "Swaps": "0",
+            "File system inputs": "11704",
+            "File system outputs": "15376",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 1,
+          "max_observed_processes": 2,
+          "requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 20544,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/chat/completions",
+              "model": "test",
+              "bytes": 2116,
+              "items": 2,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 70.5247,
+            "min": 12.5935,
+            "max": 143.9096,
+            "stdev": 30.6584,
+            "p95": 116.9975,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summaries": {
+        "paragraph": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 478.4125,
+            "min": 373.3229,
+            "max": 617.3566,
+            "stdev": 96.9124,
+            "samples": [
+              373.3229,
+              580.2747,
+              478.4125,
+              617.3566,
+              469.8027
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 70.3608,
+            "min": 12.2779,
+            "max": 143.9096,
+            "stdev": 30.5695,
+            "p95": 116.8876,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 70.4733,
+              "min": 69.7746,
+              "max": 70.6855,
+              "stdev": 0.3496,
+              "samples": [
+                70.6855,
+                70.4733,
+                69.7746,
+                70.3811,
+                70.5247
+              ]
+            }
+          }
+        },
+        "newline": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 458.2144,
+            "min": 428.4839,
+            "max": 487.099,
+            "stdev": 22.4068,
+            "samples": [
+              428.4839,
+              487.099,
+              458.2144,
+              470.0467,
+              445.9524
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 5751,
+            "median": 70.0548,
+            "min": 12.3418,
+            "max": 132.8609,
+            "stdev": 29.4208,
+            "p95": 116.1183,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 70.0863,
+              "min": 67.1055,
+              "max": 71.5884,
+              "stdev": 1.7064,
+              "samples": [
+                71.5884,
+                69.9592,
+                70.0863,
+                70.8755,
+                67.1055
+              ]
+            }
+          }
+        }
+      }
+    },
+    "codex": {
+      "version": "codex-cli 0.177.1",
+      "install": {
+        "allocated_bytes": 496795648,
+        "apparent_bytes": 496711500
+      },
+      "first_frame_marker": "test default",
+      "version_children_reaped": 0,
+      "runs": [
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1556.8664530001115,
+          "long_reply_rss_mib": 424.09375,
+          "session_peak_mib": 655.10546875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3961,
+            "min": 8.0149,
+            "max": 17.6116,
+            "stdev": 0.6244,
+            "p95": 9.9583
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.71",
+            "System time (seconds)": "0.39",
+            "Percent of CPU this job got": "11%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.56",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362800",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "142",
+            "Minor (reclaiming a frame) page faults": "70015",
+            "Voluntary context switches": "13972",
+            "Involuntary context switches": "3208",
+            "Swaps": "0",
+            "File system inputs": "978512",
+            "File system outputs": "971848",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 3,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 10.0106,
+            "min": 0.3792,
+            "max": 43.9202,
+            "stdev": 5.5337,
+            "p95": 20.9305,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 1594.7632000006706,
+          "long_reply_rss_mib": 433.1015625,
+          "session_peak_mib": 653.7421875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3601,
+            "min": 8.0319,
+            "max": 14.4389,
+            "stdev": 0.6309,
+            "p95": 10.0391
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "2.03",
+            "System time (seconds)": "0.34",
+            "Percent of CPU this job got": "12%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.63",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362516",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "70733",
+            "Voluntary context switches": "14265",
+            "Involuntary context switches": "2987",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "971784",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 5,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1156,
+            "median": 11.2239,
+            "min": 0.6241,
+            "max": 134.7472,
+            "stdev": 36.9927,
+            "p95": 111.5296,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 1558.7804450005933,
+          "long_reply_rss_mib": 433.90234375,
+          "session_peak_mib": 654.80859375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.389,
+            "min": 8.0082,
+            "max": 11.5965,
+            "stdev": 0.5643,
+            "p95": 9.9834
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.66",
+            "System time (seconds)": "0.33",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.58",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362868",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "11",
+            "Minor (reclaiming a frame) page faults": "70621",
+            "Voluntary context switches": "14556",
+            "Involuntary context switches": "2991",
+            "Swaps": "0",
+            "File system inputs": "395784",
+            "File system outputs": "971760",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1157,
+            "median": 10.976,
+            "min": 0.4901,
+            "max": 136.4368,
+            "stdev": 36.0788,
+            "p95": 108.2416,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1506.4526090009167,
+          "long_reply_rss_mib": 425.1640625,
+          "session_peak_mib": 654.140625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3291,
+            "min": 8.0699,
+            "max": 11.5687,
+            "stdev": 0.5581,
+            "p95": 9.9082
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.73",
+            "System time (seconds)": "0.30",
+            "Percent of CPU this job got": "11%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.43",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362860",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "70124",
+            "Voluntary context switches": "14055",
+            "Involuntary context switches": "3253",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "971904",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 9.9684,
+            "min": 0.5909,
+            "max": 43.6392,
+            "stdev": 4.916,
+            "p95": 19.7974,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1657.0098770007462,
+          "long_reply_rss_mib": 425.296875,
+          "session_peak_mib": 655.06640625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.4145,
+            "min": 8.0267,
+            "max": 11.5812,
+            "stdev": 0.5135,
+            "p95": 9.7538
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.54",
+            "System time (seconds)": "0.36",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.66",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362680",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "11",
+            "Minor (reclaiming a frame) page faults": "70233",
+            "Voluntary context switches": "14096",
+            "Involuntary context switches": "3279",
+            "Swaps": "0",
+            "File system inputs": "395936",
+            "File system outputs": "971712",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 10.0195,
+            "min": 0.6882,
+            "max": 33.1705,
+            "stdev": 4.9397,
+            "p95": 19.8296,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 1538.0895670004975,
+          "long_reply_rss_mib": 431.65625,
+          "session_peak_mib": 654.640625,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.2537,
+            "min": 8.04,
+            "max": 11.4477,
+            "stdev": 0.5782,
+            "p95": 9.8384
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.68",
+            "System time (seconds)": "0.29",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.39",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362812",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "70975",
+            "Voluntary context switches": "14479",
+            "Involuntary context switches": "2902",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "971768",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1147,
+            "median": 10.8734,
+            "min": 0.8931,
+            "max": 130.8088,
+            "stdev": 36.6395,
+            "p95": 109.1248,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 1614.688326999385,
+          "long_reply_rss_mib": 432.890625,
+          "session_peak_mib": 654.44921875,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3805,
+            "min": 8.0614,
+            "max": 14.9,
+            "stdev": 0.6387,
+            "p95": 10.0064
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.64",
+            "System time (seconds)": "0.38",
+            "Percent of CPU this job got": "10%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.68",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "363084",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "11",
+            "Minor (reclaiming a frame) page faults": "71070",
+            "Voluntary context switches": "14440",
+            "Involuntary context switches": "2779",
+            "Swaps": "0",
+            "File system inputs": "395648",
+            "File system outputs": "971808",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1150,
+            "median": 10.9625,
+            "min": 0.7215,
+            "max": 130.3534,
+            "stdev": 36.6136,
+            "p95": 110.3663,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1585.934990000169,
+          "long_reply_rss_mib": 425.140625,
+          "session_peak_mib": 656.59375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.5101,
+            "min": 8.0341,
+            "max": 11.5493,
+            "stdev": 0.545,
+            "p95": 9.9279
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.74",
+            "System time (seconds)": "0.34",
+            "Percent of CPU this job got": "11%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.70",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362680",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "0",
+            "Minor (reclaiming a frame) page faults": "69873",
+            "Voluntary context switches": "14015",
+            "Involuntary context switches": "3475",
+            "Swaps": "0",
+            "File system inputs": "0",
+            "File system outputs": "971784",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 4,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 10.1822,
+            "min": 0.6677,
+            "max": 39.6229,
+            "stdev": 5.2042,
+            "p95": 20.2932,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "paragraph",
+          "prompt_ready_ms": 1700.9360829997604,
+          "long_reply_rss_mib": 425.16796875,
+          "session_peak_mib": 655.1328125,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 8.8087,
+            "min": 8.0153,
+            "max": 11.7243,
+            "stdev": 0.6991,
+            "p95": 9.9755
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.43",
+            "System time (seconds)": "0.39",
+            "Percent of CPU this job got": "9%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.41",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362820",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "148",
+            "Minor (reclaiming a frame) page faults": "70000",
+            "Voluntary context switches": "13620",
+            "Involuntary context switches": "7081",
+            "Swaps": "0",
+            "File system inputs": "991384",
+            "File system outputs": "971928",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 3,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1200,
+            "median": 8.3787,
+            "min": 0.5046,
+            "max": 40.0646,
+            "stdev": 5.5554,
+            "p95": 20.0028,
+            "eligible_chunks": 1200
+          }
+        },
+        {
+          "stream": "newline",
+          "prompt_ready_ms": 1778.9314269994065,
+          "long_reply_rss_mib": 433.37109375,
+          "session_peak_mib": 654.859375,
+          "server_chunk_spacing_ms": {
+            "unit": "ms",
+            "n": 1199,
+            "median": 9.3393,
+            "min": 8.0597,
+            "max": 12.4305,
+            "stdev": 0.628,
+            "p95": 10.0121
+          },
+          "gnu_time": {
+            "Command being timed": "\"/opt/codex/bin/codex\"",
+            "User time (seconds)": "1.88",
+            "System time (seconds)": "0.44",
+            "Percent of CPU this job got": "12%",
+            "Elapsed (wall clock) time (h:mm:ss or m:ss)": "0:18.77",
+            "Average shared text size (kbytes)": "0",
+            "Average unshared data size (kbytes)": "0",
+            "Average stack size (kbytes)": "0",
+            "Average total size (kbytes)": "0",
+            "Maximum resident set size (kbytes)": "362748",
+            "Average resident set size (kbytes)": "0",
+            "Major (requiring I/O) page faults": "11",
+            "Minor (reclaiming a frame) page faults": "70980",
+            "Voluntary context switches": "14576",
+            "Involuntary context switches": "4049",
+            "Swaps": "0",
+            "File system inputs": "523704",
+            "File system outputs": "971816",
+            "Socket messages sent": "0",
+            "Socket messages received": "0",
+            "Signals delivered": "0",
+            "Page size (bytes)": "4096",
+            "Exit status": "0"
+          },
+          "adopted_children_reaped": 3,
+          "max_observed_processes": 3,
+          "requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 46719,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "auxiliary_requests": [
+            {
+              "path": "/v1/responses",
+              "model": "test",
+              "bytes": 20644,
+              "items": 4,
+              "authorized": true,
+              "complete": true,
+              "prior_prompts": 0
+            }
+          ],
+          "get_paths": [],
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 1150,
+            "median": 10.929,
+            "min": 0.9262,
+            "max": 134.1381,
+            "stdev": 36.4243,
+            "p95": 109.5408,
+            "eligible_chunks": 1200
+          }
+        }
+      ],
+      "summaries": {
+        "paragraph": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 1585.935,
+            "min": 1506.4526,
+            "max": 1700.9361,
+            "stdev": 77.8417,
+            "samples": [
+              1556.8665,
+              1506.4526,
+              1657.0099,
+              1585.935,
+              1700.9361
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 6000,
+            "median": 9.8873,
+            "min": 0.3792,
+            "max": 43.9202,
+            "stdev": 5.2566,
+            "p95": 20.1857,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 10.0106,
+              "min": 8.3787,
+              "max": 10.1822,
+              "stdev": 0.7497,
+              "samples": [
+                10.0106,
+                9.9684,
+                10.0195,
+                10.1822,
+                8.3787
+              ]
+            }
+          }
+        },
+        "newline": {
+          "prompt_ready_ms": {
+            "unit": "ms",
+            "n": 5,
+            "median": 1594.7632,
+            "min": 1538.0896,
+            "max": 1778.9314,
+            "stdev": 95.3126,
+            "samples": [
+              1594.7632,
+              1558.7804,
+              1538.0896,
+              1614.6883,
+              1778.9314
+            ]
+          },
+          "token_to_pty_ms": {
+            "unit": "ms",
+            "n": 5760,
+            "median": 11.0723,
+            "min": 0.4901,
+            "max": 136.4368,
+            "stdev": 36.5398,
+            "p95": 109.7415,
+            "runs": 5,
+            "eligible_chunks": 6000,
+            "run_medians": {
+              "unit": "ms",
+              "n": 5,
+              "median": 10.9625,
+              "min": 10.8734,
+              "max": 11.2239,
+              "stdev": 0.135,
+              "samples": [
+                11.2239,
+                10.976,
+                10.8734,
+                10.9625,
+                10.929
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "load_after": [
+    2.44384765625,
+    1.041015625,
+    0.6064453125
+  ]
+}

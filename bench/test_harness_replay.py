@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "harnesses"))
 
 from replay import chunks
-from report import ROWS, table
+from report import PI_FIRST_RUN_ACTION, ROWS, table
 
 
 class ReplayTests(unittest.TestCase):
@@ -22,6 +22,7 @@ class ReportTests(unittest.TestCase):
     def test_follow_up_substitutes_warm_start_and_prints_both_latencies(self):
         session = {
             "session_chunks_per_turn": [1200] + [120] * 9,
+            "pi_startup_action": PI_FIRST_RUN_ACTION,
             "tools": {"pi": {"install": {"allocated_bytes": 2**20}, "summary": {
                 field: {"n": 0} for _, field in ROWS
             }}},
@@ -45,3 +46,5 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| Pi first-run TUI ready (ms) | 5887.00 [5800.00–5900.00] (5) |", rows)
         self.assertIn("| Chunk to PTY, paragraph (ms) | 8.00 / 17.00 [8.00–8.00] (5) |", rows)
         self.assertIn("| Chunk to PTY, newline-rich (ms) | 10.00 / 20.00 [10.00–10.00] (5) |", rows)
+        del session["pi_startup_action"]
+        self.assertFalse(any("Pi first-run" in row for row in table(session, pair)))

@@ -475,8 +475,8 @@ def main():
     for index in range(rounds):
         order = rotated(tools, index)
         out["tui_orders"].append(order)
-        for position, tool in enumerate(order):
-            streams = rotated(STREAMS, index + position) if args.latency_pair else STREAMS[:1]
+        for tool in order:
+            streams = rotated(STREAMS, index + tools.index(tool)) if args.latency_pair else STREAMS[:1]
             for stream in streams:
                 log(f"round {index + 1}/{rounds}: {tool} ({stream})")
                 result = interactive(tool, turns, settle, idle_seconds, stream)

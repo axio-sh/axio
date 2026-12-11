@@ -11,6 +11,7 @@ from run import stats
 
 
 NAMES = {"axio": "Axio", "pi": "Pi", "fx": "fx", "opencode": "OpenCode", "codex": "Codex CLI"}
+PI_FIRST_RUN_ACTION = "Dismiss the Radius overlay with two Esc keys once its title is visible."
 ROWS = (
     ("`--version` (ms)", "version_ms"),
     ("TUI ready (ms)", "prompt_ready_ms"),
@@ -71,9 +72,10 @@ def table(report, pair=None):
         if pair is not None and field == "prompt_ready_ms":
             yield row(label, [measurement(pair["tools"][name]["summaries"]["paragraph"][field])
                               for name in tools])
-            yield row("Pi first-run TUI ready (ms)", [
-                measurement(tools[name]["summary"][field]) if name == "pi" else "—" for name in tools
-            ])
+            if "pi" in tools and report.get("pi_startup_action") == PI_FIRST_RUN_ACTION:
+                yield row("Pi first-run TUI ready (ms)", [
+                    measurement(tools[name]["summary"][field]) if name == "pi" else "—" for name in tools
+                ])
             continue
         yield row(label.format(turns=turns), [measurement(record["summary"][field]) for record in records])
     yield row("Install payload (MiB, one reading)",
