@@ -97,8 +97,6 @@ pub mod sse;
 pub mod subagent;
 /// Text from outside axio, made safe to print.
 pub mod text;
-/// `axio work`: the minimal worker.
-pub mod work;
 /// The TOML subset other harnesses' configs use.
 pub mod toml_lite;
 /// The tool types the harness and its modules share.
@@ -111,6 +109,8 @@ pub mod tools;
 pub mod update;
 /// The `web` module's WebFetch tool.
 pub mod web;
+/// `axio work`: the minimal worker.
+pub mod work;
 /// Opening a workspace: configuration sources, project trust, imports and
 /// the agent built from them, with the questions and notices left to a
 /// host.
