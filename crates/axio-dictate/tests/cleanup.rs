@@ -25,15 +25,38 @@ fn joins_spoken_text_like_the_desktop_composer() {
 fn removes_only_whole_word_fillers() {
     assert_eq!(
         plain("UM, uh er ah hmm like so yeah some humming"),
-        "Like so yeah some humming."
+        "Er ah like so yeah some humming."
     );
     assert_eq!(plain("um, uh."), "");
     assert_eq!(plain("one, um, two"), "One, two.");
 }
 
 #[test]
-fn collapses_adjacent_repeated_words_across_fillers() {
-    assert_eq!(plain("we WE uh we can can, can we"), "We can, can we.");
+fn preserves_er_and_ah() {
+    assert_eq!(
+        ["the ER is full", "er ist hier", "ah yes"].map(plain),
+        ["The ER is full.", "Er ist hier.", "Ah yes."]
+    );
+}
+
+#[test]
+fn collapses_only_repeats_with_a_filler_between_them() {
+    assert_eq!(
+        [
+            "she had had enough",
+            "bye bye",
+            "we uh we",
+            "we WE uh we can can, can we"
+        ]
+        .map(plain),
+        [
+            "She had had enough.",
+            "Bye bye.",
+            "We.",
+            "We WE can can, can we."
+        ]
+    );
+    assert_eq!(plain("we uh we we"), "We we.");
 }
 
 #[test]
@@ -53,14 +76,64 @@ fn converts_spoken_punctuation_and_normalizes_spacing() {
 }
 
 #[test]
+fn leaves_punctuation_names_after_determiners() {
+    assert_eq!(
+        [
+            "the period is over",
+            "use a comma here",
+            "the colon is an organ",
+            "a full stop at the lights",
+            "an exclamation mark is loud",
+        ]
+        .map(plain),
+        [
+            "The period is over.",
+            "Use a comma here.",
+            "The colon is an organ.",
+            "A full stop at the lights.",
+            "An exclamation mark is loud.",
+        ]
+    );
+    assert_eq!(
+        cleanup(
+            "hello comma world",
+            "",
+            TakeMode::HandsFree,
+            Style::Plain,
+            &[],
+            &[]
+        ),
+        "Hello, world"
+    );
+}
+
+#[test]
+fn colons_stay_attached_before_digits_and_backslashes() {
+    let paths = ["https://example.com:8080", r"C:\Users\me"];
+    assert_eq!(
+        paths.map(|path| cleanup(path, "", TakeMode::Hold, Style::Code, &[], &[])),
+        paths
+    );
+}
+
+#[test]
 fn scratch_and_strike_delete_the_previous_clause() {
+    assert_eq!(
+        [
+            "we should strike that deal",
+            "scratch that itch",
+            "keep this scratch, that"
+        ]
+        .map(plain),
+        ["We should strike that deal.", "Scratch that itch.", ""]
+    );
     assert_eq!(plain("keep this, remove that scratch that"), "Keep this.");
     assert_eq!(
         plain("keep this. wrong clause. Strike that. use this"),
         "Keep this. Use this."
     );
     assert_eq!(
-        plain("keep this\nwrong clause scratch that use this"),
+        plain("keep this\nwrong clause scratch that. use this"),
         "Keep this\nUse this."
     );
     assert_eq!(plain("wrong clause scratch that"), "");
@@ -147,6 +220,66 @@ fn snippet_matching_is_case_insensitive_and_word_bounded() {
 }
 
 #[test]
+fn dictionary_and_snippet_match_composed_and_decomposed_accents() {
+    let composed = "café";
+    let decomposed = "cafe\u{301}";
+    for (spoken, trigger) in [(decomposed, composed), (composed, decomposed)] {
+        let rules = [TextRule {
+            spoken: trigger,
+            text: "Chez Nous",
+        }];
+        let dictionary = cleanup(spoken, "", TakeMode::HandsFree, Style::Plain, &rules, &[]);
+        let snippet = cleanup(spoken, "", TakeMode::HandsFree, Style::Plain, &[], &rules);
+        assert_eq!(
+            (dictionary.as_str(), snippet.as_str()),
+            ("Chez Nous", "Chez Nous")
+        );
+    }
+}
+
+#[test]
+fn sentence_caps_skip_quotes_and_brackets_but_not_digits() {
+    assert_eq!(
+        ["2nd place", "401k plan", "“élan”", "(lunch)", "[lunch]"].map(plain),
+        [
+            "2nd place.",
+            "401k plan.",
+            "“Élan”.",
+            "(Lunch).",
+            "[Lunch]."
+        ]
+    );
+}
+
+#[test]
+fn recognizes_a_sentence_end_before_draft_closers() {
+    let drafts = [
+        "Done.\"",
+        "Done.'",
+        "Done.”",
+        "Done.’",
+        "Done.)",
+        "Done.]",
+        "Done.\") ",
+    ];
+    assert_eq!(
+        drafts.map(|draft| cleanup("thanks", draft, TakeMode::Hold, Style::Plain, &[], &[])),
+        drafts.map(|_| "Thanks.")
+    );
+    assert_eq!(
+        cleanup(
+            "thanks",
+            "still waiting)",
+            TakeMode::Hold,
+            Style::Plain,
+            &[],
+            &[]
+        ),
+        "thanks"
+    );
+}
+
+#[test]
 fn plain_uses_the_draft_and_release_to_choose_caps_and_a_final_period() {
     assert_eq!(plain("élan"), "Élan.");
     assert_eq!(plain("“élan”"), "“Élan”.");
@@ -201,6 +334,32 @@ fn casual_omits_the_period_for_short_takes() {
 }
 
 #[test]
+fn casual_counts_spoken_words_before_snippet_expansion() {
+    let long = "one two three four five six seven eight nine ten eleven";
+    let snippets = [
+        TextRule {
+            spoken: "say more",
+            text: long,
+        },
+        TextRule {
+            spoken: long,
+            text: "OK",
+        },
+    ];
+    assert_eq!(
+        ["say more", long].map(|spoken| cleanup(
+            spoken,
+            "",
+            TakeMode::Hold,
+            Style::Casual,
+            &[],
+            &snippets
+        )),
+        [long, "OK."]
+    );
+}
+
+#[test]
 fn code_keeps_case_and_only_uses_explicit_punctuation() {
     assert_eq!(
         cleanup(
@@ -242,8 +401,14 @@ fn settings_default_to_off_and_plain() {
     );
 }
 
+#[cfg(debug_assertions)]
+const CLEANUP_BUDGET: Duration = Duration::from_millis(25);
+
+#[cfg(not(debug_assertions))]
+const CLEANUP_BUDGET: Duration = Duration::from_millis(5);
+
 #[test]
-fn cleans_one_thousand_words_under_five_milliseconds() {
+fn cleans_one_thousand_words_within_budget() {
     let transcript = "um send kian comma check axio axio before lunch today ".repeat(100);
     assert_eq!(transcript.split_whitespace().count(), 1_000);
     let dictionary = [TextRule {
@@ -268,12 +433,12 @@ fn cleans_one_thousand_words_under_five_milliseconds() {
         "1,000-word cleanup: {:.3} ms",
         elapsed.as_secs_f64() * 1_000.0
     );
-    assert!(elapsed < Duration::from_millis(5), "{elapsed:?}");
+    assert!(elapsed < CLEANUP_BUDGET, "{elapsed:?}");
     assert_eq!(
         cleaned,
         format!(
             "{}.",
-            "Message Kian, check Axio before lunch today "
+            "Message Kian, check Axio Axio before lunch today "
                 .repeat(100)
                 .trim_end()
         )

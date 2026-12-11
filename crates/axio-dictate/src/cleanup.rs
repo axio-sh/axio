@@ -11,8 +11,8 @@ pub struct TextRule<'a> {
 ///
 /// The dictionary runs before snippets. Each pass uses the longest matching
 /// phrase and resolves ties in input order. Snippets keep their saved casing
-/// and internal whitespace. Casual takes of up to ten words omit an automatic
-/// period. Explicit punctuation applies in every style.
+/// and internal whitespace. Casual takes of up to ten spoken words omit an
+/// automatic period. Explicit punctuation applies in every style.
 pub fn cleanup(
     transcript: &str,
     draft: &str,
@@ -24,6 +24,12 @@ pub fn cleanup(
     let mut tokens = Vec::new();
     tokenize(transcript, false, &mut tokens);
     let mut tokens = clean_speech(&tokens);
+    let long_casual_take = style == Style::Casual
+        && tokens
+            .iter()
+            .filter(|token| token.word().is_some())
+            .nth(10)
+            .is_some();
 
     if !dictionary.is_empty() {
         tokens = replace(&tokens, dictionary, |out, text| tokenize(text, true, out));
@@ -37,7 +43,10 @@ pub fn cleanup(
     }
 
     let fresh_sentence = draft
-        .trim_end_matches(|ch: char| ch.is_whitespace() && !matches!(ch, '\r' | '\n'))
+        .trim_end_matches(|ch: char| {
+            matches!(ch, '"' | '\'' | '”' | '’' | ')' | ']')
+                || (ch.is_whitespace() && !matches!(ch, '\r' | '\n'))
+        })
         .chars()
         .next_back()
         .is_none_or(ends_sentence);
@@ -52,7 +61,7 @@ pub fn cleanup(
         && mode == TakeMode::Hold
         && match style {
             Style::Plain => true,
-            Style::Casual => cleaned.split_whitespace().take(11).count() > 10,
+            Style::Casual => long_casual_take,
             Style::Code => false,
         };
     if needs_period
@@ -99,7 +108,7 @@ fn tokenize<'a>(text: &'a str, keep_case: bool, out: &mut Vec<Token<'a>>) {
             && !chars.peek().is_some_and(|&(_, next)| match ch {
                 '.' => previous.is_alphanumeric() && next.is_alphanumeric(),
                 ',' => previous.is_ascii_digit() && next.is_ascii_digit(),
-                ':' => next == '/' || (previous.is_ascii_digit() && next.is_ascii_digit()),
+                ':' => matches!(next, '/' | '\\') || next.is_ascii_digit(),
                 _ => false,
             });
         if punctuation || ch.is_whitespace() {
@@ -128,26 +137,76 @@ fn same_word(left: &str, right: &str) -> bool {
     if left.is_ascii() && right.is_ascii() {
         left.eq_ignore_ascii_case(right)
     } else {
-        left.chars()
-            .flat_map(char::to_lowercase)
-            .eq(right.chars().flat_map(char::to_lowercase))
+        folded_latin(left).eq(folded_latin(right))
     }
 }
 
-fn clean_speech<'a>(tokens: &[Token<'a>]) -> Vec<Token<'a>> {
+fn folded_latin(word: &str) -> impl Iterator<Item = char> + '_ {
+    // This small decomposition table covers common Latin accents in phrase matching.
+    word.chars().flat_map(char::to_lowercase).flat_map(|ch| {
+        let (base, mark) = match ch {
+            'à' => ('a', '\u{300}'),
+            'á' => ('a', '\u{301}'),
+            'â' => ('a', '\u{302}'),
+            'ã' => ('a', '\u{303}'),
+            'ä' => ('a', '\u{308}'),
+            'å' => ('a', '\u{30a}'),
+            'ç' => ('c', '\u{327}'),
+            'è' => ('e', '\u{300}'),
+            'é' => ('e', '\u{301}'),
+            'ê' => ('e', '\u{302}'),
+            'ë' => ('e', '\u{308}'),
+            'ì' => ('i', '\u{300}'),
+            'í' => ('i', '\u{301}'),
+            'î' => ('i', '\u{302}'),
+            'ï' => ('i', '\u{308}'),
+            'ñ' => ('n', '\u{303}'),
+            'ò' => ('o', '\u{300}'),
+            'ó' => ('o', '\u{301}'),
+            'ô' => ('o', '\u{302}'),
+            'õ' => ('o', '\u{303}'),
+            'ö' => ('o', '\u{308}'),
+            'ù' => ('u', '\u{300}'),
+            'ú' => ('u', '\u{301}'),
+            'û' => ('u', '\u{302}'),
+            'ü' => ('u', '\u{308}'),
+            'ý' => ('y', '\u{301}'),
+            'ÿ' => ('y', '\u{308}'),
+            _ => return [Some(ch), None].into_iter().flatten(),
+        };
+        [Some(base), Some(mark)].into_iter().flatten()
+    })
+}
+
+fn leading_punctuation(tokens: &[Token<'_>]) -> usize {
+    tokens
+        .iter()
+        .take_while(|token| matches!(token, Token::Punctuation(_)))
+        .count()
+}
+
+fn scratch_cue_tail(tokens: &[Token<'_>]) -> Option<usize> {
+    let that = leading_punctuation(tokens);
+    let next = tokens.get(that)?.word()?;
+    let end = that + 1;
+    (same_word(next, "that")
+        && tokens
+            .get(end)
+            .is_none_or(|token| matches!(token, Token::Punctuation(_))))
+    .then_some(end)
+}
+
+fn clean_speech<'a>(mut tokens: &[Token<'a>]) -> Vec<Token<'a>> {
     let mut cleaned = Vec::with_capacity(tokens.len());
-    let mut tokens = tokens.iter().copied().peekable();
     let mut scratched = false;
-    while let Some(token) = tokens.next() {
+    let mut removed_filler = false;
+    while let Some((&token, rest)) = tokens.split_first() {
+        tokens = rest;
         if let Some(word) = token.word() {
             if (same_word(word, "scratch") || same_word(word, "strike"))
-                && tokens
-                    .peek()
-                    .and_then(|token| token.word())
-                    .is_some_and(|next| same_word(next, "that"))
+                && let Some(end) = scratch_cue_tail(tokens)
             {
-                tokens.next();
-                // ASR may add punctuation both before and after the spoken cue.
+                // A pause immediately before the cue still belongs to the clause being removed.
                 let clause_end = cleaned
                     .iter()
                     .rposition(|token: &Token<'_>| token.word().is_some())
@@ -158,38 +217,39 @@ fn clean_speech<'a>(tokens: &[Token<'a>]) -> Vec<Token<'a>> {
                     .map_or(0, |pause| pause + 1);
                 cleaned.truncate(keep);
                 scratched = true;
-                while tokens
-                    .next_if(|token| matches!(token, Token::Punctuation(_)))
-                    .is_some()
-                {}
+                tokens = &tokens[end..];
+                tokens = &tokens[leading_punctuation(tokens)..];
+                removed_filler = false;
                 continue;
             }
-            if ["um", "uh", "er", "ah", "hmm"]
+            if ["um", "uh", "hmm"]
                 .iter()
                 .any(|filler| same_word(word, filler))
             {
                 if cleaned.is_empty() {
-                    while tokens
-                        .next_if(|token| matches!(token, Token::Punctuation(_)))
-                        .is_some()
-                    {}
+                    tokens = &tokens[leading_punctuation(tokens)..];
                 } else if let Some(Token::Punctuation(ch)) = cleaned.last()
                     && is_punctuation(*ch)
+                    && matches!(tokens.first(), Some(Token::Punctuation(next)) if next == ch)
                 {
-                    tokens.next_if(|token| matches!(token, Token::Punctuation(next) if next == ch));
+                    tokens = &tokens[1..];
                 }
+                removed_filler = true;
                 continue;
             }
-            if cleaned
-                .last()
-                .and_then(|token| token.word())
-                .is_some_and(|last| same_word(word, last))
+            if removed_filler
+                && cleaned
+                    .last()
+                    .and_then(|token| token.word())
+                    .is_some_and(|last| same_word(word, last))
             {
+                removed_filler = false;
                 continue;
             }
         }
         cleaned.push(token);
         scratched = false;
+        removed_filler = false;
     }
     if scratched && matches!(cleaned.last(), Some(Token::Punctuation(',' | ':' | ';'))) {
         cleaned.pop();
@@ -250,17 +310,19 @@ fn render(
     mut capitalize: bool,
 ) -> String {
     let mut text = String::with_capacity(capacity);
+    let mut previous_word: Option<&str> = None;
     while let Some(&first) = tokens.first() {
         let punctuation = match first {
             Token::Punctuation(ch) => Some((ch, 1)),
             Token::Word {
                 keep_case: false, ..
-            } => spoken_punctuation(tokens),
+            } => spoken_punctuation(tokens, previous_word),
             _ => None,
         };
         if let Some((ch, count)) = punctuation {
             text.push(ch);
             capitalize = ends_sentence(ch);
+            previous_word = None;
             tokens = &tokens[count..];
             if first.word().is_some()
                 && matches!(tokens.first(), Some(Token::Punctuation(raw)) if *raw == ch)
@@ -285,8 +347,10 @@ fn render(
                 if use_caps
                     && capitalize
                     && !keep_case
-                    && let Some((index, ch)) =
-                        word.char_indices().find(|&(_, ch)| ch.is_alphabetic())
+                    && let Some((index, ch)) = word
+                        .char_indices()
+                        .find(|&(_, ch)| !matches!(ch, '"' | '\'' | '“' | '‘' | '(' | '[' | '{'))
+                        .filter(|&(_, ch)| ch.is_alphabetic())
                 {
                     text.push_str(&word[..index]);
                     text.extend(ch.to_uppercase());
@@ -295,9 +359,11 @@ fn render(
                     text.push_str(word);
                 }
                 capitalize = false;
+                previous_word = Some(word);
             }
             Token::Literal(literal) => {
                 text.push_str(literal);
+                previous_word = None;
                 capitalize = literal
                     .trim_end()
                     .chars()
@@ -311,7 +377,14 @@ fn render(
     text
 }
 
-fn spoken_punctuation(tokens: &[Token<'_>]) -> Option<(char, usize)> {
+fn spoken_punctuation(tokens: &[Token<'_>], previous_word: Option<&str>) -> Option<(char, usize)> {
+    if previous_word.is_some_and(|word| {
+        ["a", "an", "the"]
+            .iter()
+            .any(|article| word.eq_ignore_ascii_case(article))
+    }) {
+        return None;
+    }
     let word = tokens.first()?.word()?;
     for (name, ch) in [
         ("period", '.'),

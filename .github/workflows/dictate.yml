@@ -34,6 +34,9 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p axio-dictate --all-targets --locked -- -D warnings
       - run: cargo test -p axio-dictate --locked
+      - name: Check the release cleanup budget
+        if: runner.os == 'Linux'
+        run: cargo test -p axio-dictate --release --locked --test cleanup cleans_one_thousand_words_within_budget -- --exact --nocapture
 
   check-macos:
     name: dictate check (macos-latest)
