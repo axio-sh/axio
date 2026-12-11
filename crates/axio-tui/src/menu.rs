@@ -401,7 +401,7 @@ impl Browser {
         if self.models {
             let picker = &mut self.groups[at].picker;
             return match key {
-                Key::Ctrl('i') => {
+                Key::Ctrl('i') | Key::Tab => {
                     self.models = false;
                     Browse::Pending
                 }
@@ -421,8 +421,10 @@ impl Browser {
         match key {
             Key::Up | Key::Ctrl('p') => self.at = at.saturating_sub(1),
             Key::Down | Key::Ctrl('n') => self.at = (at + 1).min(self.groups.len() - 1),
-            Key::Enter | Key::Right | Key::Ctrl('i') if !signed_in => return Browse::SignIn(at),
-            Key::Enter | Key::Right | Key::Ctrl('i') => self.models = true,
+            Key::Enter | Key::Right | Key::Ctrl('i') | Key::Tab if !signed_in => {
+                return Browse::SignIn(at);
+            }
+            Key::Enter | Key::Right | Key::Ctrl('i') | Key::Tab => self.models = true,
             // Typing searches the highlighted provider's models.
             k @ (Key::Char(_) | Key::Paste(_)) if signed_in => {
                 self.models = true;
@@ -592,7 +594,7 @@ impl Slider {
                 self.at = (self.at + 1).min(self.levels.len().saturating_sub(1));
             }
             Key::Enter => return Slide::Chosen(self.at, Scope::Default),
-            Key::Char('s') | Key::Ctrl('s') | Key::Ctrl('i') => {
+            Key::Char('s') | Key::Ctrl('s') | Key::Ctrl('i') | Key::Tab => {
                 return Slide::Chosen(self.at, Scope::Session);
             }
             Key::Esc | Key::Ctrl('c') | Key::Ctrl('g') => return Slide::Cancelled,
