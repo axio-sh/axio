@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub model: Option<String>,
@@ -29,19 +29,19 @@ pub struct Settings {
 }
 
 /// `"permissions"` in settings.json, as in Claude Code.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionSettings {
     pub default_mode: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
 }
 
 /// `"statusLine"` in settings.json: which items each status line shows;
 /// unset means all of them, an empty list hides the line.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StatusLine {
     pub under_prompt: Option<Vec<String>>,
@@ -49,7 +49,7 @@ pub struct StatusLine {
 }
 
 /// `"subagents"` in settings.json.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Subagents {
     /// Levels below the main agent that may start sub-agents (0 by default).
@@ -69,7 +69,7 @@ pub struct Subagents {
     pub roles: std::collections::BTreeMap<String, RoleSettings>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleSettings {
     pub model: Option<String>,
@@ -145,10 +145,17 @@ impl Settings {
     }
 
     pub fn load(home: &Path, project: Option<&Path>) -> Result<Settings, String> {
-        let global = Settings::read(&home.join("settings.json"))?;
-        Ok(match project {
-            Some(root) => global.overlay(Settings::read(&root.join(".axio/settings.json"))?),
-            None => global,
+        let mut files = vec![home.join("settings.json")];
+        if let Some(root) = project {
+            files.push(root.join(".axio/settings.json"));
+        }
+        Settings::from_files(&files)
+    }
+
+    /// `files` overlaid in order, as startup does.
+    pub fn from_files(files: &[PathBuf]) -> Result<Settings, String> {
+        files.iter().try_fold(Settings::default(), |all, f| {
+            Ok(all.overlay(Settings::read(f)?))
         })
     }
 }
@@ -197,31 +204,51 @@ fn matches(pattern: &str, key: &str) -> bool {
             .all(|(p, k)| p == "*" || p == k)
 }
 
+/// Whether `key` is one settings.json takes: a known key, a hook only for
+/// an event axio runs.
+fn known(key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.iter().any(|p| p.is_empty()) || !KEYS.iter().any(|p| matches(p, key)) {
+        return false;
+    }
+    match parts.as_slice() {
+        ["hooks", event] => crate::hooks::Event::ALL.iter().any(|e| e.name() == *event),
+        _ => true,
+    }
+}
+
 /// Whether settings.json takes `key`; if not, the error names the closest
 /// key it does take.
 pub fn check_key(key: &str) -> Result<(), String> {
-    if key.split('.').all(|part| !part.is_empty()) && KEYS.iter().any(|p| matches(p, key)) {
+    if known(key) {
         return Ok(());
     }
     let parts: Vec<&str> = key.split('.').collect();
-    let closest = KEYS
-        .iter()
-        .map(|p| {
-            // `*` takes the name typed in its place.
-            p.split('.')
-                .enumerate()
-                .map(|(i, s)| {
-                    if s == "*" {
-                        parts.get(i).copied().unwrap_or(s)
-                    } else {
-                        s
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(".")
-        })
+    let mut candidates = Vec::new();
+    for pattern in KEYS {
+        let segments: Vec<&str> = pattern.split('.').collect();
+        if segments.first() == Some(&"hooks") && segments.len() == 2 {
+            for e in crate::hooks::Event::ALL {
+                candidates.push(format!("hooks.{}", e.name()));
+            }
+            continue;
+        }
+        // A role's name is the one typed, when there is one to take.
+        let filled: Vec<&str> = segments
+            .iter()
+            .enumerate()
+            .map(|(i, s)| match (*s, parts.get(i)) {
+                ("*", Some(typed)) => typed,
+                (s, _) => s,
+            })
+            .collect();
+        candidates.push(filled.join("."));
+    }
+    let closest = candidates
+        .into_iter()
+        .filter(|k| known(k))
         .min_by_key(|k| distance(&k.to_lowercase(), &key.to_lowercase()))
-        .unwrap_or_default();
+        .unwrap_or_else(|| "model".into());
     Err(format!(
         "unknown setting `{key}`; did you mean `{closest}`?"
     ))
@@ -254,6 +281,11 @@ pub fn value(text: &str) -> serde_json::Value {
 /// there but is not a JSON object is an error, since writing over it would
 /// lose what it holds.
 fn read_doc(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Err(format!("{} is not a regular file", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => {}
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -284,44 +316,54 @@ pub fn files(home: &Path, cwd: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// `files` as one object: later files win key by key, and permission rules
-/// from every file apply, as when settings load.
+/// Drops what is unset from a serialized [`Settings`]: nulls, and objects
+/// left empty.
+fn prune(v: &mut serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(map) => {
+            map.retain(|_, v| prune(v));
+            !map.is_empty()
+        }
+        _ => true,
+    }
+}
+
+/// What `files` put in effect, merged as startup merges them: later files
+/// win field by field, a null leaves the earlier value, and permission rules
+/// and hooks from every file apply.
 pub fn merged(files: &[PathBuf]) -> Result<serde_json::Value, String> {
-    fn fold(into: &mut serde_json::Value, over: serde_json::Value, path: &str) {
-        match (into, over) {
-            (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
-                for (k, v) in b {
-                    let at = if path.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{path}.{k}")
-                    };
-                    match a.get_mut(&k) {
-                        Some(old) => fold(old, v, &at),
-                        None => {
-                            a.insert(k, v);
-                        }
-                    }
-                }
+    for f in files {
+        read_doc(f)?;
+    }
+    let mut all = serde_json::to_value(Settings::from_files(files)?).map_err(|e| e.to_string())?;
+    if !prune(&mut all) {
+        all = serde_json::json!({});
+    }
+    let mut hooks = serde_json::Map::new();
+    for f in files {
+        let doc = read_doc(f)?.unwrap_or_default();
+        for (event, groups) in doc
+            .get("hooks")
+            .and_then(|h| h.as_object())
+            .into_iter()
+            .flatten()
+        {
+            let list = hooks
+                .entry(event.clone())
+                .or_insert_with(|| serde_json::json!([]));
+            if let (Some(list), Some(more)) = (list.as_array_mut(), groups.as_array()) {
+                list.extend(more.iter().cloned());
             }
-            (serde_json::Value::Array(a), serde_json::Value::Array(b))
-                if matches!(path, "permissions.allow" | "permissions.deny") =>
-            {
-                a.extend(b)
-            }
-            (old, new) => *old = new,
         }
     }
-    let mut all = serde_json::json!({});
-    for file in files {
-        if let Some(doc) = read_doc(file)? {
-            fold(&mut all, serde_json::Value::Object(doc), "");
-        }
+    if !hooks.is_empty() {
+        all["hooks"] = serde_json::Value::Object(hooks);
     }
     Ok(all)
 }
 
-/// The value of a dotted `key` across `files`, if any of them sets it.
+/// The value of a dotted `key` in effect across `files`, if any sets it.
 pub fn get(files: &[PathBuf], key: &str) -> Result<Option<serde_json::Value>, String> {
     let all = merged(files)?;
     Ok(key
@@ -361,41 +403,155 @@ pub fn flat(doc: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
     out
 }
 
+/// What startup would refuse or skip in `doc`, the settings file `file`.
+fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let settings = match Settings::deserialize(doc) {
+        Ok(s) => s,
+        Err(e) => return vec![e.to_string()],
+    };
+    if let Some(mode) = &settings.permissions.default_mode
+        && crate::permissions::Mode::parse(mode).is_none()
+    {
+        out.push(format!(
+            "unknown permission mode {mode}: default, acceptEdits, plan or bypassPermissions"
+        ));
+    }
+    for rule in settings
+        .permissions
+        .allow
+        .iter()
+        .chain(&settings.permissions.deny)
+    {
+        if crate::permissions::Rule::parse(rule).is_none() {
+            out.push(format!("{rule:?} is not a permission rule"));
+        }
+    }
+    if let Some(name) = &settings.profile {
+        let homes = [
+            file.parent().map(Path::to_path_buf),
+            Some(crate::context::home()),
+        ];
+        if !homes
+            .iter()
+            .flatten()
+            .any(|h| crate::profile::load(h, name).is_ok())
+        {
+            out.push(format!(
+                "unknown profile {name}: minimal, standard, full or one in profiles/"
+            ));
+        }
+    }
+    if let Some(v) = &settings.import_from_other_harnesses
+        && !matches!(v.as_str(), "ask" | "off")
+    {
+        out.push(format!("{v} is not ask or off"));
+    }
+    let mut hooks = crate::hooks::Hooks::new(PathBuf::new());
+    hooks.add(doc, None, file);
+    out.extend(hooks.skipped);
+    out
+}
+
+/// Changes the JSON object in `file` under a lock held from reading it to
+/// replacing it, so changes made at once by other axio processes are kept.
+/// The new file is written beside the old one (with its mode, or 0600 when
+/// new), synced, and takes its name, so a reader sees the old file or the
+/// new one and a failed write leaves the old one whole. A link is followed
+/// to the file it names. Refuses a file that does not parse or is not a
+/// JSON object.
+pub fn update_object(
+    file: &Path,
+    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>,
+) -> Result<(), String> {
+    let target = match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => {
+            std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?
+        }
+        _ => file.to_path_buf(),
+    };
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(format!("{} is not a file", target.display()));
+    };
+    let name = name.to_string_lossy();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock_path = dir.join(format!(".{name}.lock"));
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
+    lock.lock()
+        .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
+    let mut doc = read_doc(&target)?.unwrap_or_default();
+    change(&mut doc)?;
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(&target).map_or(0o600, |m| m.permissions().mode() & 0o7777)
+    };
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    let written = (|| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("{}: {e}", temp.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))
+                .map_err(|e| format!("{}: {e}", temp.display()))?;
+        }
+        writeln!(f, "{:#}", serde_json::Value::Object(doc))
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("{}: {e}", temp.display()))?;
+        std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
 /// Sets a dotted `key` in the settings file `file`, keeping every other key
 /// and the nesting; `null` takes the key out. Refuses an unknown key, a
-/// value of the wrong kind, and a file that does not parse.
+/// value startup would refuse or skip, and a file that does not parse.
+/// Problems the file already had do not stop a change elsewhere.
 pub fn write(file: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
     check_key(key)?;
-    let mut doc = read_doc(file)?.unwrap_or_default();
-    let parts: Vec<&str> = key.split('.').collect();
-    let (last, parents) = parts.split_last().expect("a key has a part");
-    let mut at = &mut doc;
-    for (i, part) in parents.iter().enumerate() {
-        let next = at
-            .entry(part.to_string())
-            .or_insert_with(|| serde_json::json!({}));
-        at = next.as_object_mut().ok_or_else(|| {
-            format!(
-                "{}: {} is not an object; nothing written",
-                file.display(),
-                parts[..=i].join(".")
-            )
-        })?;
-    }
-    if value.is_null() {
-        at.remove(*last);
-    } else {
-        at.insert(last.to_string(), value);
-    }
-    let doc = serde_json::Value::Object(doc);
-    // A value axio cannot read would stop it starting.
-    if let Err(e) = Settings::deserialize(&doc) {
-        return Err(format!("{key}: {e}; nothing written"));
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(file, format!("{doc:#}\n")).map_err(|e| format!("{}: {e}", file.display()))
+    update_object(file, |doc| {
+        let before = problems(&serde_json::Value::Object(doc.clone()), file);
+        let parts: Vec<&str> = key.split('.').collect();
+        let (last, parents) = parts.split_last().expect("a key has a part");
+        let mut at = &mut *doc;
+        for (i, part) in parents.iter().enumerate() {
+            let next = at
+                .entry(part.to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            at = next.as_object_mut().ok_or_else(|| {
+                format!(
+                    "{}: {} is not an object; nothing written",
+                    file.display(),
+                    parts[..=i].join(".")
+                )
+            })?;
+        }
+        if value.is_null() {
+            at.remove(*last);
+        } else {
+            at.insert(last.to_string(), value);
+        }
+        let after = problems(&serde_json::Value::Object(doc.clone()), file);
+        match after.into_iter().find(|p| !before.contains(p)) {
+            Some(p) => Err(format!("{key}: {p}; nothing written")),
+            None => Ok(()),
+        }
+    })
 }
 
 /// Sets one key in `home/settings.json`, keeping the others.
@@ -696,6 +852,166 @@ mod tests {
             r#"{"statusLine": "off"}"#
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn writers_on_different_keys_keep_both() {
+        let dir = tmp("writers");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{\"effort\": \"high\"}").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        let key = format!("subagents.roles.r{t}x{i}.model");
+                        write(&file, &key, serde_json::json!("fast")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let roles = doc["subagents"]["roles"].as_object().unwrap();
+        assert_eq!(roles.len(), 80, "every writer's change is kept");
+        assert_eq!(doc["effort"], "high");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The new file is written beside the old one and takes its name, so a
+    /// write that cannot finish leaves the old file as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("failed-write");
+        let file = dir.join("settings.json");
+        let before = "{\"effort\": \"high\", \"model\": \"anthropic/a\"}";
+        std::fs::write(&file, before).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root writes anywhere; there is nothing to show then.
+        let root = std::fs::write(dir.join("probe"), "").is_ok();
+        if !root {
+            assert!(write(&file, "effort", serde_json::json!("low")).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_private_and_an_old_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("modes");
+        let file = dir.join("settings.json");
+        write(&file, "effort", serde_json::json!("high")).unwrap();
+        let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write(&file, "effort", serde_json::json!("low")).unwrap();
+        assert_eq!(mode(&file), 0o644);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn values_that_stop_or_break_startup_are_refused() {
+        let dir = tmp("startup");
+        let file = dir.join("settings.json");
+        // Already there and only noticed at start: it does not block a change.
+        let before = r#"{"hooks": {"Nonsense": []}}"#;
+        std::fs::write(&file, before).unwrap();
+        write(&file, "effort", serde_json::json!("high")).unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        for (key, value) in [
+            ("permissions.defaultMode", serde_json::json!("acceptedits")),
+            ("permissions.allow", serde_json::json!(["Bash(echo"])),
+            ("profile", serde_json::json!("no-such-profile")),
+            ("importFromOtherHarnesses", serde_json::json!("maybe")),
+            (
+                "hooks.Stop",
+                serde_json::json!([{"hooks": [{"type": "prompt", "prompt": "x"}]}]),
+            ),
+        ] {
+            let e = write(&file, key, value.clone()).unwrap_err();
+            assert!(e.contains(key), "{key}: {e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after, "{key}");
+        }
+        for (key, value) in [
+            ("permissions.defaultMode", serde_json::json!("acceptEdits")),
+            ("permissions.allow", serde_json::json!(["Bash(echo:*)"])),
+            ("profile", serde_json::json!("full")),
+            (
+                "hooks.Stop",
+                serde_json::json!([{"hooks": [{"type": "command", "command": "true"}]}]),
+            ),
+        ] {
+            assert_eq!(write(&file, key, value), Ok(()), "{key}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn effective_values_follow_the_runtime_merge() {
+        let dir = tmp("effective");
+        let (user, project) = (dir.join("user.json"), dir.join("project.json"));
+        let hook = |c: &str| serde_json::json!({"hooks": [{"type": "command", "command": c}]});
+        std::fs::write(
+            &user,
+            serde_json::json!({"model": "anthropic/a", "hooks": {"Stop": [hook("one")]}})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            &project,
+            serde_json::json!({"model": null, "hooks": {"Stop": [hook("two")]}}).to_string(),
+        )
+        .unwrap();
+        let both = [user.clone(), project.clone()];
+        // A null leaves the user's value in effect, as at start.
+        assert_eq!(
+            get(&both, "model").unwrap(),
+            Some(serde_json::json!("anthropic/a"))
+        );
+        assert_eq!(
+            Settings::load(&dir, None).unwrap_or_default().model,
+            None,
+            "sanity: no settings.json in dir"
+        );
+        // Hooks from both files run.
+        assert_eq!(
+            get(&both, "hooks.Stop").unwrap(),
+            Some(serde_json::json!([hook("one"), hook("two")]))
+        );
+        let all = merged(&both).unwrap();
+        assert_eq!(all["model"], "anthropic/a");
+        assert!(all.get("fastMode").is_none(), "unset keys stay out: {all}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hook_events_are_checked_and_suggestions_are_valid_keys() {
+        assert_eq!(check_key("hooks.PreToolUse"), Ok(()));
+        let e = check_key("hooks.pretooluse").unwrap_err();
+        assert!(e.contains("`hooks.PreToolUse`"), "{e}");
+        let e = check_key("hooks.Nonsense").unwrap_err();
+        assert!(!e.contains("did you mean `hooks.Nonsense`"), "{e}");
+        for bad in [
+            "hooks.Nonsense",
+            "hooks.pretooluse",
+            "subagents.roles..model",
+            "subagents.roles.review.modle",
+            "statusline",
+            "x.y.z.w.v",
+            "",
+        ] {
+            let e = check_key(bad).unwrap_err();
+            let suggested = e.split('`').nth(3).unwrap_or_else(|| panic!("{bad}: {e}"));
+            assert_eq!(check_key(suggested), Ok(()), "{bad} -> {suggested}");
+        }
     }
 
     #[test]

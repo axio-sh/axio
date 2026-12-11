@@ -131,13 +131,14 @@ fn set_get_and_list_dotted_keys_in_the_user_file() {
     }
     let listed: Value = serde_json::from_str(&f.ok(&["list", "--json"])).unwrap();
     assert_eq!(listed, Fixture::json(&f.user_file()));
-    // Nothing else was made: no session, no sign-in, no project file.
+    // Nothing else was made: no session, no sign-in, no project file, no
+    // temporary file left behind; only the lock that writes take.
     let mut made: Vec<String> = fs::read_dir(f.root.join("home/.axio/agent"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     made.sort();
-    assert_eq!(made, ["settings.json"]);
+    assert_eq!(made, [".settings.json.lock", "settings.json"]);
     assert!(!f.project_file().exists());
 }
 
@@ -167,10 +168,20 @@ fn unknown_keys_and_broken_files_are_refused() {
 fn project_writes_need_the_flag_and_path_lists_the_files_in_effect() {
     let f = Fixture::new("project");
     f.ok(&["set", "effort", "high"]);
-    f.ok(&["--project", "set", "effort", "low"]);
+    // Not trusted: the project's settings are not in effect, so a write
+    // there is refused unless forced, and says so either way.
+    let e = f.fails(&["--project", "set", "effort", "low"]);
+    assert!(e.contains("not trusted") && e.contains("--force"), "{e}");
+    assert!(!f.project_file().exists());
+    let out = f.run(&["--project", "--force", "set", "effort", "low"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not trusted"));
     assert_eq!(Fixture::json(&f.project_file()), json!({"effort": "low"}));
     assert_eq!(Fixture::json(&f.user_file()), json!({"effort": "high"}));
-    // The project is not trusted yet, so only the user file is in effect.
     let user = f.user_file().display().to_string();
     assert_eq!(f.ok(&["path"]), format!("{user}\n"));
     assert_eq!(f.ok(&["get", "effort"]), "high\n");
@@ -184,4 +195,64 @@ fn project_writes_need_the_flag_and_path_lists_the_files_in_effect() {
     assert_eq!(f.ok(&["path"]), format!("{user}\n{project}\n"));
     assert_eq!(f.ok(&["get", "effort"]), "low\n");
     assert_eq!(f.ok(&["--project", "get", "effort"]), "low\n");
+    // Trusted: written without --force, and the trust is reported.
+    let out = f.run(&["--project", "set", "effort", "medium"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("trusted"));
+    assert_eq!(
+        Fixture::json(&f.project_file()),
+        json!({"effort": "medium"})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_writes_never_follow_a_link_out_of_the_project() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("links");
+    f.ok(&["set", "effort", "high"]);
+    let user_dir = f.root.join("home/.axio/agent");
+    // `.axio` itself a link, here to the user's own settings folder.
+    symlink(&user_dir, f.root.join("work/.axio")).unwrap();
+    let e = f.fails(&["--project", "--force", "set", "effort", "low"]);
+    assert!(e.contains("link"), "{e}");
+    assert_eq!(Fixture::json(&f.user_file()), json!({"effort": "high"}));
+    fs::remove_file(f.root.join("work/.axio")).unwrap();
+    // The settings file a link.
+    fs::create_dir_all(f.root.join("work/.axio")).unwrap();
+    symlink(f.user_file(), f.project_file()).unwrap();
+    let e = f.fails(&["--project", "--force", "set", "effort", "low"]);
+    assert!(e.contains("link"), "{e}");
+    assert_eq!(Fixture::json(&f.user_file()), json!({"effort": "high"}));
+    fs::remove_file(f.project_file()).unwrap();
+    // Not a regular file.
+    fs::create_dir_all(f.project_file()).unwrap();
+    let e = f.fails(&["--project", "--force", "set", "effort", "low"]);
+    assert!(e.contains("not a regular file"), "{e}");
+}
+
+#[test]
+fn the_list_never_writes_the_project() {
+    let f = Fixture::new("menu");
+    let e = f.fails(&["--project"]);
+    assert!(e.contains("--project works with get, set and list"), "{e}");
+    assert!(!f.project_file().exists() && !f.user_file().exists());
+}
+
+#[test]
+fn options_come_before_the_command_and_values_are_taken_as_given() {
+    let f = Fixture::new("options");
+    f.ok(&["set", "compactModel", "--project"]);
+    assert_eq!(f.ok(&["get", "compactModel"]), "--project\n");
+    assert!(!f.project_file().exists());
+    f.ok(&["set", "compactModel", "--", "--help"]);
+    assert_eq!(f.ok(&["get", "compactModel"]), "--help\n");
+    f.ok(&["--", "set", "model", "-x"]);
+    assert_eq!(f.ok(&["get", "model"]), "-x\n");
+    let e = f.fails(&["--frobnicate", "get", "model"]);
+    assert!(e.contains("--frobnicate"), "{e}");
 }
