@@ -628,6 +628,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         cwd,
         mut prompt,
         prepared,
+        first_run,
     } = launch;
     let workspace::Prepared {
         mut agent,
@@ -636,6 +637,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         project,
         profile,
         mut status_line,
+        theme,
         servers,
         mcp_failed: _,
         role_list,
@@ -643,7 +645,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         source,
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
-    let mut term = crate::term_for(&cwd);
+    let mut term = crate::term_for(&cwd, theme.as_deref());
 
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
@@ -687,7 +689,16 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     // With no credential for the model's provider there is nothing to talk
     // to yet: offer every way to sign in, a subscription included, before
     // the first prompt. Leaving the list still gets a prompt.
-    if auth::missing_key(&agent.model.provider) {
+    if first_run {
+        eprintln!(
+            "{}",
+            term.dim("not signed in yet: a few questions first, each skippable with Esc")
+        );
+        let config = settings::Settings::load(&home, None).unwrap_or_default();
+        let answered = crate::first_run::pieces(&crate::first_run::pieces_file());
+        let steps = crate::first_run::unanswered(&config, &answered);
+        crate::setup::ask(&steps, Some(&mut agent), &mut term, &home, &mut models);
+    } else if auth::missing_key(&agent.model.provider) {
         eprintln!(
             "{}",
             term.dim(&format!("not signed in to {} yet", agent.model.provider))

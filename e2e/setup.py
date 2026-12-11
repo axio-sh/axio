@@ -24,7 +24,6 @@ env = {k: v for k, v in os.environ.items()
 env.update(NO_COLOR='1', TERM='xterm', COLUMNS='120',
            ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}')
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
-PROMPT = '\xe2\x80\xba '.encode('latin1').decode('utf8')
 
 def run(home, args=('--no-session',), extra=None):
     os.makedirs(os.path.join(home, 'user'), exist_ok=True)
@@ -57,7 +56,12 @@ def run(home, args=('--no-session',), extra=None):
             done, status = os.waitpid(pid, os.WNOHANG)
             if done: return os.waitstatus_to_exitcode(status)
         return None
-    return fd, state, seen, since, exited
+    def prompt():
+        """The prompt takes /help: no question is open any more."""
+        mark = len(state['out'])
+        os.write(fd, b'/help\r')
+        return since(mark, 'Esc stops a turn')
+    return fd, state, seen, since, exited, prompt
 
 def load(home, name):
     p = os.path.join(home, name)
@@ -65,7 +69,7 @@ def load(home, name):
 
 # A fresh home: every question, in order.
 H = os.path.join(HOME, 'fresh')
-fd, state, seen, since, exited = run(H)
+fd, state, seen, since, exited, prompt = run(H)
 ok('sign-in comes first', seen('Sign in to') and seen('OpenRouter'))
 os.write(fd, b'\r')
 ok('asks for the key', seen('API key for Anthropic'))
@@ -84,17 +88,19 @@ mark = len(state['out'])
 os.write(fd, b'\r')
 ok('the theme defaults to none with NO_COLOR', since(mark, 'Pieces') and load(H, 'settings.json').get('theme') == 'none')
 ok('pieces are offered', seen('desktop app') and seen('dictation'))
+mark = len(state['out'])
 os.write(fd, b'\r')
-ok('no pieces by default', seen(PROMPT) and load(H, 'pieces.json').get('pieces') == [])
+ok('no pieces by default', since(mark, 'pieces: none') and load(H, 'pieces.json').get('pieces') == [])
+ok('then the prompt', prompt())
 os.write(fd, b'\x04'); exited()
 
 # Signed in now: a normal start asks nothing.
-fd, state, seen, since, exited = run(H)
-ok('a second start goes straight to the prompt', seen(PROMPT) and b'Sign in to' not in state['out'] and b'Profile' not in state['out'])
+fd, state, seen, since, exited, prompt = run(H)
+ok('a second start goes straight to the prompt', prompt() and b'Sign in to' not in state['out'] and b'Profile' not in state['out'])
 os.write(fd, b'\x04'); exited()
 
 # One step again, with the current answer first.
-fd, state, seen, since, exited = run(H, ('setup', 'theme'))
+fd, state, seen, since, exited, prompt = run(H, ('setup', 'theme'))
 ok('axio setup theme asks the theme', seen('Theme') and b'Sign in to' not in state['out'])
 os.write(fd, b'\x1b[A\r')
 ok('and only the theme', exited() == 0 and b'Pieces' not in state['out'])
@@ -105,17 +111,17 @@ H2 = os.path.join(HOME, 'installed')
 os.makedirs(H2)
 json.dump({'preset': 'full', 'pieces': []}, open(os.path.join(H2, 'pieces.json'), 'w'))
 json.dump({'theme': 'dark'}, open(os.path.join(H2, 'settings.json'), 'w'))
-fd, state, seen, since, exited = run(H2)
+fd, state, seen, since, exited, prompt = run(H2)
 ok('sign-in is asked', seen('Sign in to'))
 os.write(fd, b'\x1b')
 ok('Esc says how to sign in later', seen('/login'))
-ok('and reaches the prompt', seen(PROMPT))
+ok('and reaches the prompt', prompt())
 ok('answered questions are skipped', not any(t in state['out'] for t in (b'Default model', b'Profile', b'Theme', b'Pieces')))
 ok('nothing was saved', not os.path.exists(os.path.join(H2, 'auth.json')) and load(H2, 'settings.json') == {'theme': 'dark'})
 os.write(fd, b'\x04'); exited()
 
 # CI set: one line naming the command, and nothing asked.
-fd, state, seen, since, exited = run(os.path.join(HOME, 'ci'), extra={'CI': 'true'})
+fd, state, seen, since, exited, prompt = run(os.path.join(HOME, 'ci'), extra={'CI': 'true'})
 code = exited()
 ok('CI exits non-zero', code not in (0, None))
 ok('CI names ax setup', b'not signed in; run ax setup' in state['out'] and b'Sign in to' not in state['out'])

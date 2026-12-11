@@ -12,9 +12,9 @@ mod update;
 
 // The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    acp, agent, authlog, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp,
-    message, permissions, plan, plugins, print, private, profile, provider, roles, sandbox, search,
-    session, settings, skills, sse, subagent, toml_lite, tools, web, workspace,
+    acp, agent, authlog, background, chatgpt, compact, context, cost, crypto, first_run, hooks,
+    import, mcp, message, permissions, plan, plugins, print, private, profile, provider, roles,
+    sandbox, search, session, settings, skills, sse, subagent, toml_lite, tools, web, workspace,
 };
 
 use std::io::{self, BufRead, IsTerminal, Read};
@@ -31,6 +31,7 @@ Usage: axio [options] [prompt...]
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio settings [get <key> | set <key> <value> | list | path]
+       axio setup [step]   (the first-run questions again, or one of them)
        axio update [--check]   (install the latest release)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
@@ -446,6 +447,7 @@ fn command_help(command: &str) -> Option<&'static str> {
         "gui" => axio_gui::USAGE,
         "export" => export::USAGE,
         "settings" => settings_cli::USAGE,
+        "setup" => SETUP_USAGE,
         "profile" => {
             "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
         }
@@ -474,6 +476,10 @@ fn run() -> Result<ExitCode, String> {
         && let Some(help) = command_help(command)
     {
         println!("{help}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "setup") {
+        setup_main(&all[1..])?;
         return Ok(ExitCode::SUCCESS);
     }
     // Settings need no session, sign-in or network.
@@ -618,6 +624,17 @@ fn run() -> Result<ExitCode, String> {
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
     }
+    // First run: nothing signed in anywhere, which costs one stat. Only a
+    // terminal asks; with CI set it names the command instead.
+    let first_run = interactive
+        && !first_run::anything_signed_in(
+            &home.join("auth.json"),
+            std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+        );
+    if first_run && (std::env::var_os("CI").is_some() || !io::stdout().is_terminal()) {
+        return Err(first_run::default_hint());
+    }
     let opened = workspace::prepare(&home, &cwd, &args.options(interactive), &mut setup::Console)?;
     let mut prepared = match opened {
         workspace::Opened::Ready(p) => *p,
@@ -639,10 +656,15 @@ fn run() -> Result<ExitCode, String> {
             cwd,
             prompt,
             prepared,
+            first_run,
         })?;
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Nothing here can ask for a key: name the command that does.
+    if let Some(hint) = first_run::hint(&prepared.agent.model.provider) {
+        return Err(hint);
+    }
     // With a prompt argument, stdin is extra input (`git diff | axio -p
     // "review"`); wait a little for it rather than forever.
     let has_input = prompt.is_empty() || stdin::input_within(Duration::from_secs(3));
@@ -685,10 +707,53 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     #[cfg(feature = "tui")]
-    axio_tui::text(agent, prepared.source, &cwd, expand)?;
+    axio_tui::text(
+        agent,
+        prepared.source,
+        &cwd,
+        prepared.theme.as_deref(),
+        expand,
+    )?;
     #[cfg(not(feature = "tui"))]
     text_print::run(agent, prepared.source, &cwd, expand)?;
     Ok(ExitCode::SUCCESS)
+}
+
+const SETUP_USAGE: &str = "Usage: axio setup [step]
+
+Asks the first-run questions again, with the current answers as defaults:
+sign-in, model, import, profile, theme and pieces. Each is skippable with
+Esc and saved as it is answered. With a step, asks only that one.
+It needs a terminal; `axio settings set` and `axio auth set` script the
+same answers.";
+
+/// `axio setup [step]`: the first-run questions at a terminal.
+fn setup_main(args: &[String]) -> Result<(), String> {
+    let steps = match args {
+        [] => first_run::Step::ALL.to_vec(),
+        [step] => vec![first_run::Step::parse(step)?],
+        _ => return Err(SETUP_USAGE.into()),
+    };
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return Err(
+            "ax setup asks at a terminal; `axio settings set` and `axio auth set` script it".into(),
+        );
+    }
+    let home = context::home();
+    oauth::set_home(&home);
+    let _ = private::dir(&home);
+    private::set_logs(home.join("logs"));
+    authlog::set_launch("tui");
+    #[cfg(feature = "tui")]
+    {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        axio_tui::setup(&home, &cwd, &steps)
+    }
+    #[cfg(not(feature = "tui"))]
+    {
+        let _ = steps;
+        Err(MISSING_TUI.into())
+    }
 }
 
 /// `axio app`: opens the desktop app, which is a Mac app so far. `run`

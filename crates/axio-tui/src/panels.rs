@@ -340,6 +340,12 @@ pub fn settings_rows(s: &crate::settings::Settings) -> Vec<Setting> {
             about: "faster output at a higher price, on models that have it",
         },
         Setting {
+            path: &["theme"],
+            label: "Theme",
+            value: or(s.theme.clone(), "dark"),
+            about: "dark, light or none (no colour)",
+        },
+        Setting {
             path: &["profile"],
             label: "Profile",
             value: or(s.profile.clone(), crate::profile::DEFAULT),
@@ -662,6 +668,7 @@ mod tests {
         assert_eq!(value("Sub-agents at once"), "2");
         assert_eq!(value("Sub-agent nesting"), "0 (default)");
         assert_eq!(value("Compaction model"), "main model (default)");
+        assert_eq!(value("Theme"), "dark (default)");
         assert!(rows.iter().all(|r| !r.about.is_empty()));
     }
 

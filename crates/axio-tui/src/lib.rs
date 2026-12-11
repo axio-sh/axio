@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 // The modules call core by the paths they had in the binary: `crate::agent`
 // here is `axio_core::agent`.
 use axio_core::{
-    agent, auth, authlog, background, chatgpt, child, compact, context, cost, mcp, message, oauth,
-    permissions, private, profile, provider, roles, session, settings, skills, subagent, tools,
-    workspace,
+    agent, auth, authlog, background, chatgpt, child, compact, context, cost, first_run, import,
+    mcp, message, oauth, permissions, private, profile, provider, roles, session, settings, skills,
+    subagent, tools, workspace,
 };
 
 mod editor;
@@ -25,6 +25,7 @@ mod markdown;
 mod menu;
 mod panels;
 mod run;
+mod setup;
 mod term;
 mod ui;
 
@@ -35,6 +36,9 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub prompt: String,
     pub prepared: Prepared,
+    /// Nothing is signed in: ask the setup questions not answered on disk
+    /// before the first prompt.
+    pub first_run: bool,
 }
 
 /// A session at the terminal until the user leaves it. The terminal is in
@@ -43,10 +47,26 @@ pub fn interactive(launch: Launch) -> Result<(), String> {
     run::run(launch)
 }
 
+/// `axio setup`: `steps` at the terminal, the current answers as defaults.
+pub fn setup(home: &Path, cwd: &Path, steps: &[first_run::Step]) -> Result<(), String> {
+    let theme = settings::Settings::load(home, None)
+        .ok()
+        .and_then(|s| s.theme);
+    let mut term = term_for(cwd, theme.as_deref());
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
+    term.keys = Some(term::Keys::spawn());
+    let mut models = interactive::ModelCache::new();
+    setup::ask(steps, None, &mut term, home, &mut models);
+    Ok(())
+}
+
 /// `axio settings` at a terminal: the `/settings` list until Esc, each
 /// change saved as it is made. No session, model or network.
 pub fn settings(home: &Path, cwd: &Path) -> Result<(), String> {
-    let mut term = term_for(cwd);
+    let theme = settings::Settings::load(home, None)
+        .ok()
+        .and_then(|s| s.theme);
+    let mut term = term_for(cwd, theme.as_deref());
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     let mut models = interactive::ModelCache::new();
@@ -61,9 +81,10 @@ pub fn text(
     agent: &mut Agent,
     source: &str,
     cwd: &Path,
+    theme: Option<&str>,
     prompt: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
-    let mut term = term_for(cwd);
+    let mut term = term_for(cwd, theme);
     agent.start(source, &mut term)?;
     let prompt = prompt()?;
     let result = agent.prompt(&prompt, &mut term);
@@ -73,9 +94,9 @@ pub fn text(
 }
 
 /// The front end for `cwd`, in colour on each stream that is a terminal
-/// unless `NO_COLOR` is set.
-fn term_for(cwd: &Path) -> ui::Term {
-    let no_color = std::env::var_os("NO_COLOR").is_some();
+/// unless `NO_COLOR` is set or the theme is `none`.
+fn term_for(cwd: &Path, theme: Option<&str>) -> ui::Term {
+    let no_color = std::env::var_os("NO_COLOR").is_some() || theme == Some("none");
     ui::Term::new(
         cwd,
         io::stderr().is_terminal() && !no_color,

@@ -97,6 +97,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-tui/src/ui.rs`, `markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
 - `crates/axio-tui/src/menu.rs`, `panels.rs`: pickers, the model browser and the effort slider; the panels' rows
 - `crates/axio-tui/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
+- `crates/axio-core/src/first_run.rs`, `crates/axio-tui/src/setup.rs`: first run and `axio setup`: whether anything is signed in (one stat), the questions and which are answered on disk; the terminal asks them
 - `crates/axio-core/src/import.rs`, `toml_lite.rs`: offers from other harnesses, and the TOML subset they need
 - `crates/axio/src/plugin_cli.rs`, `crates/axio-core/src/plugin_cli.rs`: `axio plugin install | list | update | remove`; the plugin management itself is in core
 - `crates/axio-core/src/profile.rs`, `plugins.rs`: profiles and plugin folders

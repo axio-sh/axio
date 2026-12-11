@@ -18,6 +18,8 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
+    /// `dark`, `light` or `none` (no colour).
+    pub theme: Option<String>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -121,6 +123,7 @@ impl Settings {
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
+            theme: over.theme.or(self.theme),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions
@@ -157,6 +160,7 @@ pub const KEYS: &[&str] = &[
     "effort",
     "profile",
     "fastMode",
+    "theme",
     "compactModel",
     "sandboxNetwork",
     "importFromOtherHarnesses",

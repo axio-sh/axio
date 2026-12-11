@@ -28,7 +28,8 @@ with cargo.
 ```sh
 ./install.sh               # from a checkout: axio, ax, axio-full, axio-min
 cargo install --git https://github.com/axio-sh/axio --locked axio   # just axio
-axio                      # interactive; offers every way to sign in on first run
+axio                      # interactive; the first run asks a few setup questions
+axio setup                # ask them again (axio setup theme asks one)
 axio auth set anthropic   # or set or change it here, or export ANTHROPIC_API_KEY
 axio -p "explain src/"    # one answer, then exit
 git diff | axio -p "review this"
@@ -472,6 +473,38 @@ and a value of the wrong kind is refused too. Writes keep the file's other
 keys and nesting, and a file that does not parse or is not a JSON object is
 never written over. `--project` reads and writes this project's
 `.axio/settings.json` instead.
+
+## First run and `axio setup`
+
+The first time axio starts at a terminal with nothing signed in, it asks a
+few questions before the first prompt, in this order, each with a default
+and skippable with Esc:
+
+1. **Sign in to**: Anthropic, a ChatGPT subscription, OpenAI, OpenRouter,
+   Ollama Cloud, OpenCode Go or another OpenAI-compatible endpoint. The
+   default is the first provider with a key already in the environment.
+2. **Default model**: that provider's models, on axio's default where the
+   list has it.
+3. **Import from other tools?**: only when `axio import` would find
+   something. Default: no.
+4. **Profile**: minimal, standard or full (see "Profiles and modules"). Default: standard.
+5. **Theme**: dark, light or none (no colour). Default: dark, or none when
+   `NO_COLOR` is set. Dark and light both use the terminal's own palette.
+6. **Pieces to add**: the desktop app, dictation, both or none, noted in
+   `~/.axio/pieces.json` for when pieces can be installed. Default: none.
+
+Each answer is saved as it is given, and a question whose answer is already
+on disk (in settings, or in `~/.axio/pieces.json` from the installer) is not
+asked. The check for a first run is whether anything is signed in at all: a
+saved `auth.json`, a provider key in the environment, or a `<NAME>_BASE_URL`
+for an endpoint of your own. `axio setup` asks every question again with the
+current answers as defaults, and `axio setup <step>` (`sign-in`, `model`,
+`import`, `profile`, `theme` or `pieces`) asks one.
+
+Runs that cannot ask never do: `-p`, a piped prompt, `axio work`, and a
+terminal with `CI` set print one line naming what to run, such as
+`axio: not signed in; run ax setup or set ANTHROPIC_API_KEY`, and exit
+non-zero.
 
 ## Hooks and plugins
 
