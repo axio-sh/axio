@@ -2,19 +2,20 @@
 //! and the scans several languages share.
 
 use super::{Kind, Lang, Token};
+use std::sync::Arc;
 
-/// The most frames a state holds; a lexer that would open more goes on
-/// without them.
-const STACK_CAP: usize = 32;
-/// Rust and Swift raw strings with more hashes than this are not raw strings.
-pub(super) const MAX_HASHES: u8 = 32;
+/// The most frames a state holds. The last one is kept for a [`Mode::Deep`],
+/// so a construct nested past the limit is skipped by its brackets and the
+/// frames around it stay as they were. A state is cloned for each line
+/// [`super::highlight_line`] lexes, so the stack stays small.
+const STACK_CAP: usize = 64;
 
 /// One frame of what a line leaves open. Frames stack: a string inside a
 /// `${…}` inside a template literal, or a fence's language over Markdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
     /// A block comment, nested this deep.
-    Comment(u16),
+    Comment(u32),
     /// A string closed by `q` (three of them when `triple`) and `hashes` `#`.
     Str {
         q: u8,
@@ -23,11 +24,11 @@ pub(super) enum Mode {
         hashes: u8,
     },
     /// A C++ raw string, closed by this text.
-    RawDelim(Box<str>),
+    RawDelim(Arc<str>),
     /// A JavaScript template literal's text.
     Template,
     /// Code inside `${…}` or a JSX `{…}`, with this many braces open.
-    Interp(u16),
+    Interp(u32),
     /// Inside a JSX tag, among its attributes.
     JsxTag,
     /// A JSX element's children.
@@ -35,21 +36,25 @@ pub(super) enum Mode {
     /// A shell double-quoted string.
     ShDouble,
     /// Shell `$(…)`, with this many parentheses open.
-    ShSubst(u16),
+    ShSubst(u32),
+    /// Shell `$((…))`, with this many parentheses open inside it.
+    ShArith(u32),
     /// Shell backticks.
     ShBacktick,
-    /// A heredoc's body, up to the line that is `word`.
+    /// A heredoc's body, up to the line that is `word`. Shared, as every
+    /// line of the body carries it.
     Heredoc {
-        word: Box<str>,
+        word: Arc<str>,
         tabs: bool,
         literal: bool,
     },
     /// A console command continued with a backslash.
     Cont,
     /// Open brackets: a TOML array or a CSS block.
-    Nest(u16),
-    /// A YAML block scalar under a key at this column.
-    YamlBlock(u16),
+    Nest(u32),
+    /// A YAML block scalar under a node at column `parent`, its content
+    /// indented `indent` (0 until the first content line sets it).
+    YamlBlock { parent: u32, indent: u32 },
     /// A Markdown code fence of `len` `ch`, its body in `lang`.
     Fence { ch: u8, len: u16, lang: Lang },
     /// An HTML comment.
@@ -60,6 +65,11 @@ pub(super) enum Mode {
     Embed(Lang),
     /// A diff hunk with lines still to come; `counted` when its header gave counts.
     Hunk { old: u32, new: u32, counted: bool },
+    /// JavaScript: the line ended after a value, so a `/` divides.
+    Value,
+    /// A construct opened past the stack's limit, skipped until `n` of
+    /// `close` balance the `open` it nests.
+    Deep { open: u8, close: u8, n: u32 },
 }
 
 /// The frame on top of `stack`, if it belongs to the language at `base`.
@@ -72,8 +82,53 @@ pub(super) fn top(stack: &[Mode], base: usize) -> Option<&Mode> {
 }
 
 pub(super) fn push(stack: &mut Vec<Mode>, mode: Mode) {
-    if stack.len() < STACK_CAP {
+    if stack.len() + 1 < STACK_CAP {
         stack.push(mode);
+    } else if stack.len() + 1 == STACK_CAP
+        && let Some(deep) = deep_for(&mode)
+    {
+        stack.push(deep);
+    }
+}
+
+/// What skips `mode`'s construct when it opens past the limit.
+fn deep_for(mode: &Mode) -> Option<Mode> {
+    let (open, close, n) = match mode {
+        Mode::Interp(_) => (b'{', b'}', 1),
+        Mode::ShSubst(_) => (b'(', b')', 1),
+        Mode::ShArith(_) => (b'(', b')', 2),
+        Mode::JsxTag => (b'<', b'>', 1),
+        Mode::JsxText => (0, b'<', 1),
+        Mode::Template | Mode::ShBacktick => (0, b'`', 1),
+        Mode::ShDouble => (0, b'"', 1),
+        Mode::Str { q, .. } => (0, *q, 1),
+        _ => return None,
+    };
+    Some(Mode::Deep { open, close, n })
+}
+
+/// A [`Mode::Deep`] frame's body, plain, up to where it balances.
+pub(super) fn deep_body(lx: &mut Lx, stack: &mut Vec<Mode>) {
+    let Some(&Mode::Deep { open, close, mut n }) = stack.last() else {
+        return;
+    };
+    while !lx.eof() {
+        let b = lx.peek();
+        lx.bump();
+        if b == b'\\' {
+            lx.bump();
+        } else if b == close {
+            n -= 1;
+            if n == 0 {
+                stack.pop();
+                return;
+            }
+        } else if b == open && open != 0 {
+            n = n.saturating_add(1);
+        }
+    }
+    if let Some(Mode::Deep { n: left, .. }) = stack.last_mut() {
+        *left = n;
     }
 }
 
@@ -238,7 +293,7 @@ pub(super) fn all_caps(w: &str) -> bool {
 
 /// A block comment's body from the cursor: the depth still open at the
 /// line's end, or 0 once it closes.
-pub(super) fn comment_body(lx: &mut Lx, nested: bool, mut depth: u16) -> u16 {
+pub(super) fn comment_body(lx: &mut Lx, nested: bool, mut depth: u32) -> u32 {
     while !lx.eof() {
         let b = lx.peek();
         if b == b'*' && lx.peek_at(1) == b'/' {
@@ -264,20 +319,22 @@ pub(super) fn string_body(lx: &mut Lx, q: u8, triple: bool, esc: bool, hashes: u
         let b = lx.peek();
         if esc && b == b'\\' {
             lx.bump_n(2);
-        } else if b == q && closes(lx, q, triple, hashes) {
-            lx.bump_n(if triple { 3 } else { 1 } + hashes as usize);
-            return true;
+        } else if b == q && (!triple || (lx.peek_at(1) == q && lx.peek_at(2) == q)) {
+            lx.bump_n(if triple { 3 } else { 1 });
+            // The hashes after the quote, scanned once: too few are text.
+            let mut run = 0;
+            while run < hashes && lx.peek() == b'#' {
+                lx.bump();
+                run += 1;
+            }
+            if run == hashes {
+                return true;
+            }
         } else {
             lx.bump();
         }
     }
     false
-}
-
-fn closes(lx: &mut Lx, q: u8, triple: bool, hashes: u8) -> bool {
-    let quotes = if triple { 3 } else { 1 };
-    (1..quotes).all(|k| lx.peek_at(k) == q)
-        && (0..hashes as usize).all(|k| lx.peek_at(quotes + k) == b'#')
 }
 
 /// Numbers in the C family: `0x1F`, `1_000u32`, `1.5e-3`, `.5f`.

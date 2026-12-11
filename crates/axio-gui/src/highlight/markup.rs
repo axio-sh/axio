@@ -7,6 +7,8 @@ use super::{Kind, Lang};
 /// Inline code runs longer than this are left as they are, which keeps the
 /// search for a closing run bounded.
 const MAX_TICKS: usize = 8;
+/// Markdown fences nest in Markdown this deep; a deeper one is plain.
+const MAX_FENCES: usize = 4;
 
 pub(super) fn markdown(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
     if let Some(&Mode::Fence { ch, len, lang }) = st.get(base) {
@@ -23,10 +25,13 @@ pub(super) fn markdown(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
         }
         return;
     }
+    let line = lx.i;
     lx.skip_space();
     let start = lx.i;
     let b = lx.peek();
-    if (b == b'`' || b == b'~') && fence_open(lx, st, b) {
+    // Four spaces of indent make a code line, which opens no fence.
+    let fenceable = indent_ok(&lx.s[line..start]);
+    if (b == b'`' || b == b'~') && fenceable && fence_open(lx, st, b) {
         return;
     }
     if b == b'#' {
@@ -75,9 +80,12 @@ fn fence_open(lx: &mut Lx, st: &mut Vec<Mode>, ch: u8) -> bool {
     lx.i += text.len();
     lx.tok(info, Kind::Attribute);
     lx.i = lx.end;
+    let fences = st
+        .iter()
+        .filter(|m| matches!(m, Mode::Fence { .. }))
+        .count();
     let lang = match Lang::from_fence(text) {
-        // A fence inside a fence would nest without bound; one level is plenty.
-        Lang::Markdown => Lang::Plain,
+        Lang::Markdown if fences >= MAX_FENCES => Lang::Plain,
         lang => lang,
     };
     push(
@@ -97,7 +105,10 @@ fn fence_close(lx: &mut Lx, ch: u8, len: u16) -> bool {
     lx.count(rest.len());
     let indent = rest.iter().take_while(|b| is_space(**b)).count();
     let run = rest[indent..].iter().take_while(|b| **b == ch).count();
-    if run < len as usize || !rest[indent + run..].iter().all(|b| is_space(*b)) {
+    if !indent_ok(&rest[..indent])
+        || run < len as usize
+        || !rest[indent + run..].iter().all(|b| is_space(*b))
+    {
         return false;
     }
     let start = lx.i + indent;
@@ -105,6 +116,11 @@ fn fence_close(lx: &mut Lx, ch: u8, len: u16) -> bool {
     lx.tok(start, Kind::Punctuation);
     lx.i = lx.end;
     true
+}
+
+/// Whether a fence may sit behind this indent: at most three spaces.
+fn indent_ok(indent: &[u8]) -> bool {
+    indent.len() <= 3 && indent.iter().all(|b| *b == b' ')
 }
 
 /// `-`, `*`, `+`, `1.` or `1)` and a space.
@@ -236,6 +252,16 @@ fn tag_name(b: u8) -> bool {
 pub(super) fn html(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
     while !lx.eof() {
         let start = lx.i;
+        // An attribute's quote left open by an earlier line.
+        if let (Some(Mode::HtmlTag(_)), Some(&Mode::Str { q, .. })) =
+            (st.get(base), top(st, base + 1))
+        {
+            if string_body(lx, q, false, false, 0) {
+                st.pop();
+            }
+            lx.tok(start, Kind::String);
+            continue;
+        }
         match st.get(base) {
             Some(Mode::HtmlComment) => {
                 html_comment(lx, st, false);
@@ -270,7 +296,13 @@ fn end_tag(lx: &mut Lx, lang: Lang) -> Option<usize> {
     while k + 1 < rest.len() {
         if rest[k] == b'<' && rest[k + 1] == b'/' {
             let tail = &rest[k + 2..];
-            if tail.len() >= name.len() && tail[..name.len()].eq_ignore_ascii_case(name) {
+            // `</scripture>` is not `</script>`: the name must end there.
+            if tail.len() >= name.len()
+                && tail[..name.len()].eq_ignore_ascii_case(name)
+                && tail
+                    .get(name.len())
+                    .is_none_or(|b| is_space(*b) || *b == b'>' || *b == b'/')
+            {
                 lx.count(k + 2 + name.len());
                 return Some(lx.i + k);
             }
@@ -355,9 +387,19 @@ fn html_tag(lx: &mut Lx, st: &mut Vec<Mode>, base: usize, embed: Option<Lang>) {
         }
         q @ (b'"' | b'\'') => {
             lx.bump();
-            lx.eat_while(|b| b != q);
-            lx.eat(q);
+            let closed = string_body(lx, q, false, false, 0);
             lx.tok(start, Kind::String);
+            if !closed {
+                push(
+                    st,
+                    Mode::Str {
+                        q,
+                        triple: false,
+                        esc: false,
+                        hashes: 0,
+                    },
+                );
+            }
         }
         _ => {
             lx.bump();
@@ -373,7 +415,7 @@ fn css_ident(b: u8) -> bool {
 
 /// Whether the statement at the cursor is a selector: a `{` comes before
 /// any `;` or `}`.
-fn selector_ahead(lx: &mut Lx, depth: u16) -> bool {
+fn selector_ahead(lx: &mut Lx, depth: u32) -> bool {
     let rest = lx.rest();
     let at = rest.iter().position(|b| b"{;}".contains(b));
     lx.count(at.map_or(rest.len(), |k| k + 1));
@@ -389,7 +431,7 @@ pub(super) fn css(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
         st.pop();
         comment = true;
     }
-    let mut depth = 0u16;
+    let mut depth = 0u32;
     if let Some(Mode::Nest(d)) = top(st, base) {
         depth = *d;
         st.pop();

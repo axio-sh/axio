@@ -87,7 +87,7 @@ pub(super) fn toml(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
         st.pop();
         in_value = true;
     }
-    let mut arrays = 0u16;
+    let mut arrays = 0u32;
     if let Some(Mode::Nest(depth)) = top(st, base) {
         arrays = *depth;
         st.pop();
@@ -169,7 +169,7 @@ pub(super) fn toml(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
             _ => lx.bump(),
         }
     }
-    let arrays = arrays.saturating_add(open.iter().filter(|b| **b == b'[').count() as u16);
+    let arrays = arrays.saturating_add(open.iter().filter(|b| **b == b'[').count() as u32);
     if arrays > 0 {
         push(st, Mode::Nest(arrays));
     }
@@ -226,12 +226,30 @@ fn yaml_number(w: &str) -> bool {
 pub(super) fn yaml(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
     let line = lx.i;
     let indent = lx.rest().iter().take_while(|b| **b == b' ').count();
-    if let Some(&Mode::YamlBlock(col)) = top(st, base) {
+    if let Some(&Mode::YamlBlock {
+        parent,
+        indent: want,
+    }) = top(st, base)
+    {
         if lx.rest().iter().all(|b| is_space(*b)) {
             lx.finish(line, Kind::Plain);
             return;
         }
-        if indent > col as usize {
+        let indent = u32::try_from(indent).unwrap_or(u32::MAX);
+        // The first content line sets the indent the rest keep to, unless
+        // the indicator gave it.
+        let inside = if want == 0 {
+            indent > parent
+        } else {
+            indent >= want
+        };
+        if inside {
+            if let Some(Mode::YamlBlock {
+                indent: want @ 0, ..
+            }) = st.last_mut()
+            {
+                *want = indent;
+            }
             lx.finish(line, Kind::String);
             return;
         }
@@ -286,11 +304,14 @@ pub(super) fn yaml(lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
                 lx.bump();
                 lx.eat_while(|b| b.is_ascii_digit() || b == b'+' || b == b'-');
                 lx.tok(start, Kind::Punctuation);
+                let explicit = lx.s[start..lx.i].iter().find(|b| b.is_ascii_digit());
+                let parent = u32::try_from(parent).unwrap_or(u32::MAX);
+                let indent = explicit.map_or(0, |d| parent.saturating_add(u32::from(d - b'0')));
                 let rest = lx.rest();
                 let blank = rest.iter().take_while(|b| is_space(**b)).count();
                 lx.count(blank + 1);
                 if matches!(rest.get(blank), None | Some(b'#')) {
-                    push(st, Mode::YamlBlock(parent.min(u16::MAX as usize) as u16));
+                    push(st, Mode::YamlBlock { parent, indent });
                 }
                 node = false;
             }

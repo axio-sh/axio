@@ -54,8 +54,13 @@ pub enum Kind {
 pub enum Lang {
     Plain,
     Rust,
-    /// JavaScript and TypeScript, with JSX.
+    /// JavaScript; JSX is read too, as code fences often hold React.
     JavaScript,
+    Jsx,
+    /// TypeScript, where `<` is a generic or a cast, never JSX.
+    TypeScript,
+    /// TSX: JSX, and generic arrows written `<T,>` or `<T extends U>`.
+    Tsx,
     Python,
     Go,
     /// bash, zsh and POSIX sh.
@@ -83,8 +88,10 @@ impl Lang {
         let name = name.to_ascii_lowercase();
         match name.as_str() {
             "rust" | "rs" => Lang::Rust,
-            "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" | "mts"
-            | "cts" | "node" => Lang::JavaScript,
+            "javascript" | "js" | "mjs" | "cjs" | "node" => Lang::JavaScript,
+            "jsx" => Lang::Jsx,
+            "typescript" | "ts" | "mts" | "cts" => Lang::TypeScript,
+            "tsx" => Lang::Tsx,
             "python" | "py" | "py3" | "python3" | "pyi" | "pyw" => Lang::Python,
             "go" | "golang" => Lang::Go,
             "sh" | "bash" | "zsh" | "shell" | "ksh" | "ash" | "dash" | "shellscript" => Lang::Shell,
@@ -183,7 +190,9 @@ fn lex(lang: Lang, lx: &mut Lx, stack: &mut Vec<Mode>, base: usize) {
     match lang {
         Lang::Plain => lx.i = lx.end,
         Lang::Rust => clike::lex(&clike::RUST, lx, stack, base),
-        Lang::JavaScript => clike::lex(&clike::JS, lx, stack, base),
+        Lang::JavaScript | Lang::Jsx => clike::lex(&clike::JS, lx, stack, base),
+        Lang::TypeScript => clike::lex(&clike::TS, lx, stack, base),
+        Lang::Tsx => clike::lex(&clike::TSX, lx, stack, base),
         Lang::Python => clike::lex(&clike::PYTHON, lx, stack, base),
         Lang::Go => clike::lex(&clike::GO, lx, stack, base),
         Lang::C => clike::lex(&clike::C, lx, stack, base),

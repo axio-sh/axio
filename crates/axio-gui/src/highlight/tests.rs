@@ -563,9 +563,11 @@ fn fence_aliases() {
         ("rs", Lang::Rust),
         ("rust,ignore", Lang::Rust),
         ("{.rust}", Lang::Rust),
-        ("ts", Lang::JavaScript),
-        ("tsx", Lang::JavaScript),
+        ("ts", Lang::TypeScript),
+        ("tsx", Lang::Tsx),
         ("JS", Lang::JavaScript),
+        ("jsx", Lang::Jsx),
+        ("mts", Lang::TypeScript),
         ("py", Lang::Python),
         ("sh", Lang::Shell),
         ("zsh", Lang::Shell),
@@ -925,10 +927,13 @@ fn indented_code_is_not_a_fence() {
     );
 }
 
-const ALL: [Lang; 17] = [
+const ALL: [Lang; 20] = [
     Lang::Plain,
     Lang::Rust,
     Lang::JavaScript,
+    Lang::Jsx,
+    Lang::TypeScript,
+    Lang::Tsx,
     Lang::Python,
     Lang::Go,
     Lang::Shell,
@@ -1108,6 +1113,14 @@ const FIXTURES: &[(Lang, &str)] = &[
     (
         Lang::JavaScript,
         "const a = `x ${b} y` / 2; let r = /a[/]b/g; <div a=\"b\">t {x}</div>;\n",
+    ),
+    (
+        Lang::TypeScript,
+        "const id = <T>(x: T): T => x; let n = <number>v / 2;\n",
+    ),
+    (
+        Lang::Tsx,
+        "const f = <T,>(x: T) => <b>{x}</b>; const g = a < b;\n",
     ),
     (
         Lang::Python,

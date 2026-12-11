@@ -4,14 +4,19 @@
 
 use super::Kind;
 use super::lexer::{
-    Lx, MAX_HASHES, Mode, all_caps, comment_body, is_ident, is_ident_start, is_space, number, push,
+    Lx, Mode, all_caps, comment_body, deep_body, is_ident, is_ident_start, is_space, number, push,
     string_body, top,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flavor {
     Rust,
+    /// JavaScript and JSX.
     Js,
+    /// TypeScript, where `<` never opens JSX.
+    Ts,
+    /// TSX: JSX, but `<T,>` and `<T extends U>` start a generic arrow.
+    Tsx,
     Python,
     Go,
     C,
@@ -78,6 +83,19 @@ pub(super) const JS: Spec = Spec {
     nested_comments: false,
     caps_types: true,
 };
+
+pub(super) const TS: Spec = Spec {
+    flavor: Flavor::Ts,
+    ..JS
+};
+pub(super) const TSX: Spec = Spec {
+    flavor: Flavor::Tsx,
+    ..JS
+};
+
+fn is_js(spec: &Spec) -> bool {
+    matches!(spec.flavor, Flavor::Js | Flavor::Ts | Flavor::Tsx)
+}
 
 #[rustfmt::skip]
 pub(super) const PYTHON: Spec = Spec {
@@ -210,6 +228,11 @@ struct Cx {
     no_regex: bool,
     /// Where the line's text starts, for C's `#` directives.
     first: usize,
+    /// The last word was `if`, `while`, `for` or `with`, whose `(…)` is a
+    /// header that a statement, and so a regex, may follow.
+    ctl: bool,
+    /// For each `(` open on this line, whether it starts such a header.
+    parens: Vec<bool>,
 }
 
 pub(super) fn lex(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
@@ -219,9 +242,16 @@ pub(super) fn lex(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
         expr: true,
         no_regex: false,
         first,
+        ctl: false,
+        parens: Vec::new(),
     };
+    if let Some(Mode::Value) = top(st, base) {
+        st.pop();
+        cx.expr = false;
+    }
     while !lx.eof() {
         let start = lx.i;
+        let depth = st.len();
         match top(st, base) {
             Some(Mode::Comment(depth)) => {
                 let depth = comment_body(lx, spec.nested_comments, *depth);
@@ -257,13 +287,21 @@ pub(super) fn lex(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize) {
             Some(Mode::JsxTag) => jsx_tag(lx, st),
             Some(Mode::JsxText) => jsx_text(lx, st),
             None | Some(Mode::Interp(_)) => code(spec, lx, st, base, &mut cx),
+            Some(Mode::Deep { .. }) => deep_body(lx, st),
             // A frame another language left; not expected, so go plain.
             Some(_) => lx.i = lx.end,
+        }
+        if st.len() > depth && matches!(st.last(), Some(Mode::Interp(_))) {
+            cx.expr = true;
         }
         debug_assert!(lx.i > start || lx.eof(), "no progress at {start}");
         if lx.i == start {
             lx.bump();
         }
+    }
+    // Whether the next line's `/` divides depends on how this one ended.
+    if is_js(spec) && !cx.expr && matches!(top(st, base), None | Some(Mode::Interp(_))) {
+        push(st, Mode::Value);
     }
 }
 
@@ -275,7 +313,8 @@ fn code(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize, cx: &mut Cx) 
         return;
     }
     let next = cx.next.take();
-    let js = spec.flavor == Flavor::Js;
+    let ctl = std::mem::take(&mut cx.ctl);
+    let js = is_js(spec);
     if lx.at(spec.line_comment) {
         lx.finish(start, Kind::Comment);
         return;
@@ -374,12 +413,22 @@ fn code(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize, cx: &mut Cx) 
             }
             expr = false;
         }
-        b')' | b']' => {
+        b')' => {
+            lx.bump();
+            lx.tok(start, Kind::Punctuation);
+            expr = cx.parens.pop() == Some(true);
+        }
+        b'(' => {
+            lx.bump();
+            lx.tok(start, Kind::Punctuation);
+            cx.parens.push(ctl);
+        }
+        b']' => {
             lx.bump();
             lx.tok(start, Kind::Punctuation);
             expr = false;
         }
-        b'(' | b'[' | b',' | b';' | b'.' => {
+        b'[' | b',' | b';' | b'.' => {
             lx.bump();
             lx.tok(start, Kind::Punctuation);
             expr = b != b'.';
@@ -393,7 +442,11 @@ fn code(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize, cx: &mut Cx) 
             };
             lx.tok(start, kind);
         }
-        b'<' if js && cx.expr && (lx.peek_at(1).is_ascii_alphabetic() || lx.peek_at(1) == b'>') => {
+        b'<' if matches!(spec.flavor, Flavor::Js | Flavor::Tsx)
+            && cx.expr
+            && (lx.peek_at(1).is_ascii_alphabetic() || lx.peek_at(1) == b'>')
+            && !(spec.flavor == Flavor::Tsx && generic_head(lx)) =>
+        {
             jsx_open(lx, st);
             expr = false;
         }
@@ -425,12 +478,13 @@ fn code(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, base: usize, cx: &mut Cx) 
 fn word(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, cx: &mut Cx, next: Option<Kind>) -> bool {
     let start = lx.i;
     lx.bump();
-    lx.eat_while(|b| is_ident(b) || (b == b'$' && spec.flavor == Flavor::Js));
+    lx.eat_while(|b| is_ident(b) || (b == b'$' && is_js(spec)));
     let w = lx.text(start);
     if string_prefix(spec, lx, st, w, start) {
         return false;
     }
     let kind = if spec.keywords.contains(&w) {
+        cx.ctl = matches!(w, "if" | "while" | "for" | "with");
         if spec.fn_words.contains(&w) {
             cx.next = Some(Kind::Function);
         } else if spec.type_words.contains(&w) {
@@ -545,10 +599,10 @@ fn quoted(spec: &Spec, lx: &mut Lx, st: &mut Vec<Mode>, q: u8) {
 /// Returns false, having moved nowhere, when no quote follows them.
 fn raw_hashed(lx: &mut Lx, st: &mut Vec<Mode>, start: usize, rust: bool) -> bool {
     let mut hashes = 0usize;
-    while lx.peek_at(hashes) == b'#' && hashes <= MAX_HASHES as usize {
+    while hashes <= u8::MAX as usize && lx.peek_at(hashes) == b'#' {
         hashes += 1;
     }
-    if lx.peek_at(hashes) != b'"' || hashes > MAX_HASHES as usize {
+    if hashes > u8::MAX as usize || lx.peek_at(hashes) != b'"' {
         return false;
     }
     let triple = !rust && lx.peek_at(hashes + 1) == b'"' && lx.peek_at(hashes + 2) == b'"';
@@ -589,7 +643,7 @@ fn cpp_raw(lx: &mut Lx, st: &mut Vec<Mode>) -> bool {
     };
     lx.count(n + 1);
     let delim = std::str::from_utf8(&rest[1..1 + n]).unwrap_or("");
-    let close: Box<str> = format!("){delim}\"").into();
+    let close: std::sync::Arc<str> = format!("){delim}\"").into();
     lx.i += n + 2;
     if !raw_body(lx, &close) {
         push(st, Mode::RawDelim(close));
@@ -770,6 +824,32 @@ fn regex(lx: &mut Lx) -> bool {
 
 fn tag_name(b: u8) -> bool {
     is_ident(b) || matches!(b, b'.' | b':' | b'-' | b'$')
+}
+
+/// TSX: whether the `<` at the cursor opens a generic arrow's type
+/// parameters, `<T,>` or `<T extends U>`, rather than a tag.
+fn generic_head(lx: &mut Lx) -> bool {
+    let rest = lx.rest();
+    let look = &rest[..rest.len().min(64)];
+    lx.count(look.len());
+    let mut k = 1;
+    let skip = |k: &mut usize| {
+        while *k < look.len() && is_space(look[*k]) {
+            *k += 1;
+        }
+    };
+    skip(&mut k);
+    let name = k;
+    while k < look.len() && is_ident(look[k]) {
+        k += 1;
+    }
+    if k == name {
+        return false;
+    }
+    skip(&mut k);
+    look.get(k) == Some(&b',')
+        || (look[k.min(look.len())..].starts_with(b"extends")
+            && !look.get(k + 7).is_some_and(|b| is_ident(*b)))
 }
 
 /// A JSX tag or fragment opening at the `<` under the cursor.
