@@ -2,10 +2,10 @@
 //! spinner with elapsed time while the model or a tool works, a short header
 //! for each tool call and a compact summary of its result.
 
-use crate::agent::Ui;
 use crate::markdown::Markdown;
-use crate::provider::{Delta, Stop, Usage};
+use crate::provider::{Stop, Usage};
 use crate::term;
+use axio_core::front_end::{Event, FrontEnd, Permission};
 use serde_json::Value;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 // The pure text helpers live in the core; the binary keeps their old paths.
 use axio_core::text::clip;
-pub use axio_core::text::{short_path, tokens, tool_title, without_cd};
+pub use axio_core::text::{short_path, tokens, tool_title};
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const RED: &str = "\x1b[31m";
@@ -764,51 +764,7 @@ pub fn tool_lines(
     }
 }
 
-impl Ui for Term {
-    fn waiting(&mut self, label: &str) {
-        self.spin(&term::clean(label));
-    }
-
-    // Everything handed to these methods comes from outside axio and is
-    // cleaned of terminal sequences before it is shown (see `term::clean`).
-    fn delta(&mut self, d: Delta) {
-        match d {
-            Delta::Text(t) => {
-                self.unspin();
-                self.md.width = term_width();
-                let out = self.md.push(&term::clean(t));
-                if !out.trim().is_empty() || self.last == Shown::Text {
-                    self.shown(Shown::Text);
-                    print!("{out}");
-                    let _ = io::stdout().flush();
-                }
-            }
-            Delta::Thinking => {
-                self.spin("thinking");
-                self.thought.clear();
-            }
-            Delta::ThinkingText(t) => {
-                self.thought.push_str(&term::clean(t));
-                self.tick(false);
-            }
-            Delta::ToolCall(name) => {
-                self.settle();
-                let w = Writing::new(&term::clean(name));
-                self.spin(&w.label(&self.cwd));
-                self.writing = Some(w);
-            }
-            Delta::ToolInput(part) => {
-                if let Some(w) = &mut self.writing {
-                    w.push(&term::clean(part));
-                    let label = w.label(&self.cwd);
-                    self.relabel(label);
-                }
-            }
-            // The agent shows a search as a tool call.
-            Delta::Search(_) | Delta::Found(_) => {}
-        }
-    }
-
+impl Term {
     fn asking(&mut self, name: &str, input: &Value) {
         let (name, input) = (&term::clean(name), &term::clean_value(input));
         let Some(lines) = preview(name, input, self.color) else {
@@ -904,81 +860,6 @@ impl Ui for Term {
         self.turn.cache_write = u.cache_write;
     }
 
-    fn interrupted(&mut self) -> bool {
-        if self.tool.is_some()
-            && let Some(line) = crate::tools::latest_output_line()
-        {
-            self.thought = line;
-        }
-        self.tick(false);
-        let stop = self.keys.as_mut().is_some_and(|k| k.stop_requested());
-        let sent = self
-            .keys
-            .as_mut()
-            .map(|k| k.take_steered())
-            .unwrap_or_default();
-        for line in sent {
-            let note = format!(
-                "queued: {} (the model sees it at its next step)",
-                clip(&line, 80)
-            );
-            if self.tool.is_some() {
-                self.held_notes.push(note);
-            } else {
-                self.notice(&note);
-            }
-            self.queued.push(line);
-        }
-        stop
-    }
-
-    fn steered(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.queued)
-    }
-
-    fn can_ask(&self) -> bool {
-        self.keys.is_some()
-    }
-
-    fn permission(&mut self, question: &str, options: &[String]) -> Option<usize> {
-        let question = &term::clean(question);
-        self.settle();
-        let color = self.color;
-        let title = format!("{} {question}", self.paint(YELLOW, "?"));
-        let keys = self.keys.as_mut()?;
-        let choices = options
-            .iter()
-            .map(|o| crate::menu::Choice::new(o.clone(), ""))
-            .collect();
-        let picker = crate::menu::Picker::new(&title, choices, None)
-            .with_hint("↑↓ move · Enter choose · Esc means no");
-        let picked = crate::menu::pick(keys, picker, color);
-        let answer = picked.map_or("No".to_string(), |i| options[i].clone());
-        if !answer.starts_with("Yes") {
-            self.previewed = None;
-        }
-        eprintln!(
-            "{} {question} {}",
-            self.paint(YELLOW, "?"),
-            self.dim(&answer)
-        );
-        picked
-    }
-
-    fn ask(&mut self, question: &str) -> bool {
-        let question = term::clean(question);
-        self.settle();
-        let mark = self.paint(YELLOW, "?");
-        let Some(keys) = &mut self.keys else {
-            return false;
-        };
-        eprint!("{mark} {question} [y/N] ");
-        let _ = io::stderr().flush();
-        let yes = matches!(keys.next(), Some(term::Key::Char('y' | 'Y')));
-        eprintln!("{}", if yes { "yes" } else { "no" });
-        yes
-    }
-
     fn notice(&mut self, text: &str) {
         self.settle();
         eprintln!("{}", self.dim(&term::clean(text)));
@@ -988,13 +869,7 @@ impl Ui for Term {
         self.relabel(term::clean(line));
     }
 
-    fn agent_done(
-        &mut self,
-        _call: &str,
-        label: &str,
-        result: &Result<String, String>,
-        summary: &str,
-    ) {
+    fn agent_done(&mut self, label: &str, result: &Result<String, String>, summary: &str) {
         let (label, summary) = (&term::clean(label), &term::clean(summary));
         let result = &match result {
             Ok(t) => Ok(term::clean(t)),
@@ -1019,6 +894,139 @@ impl Ui for Term {
             Ok(t) | Err(t) => t.clone(),
         };
         self.last_output = Some((format!("Agent {label}"), text));
+    }
+}
+
+impl FrontEnd for Term {
+    // Everything handed to these methods comes from outside axio and is
+    // cleaned of terminal sequences before it is shown (see `term::clean`).
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::Text(t) => {
+                self.unspin();
+                self.md.width = term_width();
+                let out = self.md.push(&term::clean(t));
+                if !out.trim().is_empty() || self.last == Shown::Text {
+                    self.shown(Shown::Text);
+                    print!("{out}");
+                    let _ = io::stdout().flush();
+                }
+            }
+            Event::Thinking => {
+                self.spin("thinking");
+                self.thought.clear();
+            }
+            Event::ThinkingText(t) => {
+                self.thought.push_str(&term::clean(t));
+                self.tick(false);
+            }
+            Event::ToolCallDelta(name) => {
+                self.settle();
+                let w = Writing::new(&term::clean(name));
+                self.spin(&w.label(&self.cwd));
+                self.writing = Some(w);
+            }
+            Event::ToolInputDelta(part) => {
+                if let Some(w) = &mut self.writing {
+                    w.push(&term::clean(part));
+                    let label = w.label(&self.cwd);
+                    self.relabel(label);
+                }
+            }
+            Event::Waiting(label) => self.spin(&term::clean(label)),
+            Event::PermissionPreview { name, input } => self.asking(name, input),
+            Event::ToolStart { name, input } => self.tool_start(name, input),
+            Event::ToolEnd(result) => self.tool_end(result),
+            Event::Stopped(stop) => self.stopped(stop),
+            Event::Usage(usage) => self.usage(usage),
+            Event::CommandLine(Some(line)) => self.thought = line.into(),
+            Event::Notice(text) => self.notice(text),
+            Event::SubagentsRunning(line) => self.agents_running(line),
+            Event::SubagentDone {
+                label,
+                result,
+                summary,
+                ..
+            } => self.agent_done(label, result, summary),
+            _ => {}
+        }
+    }
+
+    fn interrupted(&mut self) -> bool {
+        self.tick(false);
+        let stop = self.keys.as_mut().is_some_and(|k| k.stop_requested());
+        let sent = self
+            .keys
+            .as_mut()
+            .map(|k| k.take_steered())
+            .unwrap_or_default();
+        for line in sent {
+            let note = format!(
+                "queued: {} (the model sees it at its next step)",
+                clip(&line, 80)
+            );
+            if self.tool.is_some() {
+                self.held_notes.push(note);
+            } else {
+                self.notice(&note);
+            }
+            self.queued.push(line);
+        }
+        stop
+    }
+
+    fn take_steered(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.queued)
+    }
+
+    fn can_ask_permission(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    fn permission(
+        &mut self,
+        Permission {
+            prompt: question,
+            options,
+            ..
+        }: Permission<'_>,
+    ) -> Option<usize> {
+        let question = &term::clean(question);
+        self.settle();
+        let color = self.color;
+        let title = format!("{} {question}", self.paint(YELLOW, "?"));
+        let keys = self.keys.as_mut()?;
+        let choices = options
+            .iter()
+            .map(|o| crate::menu::Choice::new(o.clone(), ""))
+            .collect();
+        let picker = crate::menu::Picker::new(&title, choices, None)
+            .with_hint("↑↓ move · Enter choose · Esc means no");
+        let picked = crate::menu::pick(keys, picker, color);
+        let answer = picked.map_or("No".to_string(), |i| options[i].clone());
+        if !answer.starts_with("Yes") {
+            self.previewed = None;
+        }
+        eprintln!(
+            "{} {question} {}",
+            self.paint(YELLOW, "?"),
+            self.dim(&answer)
+        );
+        picked
+    }
+
+    fn confirm(&mut self, question: &str) -> bool {
+        let question = term::clean(question);
+        self.settle();
+        let mark = self.paint(YELLOW, "?");
+        let Some(keys) = &mut self.keys else {
+            return false;
+        };
+        eprint!("{mark} {question} [y/N] ");
+        let _ = io::stderr().flush();
+        let yes = matches!(keys.next(), Some(term::Key::Char('y' | 'Y')));
+        eprintln!("{}", if yes { "yes" } else { "no" });
+        yes
     }
 }
 
@@ -1192,6 +1200,27 @@ mod tests {
             ["› fix the tests…", "  …", "  two", "  three", "  four"]
         );
         assert!(recap(&[]).is_empty());
+    }
+
+    #[test]
+    fn recap_shows_the_prompt_without_hook_context() {
+        use crate::message::{Block, Message};
+        let text = |t: &str| Block::Text { text: t.into() };
+        // A first prompt with SessionStart and UserPromptSubmit hook context,
+        // as the agent's `prompt_and_session_hooks` test leaves it.
+        let messages = [
+            Message::User {
+                content: vec![
+                    text("[Context from a SessionStart hook:]\nbranch: main"),
+                    text("hello"),
+                    text("it is Tuesday"),
+                ],
+            },
+            Message::Assistant {
+                content: vec![text("ok")],
+            },
+        ];
+        assert_eq!(recap(&messages)[0], "› hello");
     }
 
     #[test]

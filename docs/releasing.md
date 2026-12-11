@@ -15,10 +15,10 @@ the interface is still settling:
 `CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and is generated, not written by hand: at release,
 [git-cliff](https://git-cliff.org) turns the titles of the pull requests
-merged since the last tag into the release's section, one line each with its
-number (`cliff.toml` says how). `feat` is Added; `refactor`, `perf` and
-anything breaking is Changed; `fix` is Fixed; a title that mentions security
-is Security; one that removes or drops something is Removed. `chore`, `docs`,
+merged since the last full release tag into the release's section, one line
+per PR with its number (`cliff.toml` says how). `feat` is Added. Changed covers
+`refactor`, `perf` and breaking changes. `fix` is Fixed. A title that mentions
+security is Security, and one that removes or drops something is Removed. `chore`, `docs`,
 `test`, `ci`, `build` and `style` are left out unless breaking.
 
 ## Cutting a release

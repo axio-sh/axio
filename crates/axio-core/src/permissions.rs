@@ -874,7 +874,7 @@ impl Permissions {
                 .any(|r| r.tool == "Bash" && r.spec.is_some())
             && let Some(why) = unclear(command)
         {
-            let shown: String = crate::ui::without_cd(command, cwd)
+            let shown: String = crate::text::without_cd(command, cwd)
                 .lines()
                 .next()
                 .unwrap_or("")
@@ -930,7 +930,7 @@ impl Permissions {
                         })
                     })
                     .flatten();
-                let shown = crate::ui::without_cd(&command, cwd);
+                let shown = crate::text::without_cd(&command, cwd);
                 (format!("Run `{}`?", first_line(shown)), rule)
             }
             "Write" | "Edit" => (

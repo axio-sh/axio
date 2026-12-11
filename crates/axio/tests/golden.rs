@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,10 +19,14 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so a counter keeps
+        // their directories apart.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let path = std::env::temp_dir().join(format!(
-            "axio-golden-{}-{}",
+            "axio-golden-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             now.as_nanos()
         ));
         fs::create_dir(&path).unwrap();
@@ -133,6 +138,14 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
         }
         text = text.replace(&escaped, marker);
     }
+    // Some Windows runners' Git Bash warns that it has no /tmp before running
+    // the command; that line comes from the runner image, not from axio.
+    if cfg!(windows) {
+        text = text.replace(
+            "bash.exe: warning: could not find /tmp, please create!\\n",
+            "",
+        );
+    }
     let date_field = "\\nDate: ";
     let mut start = 0;
     while let Some(offset) = text[start..].find(date_field) {
@@ -201,6 +214,50 @@ fn windows_git_root() -> PathBuf {
         .to_owned()
 }
 
+fn fixture_command(root: &Path, home: &Path, work: &Path, port: u16) -> Command {
+    let bin =
+        std::env::var_os("AXIO_GOLDEN_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_axio").into());
+    let mut axio = Command::new(bin);
+    axio.current_dir(work)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TEMP", root.join("tmp"))
+        .env("TMP", root.join("tmp"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("AXIO_HOME", home)
+        .env("GOLDEN_BASE_URL", format!("http://127.0.0.1:{port}/v1"))
+        .env("GOLDEN_API_KEY", "local-test-key")
+        .env("LC_ALL", "C");
+    #[cfg(windows)]
+    {
+        let git = windows_git_root();
+        let tools = git.join("usr/bin");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(tools.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        axio.env("PATH", path)
+            .env("AXIO_BASH", git.join("bin/bash.exe"));
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                axio.env(name, value);
+            }
+        }
+    }
+
+    axio
+}
+
+#[path = "golden/adapters.rs"]
+mod adapters;
+
 #[test]
 fn golden_cli_session() {
     let fixture: Value = serde_json::from_str(include_str!("golden/session.json")).unwrap();
@@ -251,60 +308,24 @@ fn golden_cli_session() {
     let (running, exited) = mpsc::channel();
     let server = std::thread::spawn(move || serve(listener, &replies, exited));
 
-    let bin =
-        std::env::var_os("AXIO_GOLDEN_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_axio").into());
-    let mut axio = Command::new(bin);
-    axio.current_dir(&work)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", root.join("home"))
-        .env("USERPROFILE", root.join("home"))
-        .env("TMPDIR", root.join("tmp"))
-        .env("TEMP", root.join("tmp"))
-        .env("TMP", root.join("tmp"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("AXIO_HOME", &home)
-        .env("GOLDEN_BASE_URL", format!("http://127.0.0.1:{port}/v1"))
-        .env("GOLDEN_API_KEY", "local-test-key")
-        .env("LC_ALL", "C")
-        .args([
-            "--no-session",
-            "--no-project-config",
-            "--profile",
-            "golden",
-            "-m",
-            "golden/fixture",
-            "--permission-mode",
-            "bypassPermissions",
-            "-p",
-            "--output-format",
-            "stream-json",
-            fixture["prompt"].as_str().unwrap(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(root.join("stdout")).unwrap())
-        .stderr(fs::File::create(root.join("stderr")).unwrap());
-    #[cfg(windows)]
-    {
-        let git = windows_git_root();
-        let tools = git.join("usr/bin");
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(
-            std::iter::once(tools.clone()).chain(std::env::split_paths(&path)),
-        )
-        .unwrap();
-        axio.env("PATH", path)
-            .env("AXIO_BASH", git.join("bin/bash.exe"));
-        for name in ["SystemRoot", "WINDIR"] {
-            if let Some(value) = std::env::var_os(name) {
-                axio.env(name, value);
-            }
-        }
-    }
-
+    let mut axio = fixture_command(root, &home, &work, port);
+    axio.args([
+        "--no-session",
+        "--no-project-config",
+        "--profile",
+        "golden",
+        "-m",
+        "golden/fixture",
+        "--permission-mode",
+        "bypassPermissions",
+        "-p",
+        "--output-format",
+        "stream-json",
+        fixture["prompt"].as_str().unwrap(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(fs::File::create(root.join("stdout")).unwrap())
+    .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {

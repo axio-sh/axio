@@ -1,9 +1,9 @@
 //! The `Agent` tool: the main agent hands a task to a sub-agent, which runs
 //! as its own `axio agent --attached` process. Several calls in one reply run
-//! at once, up to `subagents.parallel`.
+//! at once, up to `subagents.parallel`. The host is told where axio is.
 
-use crate::agent::Ui;
 use crate::child::{Sees, Spec};
+use crate::front_end::{Event, FrontEnd, Permission};
 use crate::roles::{Call, Parent, Role};
 use crate::settings::Subagents;
 use crate::tools::ToolSpec;
@@ -56,14 +56,14 @@ struct Running {
 }
 
 impl Host {
-    pub fn new(roles: Vec<Role>, settings: Subagents, depth: u32) -> Result<Host, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))?;
-        Ok(Host {
+    /// `exe` is the `axio` executable that runs `agent --attached`.
+    pub fn new(exe: PathBuf, roles: Vec<Role>, settings: Subagents, depth: u32) -> Host {
+        Host {
             roles,
             settings,
             depth,
             exe,
-        })
+        }
     }
 
     /// Whether this process's sub-agents may start sub-agents of their own.
@@ -200,7 +200,7 @@ impl Host {
         &self,
         plans: &[&Planned],
         mcp: std::sync::Arc<crate::mcp::Mcp>,
-        ui: &mut dyn Ui,
+        ui: &mut dyn FrontEnd,
     ) -> Vec<Finished> {
         type McpDone = (
             usize,
@@ -227,7 +227,12 @@ impl Host {
                 match self.spawn(i, plans[i]) {
                     Ok(r) => running.push(r),
                     Err(e) => {
-                        ui.agent_done(&plans[i].call, &plans[i].label, &Err(e.clone()), "");
+                        ui.event(Event::SubagentDone {
+                            call: &plans[i].call,
+                            label: &plans[i].label,
+                            result: &Err(e.clone()),
+                            summary: "",
+                        });
                         results[i] = failed(e);
                     }
                 }
@@ -249,7 +254,10 @@ impl Host {
                                 )
                                 .trim()
                                 .to_string();
-                                ui.agent_step(&plans[r.index].call, &r.doing);
+                                ui.event(Event::SubagentStep {
+                                    call: &plans[r.index].call,
+                                    title: &r.doing,
+                                });
                             }
                             Some("result" | "error") => r.end = Some(v),
                             Some("ask") => {
@@ -264,7 +272,11 @@ impl Host {
                                     r.label,
                                     v["question"].as_str().unwrap_or("allow this?")
                                 );
-                                let choice = ui.permission(&question, &options);
+                                let choice = ui.permission(Permission {
+                                    prompt: &question,
+                                    options: &options,
+                                    tool: None,
+                                });
                                 if let Some(stdin) = &mut r.stdin {
                                     let line =
                                         json!({"type": "answer", "id": v["id"], "choice": choice});
@@ -328,13 +340,18 @@ impl Host {
                 results[i] = Some(out);
             }
             if !running.is_empty() {
-                ui.agents_running(&progress(&running));
+                ui.event(Event::SubagentsRunning(&progress(&running)));
             }
             if ui.interrupted() {
                 stop(&mut running);
                 for r in running.drain(..) {
                     let e = format!("not finished: {}", crate::tools::STOPPED);
-                    ui.agent_done(&plans[r.index].call, &r.label, &Err(e.clone()), "stopped");
+                    ui.event(Event::SubagentDone {
+                        call: &plans[r.index].call,
+                        label: &r.label,
+                        result: &Err(e.clone()),
+                        summary: "stopped",
+                    });
                     results[r.index] = failed(e);
                 }
                 for i in queue.drain(..) {
@@ -353,7 +370,7 @@ impl Host {
             .collect()
     }
 
-    fn finish(&self, r: Running, plan: &Planned, ui: &mut dyn Ui) -> Finished {
+    fn finish(&self, r: Running, plan: &Planned, ui: &mut dyn FrontEnd) -> Finished {
         let Running {
             label,
             mut child,
@@ -412,7 +429,12 @@ impl Host {
                 }
             )),
         };
-        ui.agent_done(&plan.call, &label, &out, &summary);
+        ui.event(Event::SubagentDone {
+            call: &plan.call,
+            label: &label,
+            result: &out,
+            summary: &summary,
+        });
         Finished {
             result: out,
             session: session.map(std::path::PathBuf::from),

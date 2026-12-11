@@ -1,5 +1,4 @@
 mod acp;
-mod agent;
 mod auth;
 mod child;
 mod editor;
@@ -9,23 +8,21 @@ mod markdown;
 mod menu;
 mod oauth;
 mod panels;
-mod permissions;
 mod plugin_cli;
 mod print;
-mod subagent;
 mod term;
-mod tools;
 mod ui;
 mod update;
 
-// The core crate holds the leaves; the binary keeps their old paths.
+// The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message, plan,
-    plugins, private, profile, provider, roles, sandbox, search, session, settings, skills, sse,
-    toml_lite, web,
+    agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
+    permissions, plan, plugins, private, profile, provider, roles, sandbox, search, session,
+    settings, skills, sse, subagent, toml_lite, tools, web,
 };
 
 use agent::Agent;
+use axio_core::front_end::{Event, FrontEnd};
 use provider::Model;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -84,30 +81,6 @@ ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
 <NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
 
-/// `axio --version`. `AXIO_DEV` is either a short sha from a local build
-/// (`0.13.1-dev+<sha>`) or a full dev version that already contains `-dev`
-/// (`0.13.2-dev.4+ff5c632`), used as given. `AXIO_DEV_FROM` is `main`, `#173`
-/// or `#173+#175`, and `AXIO_DEV_BUILT` is the UTC time. Unset, the line is
-/// the release text.
-fn dev_version_line(
-    version: &str,
-    dev: Option<&str>,
-    from: Option<&str>,
-    built: Option<&str>,
-) -> String {
-    let Some(dev) = dev.filter(|s| !s.is_empty()) else {
-        return format!("axio {version}");
-    };
-    let from = from.filter(|s| !s.is_empty()).unwrap_or("main");
-    let built = built.filter(|s| !s.is_empty()).unwrap_or("unknown");
-    let shown = if dev.contains("-dev") {
-        dev.to_string()
-    } else {
-        format!("{version}-dev+{dev}")
-    };
-    format!("axio {shown} ({from}, built {built})")
-}
-
 /// The interactive header's name. A dev build adds a short `dev` tag.
 fn program_title(dev: Option<&str>) -> &'static str {
     match dev {
@@ -144,6 +117,18 @@ struct Args {
     prompt: Vec<String>,
 }
 
+fn version_line(release: &str, dev: Option<(&str, &str, &str)>) -> String {
+    match dev {
+        Some((version, source, built)) => format!("axio {version} ({source}, built {built})"),
+        None => format!("axio {release}"),
+    }
+}
+
+/// This executable, which sub-agents run as `axio agent --attached`.
+fn axio_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("cannot find axio itself: {e}"))
+}
+
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args::default();
     let mut it = std::env::args().skip(1);
@@ -155,15 +140,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!(
-                    "{}",
-                    dev_version_line(
-                        env!("CARGO_PKG_VERSION"),
-                        option_env!("AXIO_DEV"),
-                        option_env!("AXIO_DEV_FROM"),
-                        option_env!("AXIO_DEV_BUILT"),
+                let dev = option_env!("AXIO_DEV").map(|version| {
+                    (
+                        version,
+                        option_env!("AXIO_DEV_FROM").unwrap_or("main"),
+                        option_env!("AXIO_DEV_BUILT").unwrap_or("unknown"),
                     )
-                );
+                });
+                println!("{}", version_line(env!("CARGO_PKG_VERSION"), dev));
                 return Ok(None);
             }
             "-p" | "--print" => a.print = true,
@@ -1449,7 +1433,12 @@ fn prepare(
     }
     let role_list = roles.clone();
     if profile.modules.agents && subagent::depth() == 0 {
-        agent.set_subagents(subagent::Host::new(roles, config.subagents.clone(), 0)?);
+        agent.set_subagents(subagent::Host::new(
+            axio_exe()?,
+            roles,
+            config.subagents.clone(),
+            0,
+        ));
     }
     if !agent.messages.is_empty() {
         // No reply has measured the context yet; estimate it so a long
@@ -2033,10 +2022,10 @@ fn run() -> Result<ExitCode, String> {
                 match agent.prompt_with(&text, notes.collect(), &mut term) {
                     Ok(()) => {}
                     Err(e) if e == agent::ABORTED => {
-                        agent::Ui::notice(&mut term, "stopped");
+                        term.event(Event::Notice("stopped"));
                     }
                     Err(e) => {
-                        agent::Ui::notice(&mut term, "");
+                        term.event(Event::Notice(""));
                         let e = term::clean(&e);
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
                     }
@@ -2084,48 +2073,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_version_line_has_no_dev_suffix() {
-        assert_eq!(dev_version_line("0.13.1", None, None, None), "axio 0.13.1");
-        assert_eq!(
-            dev_version_line("0.13.1", Some(""), None, None),
-            "axio 0.13.1"
-        );
+    fn dev_builds_tag_the_header() {
         assert_eq!(program_title(None), "axio");
         assert_eq!(program_title(Some("")), "axio");
+        assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
+        assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
     }
 
     #[test]
-    fn dev_version_line_names_the_source_and_the_build() {
+    fn version_line_distinguishes_release_main_and_pr_builds() {
+        let built = "2026-12-11T04:05:06Z";
+        assert_eq!(version_line("0.13.1", None), "axio 0.13.1");
         assert_eq!(
-            dev_version_line(
-                "0.13.1",
-                Some("abc1234"),
-                Some("main"),
-                Some("2026-12-11 05:57:00Z")
-            ),
-            "axio 0.13.1-dev+abc1234 (main, built 2026-12-11 05:57:00Z)"
+            version_line("0.13.1", Some(("0.13.2-dev.4+ff5c632", "main", built))),
+            "axio 0.13.2-dev.4+ff5c632 (main, built 2026-12-11T04:05:06Z)"
         );
         assert_eq!(
-            dev_version_line(
-                "0.13.1",
-                Some("abc1234"),
-                Some("#173+#175"),
-                Some("2026-12-11 05:57:00Z")
-            ),
-            "axio 0.13.1-dev+abc1234 (#173+#175, built 2026-12-11 05:57:00Z)"
+            version_line("0.13.1", Some(("0.13.1-pr.175+ff5c632", "#175", built))),
+            "axio 0.13.1-pr.175+ff5c632 (#175, built 2026-12-11T04:05:06Z)"
         );
-        // A dev release already carries the full version, including `-dev`.
-        assert_eq!(
-            dev_version_line(
-                "0.13.1",
-                Some("0.13.2-dev.4+ff5c632"),
-                Some("main"),
-                Some("2026-12-11 05:57:00Z")
-            ),
-            "axio 0.13.2-dev.4+ff5c632 (main, built 2026-12-11 05:57:00Z)"
-        );
-        assert_eq!(program_title(Some("abc1234")), "axio dev");
-        assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
     }
 
     #[test]

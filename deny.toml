@@ -1,0 +1,81 @@
+# cargo-deny: what axio's dependency tree may contain.
+# Run by .github/workflows/ci.yml (the "supply-chain" job) with
+# `cargo deny check`.
+#
+# The tree is small on purpose (AGENTS.md: serde, serde_json and ureq only),
+# so this file can be strict: every licence below is one a dependency in
+# Cargo.lock actually carries, every source is crates.io, and nothing is
+# allowed from an unknown place.
+
+[graph]
+# Every feature of every crate in the workspace, so a dependency that only
+# appears behind a feature is still checked.
+all-features = true
+
+[advisories]
+# A yanked crate is a warning, not an error, until the follow-up bump lands:
+# serde, serde_core and serde_derive 1.0.229 were yanked on crates.io
+# (serde 1.0.230 is the fix). The check must not go red on main over a
+# version this repository cannot bump yet, so the yanked crates are reported
+# but do not fail the job. Flip this to "deny" once the bump to serde
+# 1.0.230 is in Cargo.lock.
+yanked = "warn"
+
+# Known advisories in Cargo.lock that are not in the built tree yet, because
+# the feature that pulls them in is off (ureq's "cookies" feature brings
+# cookie 0.18.2 and url 2.5.8 in). They are not ignored: the day that
+# feature is switched on, these two advisories fail the check and the
+# versions have to be bumped to cookie 0.18.3 and url 2.5.9.
+#
+#   RUSTSEC-2026-0594  cookie 0.18.2  fixed in cookie 0.18.3
+#   RUSTSEC-2026-0592  url 2.5.8      fixed in url 2.5.9
+ignore = []
+
+[licenses]
+# The licences the dependencies in Cargo.lock actually carry, each checked
+# against the crate's own licence file:
+#   Apache-2.0  - axio, axio-core
+#   MIT         - serde, serde_json, ureq and most of their dependencies
+#   0BSD        - adler2 (MIT OR Apache-2.0 OR 0BSD)
+#   ISC         - ring (Apache-2.0 AND ISC), rustls-webpki, untrusted
+#   BSD-3-Clause- subtle
+#   Unicode-3.0 - unicode-ident (MIT OR Apache-2.0 AND Unicode-3.0)
+#   CDLA-Permissive-2.0 - webpki-roots (the Mozilla root CA list)
+#   Zlib        - zlib-rs, miniz_oxide (MIT OR Zlib OR Apache-2.0)
+#   Unlicense   - memchr (Unlicense OR MIT)
+#   Apache-2.0 WITH LLVM-exception - wasi
+# Any licence not on this list fails the check: a new dependency has to say
+# which licence it brings.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "Unlicense",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+# A licence that cannot be read with this much confidence is a failure.
+confidence-threshold = 0.8
+
+[bans]
+# Two versions of one crate in the tree is worth knowing about, but not
+# worth failing a pull request over on its own.
+multiple-versions = "warn"
+# A "1.*" style dependency is a licence to break the build later.
+wildcards = "deny"
+# A path dependency (axio -> axio-core) has no version to pin; that is what
+# a path dependency is, and it is not a wildcard.
+allow-wildcard-paths = true
+
+[sources]
+# Only crates.io. A dependency from a git repository, a private registry or
+# an unknown place would be a supply-chain hole: it is denied, and it has
+# to be argued for in a pull request before it is allowed.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

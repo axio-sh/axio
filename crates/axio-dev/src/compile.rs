@@ -309,14 +309,40 @@ fn stage(cache: &Path, repo: &Path, sha: &str) -> Result<PathBuf, String> {
     Ok(tree)
 }
 
+/// The `AXIO_DEV` stamp for a local build, in the same form CI gives dev
+/// releases and pull requests, so `axio --version` reads the same whichever
+/// way the build was made. The version is the tree's own, not ax-dev's.
+fn dev_stamp(cargo_toml: &str, sha: &str, label: &str) -> String {
+    let version = cargo_toml
+        .split("[workspace.package]")
+        .nth(1)
+        .and_then(|section| {
+            section.lines().find_map(|line| {
+                let value = line.trim().strip_prefix("version")?.trim_start();
+                let value = value.strip_prefix('=')?.trim();
+                Some(value.trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "0.0.0".into());
+    let short = short_sha(sha);
+    match label
+        .strip_prefix('#')
+        .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+    {
+        Some(number) => format!("{version}-pr.{number}+{short}"),
+        None => format!("{version}-dev+{short}"),
+    }
+}
+
 fn cargo(tree: &Path, sha: &str, label: &str) -> Result<(), String> {
     let built = check::format_utc(check::now());
     eprintln!("ax-dev: building {label} at {}", short_sha(sha));
+    let manifest = std::fs::read_to_string(tree.join("Cargo.toml")).unwrap_or_default();
     let status = Command::new("cargo")
         .current_dir(tree)
         .args(["build", "--release", "--locked", "-p", "axio"])
         .env("CARGO_TARGET_DIR", tree.join("target"))
-        .env("AXIO_DEV", short_sha(sha))
+        .env("AXIO_DEV", dev_stamp(&manifest, sha, label))
         .env("AXIO_DEV_FROM", label)
         .env("AXIO_DEV_BUILT", &built)
         .status()
@@ -563,6 +589,19 @@ pub fn worker() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_local_build_is_stamped_with_the_tree_version_and_its_source() {
+        let toml = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.13.1\"\nedition = \"2024\"\n";
+        let sha = "abc1234def5678abc1234def5678abc1234def56";
+        assert_eq!(super::dev_stamp(toml, sha, "main"), "0.13.1-dev+abc1234");
+        assert_eq!(super::dev_stamp(toml, sha, "#173"), "0.13.1-pr.173+abc1234");
+        assert_eq!(
+            super::dev_stamp(toml, sha, "#173+#175"),
+            "0.13.1-dev+abc1234"
+        );
+        assert_eq!(super::dev_stamp("", sha, "main"), "0.0.0-dev+abc1234");
+    }
+
     use super::*;
 
     struct Temp(PathBuf);

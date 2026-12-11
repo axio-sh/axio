@@ -99,6 +99,9 @@ pub fn update(started: &Path, exe: &Path, current: &str, check: bool) -> Result<
         serde_json::from_slice(&get(custom.as_deref().unwrap_or(LATEST))?)
             .map_err(|e| format!("release: {e}"))?;
     let tag = release["tag_name"].as_str().ok_or("release: no tag_name")?;
+    if tag.contains("-dev") {
+        return Err(format!("release: refusing development build {tag}"));
+    }
     let latest = tag.strip_prefix('v').unwrap_or(tag);
     if !newer(latest, current) {
         return Ok(Outcome::UpToDate {
