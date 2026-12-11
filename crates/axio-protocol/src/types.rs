@@ -71,14 +71,20 @@ pub struct InitializeParams {
 pub struct InitializeResult {
     pub protocol_version: u32,
     pub agent_info: Info,
-    pub host: Host,
     pub agent_capabilities: AgentCapabilities,
     pub auth_methods: Vec<Value>,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<InitializeMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<PairingWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InitializeMeta {
+    pub host: Host,
     pub limits: Limits,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pairing: Option<PairingWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,10 +169,16 @@ pub struct SessionsChanged {
     pub title: String,
     pub cwd: String,
     pub updated_at: String,
-    pub state: SessionStatus,
-    pub pending: u32,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<SessionsChangedMeta>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionsChangedMeta {
+    pub state: SessionStatus,
+    pub pending: u32,
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {
@@ -196,7 +208,8 @@ pub struct AttachResult {
     #[serde(flatten)]
     pub cursor: Cursor,
     pub resumed: bool,
-    pub state: SessionState,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<AttachMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<Vec<Update>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,11 +219,15 @@ pub struct AttachResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttachMeta {
+    pub state: SessionState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     pub title: String,
     pub cwd: String,
-    pub project: String,
     pub mode: String,
     pub model: String,
     pub running: bool,
@@ -219,6 +236,13 @@ pub struct SessionState {
     pub elsewhere: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<SessionStateMeta>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionStateMeta {
+    pub project: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<Question>,
 }
@@ -340,6 +364,7 @@ pub struct SteerResult {
 pub struct PermissionParams {
     pub session_id: String,
     pub question_id: String,
+    pub tool_call_id: String,
     pub option_id: String,
 }
 

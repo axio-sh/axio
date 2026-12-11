@@ -1,4 +1,4 @@
-use crate::{Empty, Host};
+use crate::{AxioMeta, Empty, Host};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -17,8 +17,14 @@ pub struct PairClaimParams {
 #[serde(rename_all = "camelCase")]
 pub struct PairClaimResult {
     pub device_id: String,
-    pub host: Host,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<PairClaimMeta>,
     pub proof: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PairClaimMeta {
+    pub host: Host,
 }
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";

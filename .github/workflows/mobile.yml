@@ -2,6 +2,7 @@ name: mobile
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &mobile-paths
       - "crates/axio-protocol/**"
       - "crates/axio-remote/**"
@@ -39,12 +40,14 @@ jobs:
       - run: cargo test -p axio-protocol --locked
 
   check-macos:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: mobile check (macos-latest)
     needs: check-linux
     runs-on: macos-latest
     steps: *check-steps
 
   check-windows:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: mobile check (windows-latest)
     runs-on: windows-latest
     steps: *check-steps
