@@ -12,6 +12,9 @@ license = "Apache-2.0"
 repository = "https://github.com/axio-sh/axio"
 
 [profile.release]
+# Smaller than the default opt-level 3, without "z". "z" (measured on
+# PR 223) cut the binary 30% and made the 1,000-turn resume 51% slower.
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
