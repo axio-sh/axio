@@ -2,6 +2,8 @@ name: proxy-experiment
 
 # Throwaway. Measures a tiny launcher against today's one binary.
 # Do not merge. The lead closes the pull request after reading the artifact.
+# On Windows the TUI does not write to a pipe, so the bare-launch probe
+# gives up after three seconds instead of holding the job.
 on:
   workflow_dispatch:
   pull_request:
