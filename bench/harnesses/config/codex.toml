@@ -1,0 +1,8 @@
+model = "test"
+model_provider = "stub"
+
+[model_providers.stub]
+name = "Benchmark stub"
+base_url = "@BASE@/v1"
+env_key = "BENCH_API_KEY"
+wire_api = "responses"

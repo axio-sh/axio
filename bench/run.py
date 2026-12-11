@@ -342,8 +342,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def stub(tokens=0, interval=0.02):
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+def stub(tokens=0, interval=0.02, handler=Model):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     srv.daemon_threads = True
     srv.requests, srv.gets, srv.sent = [], [], []
     srv.tokens, srv.interval = tokens, interval
@@ -357,7 +357,7 @@ READY = b"\r\x1b[2C"  # the cursor back on the empty prompt, as e2e/golden_tui.p
 class Tui:
     """axio in a 100x30 pseudo-terminal, with every read timestamped."""
 
-    def __init__(self, root, srv, args, cwd=None, exe=RELEASE_BIN):
+    def __init__(self, root, srv, args, cwd=None, exe=RELEASE_BIN, *, configure=None, prefix=()):
         self.home = Path(tempfile.mkdtemp(prefix="h", dir=root))
         for d in ("home", "tmp", "config", "cache", "data", "state", "axio", "work"):
             (self.home / d).mkdir()
@@ -370,8 +370,10 @@ class Tui:
             "AXIO_HOME": str(self.home / "axio"), "AXIO_MODEL": "stub/test",
             "STUB_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "TERM": "xterm-256color", "LC_ALL": "C",
         }
+        if configure is not None:
+            configure(self.home, self.cwd, env)
         self.out, self.chunks, self.reaped = bytearray(), [], None
-        argv = [str(exe)] + args
+        argv = [*prefix, str(exe), *args]
         self.t0 = time.perf_counter()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -403,8 +405,10 @@ class Tui:
             if time.perf_counter() > end:
                 raise TimeoutError(f"no {marker!r}; last output {bytes(self.out[-300:])!r}")
             if not self.pump(min(0.05, end - time.perf_counter())) and self.reaped is None:
-                if os.waitpid(self.pid, os.WNOHANG)[0]:
-                    raise RuntimeError(f"axio exited before {marker!r}: {bytes(self.out[-600:])!r}")
+                pid, status, usage = os.wait4(self.pid, os.WNOHANG)
+                if pid:
+                    self.reaped = (status, usage)
+                    raise RuntimeError(f"process exited before {marker!r}: {bytes(self.out[-600:])!r}")
         return self.time_at(i + len(marker)), i + len(marker)
 
     def time_at(self, offset):
