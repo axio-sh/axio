@@ -304,6 +304,12 @@ don't ask again in this project (saved in `~/.axio/agent/permissions.json`,
 never in the repository, so a cloned project cannot grant itself anything),
 yes for the rest of the session, or no.
 
+When a model reply asks for several tools, axio resolves permissions one at a
+time in call order before it runs any of them. Local reads, searches and page
+fetches can run together, up to eight at a time. Writes, edits, shell commands
+and tools with unknown effects run in order between those groups. Each call gets
+its own hooks, and the model gets every result in call order, even after Esc.
+
 | Mode | What runs without asking |
 |---|---|
 | `default` | reading and searching |

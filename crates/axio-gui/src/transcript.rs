@@ -146,10 +146,14 @@ fn clean(s: &str) -> String {
 /// The read-only window does not run turns yet; the speed kit streams a
 /// recorded reply through here, and the next slice sends prompts.
 impl FrontEnd for Transcript {
+    fn local_tool(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Text(piece) => self.reply(piece),
-            Event::ToolStart { name, input } => self.tool(name, input),
+            Event::ToolStart { name, input, .. } => self.tool(name, input),
             Event::ToolEnd(result) => match result {
                 Ok(output) => self.output(output, false),
                 Err(output) => self.output(output, true),
@@ -235,6 +239,7 @@ mod tests {
         }
         let input = json!({"command": "ls src"});
         t.event(Event::ToolStart {
+            id: Some("fixture"),
             name: "Bash",
             input: &input,
         });

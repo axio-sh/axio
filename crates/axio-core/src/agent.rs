@@ -119,6 +119,7 @@ impl Speed {
 
 /// How many times Stop hooks may send the model back to work in one turn.
 const MAX_STOP_CONTINUATIONS: usize = 8;
+const MAX_PARALLEL_TOOLS: usize = 8;
 
 pub type Complete = dyn Fn(&Request, &mut dyn FnMut(Delta)) -> Result<Reply, String> + Send + Sync;
 
@@ -212,6 +213,43 @@ enum WorkerEvent {
     Found(Result<String, String>),
     /// The reply, and when its first token arrived.
     Done(Result<Reply, String>, Option<std::time::Instant>),
+}
+
+struct ToolCall {
+    id: String,
+    name: String,
+    input: Value,
+}
+
+enum PreparedTool {
+    Run {
+        refusal: Option<String>,
+        context: Vec<String>,
+    },
+    Done {
+        result: Result<String, String>,
+        stop: Option<String>,
+    },
+}
+
+impl ToolCall {
+    fn start(&self, ui: &mut dyn FrontEnd) {
+        ui.event(Event::ToolStart {
+            id: Some(&self.id),
+            name: &self.name,
+            input: &self.input,
+        });
+    }
+}
+
+fn tool_result(id: String, result: Result<String, String>) -> Block {
+    let is_error = result.is_err();
+    let (Ok(output) | Err(output)) = result;
+    Block::ToolResult {
+        id,
+        output,
+        is_error,
+    }
 }
 
 impl Agent {
@@ -508,7 +546,13 @@ impl Agent {
     }
 
     /// The permission check after hooks: `Some(reason)` refuses the call.
-    fn check_permission(&self, name: &str, input: &Value, ui: &mut dyn FrontEnd) -> Option<String> {
+    fn check_permission(
+        &self,
+        id: &str,
+        name: &str,
+        input: &Value,
+        ui: &mut dyn FrontEnd,
+    ) -> Option<String> {
         use crate::permissions::{Rule, Verdict};
         let p = self.permissions();
         let (question, rule) = match p.decide(name, input, &self.cwd) {
@@ -559,7 +603,7 @@ impl Agent {
                 p.allow.push(r);
             }
         };
-        ui.event(Event::PermissionPreview { name, input });
+        ui.event(Event::PermissionPreview { id, name, input });
         match ui
             .permission(PermissionQuestion {
                 prompt: &question,
@@ -967,6 +1011,7 @@ impl Agent {
                     *shown = true;
                     searching = true;
                     ui.event(Event::ToolStart {
+                        id: None,
                         name: tools::WEB_SEARCH,
                         input: &json!({ "query": query }),
                     });
@@ -1209,10 +1254,14 @@ impl Agent {
             let (msg, stop, usage) = reply.into_message();
             self.context = usage.context();
             ui.event(Event::Usage(usage));
-            let calls: Vec<(String, String, Value)> = msg
+            let calls: Vec<ToolCall> = msg
                 .tool_calls()
                 .into_iter()
-                .map(|(id, name, input)| (id.into(), name.into(), input.clone()))
+                .map(|(id, name, input)| ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    input: input.clone(),
+                })
                 .collect();
             self.push(msg)?;
             rounds += 1;
@@ -1220,8 +1269,8 @@ impl Agent {
             if let (Some(max), false) = (over, calls.is_empty()) {
                 let content = calls
                     .into_iter()
-                    .map(|(id, _, _)| Block::ToolResult {
-                        id,
+                    .map(|call| Block::ToolResult {
+                        id: call.id,
                         output: "not run: the turn limit was reached".into(),
                         is_error: true,
                     })
@@ -1257,69 +1306,126 @@ impl Agent {
                 ui.event(Event::Stopped(&stop));
                 return Ok(());
             }
-            let mut results = Vec::new();
+            let mut results = Vec::with_capacity(calls.len());
             let mut stopped = false;
-            let mut hook_stop: Option<String> = None;
+            let mut hook_stop = None;
             let mut images = Vec::new();
-            // Agent calls start together after the loop: (result slot, id,
-            // input, context from PreToolUse, plan).
-            let mut pending: Vec<(usize, String, Value, Vec<String>, crate::subagent::Planned)> =
-                Vec::new();
-            for (id, name, input) in calls {
-                stopped = stopped || ui.interrupted();
-                let mut input_path = None;
-                // A reply cut off at max_tokens can end inside a tool call.
-                let result = if stopped {
-                    Err("not run: the user stopped the turn".into())
-                } else if let Some(reason) = &hook_stop {
-                    Err(format!("not run: a hook ended the turn ({reason})"))
-                } else if !self.tools.iter().any(|t| t.name == name)
-                    && !self.held.iter().any(|t| t.name == name)
-                {
-                    Err(format!("no tool named {name} here"))
-                } else if name == LOAD_TOOLS {
-                    self.load_tools(&id, &input)
-                } else if stop == Stop::MaxTokens {
-                    Err("the reply hit the output limit before this call was complete".into())
-                } else if name == "Agent"
-                    && let Some(host) = self.subagents.clone()
-                {
-                    match self.plan_agent(&id, input, &host, ui) {
-                        Ok((input, context, plan)) => {
-                            pending.push((results.len(), id.clone(), input, context, plan));
-                            Ok(String::new())
-                        }
-                        Err((r, end)) => {
-                            hook_stop = end;
-                            r
-                        }
+            // Resolve all questions before starting any call. PreToolUse
+            // runs here because it can rewrite input or decide permission.
+            let mut pre_stop: Option<String> = None;
+            let mut calls = calls
+                .into_iter()
+                .map(|mut call| {
+                    stopped = stopped || ui.interrupted();
+                    let prepared =
+                        self.prepare_tool(&mut call, &stop, pre_stop.as_deref(), stopped, ui);
+                    if let PreparedTool::Done {
+                        stop: Some(reason), ..
+                    } = &prepared
+                    {
+                        pre_stop = Some(reason.clone());
                     }
-                } else {
-                    // The path as run, after any hook rewrote the input.
-                    let (r, end, ran) = self.run_tool(&id, &name, input, ui);
-                    input_path = ran["file_path"].as_str().map(String::from);
-                    stopped = matches!(&r, Err(e) if e.ends_with(tools::STOPPED));
-                    hook_stop = end;
-                    r
-                };
-                let (output, is_error) = match result {
-                    Ok(o) => (o, false),
-                    Err(e) => (e, true),
-                };
-                if name == "Read" && !is_error && output.starts_with("[image") {
-                    let path = input_path.as_deref().unwrap_or_default();
-                    match crate::context::image_block(&tools::resolve(&self.cwd, path)) {
-                        Ok((block, _)) => images.push(block),
-                        Err(e) => images.push(Block::Text {
-                            text: format!("[{path}: {e}]"),
-                        }),
+                    (call, prepared)
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .peekable();
+            // Agent calls start together after the other tools finish.
+            let mut pending = Vec::new();
+            while let Some(first) = calls.next() {
+                stopped = stopped || ui.interrupted();
+                let mut batch = vec![first];
+                let parallel = !stopped && hook_stop.is_none() && self.parallel_tool(&batch[0], ui);
+                if parallel {
+                    while batch.len() < MAX_PARALLEL_TOOLS
+                        && calls
+                            .peek()
+                            .is_some_and(|call| self.parallel_tool(call, ui))
+                    {
+                        batch.push(calls.next().unwrap());
                     }
                 }
-                results.push(Block::ToolResult {
-                    id,
-                    output,
-                    is_error,
-                });
+                let cancel = Arc::new(AtomicBool::new(false));
+                let mut reads = (parallel && (batch.len() > 1 || batch[0].0.name == "WebFetch"))
+                    .then(|| self.start_reads(&batch, cancel.clone()))
+                    .into_iter()
+                    .flatten();
+                for (call, prepared) in batch {
+                    let result = match prepared {
+                        PreparedTool::Done { result, stop } => {
+                            hook_stop = hook_stop.or(stop);
+                            result
+                        }
+                        PreparedTool::Run { refusal, context } => {
+                            let read = reads.next();
+                            let skip = if stopped {
+                                Some(format!("not run: {}", tools::STOPPED))
+                            } else {
+                                hook_stop.as_ref().map(|reason| {
+                                    format!("not run: a hook ended the turn ({reason})")
+                                })
+                            };
+                            if let Some(reason) = skip {
+                                call.start(ui);
+                                let result = Err(reason);
+                                ui.event(Event::ToolEnd(&result));
+                                if read.is_some() {
+                                    self.post_tool(
+                                        &call.id,
+                                        &call.name,
+                                        &call.input,
+                                        result,
+                                        context,
+                                        ui,
+                                    )
+                                    .0
+                                } else {
+                                    result
+                                }
+                            } else if call.name == "Agent"
+                                && let Some(host) = &self.subagents
+                            {
+                                match self.plan_agent(&call, refusal, context, host, ui) {
+                                    Ok((context, plan)) => {
+                                        pending.push((
+                                            results.len(),
+                                            call.id.clone(),
+                                            call.input.clone(),
+                                            context,
+                                            plan,
+                                        ));
+                                        Ok(String::new())
+                                    }
+                                    Err((result, end)) => {
+                                        hook_stop = end;
+                                        result
+                                    }
+                                }
+                            } else {
+                                let (result, end, cancelled) =
+                                    self.run_tool(&call, refusal, context, read, &cancel, ui);
+                                stopped |= cancelled;
+                                hook_stop = end;
+                                if hook_stop.is_some() {
+                                    cancel.store(true, Ordering::Relaxed);
+                                }
+                                result
+                            }
+                        }
+                    };
+                    if call.name == "Read"
+                        && matches!(&result, Ok(output) if output.starts_with("[image"))
+                    {
+                        let path = call.input["file_path"].as_str().unwrap_or_default();
+                        match crate::context::image_block(&tools::resolve(&self.cwd, path)) {
+                            Ok((block, _)) => images.push(block),
+                            Err(e) => images.push(Block::Text {
+                                text: format!("[{path}: {e}]"),
+                            }),
+                        }
+                    }
+                    results.push(tool_result(call.id, result));
+                }
             }
             if !pending.is_empty() {
                 let host = self.subagents.clone().expect("pending agents have a host");
@@ -1359,15 +1465,7 @@ impl Agent {
                     stopped = stopped || matches!(&out, Err(e) if e.ends_with(tools::STOPPED));
                     let (out, end) = self.post_tool(&id, "Agent", &input, out, context, ui);
                     hook_stop = hook_stop.or(end);
-                    let (output, is_error) = match out {
-                        Ok(o) => (o, false),
-                        Err(e) => (e, true),
-                    };
-                    results[slot] = Block::ToolResult {
-                        id,
-                        output,
-                        is_error,
-                    };
+                    results[slot] = tool_result(id, out);
                 }
             }
             // Images a Read or an MCP tool returned follow the results.
@@ -1643,36 +1741,55 @@ impl Agent {
         }
     }
 
-    /// PreToolUse for one call: the input to run (a hook may rewrite it), a
-    /// refusal if the call must not run, and context hooks added. `Err` when
-    /// a hook ended the turn.
-    #[allow(clippy::type_complexity)]
-    fn pre_tool(
+    fn prepare_tool(
         &self,
-        id: &str,
-        name: &str,
-        mut input: Value,
+        call: &mut ToolCall,
+        stop: &Stop,
+        hook_stop: Option<&str>,
+        stopped: bool,
         ui: &mut dyn FrontEnd,
-    ) -> Result<(Value, Option<String>, Vec<String>), (Result<String, String>, Option<String>, Value)>
-    {
+    ) -> PreparedTool {
+        let result = if stopped {
+            Err(format!("not run: {}", tools::STOPPED))
+        } else if let Some(reason) = hook_stop {
+            Err(format!("not run: a hook ended the turn ({reason})"))
+        } else if !self
+            .tools
+            .iter()
+            .chain(&self.held)
+            .any(|t| t.name == call.name)
+        {
+            Err(format!("no tool named {} here", call.name))
+        } else if call.name == LOAD_TOOLS {
+            self.load_tools(&call.id, &call.input)
+        } else if *stop == Stop::MaxTokens {
+            Err("the reply hit the output limit before this call was complete".into())
+        } else {
+            return self.pre_tool(call, ui);
+        };
+        PreparedTool::Done { result, stop: None }
+    }
+
+    /// PreToolUse can rewrite the call before permission or scheduling.
+    fn pre_tool(&self, call: &mut ToolCall, ui: &mut dyn FrontEnd) -> PreparedTool {
+        let ToolCall { id, name, input } = call;
         let fields = json!({"tool_name": name, "tool_input": input, "tool_use_id": id});
         let pre = self.hook(Hook::PreToolUse, Some(name), fields, ui);
         if let Some(reason) = pre.stop {
-            return Err((
-                Err(format!("not run: a hook ended the turn ({reason})")),
-                Some(reason),
-                input,
-            ));
+            return PreparedTool::Done {
+                result: Err(format!("not run: a hook ended the turn ({reason})")),
+                stop: Some(reason),
+            };
         }
         if let Some(changed) = pre.updated_input {
-            input = changed;
+            *input = changed;
         }
         let refusal = match (pre.block, pre.permission) {
             (Some(reason), _) | (_, Some(Permission::Deny(reason))) => {
                 Some(format!("blocked by a hook: {reason}"))
             }
             (None, Some(Permission::Allow)) => None,
-            (None, None) => self.check_permission(name, &input, ui),
+            (None, None) => self.check_permission(id, name, input, ui),
             (None, Some(Permission::Ask(reason))) => {
                 let why = if reason.is_empty() {
                     String::new()
@@ -1684,11 +1801,15 @@ impl Agent {
                     .or(input["file_path"].as_str())
                     .or(input["description"].as_str())
                     .unwrap_or("");
+                ui.event(Event::PermissionPreview { id, name, input });
                 (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
                     .then(|| format!("the user declined this call{why}"))
             }
         };
-        Ok((input, refusal, pre.context))
+        PreparedTool::Run {
+            refusal,
+            context: pre.context,
+        }
     }
 
     /// PostToolUse for one call: the result with anything hooks added, and
@@ -1731,102 +1852,156 @@ impl Agent {
         (result, post.stop)
     }
 
+    /// Adjacent local reads, searches and fetches can overlap. File changes
+    /// and shell calls are barriers, including aliases of the same path.
+    /// Tools with other side effects or front-end I/O stay in call order.
+    fn parallel_tool(
+        &self,
+        (call, prepared): &(ToolCall, PreparedTool),
+        ui: &dyn FrontEnd,
+    ) -> bool {
+        matches!(prepared, PreparedTool::Run { refusal: None, .. })
+            && matches!(call.name.as_str(), "Read" | "Grep" | "Glob" | "WebFetch")
+            && self.scope.is_none()
+            && !self.mcp.owns(&call.name)
+            && ui.local_tool(&call.name, &call.input)
+    }
+
+    fn start_reads(
+        &self,
+        batch: &[(ToolCall, PreparedTool)],
+        cancel: Arc<AtomicBool>,
+    ) -> Vec<mpsc::Receiver<Result<String, String>>> {
+        let (jobs, replies): (Vec<_>, Vec<_>) = batch
+            .iter()
+            .map(|(call, _)| {
+                let (tx, rx) = mpsc::channel();
+                ((call.name.clone(), call.input.clone(), tx), rx)
+            })
+            .unzip();
+        let cwd = self.cwd.clone();
+        let modules = self.modules;
+        // As with a provider stream, the turn can stop waiting on blocking
+        // read-only I/O. The supervisor owns everything its workers need.
+        std::thread::spawn(move || {
+            std::thread::scope(|workers| {
+                for (name, input, tx) in jobs {
+                    let (cwd, cancel) = (&cwd, &cancel);
+                    workers.spawn(move || {
+                        let mut stopped = |_: Option<&str>| cancel.load(Ordering::Relaxed);
+                        if !stopped(None) {
+                            let result = tools::run_with(modules, &name, &input, cwd, &mut stopped);
+                            let _ = tx.send(result);
+                        }
+                    });
+                }
+            });
+        });
+        replies
+    }
+
     fn run_tool(
         &self,
-        id: &str,
-        name: &str,
-        input: Value,
+        call: &ToolCall,
+        refusal: Option<String>,
+        context: Vec<String>,
+        read: Option<mpsc::Receiver<Result<String, String>>>,
+        cancel: &AtomicBool,
         ui: &mut dyn FrontEnd,
-    ) -> (Result<String, String>, Option<String>, Value) {
-        let (input, refusal, context) = match self.pre_tool(id, name, input, ui) {
-            Ok(x) => x,
-            Err(done) => return done,
-        };
+    ) -> (Result<String, String>, Option<String>, bool) {
+        let ToolCall { id, name, input } = call;
+        call.start(ui);
         let refusal = refusal.or_else(|| {
             self.scope
                 .as_ref()
-                .and_then(|s| s.refuse(name, &input, &self.cwd))
+                .and_then(|s| s.refuse(name, input, &self.cwd))
         });
-        let result = match refusal {
-            Some(r) => {
-                // Show refused calls too, so the user sees what was asked.
-                ui.event(Event::ToolStart {
-                    name,
-                    input: &input,
-                });
-                let r = Err(r);
-                ui.event(Event::ToolEnd(&r));
-                r
-            }
-            None => {
-                ui.event(Event::ToolStart {
-                    name,
-                    input: &input,
-                });
-                if matches!(name, "Write" | "Edit") && !self.mcp.owns(name) {
-                    self.remember_original(&input);
+        let mut result = if let Some(reason) = refusal {
+            Err(reason)
+        } else if let Some(read) = read {
+            loop {
+                if ui.interrupted() {
+                    cancel.store(true, Ordering::Relaxed);
+                    break Err(tools::STOPPED.into());
                 }
-                let r = if let Some((r, images)) = ui.remote_tool(name, &input) {
-                    self.keep_images(images);
-                    r
-                } else if self.mcp.owns(name) {
-                    let (r, images) = self.mcp.call(name, &input, &mut || ui.interrupted());
-                    self.keep_images(images);
-                    r
-                } else {
-                    // The newest line the command printed, as last shown.
-                    let mut shown: Option<String> = None;
-                    let result =
-                        tools::run_with(self.modules, name, &input, &self.cwd, &mut |line| {
-                            if let Some(line) = line
-                                && shown.as_deref() != Some(line)
-                            {
-                                ui.event(Event::CommandLine(Some(line)));
-                                shown = Some(line.to_string());
-                            }
-                            ui.interrupted()
-                        });
-                    if shown.is_some() {
-                        ui.event(Event::CommandLine(None));
+                match read.recv_timeout(Duration::from_millis(20)) {
+                    Ok(result) => break result,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {
+                        break Err("the tool thread ended without a result".into());
                     }
-                    result
-                };
-                let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
-                let r = match (name, r, prompt) {
-                    ("WebFetch", Ok(page), Some(prompt)) => match self.digest(&page, prompt, ui) {
-                        Err(e) if e == ABORTED => Err(format!("not finished: {}", tools::STOPPED)),
-                        Err(e) => Ok(format!(
-                            "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
-                        )),
-                        ok => ok,
-                    },
-                    (_, r, _) => r,
-                };
-                ui.event(Event::ToolEnd(&r));
-                r
+                }
             }
+        } else {
+            if matches!(name.as_str(), "Write" | "Edit") && !self.mcp.owns(name) {
+                self.remember_original(input);
+            }
+            self.run_local_or_remote(name, input, ui)
         };
-        let (result, stop) = self.post_tool(id, name, &input, result, context, ui);
-        (result, stop, input)
+        if name == "WebFetch"
+            && let Ok(page) = &result
+            && let Some(prompt) = input["prompt"].as_str().filter(|p| !p.trim().is_empty())
+        {
+            result = match self.digest(page, prompt, ui) {
+                Err(e) if e == ABORTED => {
+                    cancel.store(true, Ordering::Relaxed);
+                    Err(format!("not finished: {}", tools::STOPPED))
+                }
+                Err(e) => Ok(format!(
+                    "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
+                )),
+                ok => ok,
+            };
+        }
+        let stopped = matches!(&result, Err(e) if e.ends_with(tools::STOPPED));
+        ui.event(Event::ToolEnd(&result));
+        let (result, end) = self.post_tool(id, name, input, result, context, ui);
+        (result, end, stopped)
     }
 
-    /// PreToolUse and planning for an Agent call. `Err` holds the finished
-    /// result (refused, invalid, or the turn ended) and any hook stop.
+    fn run_local_or_remote(
+        &self,
+        name: &str,
+        input: &Value,
+        ui: &mut dyn FrontEnd,
+    ) -> Result<String, String> {
+        if let Some((result, images)) = ui.remote_tool(name, input) {
+            self.keep_images(images);
+            return result;
+        }
+        if self.mcp.owns(name) {
+            let (result, images) = self.mcp.call(name, input, &mut || ui.interrupted());
+            self.keep_images(images);
+            return result;
+        }
+        let mut shown: Option<String> = None;
+        let result = tools::run_with(self.modules, name, input, &self.cwd, &mut |line| {
+            if let Some(line) = line
+                && shown.as_deref() != Some(line)
+            {
+                ui.event(Event::CommandLine(Some(line)));
+                shown = Some(line.to_string());
+            }
+            ui.interrupted()
+        });
+        if shown.is_some() {
+            ui.event(Event::CommandLine(None));
+        }
+        result
+    }
+
+    /// Plans an approved Agent call. The child starts after the other tools.
     #[allow(clippy::type_complexity)]
     fn plan_agent(
         &self,
-        id: &str,
-        input: Value,
+        call: &ToolCall,
+        refusal: Option<String>,
+        context: Vec<String>,
         host: &crate::subagent::Host,
         ui: &mut dyn FrontEnd,
-    ) -> Result<
-        (Value, Vec<String>, crate::subagent::Planned),
-        (Result<String, String>, Option<String>),
-    > {
-        let (input, refusal, context) = match self.pre_tool(id, "Agent", input, ui) {
-            Ok(x) => x,
-            Err((r, end, _)) => return Err((r, end)),
-        };
+    ) -> Result<(Vec<String>, crate::subagent::Planned), (Result<String, String>, Option<String>)>
+    {
+        let ToolCall { id, input, .. } = call;
         let names: Vec<String> = self
             .tools
             .iter()
@@ -1844,12 +2019,9 @@ impl Agent {
         };
         let planned = match refusal {
             Some(r) => Err(r),
-            None => host.prepare(&input, &parent),
+            None => host.prepare(input, &parent),
         };
-        ui.event(Event::ToolStart {
-            name: "Agent",
-            input: &input,
-        });
+        call.start(ui);
         match planned {
             Ok(mut plan) => {
                 plan.call = id.to_string();
@@ -1872,12 +2044,12 @@ impl Agent {
                     let before = &self.messages[..self.messages.len().saturating_sub(1)];
                     plan.spec.history = Some(compact::transcript(before));
                 }
-                Ok((input, context, plan))
+                Ok((context, plan))
             }
             Err(e) => {
                 let r = Err(e);
                 ui.event(Event::ToolEnd(&r));
-                Err(self.post_tool(id, "Agent", &input, r, context, ui))
+                Err(self.post_tool(id, "Agent", input, r, context, ui))
             }
         }
     }
@@ -1906,7 +2078,8 @@ mod tests {
         );
         let refuse = |a: &Agent, mode, name: &str, input: Value| {
             a.set_mode(mode);
-            a.check_permission(name, &input, &mut Nobody).unwrap()
+            a.check_permission("test", name, &input, &mut Nobody)
+                .unwrap()
         };
         a.set_permissions(Permissions::default());
         let bash = json!({"command": "git diff --stat"});
@@ -1934,6 +2107,10 @@ mod tests {
         choices: Vec<Option<usize>>,
     }
     impl FrontEnd for Log {
+        fn local_tool(&self, _: &str, _: &Value) -> bool {
+            true
+        }
+
         fn can_ask_permission(&self) -> bool {
             true
         }
@@ -2047,7 +2224,7 @@ mod tests {
                     Event::ThinkingText(text) => format!("thought {text:?}"),
                     Event::ToolCallDelta(name) => format!("call {name}"),
                     Event::ToolInputDelta(part) => format!("input {part:?}"),
-                    Event::ToolStart { name, input } => {
+                    Event::ToolStart { name, input, .. } => {
                         self.1 = true;
                         format!("start {name} {input}")
                     }
