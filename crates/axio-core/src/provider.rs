@@ -572,6 +572,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn responses_model_listing_allows_a_server_without_a_models_route() {
+        use crate::testserve::serve;
+        for status in [404, 405] {
+            let server = serve(move |_| {
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            });
+            let list = get_json_within(
+                &format!("{}/models", server.base),
+                &[],
+                ErrorDetails::Responses,
+                LIST_WAIT,
+            );
+            assert!(
+                list.and_then(|list| model_ids(&list))
+                    .is_ok_and(|ids| ids.is_empty()),
+                "expected an empty list for {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_rejects_unsafe_model_ids() {
+        use serde_json::json;
+        let limit = "é".repeat(100);
+        let list = json!({"data":[
+            {"id":"org/valid"}, {"id":limit}, {"id":"é".repeat(101)},
+            {"id":"line\nbreak"}, {"id":"with\tcontrol"}, {"id":"control\u{1b}"},
+            {"id":"bidi\u{202e}"}, {"id":"bidi\u{2067}"}, {"id":"line\u{2028}separator"}
+        ]});
+        assert!(
+            model_ids(&list).is_ok_and(|ids| ids == ["org/valid", limit.as_str()]),
+            "discovery must keep only the valid model IDs"
+        );
+    }
+
+    #[test]
     fn credentials_never_follow_a_redirect() {
         use crate::testserve::{ok, redirect, serve};
         let other = serve(|_| ok("{}"));

@@ -231,6 +231,84 @@ fn lists_models_from_a_configured_responses_endpoint() {
 }
 
 #[test]
+fn responses_model_discovery_uses_a_short_timeout() {
+    let home =
+        std::env::temp_dir().join(format!("axio-acp-responses-timeout-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (accepted, start) = std::sync::mpsc::channel();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (_stream, _) = listener.accept().unwrap();
+        accepted.send(std::time::Instant::now()).unwrap();
+        let _ = wait.recv();
+    });
+    let r = options_of(
+        &home,
+        &home,
+        &[
+            ("RESPONSES_BASE_URL", &base),
+            ("RESPONSES_API_KEY", "fixture"),
+        ],
+    );
+    let elapsed = start
+        .try_recv()
+        .expect("a discovery request reached the server")
+        .elapsed();
+    drop(finish);
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(r["result"].is_object());
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "discovery waited {elapsed:?}"
+    );
+}
+
+#[test]
+fn https_responses_discovery_uses_connect_without_sending_the_bearer_key() {
+    let home =
+        std::env::temp_dir().join(format!("axio-acp-responses-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let (send, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        let lines: Vec<_> = BufReader::new(stream)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        let connect = lines
+            .first()
+            .is_some_and(|line| line.starts_with("CONNECT 127.0.0.1:9 "));
+        let no_bearer = lines.iter().all(|line| {
+            !line.to_ascii_lowercase().starts_with("authorization:")
+                && !line.contains("fixture-key")
+        });
+        send.send((connect, no_bearer)).unwrap();
+    });
+    let r = options_of(
+        &home,
+        &home,
+        &[
+            ("RESPONSES_BASE_URL", "https://127.0.0.1:9/v1"),
+            ("RESPONSES_API_KEY", "fixture-key"),
+            ("HTTPS_PROXY", &proxy_url),
+            ("ALL_PROXY", &proxy_url),
+            ("NO_PROXY", ""),
+        ],
+    );
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(r["result"].is_object());
+    assert_eq!(received.try_recv().ok(), Some((true, true)));
+}
+
+#[test]
 fn options_say_who_is_signed_in() {
     let home = std::env::temp_dir().join(format!("axio-acp-signed-in-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

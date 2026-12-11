@@ -288,6 +288,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn url_validation_explains_each_rejection() {
+        for (url, rule) in [
+            ("", "missing"),
+            ("ftp://localhost/v1", "scheme"),
+            ("https://user@localhost/v1", "userinfo"),
+            ("https://localhost/v1?q=x", "query"),
+            ("https://localhost/v1#part", "fragment"),
+        ] {
+            let error = base(url.to_owned()).unwrap_err();
+            assert!(error.contains(rule), "expected the {rule} rule in {error}");
+            assert!(error.contains("RESPONSES_BASE_URL"));
+        }
+    }
+
+    #[test]
+    fn reads_structured_arguments_and_keeps_interleaved_deltas_with_their_item() {
+        let stream = r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"object","name":"Read","arguments":{"file_path":"note"}}}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"array","name":"Read","arguments":["note"]}}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_a","delta":"{\"file_"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_b","delta":"{\"other\":true}"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_a","delta":"path\":\"a\"}"}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_a","call_id":"a","name":"Read","arguments":""}}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_b","call_id":"b","name":"Read","arguments":""}}
+
+data: {"type":"response.completed"}
+
+"#;
+        let reply = super::super::with_model("responses/test", |req| {
+            parse_stream(stream.as_bytes(), req, &mut |_| {})
+        })
+        .unwrap();
+        let inputs: Vec<_> = reply
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Block::ToolCall { input, .. } => Some(input.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                json!({"file_path":"note"}),
+                json!(["note"]),
+                json!({"file_path":"a"}),
+                json!({"other":true})
+            ]
+        );
+    }
+
+    #[test]
     fn reads_reasoning_text_and_tool_calls_in_order() {
         let stream = r#"data: {"type":"response.output_item.added","item":{"type":"reasoning"}}
 

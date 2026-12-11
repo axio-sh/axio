@@ -40,8 +40,9 @@ impl Home {
         home
     }
 
-    fn run(&self, env: &[(&str, &str)]) -> (bool, Vec<Value>) {
-        let output = Command::new(env!("CARGO_BIN_EXE_axio"))
+    fn command(&self, env: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
+        command
             .args([
                 "--no-session",
                 "--no-project-config",
@@ -50,18 +51,26 @@ impl Home {
                 "-m",
                 "responses/fixture",
                 "-p",
-                "--output-format",
-                "stream-json",
-                "--permission-mode",
-                "bypassPermissions",
-                "say hi",
             ])
             .current_dir(self.0.join("work"))
             .env("AXIO_HOME", &self.0)
             .env_remove("RESPONSES_BASE_URL")
             .env_remove("RESPONSES_API_KEY")
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, env: &[(&str, &str)]) -> (bool, Vec<Value>) {
+        let output = self
+            .command(env)
+            .args([
+                "--output-format",
+                "stream-json",
+                "--permission-mode",
+                "bypassPermissions",
+                "say hi",
+            ])
             .output()
             .unwrap();
         let lines = String::from_utf8(output.stdout).unwrap();
@@ -158,7 +167,10 @@ fn streams_text_and_usage_with_an_environment_key() {
     assert_eq!(result["usage"]["input"], 9);
     assert_eq!(result["usage"]["output"], 5);
     assert_eq!(result["usage"]["cacheRead"], 3);
-    assert_eq!(requests.try_recv().unwrap()["input"][0]["role"], "user");
+    let request = requests.try_recv().unwrap();
+    assert_eq!(request["input"][0]["role"], "user");
+    assert!(request.get("include").is_none());
+    assert!(request.get("reasoning").is_none());
 }
 
 #[test]
@@ -244,5 +256,101 @@ fn refuses_to_follow_a_redirect_from_the_configured_endpoint() {
     match other.accept() {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
         _ => panic!("the CLI contacted the redirect destination"),
+    }
+}
+
+#[test]
+fn remote_http_requires_explicit_opt_in() {
+    // An invalid header prevents a network call even if transport validation regresses.
+    let home = Home::new(
+        "remote-http",
+        json!({"responses":{
+            "baseUrl":"http://192.0.2.1/v1", "apiKey":"invalid\nheader"
+        }}),
+    );
+    assert_error(&home, &[], &["HTTPS", "allowInsecureHttp"]);
+}
+
+#[test]
+fn remote_http_opt_in_warns_on_each_start_without_a_prompt() {
+    let home = Home::new(
+        "remote-http-warning",
+        json!({"responses":{
+            "baseUrl":"http://192.0.2.1/v1", "apiKey":KEY, "allowInsecureHttp":true
+        }}),
+    );
+    for _ in 0..2 {
+        let output = home.command(&[]).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(!stderr.contains(KEY), "startup printed the bearer key");
+        assert!(stderr.contains("no prompt"), "{stderr}");
+        assert!(
+            stderr.contains("warning:") && stderr.contains("192.0.2.1"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn environment_url_and_key_must_be_set_together() {
+    let (saved, saved_requests) = serve(vec![(200, "", TEXT)]);
+    let (other, other_requests) = serve(vec![(200, "", TEXT)]);
+    let home = Home::new(
+        "paired",
+        json!({"responses":{"baseUrl":saved,"apiKey":KEY}}),
+    );
+    for env in [
+        [("RESPONSES_BASE_URL", other.as_str())],
+        [("RESPONSES_API_KEY", KEY)],
+    ] {
+        assert_error(
+            &home,
+            &env,
+            &["RESPONSES_BASE_URL", "RESPONSES_API_KEY", "together"],
+        );
+    }
+    assert!(saved_requests.try_recv().is_err());
+    assert!(other_requests.try_recv().is_err());
+}
+
+#[test]
+fn redacts_a_reflected_key_from_http_and_stream_errors() {
+    let body = json!({"error":{"message":format!("gateway failed: {KEY}")}}).to_string();
+    let (base, _requests) = serve(vec![(500, "Retry-After: 0\r\n", &body); 5]);
+    let home = Home::new(
+        "redacted-http",
+        json!({"responses":{"baseUrl":base,"apiKey":KEY}}),
+    );
+    assert_error(&home, &[], &["500", "gateway failed", "[redacted]"]);
+
+    let stream = format!(
+        "data: {}\n\n",
+        json!({"type":"error", "message":format!("stream failed: {KEY}")})
+    );
+    let (base, _requests) = serve(vec![(200, "", &stream)]);
+    let home = Home::new(
+        "redacted-sse",
+        json!({"responses":{"baseUrl":base,"apiKey":KEY}}),
+    );
+    assert_error(&home, &[], &["stream failed", "[redacted]"]);
+}
+
+#[test]
+fn reports_actual_403_404_and_405_errors_without_repeating_the_key() {
+    for (status, reason) in [
+        (403, "model_disallowed"),
+        (404, "model_not_found"),
+        (405, "method_not_allowed"),
+    ] {
+        let body =
+            json!({"error":{"code":reason,"message":format!("gateway detail {KEY}")}}).to_string();
+        let (base, _requests) = serve(vec![(status, "", &body)]);
+        let home = Home::new(reason, json!({"responses":{"baseUrl":base,"apiKey":KEY}}));
+        assert_error(
+            &home,
+            &[],
+            &[&status.to_string(), reason, "gateway detail [redacted]"],
+        );
     }
 }
