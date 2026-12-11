@@ -49,7 +49,13 @@ Linux-only benchmark): [`scripts/ci-scope.sh`](scripts/ci-scope.sh) holds
 the list, and CI runs the base branch's copy of it. Add the `ci:macos` label
 to run macOS anyway. On a pull request from a fork, the label takes effect
 at the next push, or when a maintainer closes and reopens the pull request.
-Main and a nightly run always cover every platform.
+Main and a nightly run always cover every platform. The release
+artifacts (`pull request artifacts`) build only when a build input changes
+(Cargo files, build scripts, the build and release workflows, the
+installers; [`scripts/build-scope.sh`](scripts/build-scope.sh) holds the
+list), or with the `ci:build` label; main builds every commit through
+dev-release. The builds are not a required check, but when they ran on a
+pull request, they must be green before it merges.
 
 The macOS terminal checks only really ran from #191 (December 2026): before
 it, the runner had no `timeout` command, every check exited at once, and

@@ -2,22 +2,64 @@ name: pull request artifacts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
 
-# A new push makes the previous build of the same pull request useless.
+# A new push makes the previous build of the same pull request useless. A
+# label is its own group, so adding one never cancels a running build.
 concurrency:
-  group: pr-build-${{ github.event.pull_request.number }}
+  group: pr-build-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'event-push' }}
   cancel-in-progress: true
 
 jobs:
-  # Every PR builds, so the five build checks always report and can be
-  # required. Only PRs from this repository are stamped and uploaded: axd
-  # offers uploaded PR builds to install, and a fork's build must never be
-  # one of them.
+  # Builds only when a build input changed, or the ci:build label asks: ci
+  # already builds, lints and tests every change on every OS, and main
+  # builds every commit through dev-release. scripts/build-scope.sh holds
+  # the list; this runs the base branch's copy, so a pull request cannot
+  # change the rule for its own run. A label other than ci:build skips every
+  # job, so the run ends skipped and axd never picks it as a build.
+  scope:
+    if: >-
+      github.repository == 'axio-sh/axio' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:build')
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BUILD_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:build') && 'the ci:build label' || '' }}
+        run: |
+          # Builds when it cannot decide: no copy on the base branch, or a
+          # revision or the diff it cannot read.
+          if ! git cat-file -e "$BASE:scripts/build-scope.sh" 2> /dev/null; then
+            echo "the base branch has no scripts/build-scope.sh; building"
+            echo "build=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git show "$BASE:scripts/build-scope.sh" > "$RUNNER_TEMP/build-scope.sh" &&
+            merge_base=$(git merge-base "$BASE" "$HEAD") &&
+            bash "$RUNNER_TEMP/build-scope.sh" "$merge_base" "$HEAD"; then
+            exit 0
+          fi
+          echo "::warning::could not decide whether to build; building"
+          echo "build=true" | tee -a "$GITHUB_OUTPUT"
+
+  # Only PRs from this repository are stamped and uploaded: axd offers
+  # uploaded PR builds to install, and a fork's build must never be one of
+  # them.
   prepare:
-    if: github.repository == 'axio-sh/axio'
+    needs: scope
+    if: needs.scope.outputs.build == 'true'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.metadata.outputs.version }}
