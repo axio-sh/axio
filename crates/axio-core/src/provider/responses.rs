@@ -30,17 +30,20 @@ pub(crate) fn complete_at(
 ) -> Result<Reply, String> {
     let explained = |e: String| crate::chatgpt::explain(&e).unwrap_or(e);
     let url = format!("{api}/responses");
-    let body = wire_body(req);
-    let send = |token: &str| {
-        post_stream(
-            &url,
-            &[("authorization", format!("Bearer {token}"))],
-            &body,
-            ErrorDetails::ChatGpt,
-        )
-    };
-    let reader =
-        crate::chatgpt::with_retry("api-401", bearer()?, &send, again).map_err(explained)?;
+    // The body lives for the send and its retry, not the reply.
+    let reader = {
+        let body = wire_body(req);
+        let send = |token: &str| {
+            post_stream(
+                &url,
+                &[("authorization", format!("Bearer {token}"))],
+                &body,
+                ErrorDetails::ChatGpt,
+            )
+        };
+        crate::chatgpt::with_retry("api-401", bearer()?, &send, again)
+    }
+    .map_err(explained)?;
     parse_stream(reader, req, on).map_err(explained)
 }
 
