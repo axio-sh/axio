@@ -478,8 +478,8 @@ unknown `permissions.defaultMode` or a rule that does not parse, is refused,
 and so is a value of the wrong kind. Writes keep the file's other keys and
 nesting, hold a lock beside the file (`.settings.json.lock`) so two writers
 never lose each other's change, and replace the file whole through a
-temporary file, keeping its mode (`0600` for a new one). A file that does not
-parse or is not a JSON object is never written over.
+temporary file at `0600`, as `auth.json` is written. A file that does not
+parse, is not a JSON object or is not a regular file is never written over.
 
 `--project` reads and writes this project's `.axio/settings.json` instead.
 It says whether the project is trusted before writing, writes an untrusted

@@ -516,10 +516,10 @@ impl Record {
             .iter()
             .map(|(k, (f, a))| (k.clone(), json!({"fingerprint": f, "accepted": a})))
             .collect();
-        crate::settings::replace(
-            &home.join("imports.json"),
-            json!({"never": self.never, "items": items}),
-        )
+        let mut doc = serde_json::Map::new();
+        doc.insert("never".into(), json!(self.never));
+        doc.insert("items".into(), Value::Object(items));
+        crate::settings::replace(&home.join("imports.json"), doc)
     }
 
     /// Items not answered yet, or changed since.
