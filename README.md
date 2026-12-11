@@ -500,9 +500,12 @@ each with a default and skippable with Esc:
    Ollama Cloud, OpenCode Go or another OpenAI-compatible endpoint. The
    default is the first provider with a key already in the environment.
 2. **Default model**: that provider's models, on axio's default where the
-   list has it.
+   list has it. With no list, nothing is typed in (it would be saved and
+   sent as the model): `axio settings set model <provider>/<model>` sets it.
 3. **Import from other tools?**: only when `axio import` would find
-   something. Default: no.
+   something. Default: no. Yes takes skills and roles only: hooks, plugins
+   and MCP servers start programs, so they wait for `axio import`, which
+   lists each with what it runs.
 4. **Profile**: minimal, standard or full (see "Profiles and modules").
    Default: standard. The installer's `preset` in `pieces.json` does not
    answer it; only a profile in settings does.
@@ -513,8 +516,8 @@ each with a default and skippable with Esc:
 6. **Pieces to add**: the desktop app, dictation, both or none, noted in
    `~/.axio/pieces.json` for when pieces can be installed. Default: none.
 
-Each answer is saved as it is given (`pieces.json` under the same lock and
-whole-file replace as settings), and a question whose answer is already on
+Each answer is saved as it is given (`pieces.json` and `imports.json`
+under the same lock and whole-file replace as settings, created at 0600), and a question whose answer is already on
 disk (in settings, or in `~/.axio/pieces.json` from the installer) is not
 asked. The sign-in check is for the model axio would use: an `auth.json`
 with only MCP sign-ins, or another provider's key or `<NAME>_BASE_URL`, is

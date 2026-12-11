@@ -24,6 +24,13 @@ pub enum Kind {
     Unusable,
 }
 
+impl Kind {
+    /// Hooks, plugins and MCP servers start programs of their own.
+    pub fn runs_programs(&self) -> bool {
+        matches!(self, Kind::Hooks(_) | Kind::Plugin { .. } | Kind::Mcp(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Support {
     Works,
@@ -502,19 +509,17 @@ impl Record {
         }
     }
 
+    /// Replaces `imports.json` whole, as settings are written.
     pub fn save(&self, home: &Path) -> Result<(), String> {
         let items: serde_json::Map<String, Value> = self
             .items
             .iter()
             .map(|(k, (f, a))| (k.clone(), json!({"fingerprint": f, "accepted": a})))
             .collect();
-        std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
-        let path = home.join("imports.json");
-        std::fs::write(
-            &path,
-            format!("{:#}\n", json!({"never": self.never, "items": items})),
+        crate::settings::replace(
+            &home.join("imports.json"),
+            json!({"never": self.never, "items": items}),
         )
-        .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Items not answered yet, or changed since.
@@ -540,6 +545,23 @@ impl Record {
                     .is_some_and(|(f, a)| *a && *f == i.fingerprint)
             })
             .collect()
+    }
+
+    /// First run's "yes", after showing only the harnesses' names:
+    /// accepts the pending items axio can use that start no program
+    /// (skills, roles). Hooks, plugins and MCP servers are answered no, so
+    /// they wait for `axio import`, which lists each with what it runs.
+    /// Returns how many were accepted and how many usable ones left out.
+    pub fn accept_inert(&mut self, pending: &[&Item]) -> (usize, usize) {
+        let (mut taken, mut left) = (0, 0);
+        for item in pending {
+            let usable = !matches!(item.support, Support::No(_));
+            let take = usable && !item.kind.runs_programs();
+            taken += usize::from(take);
+            left += usize::from(usable && item.kind.runs_programs());
+            self.answer(item, take);
+        }
+        (taken, left)
     }
 
     pub fn answer(&mut self, item: &Item, accepted: bool) {
@@ -720,11 +742,13 @@ mod tests {
 
     #[test]
     fn the_record_is_private_and_never_written_over_an_odd_file() {
-        let home = std::env::temp_dir().join(format!("axio-import-record-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("axio-import-saved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let mut record = Record::default();
-        record.never = true;
+        let record = Record {
+            never: true,
+            ..Record::default()
+        };
         record.save(&home).unwrap();
         #[cfg(unix)]
         {

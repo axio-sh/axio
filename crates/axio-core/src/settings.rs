@@ -460,14 +460,33 @@ fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
 
 /// Changes the JSON object in `file` under a lock held from reading it to
 /// replacing it, so changes made at once by other axio processes are kept.
-/// The new file is written beside the old one (with its mode, or 0600 when
-/// new), synced, and takes its name, so a reader sees the old file or the
-/// new one and a failed write leaves the old one whole. A link is followed
-/// to the file it names. Refuses a file that does not parse or is not a
-/// JSON object.
+/// Refuses a file that does not parse or is not a JSON object; see
+/// [`replace`] for how the file is written.
 pub fn update_object(
     file: &Path,
     change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>,
+) -> Result<(), String> {
+    locked_replace(file, |target| {
+        let mut doc = read_doc(target)?.unwrap_or_default();
+        change(&mut doc)?;
+        Ok(serde_json::Value::Object(doc))
+    })
+}
+
+/// Writes `value` as the whole of `file`, for axio's own state, where a
+/// file that does not parse is only lost state. Under the same lock as
+/// [`update_object`], the new file is created beside the old one at 0600,
+/// given the old one's mode (0600 when new), synced, and takes its name, so
+/// a reader sees the old file or the new one and a failed write leaves the
+/// old one whole. A link is followed to the file it names; anything there
+/// but a regular file is refused.
+pub fn replace(file: &Path, value: serde_json::Value) -> Result<(), String> {
+    locked_replace(file, |_| Ok(value))
+}
+
+fn locked_replace(
+    file: &Path,
+    make: impl FnOnce(&Path) -> Result<serde_json::Value, String>,
 ) -> Result<(), String> {
     let target = match std::fs::symlink_metadata(file) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -475,6 +494,9 @@ pub fn update_object(
         }
         _ => file.to_path_buf(),
     };
+    if std::fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
+        return Err(format!("{} is not a regular file", target.display()));
+    }
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(format!("{} is not a file", target.display()));
     };
@@ -489,8 +511,7 @@ pub fn update_object(
         .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
     lock.lock()
         .map_err(|e| format!("could not lock {}: {e}", target.display()))?;
-    let mut doc = read_doc(&target)?.unwrap_or_default();
-    change(&mut doc)?;
+    let value = make(&target)?;
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -501,9 +522,11 @@ pub fn update_object(
     let temp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let written = (|| {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let mut f = open
             .open(&temp)
             .map_err(|e| format!("{}: {e}", temp.display()))?;
         #[cfg(unix)]
@@ -512,7 +535,7 @@ pub fn update_object(
             f.set_permissions(std::fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("{}: {e}", temp.display()))?;
         }
-        writeln!(f, "{:#}", serde_json::Value::Object(doc))
+        writeln!(f, "{value:#}")
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", temp.display()))?;
         std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))

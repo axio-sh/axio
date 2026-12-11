@@ -6,7 +6,7 @@ use crate::first_run::{self, Step};
 use crate::interactive::{self, ModelCache, note};
 use crate::menu::{self, Choice, Picker};
 use crate::provider::{self, Model};
-use crate::{settings, ui, workspace};
+use crate::{settings, ui};
 use std::path::{Path, PathBuf};
 
 /// Asks `steps` in order, before any session: what they save is what the
@@ -88,14 +88,15 @@ fn model(term: &mut ui::Term, home: &Path, models: &mut ModelCache, signed: Opti
     };
     interactive::load_models(std::slice::from_ref(&provider), models, term);
     let specs = models.get(&provider).cloned().unwrap_or_default();
+    // Free text here would be saved and sent as the model, even a key
+    // pasted by mistake: with no list, name the command instead.
     let spec = if specs.is_empty() {
-        let keys = term.keys.as_mut().expect("keys");
-        let question = format!("Default model ({provider}/…, Esc skips): ");
-        match menu::ask(keys, &question, false) {
-            Some(m) if m.contains('/') => m.trim().to_string(),
-            Some(m) => format!("{provider}/{}", m.trim()),
-            None => return,
-        }
+        return note(
+            term,
+            &format!(
+                "no model list from {provider}; axio settings set model {provider}/<model> sets the default"
+            ),
+        );
     } else {
         let recommended = specs.iter().position(|s| s == provider::DEFAULT_MODEL);
         let default = configured
@@ -127,38 +128,13 @@ fn model(term: &mut ui::Term, home: &Path, models: &mut ModelCache, signed: Opti
     );
 }
 
-/// Answers every startup question with "use everything that works".
-struct AcceptAll;
-
-impl workspace::SetupHost for AcceptAll {
-    fn notice(&mut self, _: workspace::Notice<'_>) {}
-    fn trust_project(&mut self, _: &Path, _: &[PathBuf]) -> Result<bool, String> {
-        Ok(false)
-    }
-    fn pick_session(&mut self, _: &[crate::session::Summary]) -> Result<usize, String> {
-        Err("no session to pick".into())
-    }
-    fn review_imports(
-        &mut self,
-        _: workspace::ImportReview<'_>,
-    ) -> Result<workspace::ImportDecision, String> {
-        Ok(workspace::ImportDecision::All)
-    }
-    fn choose_import(&mut self, _: &crate::import::Item) -> Result<bool, String> {
-        Ok(true)
-    }
-    fn executable(&mut self) -> Result<PathBuf, String> {
-        Err("no sub-agents here".into())
-    }
-}
-
 /// Only when `axio import` would find something. Default: no.
 fn import(term: &mut ui::Term, home: &Path) {
     let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return;
     };
     let items = crate::import::scan(&user_home);
-    let record = crate::import::Record::load(home);
+    let mut record = crate::import::Record::load(home);
     let pending = record.pending(&items);
     if record.never || pending.is_empty() {
         return;
@@ -172,7 +148,10 @@ fn import(term: &mut ui::Term, home: &Path) {
         ),
         Choice::new(
             "yes",
-            format!("use what works from {}", harnesses.join(", ")),
+            format!(
+                "skills and roles from {}; hooks, plugins and MCP servers wait for `axio import`",
+                harnesses.join(", ")
+            ),
         ),
     ];
     match pick(term, "Import from other tools?", choices, 0) {
@@ -184,19 +163,27 @@ fn import(term: &mut ui::Term, home: &Path) {
             serde_json::json!("off"),
             "import: no",
         ),
-        Some(_) => match workspace::imports(home, true, true, &mut AcceptAll) {
-            Ok(accepted) => save(
+        // Only harness names were shown, so nothing that starts a program
+        // is taken here: `axio import` lists each of those.
+        Some(_) => {
+            let (taken, left) = record.accept_inert(&pending);
+            if let Err(e) = record.save(home) {
+                return note(term, &format!("axio: {e}"));
+            }
+            let left = match left {
+                0 => String::new(),
+                n => format!(
+                    "; {n} hook, plugin or MCP server item(s) left for `axio import`, which lists each"
+                ),
+            };
+            save(
                 term,
                 home,
                 "importFromOtherHarnesses",
                 serde_json::json!("ask"),
-                &format!(
-                    "import: {} item(s) from other harnesses, from the next start",
-                    accepted.len()
-                ),
-            ),
-            Err(e) => note(term, &format!("axio: {e}")),
-        },
+                &format!("import: {taken} item(s) from other harnesses{left}"),
+            );
+        }
     }
 }
 
