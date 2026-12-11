@@ -711,6 +711,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A turn that fails mid-line, as in a string in a code block, closes
+    /// the colours it opened before the error prints, so neither the error
+    /// nor the shell after it comes out green.
+    #[test]
+    fn a_failed_turn_settles_the_markdown_before_the_error() {
+        let mut term = Term::new(&std::env::temp_dir(), false, true);
+        term.set_theme(None);
+        term.event(Event::Text("```rust\nlet s = \"open"));
+        term.event(Event::TurnError("provider error"));
+        assert_eq!(term.md.flush(), "", "settled when the turn failed");
+    }
+
     fn tool_lines(
         name: &str,
         input: &Value,
