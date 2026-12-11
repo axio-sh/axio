@@ -33,14 +33,14 @@
     },
     "overhead.minimal.tokens": {
       "unit": "tokens",
-      "held": 0,
+      "held": 770,
       "slack": 0,
       "source": "cargo test",
       "what": "system prompt and tool list of a turn, minimal profile, empty project"
     },
     "overhead.standard.tokens": {
       "unit": "tokens",
-      "held": 0,
+      "held": 1863,
       "slack": 0,
       "source": "cargo test",
       "what": "system prompt and tool list of a turn, standard profile, empty project"

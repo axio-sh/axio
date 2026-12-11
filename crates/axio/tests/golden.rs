@@ -312,6 +312,28 @@ fn fixture_command(root: &Path, home: &Path, work: &Path, port: u16) -> Command 
     axio
 }
 
+/// Waits for axio to exit, killing it at `deadline`; `root/stderr` says why.
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    root: &Path,
+    deadline: Instant,
+) -> std::process::ExitStatus {
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "axio timed out: {}",
+                fs::read_to_string(root.join("stderr")).unwrap()
+            );
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 #[path = "golden/adapters.rs"]
 mod adapters;
 
@@ -384,20 +406,7 @@ fn golden_cli_session() {
     .stdout(fs::File::create(root.join("stdout")).unwrap())
     .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!(
-                "axio timed out: {}",
-                fs::read_to_string(root.join("stderr")).unwrap()
-            );
-        }
-        std::thread::sleep(POLL);
-    };
+    let status = wait_for_exit(&mut child, root, deadline);
     drop(running);
     let stderr = fs::read_to_string(root.join("stderr")).unwrap();
     let stdout = fs::read_to_string(root.join("stdout")).unwrap();
@@ -499,20 +508,7 @@ fn first_request_overhead(profile: &str) -> u64 {
     .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
     let deadline = Instant::now() + LIMIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!(
-                "axio timed out: {}",
-                fs::read_to_string(root.join("stderr")).unwrap()
-            );
-        }
-        std::thread::sleep(POLL);
-    };
+    let status = wait_for_exit(&mut child, root, deadline);
     drop(running);
     let requests = normalize_json(&server.join().expect("model server"), &home, &work);
     assert!(

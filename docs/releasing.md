@@ -64,6 +64,11 @@ anything.
 
 ## After the release
 
+Run the bench on the tag (Actions → bench → Run workflow, with the tag
+selected) and lower each `held` in `bench/ratchet.json` that its Ratchets
+table marks "lower held to this", in a pull request. The ratchets only go
+down (`bench/README.md`, "Ratchets").
+
 Update the Homebrew formula from the published `SHA256SUMS` and merge it as
 `chore(release): homebrew formula for X.Y.Z`:
 
