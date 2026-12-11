@@ -443,6 +443,17 @@ fn command_help(command: &str) -> Option<&'static str> {
         #[cfg(feature = "gui")]
         "gui" => axio_gui::USAGE,
         "export" => export::USAGE,
+        "memory" => "Usage: axio memory [list | add <text> | edit <id> [--set <text>] | rm <id> | export | delete-all [--yes]] [--global | --project [<root>]]
+
+List is the default and accepts --json. Export writes JSON to stdout.
+The default scope is global. Bare --project finds the current project.
+Use -- before literal text starting with a dash. Edit uses EDITOR if no
+new text is given. Delete-all asks for confirmation
+on a terminal. Pass --yes to confirm when stdin is redirected.
+
+Entries are stored locally. Secret detection is not foolproof. Keep
+credentials in Axio's auth or secret store. Deleting memory leaves content
+hashes to prevent re-proposals. Session transcripts and exports are separate.",
         "profile" => {
             "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
         }
@@ -526,6 +537,11 @@ fn run() -> Result<ExitCode, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         axio_gui::main(&all[1..], &context::home(), &cwd)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "memory") {
+        #[path = "memory.rs"]
+        mod memory;
+        return memory::main(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "export") {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

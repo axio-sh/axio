@@ -218,6 +218,16 @@ read-only sub-agents are held to read-only by permission rules instead.
   directory unless `-s` names one, and `-o <file>` writes it to a file.
   A call's input and output are left out, because they hold whatever the
   tool saw, secrets included; `--full` adds them.
+- **Memory**: record a preference with `axio memory add "Prefer plain text"`.
+  `axio memory` lists the global scope and `--project` selects the current
+  project. Use `edit <id> --set <text>`, `rm <id>`, `export` or `delete-all`
+  to manage the selected scope. The command works without signing in.
+  Each scope is versioned JSON under `~/.axio/agent/memory/`, or
+  `$AXIO_HOME/memory/` when set. Project filenames are SHA-256 hashes of
+  canonical roots, and each file records its root. A scope holds up to 100
+  entries, 8,000 characters total and 1,000 characters per entry. Deletions
+  keep an id and content hash for future proposal checks. Secrets belong
+  in the credential store.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on
