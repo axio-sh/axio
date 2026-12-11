@@ -1,0 +1,108 @@
+name: workflow-guard
+
+# A pull request runs its own copy of ci.yml, so it could rewrite the gate.
+# This workflow runs main's copy instead (pull_request_target) and holds any
+# PR into main that changes .github/ until a maintainer labels it
+# workflows-reviewed. The pass belongs to the commit that was head when the
+# label was added: every push, and every change of base, removes the label.
+#
+# It checks out nothing and runs no code from the pull request.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+permissions: {}
+
+jobs:
+  workflow-guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Removing the label after a push or a change of base.
+      pull-requests: write
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          BASE_FROM: ${{ github.event.changes.base.ref.from }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          wanted=workflows-reviewed
+
+          # A check belongs to a commit, but this decision depends on the base
+          # too, so a pass is only ever minted against main.
+          current_base=$(gh api "repos/$REPO/pulls/$PR" --jq .base.ref)
+          if [ "$BASE" != main ] || [ "$current_base" != main ]; then
+            echo "This PR does not target main (event: $BASE, now: $current_base)."
+            exit 1
+          fi
+
+          # Old and new names, so a rename out of .github/ still counts.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          listed=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' | wc -l)
+          total=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          if [ "$listed" -lt "$total" ]; then
+            echo "GitHub lists $listed of $total changed files; review this PR by hand."
+            exit 1
+          fi
+          if ! grep -q '^\.github/' <<< "$files"; then
+            echo "No changes under .github/."
+            exit 0
+          fi
+
+          has_label() {
+            gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' | grep -qx "$wanted"
+          }
+          maintainer() {
+            local permission
+            permission=$(gh api "repos/$REPO/collaborators/$1/permission" --jq .permission)
+            case $permission in
+              admin|maintain|write) echo "$1 ($permission) reviewed the .github/ changes at $HEAD." ;;
+              *) echo "$1 has $permission access; a maintainer must add $wanted."; return 1 ;;
+            esac
+          }
+          same_head() {
+            local current
+            current=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+            if [ "$current" != "$HEAD" ]; then
+              echo "The PR moved from $HEAD to $current; review and label again."
+              return 1
+            fi
+          }
+
+          if [ "$ACTION" = synchronize ] || [ -n "$BASE_FROM" ]; then
+            if has_label; then
+              gh api -X DELETE "repos/$REPO/issues/$PR/labels/$wanted" > /dev/null
+              echo "Removed $wanted: the review was of an earlier commit or base."
+            fi
+            echo "This PR changes .github/. A maintainer adds $wanted after reviewing it."
+            exit 1
+          fi
+
+          if [ "$ACTION" = labeled ] && [ "$LABEL" = "$wanted" ]; then
+            same_head
+            maintainer "$SENDER"
+            exit 0
+          fi
+
+          # Title and body edits re-run this check. Every push and base change
+          # removes the label, so a label still present was added for this head.
+          if [ "$ACTION" = edited ] && has_label; then
+            same_head
+            labeler=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
+              --jq ".[] | select(.event == \"labeled\" and .label.name == \"$wanted\") | .actor.login" | tail -n 1)
+            maintainer "$labeler"
+            exit 0
+          fi
+
+          echo "This PR changes .github/. A maintainer adds $wanted after reviewing its latest commit."
+          exit 1
