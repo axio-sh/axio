@@ -88,6 +88,7 @@ $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $nul
 
 ```sh
 axd --pick     # main, an open pull request, several combined, a previous build, or the release
+axd --pick --allow-fork    # also list pull requests from forks, built locally
 axd            # run the chosen build; arguments pass through (axd -p "hello")
 axd --status   # the build that is running, and where its settings live
 axd --update   # build the current head of the chosen source, and axd itself when main changed it
@@ -112,6 +113,21 @@ commits (abc1234); run axd --update to build them`. `--update` is what
 builds that new commit. A pull request that merged or closed falls back to
 main once a main build is installed; until then the pull request build keeps
 running, and `--status` says so. Offline, the current build runs.
+
+A pull request from a fork, one whose head repository is not
+`axio-sh/axio` (or no longer exists), runs its own copy of `pr-build.yml`,
+so the fork controls its artifact. axd never downloads that artifact.
+`--pick` leaves forks out of the menu and says how many it left out; naming
+one in a combination is refused, and so is `--update` of one. With
+`--allow-fork` (after `--pick` or `--update`) forks are listed as
+`(fork: owner/repo)`, and axd prints a warning, then compiles the picked
+commit from its trusted clone: that runs the fork's code, `build.rs`
+included, on this machine. Before it downloads any pull request's
+artifact, axd checks that the pull request still comes from `axio-sh/axio`
+at the picked commit, and that the run is a successful `pull_request` run
+of `.github/workflows/pr-build.yml` for `axio-sh/axio` at that commit (and
+for that pull request, when GitHub names one). If a check fails, it does
+not download, and handles the pull request as it would a fork.
 
 axd records the commit it was built from. When main has changed
 `crates/axio-dev`, a crate it uses by path such as `crates/axio-core`, or

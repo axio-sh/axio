@@ -15,6 +15,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct Pin {
     pub number: u64,
     pub sha: String,
+    /// The head repository's full name as GitHub gave it when this pin was
+    /// made. `None` when GitHub gave none (a deleted fork) or on state
+    /// written before it was recorded; both count as a fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_repo: Option<String>,
+}
+
+impl Pin {
+    pub fn is_fork(&self) -> bool {
+        crate::github::is_fork(self.head_repo.as_deref())
+    }
 }
 
 /// What the user asked to run. `label` is `main`, `#173`, `#173+#175` or `release`.

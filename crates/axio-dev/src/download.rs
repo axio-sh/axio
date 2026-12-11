@@ -6,6 +6,15 @@
 //! Actions artifact when `gh` is installed and signed in. Combined pull
 //! requests, and anything missing, are built from source.
 //!
+//! A pull request from a fork is never downloaded: its `pr-build.yml` runs
+//! the fork's own copy of the workflow, so the fork controls the artifact.
+//! [`download_pr_artifact`] takes a [`SameRepoCommit`], which only a pin
+//! whose head repository is axio-sh/axio can give. Before it downloads, it
+//! asks again: the pull request must still come from axio-sh/axio at the
+//! picked commit ([`check_pull`]), and the run must be a successful
+//! `pull_request` run of `pr-build.yml` for axio-sh/axio at that commit
+//! ([`select_run`]). A failed check is handled as a fork is.
+//!
 //! A file axd writes is not given `com.apple.quarantine` (that attribute
 //! is set by browsers and some other apps, not by ureq). If the attribute is
 //! present anyway, axd stops and says how to clear it. It never strips
@@ -14,6 +23,7 @@
 use crate::github;
 use crate::hash;
 use crate::paths;
+use crate::state::Pin;
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,7 +34,19 @@ use std::time::Duration;
 pub enum Kind {
     Main,
     Pull,
+    /// One pull request from a fork: always compiled, never downloaded.
+    Fork,
     Combine,
+}
+
+/// What `pulls` is: main, one pull request, one from a fork, or several.
+pub fn kind(pulls: &[Pin]) -> Kind {
+    match pulls {
+        [] => Kind::Main,
+        [pin] if pin.is_fork() => Kind::Fork,
+        [_] => Kind::Pull,
+        _ => Kind::Combine,
+    }
 }
 
 /// `gh` on PATH, and whether `gh auth status` succeeded.
@@ -46,7 +68,7 @@ pub enum Method {
 /// prerelease has this platform's asset. It only affects main.
 pub fn method(kind: Kind, gh: Gh, has_dev_release: bool) -> Method {
     match kind {
-        Kind::Combine => Method::Build,
+        Kind::Combine | Kind::Fork => Method::Build,
         Kind::Pull => match gh {
             Gh::SignedIn => Method::DownloadArtifact,
             Gh::Absent | Gh::Present => Method::Build,
@@ -330,43 +352,164 @@ pub struct Artifact {
 /// receives the run id this list selected.
 pub const PR_WORKFLOW: &str = "pr-build.yml";
 
-pub fn run_list_args(commit: &str) -> Vec<String> {
+/// The `path` GitHub gives a run of [`PR_WORKFLOW`].
+pub const PR_WORKFLOW_PATH: &str = ".github/workflows/pr-build.yml";
+
+/// A pull request whose head repository is axio-sh/axio, at its full commit.
+/// The only way to name a pull request to [`download_pr_artifact`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameRepoCommit {
+    number: u64,
+    sha: String,
+}
+
+impl SameRepoCommit {
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub fn sha(&self) -> &str {
+        &self.sha
+    }
+}
+
+/// `None` for a pin from a fork (or one whose head repository is unknown)
+/// and for a short commit id.
+pub fn same_repo_commit(pin: &Pin) -> Option<SameRepoCommit> {
+    if pin.is_fork() {
+        return None;
+    }
+    let sha = crate::github::full_sha(&pin.sha)?;
+    Some(SameRepoCommit {
+        number: pin.number,
+        sha,
+    })
+}
+
+/// Why a pull request's artifact is not downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoArtifact {
+    /// There is none to take, or gh could not get it: build locally.
+    Missing(String),
+    /// The pull request or its run failed a check: handle it like a fork.
+    Refused(String),
+}
+
+/// The pull request as GitHub gives it just before the download must still
+/// come from axio-sh/axio and be at the picked commit.
+pub fn check_pull(
+    now: &crate::github::PullStatus,
+    commit: &SameRepoCommit,
+) -> Result<(), NoArtifact> {
+    if crate::github::is_fork(now.head_repo.as_deref()) {
+        return Err(NoArtifact::Refused(format!(
+            "now comes from {}",
+            now.head_repo.as_deref().unwrap_or("a deleted repository")
+        )));
+    }
+    if crate::github::full_sha(&now.sha).as_deref() != Some(commit.sha()) {
+        return Err(NoArtifact::Refused(format!(
+            "is now at {}, not the picked commit {}",
+            crate::check::short_sha(&now.sha),
+            crate::check::short_sha(commit.sha())
+        )));
+    }
+    Ok(())
+}
+
+/// `gh api` arguments that list the successful `pull_request` runs of
+/// [`PR_WORKFLOW`] for this commit. The REST answer, unlike `gh run list`,
+/// gives each run's head repository, workflow path and pull requests.
+pub fn run_list_args(commit: &SameRepoCommit) -> Vec<String> {
     vec![
-        "run".into(),
-        "list".into(),
-        "--repo".into(),
-        "axio-sh/axio".into(),
-        "--workflow".into(),
-        PR_WORKFLOW.into(),
-        "--commit".into(),
-        commit.into(),
-        "--status".into(),
-        "success".into(),
-        "--json".into(),
-        "databaseId,headSha,conclusion,workflowName".into(),
-        "--limit".into(),
-        "10".into(),
+        "api".into(),
+        "--method".into(),
+        "GET".into(),
+        format!(
+            "repos/{}/actions/workflows/{PR_WORKFLOW}/runs",
+            crate::github::REPO
+        ),
+        "-f".into(),
+        format!("head_sha={}", commit.sha()),
+        "-f".into(),
+        "event=pull_request".into(),
+        "-f".into(),
+        "status=success".into(),
+        "-f".into(),
+        "per_page=10".into(),
     ]
 }
 
-/// The first successful run whose full head SHA is exactly `commit`.
-pub fn select_run(runs: &Value, commit: &str) -> Result<(u64, String), String> {
-    let want =
-        crate::github::full_sha(commit).ok_or("the pull request commit is not a full sha")?;
-    let list = runs.as_array().ok_or("gh run list did not return a list")?;
+/// The first listed run that passes every check in [`check_run`]. A list
+/// with runs but none that passes is refused; an empty one is missing.
+pub fn select_run(runs: &Value, commit: &SameRepoCommit) -> Result<u64, NoArtifact> {
+    let list = runs["workflow_runs"]
+        .as_array()
+        .ok_or_else(|| NoArtifact::Missing("gh api did not return a run list".into()))?;
+    let mut refused = None;
     for run in list {
-        let Some(head) = run["headSha"].as_str().and_then(crate::github::full_sha) else {
-            continue;
-        };
-        if head != want {
-            continue;
+        match check_run(run, commit) {
+            Ok(id) => return Ok(id),
+            Err(why) => {
+                refused.get_or_insert(why);
+            }
         }
-        let Some(id) = run["databaseId"].as_u64() else {
-            continue;
-        };
-        return Ok((id, head));
     }
-    Err("no successful pull-request artifact for this commit".into())
+    Err(match refused {
+        Some(why) => NoArtifact::Refused(why),
+        None => NoArtifact::Missing("no successful pull-request artifact for this commit".into()),
+    })
+}
+
+/// A run's id, when it is a successful `pull_request` run of
+/// [`PR_WORKFLOW_PATH`] whose head is axio-sh/axio at the picked commit, and
+/// whose pull requests, when GitHub lists any, include this one.
+fn check_run(run: &Value, commit: &SameRepoCommit) -> Result<u64, String> {
+    let id = run["id"].as_u64().ok_or("has a CI run without an id")?;
+    let text = |field: &str| run[field].as_str().unwrap_or("none").to_string();
+    if text("event") != "pull_request" {
+        return Err(format!(
+            "has CI run {id} from a {} event, not pull_request",
+            text("event")
+        ));
+    }
+    if text("path") != PR_WORKFLOW_PATH {
+        return Err(format!(
+            "has CI run {id} of {}, not {PR_WORKFLOW_PATH}",
+            text("path")
+        ));
+    }
+    if text("conclusion") != "success" {
+        return Err(format!("has CI run {id} that did not succeed"));
+    }
+    let head_repo = run["head_repository"]["full_name"].as_str();
+    if crate::github::is_fork(head_repo) {
+        return Err(format!(
+            "has CI run {id} for {}, not {}",
+            head_repo.unwrap_or("a deleted repository"),
+            crate::github::REPO
+        ));
+    }
+    if crate::github::full_sha(&text("head_sha")).as_deref() != Some(commit.sha()) {
+        return Err(format!(
+            "has CI run {id} for {}, not the picked commit {}",
+            crate::check::short_sha(&text("head_sha")),
+            crate::check::short_sha(commit.sha())
+        ));
+    }
+    // GitHub lists no pull requests for some runs; when it lists some, this
+    // one must be among them.
+    let listed: Vec<u64> = run["pull_requests"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|pr| pr["number"].as_u64()).collect())
+        .unwrap_or_default();
+    if !listed.is_empty() && !listed.contains(&commit.number()) {
+        return Err(format!(
+            "has CI run {id} that belongs to {}",
+            crate::picker::label(&listed)
+        ));
+    }
+    Ok(id)
 }
 
 /// A new empty directory, mode 0700 on Unix, that no previous download shares.
@@ -427,26 +570,35 @@ pub fn expected_artifact(dir: &Path, asset: &str) -> Result<PathBuf, String> {
 }
 
 /// Downloads the pull request's `axio-<target>` artifact for this exact
-/// commit. Fails when `gh` cannot see one, so the caller builds locally.
-pub fn download_pr_artifact(parent: &Path, commit: &str, asset: &str) -> Result<Artifact, String> {
-    let commit =
-        crate::github::full_sha(commit).ok_or("the pull request commit is not a full sha")?;
-    let name = artifact_name(asset);
-    let args = run_list_args(&commit);
+/// commit, after [`check_pull`] and [`select_run`] pass.
+pub fn download_pr_artifact(
+    parent: &Path,
+    commit: &SameRepoCommit,
+    asset: &str,
+) -> Result<Artifact, NoArtifact> {
+    let missing = NoArtifact::Missing;
+    let now = crate::github::pull_status(
+        &crate::github::api_base(),
+        commit.number(),
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(missing)?;
+    check_pull(&now, commit)?;
     let out = Command::new("gh")
-        .args(&args)
+        .args(run_list_args(commit))
         .env("GH_PROMPT_DISABLED", "1")
         .output()
-        .map_err(|e| format!("gh: {e}"))?;
+        .map_err(|e| missing(format!("gh: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
-            "gh run list: {}",
+        return Err(missing(format!(
+            "gh api: {}",
             String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        )));
     }
-    let runs: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("gh: {e}"))?;
-    let (run_id, head) = select_run(&runs, &commit)?;
-    let dir = prepare_download_dir(parent)?;
+    let runs: Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| missing(format!("gh: {e}")))?;
+    let run_id = select_run(&runs, commit)?;
+    let dir = prepare_download_dir(parent).map_err(missing)?;
     let id = run_id.to_string();
     let downloaded = Command::new("gh")
         .args([
@@ -454,32 +606,32 @@ pub fn download_pr_artifact(parent: &Path, commit: &str, asset: &str) -> Result<
             "download",
             &id,
             "--repo",
-            "axio-sh/axio",
+            crate::github::REPO,
             "--name",
-            name,
+            artifact_name(asset),
             "-D",
         ])
         .arg(&dir)
         .env("GH_PROMPT_DISABLED", "1")
         .output()
-        .map_err(|e| format!("gh: {e}"))?;
+        .map_err(|e| missing(format!("gh: {e}")))?;
     if !downloaded.status.success() {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!(
+        return Err(missing(format!(
             "gh run download: {}",
             String::from_utf8_lossy(&downloaded.stderr).trim()
-        ));
+        )));
     }
     let path = match expected_artifact(&dir, asset) {
         Ok(path) => path,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(err);
+            return Err(missing(err));
         }
     };
     Ok(Artifact {
         run_id,
-        commit: head,
+        commit: commit.sha().to_string(),
         path,
     })
 }
@@ -587,6 +739,60 @@ mod tests {
         assert_eq!(method(Kind::Pull, Gh::Absent, true), Method::Build);
         assert_eq!(method(Kind::Pull, Gh::Present, true), Method::Build);
         assert_eq!(method(Kind::Combine, Gh::SignedIn, true), Method::Build);
+    }
+
+    fn pin(head_repo: Option<&str>) -> Pin {
+        Pin {
+            number: 180,
+            sha: "0123456789abcdef0123456789abcdef01234567".into(),
+            head_repo: head_repo.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn with_allow_fork_a_fork_is_compiled_here_and_never_downloaded() {
+        for fork in [pin(Some("someone/axio")), pin(None)] {
+            let warning = crate::picker::fork_policy(std::slice::from_ref(&fork), true)
+                .unwrap()
+                .expect("a fork is built only after a warning");
+            assert!(warning.contains("#180"), "{warning}");
+            assert!(warning.contains("build.rs"), "{warning}");
+            assert!(warning.contains("on this machine"), "{warning}");
+            let pins = [fork.clone()];
+            assert_eq!(kind(&pins), Kind::Fork);
+            for gh in [Gh::Absent, Gh::Present, Gh::SignedIn] {
+                assert_eq!(method(kind(&pins), gh, true), Method::Build);
+            }
+            // download_pr_artifact and run_list_args take a SameRepoCommit,
+            // and a fork's pin cannot give one.
+            assert_eq!(same_repo_commit(&fork), None);
+        }
+    }
+
+    #[test]
+    fn a_pull_from_axio_sh_axio_is_unaffected() {
+        let same = pin(Some(crate::github::REPO));
+        assert_eq!(
+            crate::picker::fork_policy(std::slice::from_ref(&same), false),
+            Ok(None)
+        );
+        assert_eq!(
+            crate::picker::fork_policy(std::slice::from_ref(&same), true),
+            Ok(None)
+        );
+        let pins = [same.clone()];
+        assert_eq!(kind(&pins), Kind::Pull);
+        assert_eq!(
+            method(kind(&pins), Gh::SignedIn, false),
+            Method::DownloadArtifact
+        );
+        let commit = same_repo_commit(&same).unwrap();
+        assert_eq!(commit.sha(), same.sha);
+        assert!(
+            run_list_args(&commit)
+                .windows(2)
+                .any(|pair| pair == ["-f", &format!("head_sha={}", same.sha)])
+        );
     }
 
     #[test]
@@ -771,25 +977,147 @@ mod tests {
         .into_bytes()
     }
 
+    /// A successful `pull_request` run of pr-build.yml for axio-sh/axio.
+    fn run(id: u64, sha: &str) -> Value {
+        json!({
+            "id": id,
+            "event": "pull_request",
+            "path": ".github/workflows/pr-build.yml",
+            "head_sha": sha,
+            "head_repository": {"full_name": "axio-sh/axio"},
+            "pull_requests": [],
+            "status": "completed",
+            "conclusion": "success"
+        })
+    }
+
+    fn now(head_repo: Option<&str>, sha: &str) -> crate::github::PullStatus {
+        crate::github::PullStatus {
+            number: 180,
+            sha: sha.into(),
+            head_repo: head_repo.map(str::to_string),
+            merged: false,
+            state: "open".into(),
+        }
+    }
+
+    #[test]
+    fn a_run_from_a_fork_is_refused_though_the_pull_claims_axio_sh_axio() {
+        let same = pin(Some(crate::github::REPO));
+        let commit = same_repo_commit(&same).unwrap();
+        assert_eq!(
+            check_pull(&now(Some(crate::github::REPO), &same.sha), &commit),
+            Ok(())
+        );
+        let mut forked = run(9, &same.sha);
+        forked["head_repository"]["full_name"] = json!("someone/axio");
+        let runs = json!({ "workflow_runs": [forked] });
+        let Err(NoArtifact::Refused(why)) = select_run(&runs, &commit) else {
+            panic!(
+                "a fork's run was accepted: {:?}",
+                select_run(&runs, &commit)
+            );
+        };
+        assert!(why.contains("someone/axio"), "{why}");
+        // Then it is handled like a fork: refused unless --allow-fork.
+        let refused = crate::picker::unverified(180, &why, false).unwrap_err();
+        assert!(refused.starts_with("#180 "), "{refused}");
+        assert!(refused.contains("someone/axio"), "{refused}");
+        assert!(
+            refused.contains("Use --allow-fork to build it yourself"),
+            "{refused}"
+        );
+        let warning = crate::picker::unverified(180, &why, true).unwrap();
+        assert!(warning.contains("build.rs"), "{warning}");
+    }
+
+    #[test]
+    fn the_pull_and_its_run_must_pass_every_check_before_a_download() {
+        let same = pin(Some(crate::github::REPO));
+        let commit = same_repo_commit(&same).unwrap();
+        let other = "f".repeat(40);
+        // The pull request as GitHub gives it just before the download.
+        assert!(matches!(
+            check_pull(&now(Some("someone/axio"), &same.sha), &commit),
+            Err(NoArtifact::Refused(_))
+        ));
+        assert!(matches!(
+            check_pull(&now(None, &same.sha), &commit),
+            Err(NoArtifact::Refused(_))
+        ));
+        assert!(matches!(
+            check_pull(&now(Some(crate::github::REPO), &other), &commit),
+            Err(NoArtifact::Refused(_))
+        ));
+        // The run.
+        let good = run(9, &same.sha);
+        assert_eq!(
+            select_run(&json!({ "workflow_runs": [good.clone()] }), &commit),
+            Ok(9)
+        );
+        let mut listed = good.clone();
+        listed["pull_requests"] = json!([{ "number": 180 }]);
+        assert_eq!(
+            select_run(&json!({ "workflow_runs": [listed] }), &commit),
+            Ok(9)
+        );
+        let bad: Vec<(&str, Value)> = vec![
+            ("event", json!("pull_request_target")),
+            ("event", json!("push")),
+            ("path", json!(".github/workflows/release.yml")),
+            ("path", Value::Null),
+            ("head_sha", json!(other)),
+            ("head_repository", Value::Null),
+            ("head_repository", json!({ "full_name": "someone/axio" })),
+            ("pull_requests", json!([{ "number": 999 }])),
+            ("conclusion", json!("failure")),
+        ];
+        for (field, value) in bad {
+            let mut wrong = good.clone();
+            wrong[field] = value.clone();
+            let got = select_run(&json!({ "workflow_runs": [wrong] }), &commit);
+            assert!(
+                matches!(got, Err(NoArtifact::Refused(_))),
+                "{field} = {value} gave {got:?}"
+            );
+        }
+        // No run yet is not a refusal: the pull request is built locally.
+        assert!(matches!(
+            select_run(&json!({ "workflow_runs": [] }), &commit),
+            Err(NoArtifact::Missing(_))
+        ));
+    }
+
     #[test]
     fn pr_runs_are_selected_by_workflow_and_the_full_head_sha() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
-        let args = run_list_args(sha);
+        let pin = Pin {
+            number: 173,
+            sha: sha.into(),
+            head_repo: Some(crate::github::REPO.into()),
+        };
+        let commit = same_repo_commit(&pin).unwrap();
+        let args = run_list_args(&commit);
+        assert!(
+            args.iter()
+                .any(|arg| arg == "repos/axio-sh/axio/actions/workflows/pr-build.yml/runs")
+        );
         assert!(
             args.windows(2)
-                .any(|pair| pair == ["--workflow", "pr-build.yml"])
+                .any(|pair| pair == ["-f", &format!("head_sha={sha}")])
         );
-        assert!(args.windows(2).any(|pair| pair == ["--commit", sha]));
-        let runs = json!([
-            {"databaseId": 1, "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conclusion": "success"},
-            {"databaseId": 9, "headSha": sha, "conclusion": "success"}
-        ]);
-        assert_eq!(select_run(&runs, sha).unwrap(), (9, sha.to_string()));
-        let other = json!([
-            {"databaseId": 1, "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conclusion": "success"}
-        ]);
-        assert!(select_run(&other, sha).is_err());
-        assert!(select_run(&runs, "abc1234").is_err());
+        let runs = json!({"workflow_runs": [
+            run(1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            run(9, sha)
+        ]});
+        assert_eq!(select_run(&runs, &commit), Ok(9));
+        let other = json!({"workflow_runs": [run(1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]});
+        assert!(select_run(&other, &commit).is_err());
+        let short = Pin {
+            sha: "abc1234".into(),
+            ..pin
+        };
+        assert_eq!(same_repo_commit(&short), None);
     }
 
     #[test]

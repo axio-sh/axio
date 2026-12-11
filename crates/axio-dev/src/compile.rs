@@ -35,17 +35,24 @@ pub struct Job {
     pub fallback: bool,
 }
 
-/// Waits for the build lock, then builds or downloads `pulls`.
-pub fn provide(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
+/// Waits for the build lock, then builds or downloads `pulls`. A pull
+/// request whose artifact fails a check is handled like a fork: refused
+/// unless `allow_fork`, and with it compiled here.
+pub fn provide(cache: &Path, pulls: &[Pin], allow_fork: bool) -> Result<Build, String> {
     let _ = paths::prepare_cache(cache)?;
     let lock = lock_builds(cache)?;
-    provide_locked(cache, pulls, &lock)
+    provide_locked(cache, pulls, allow_fork, &lock)
 }
 
 /// [`provide`] for a caller that already holds the build lock.
-pub fn provide_locked(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Build, String> {
+pub fn provide_locked(
+    cache: &Path,
+    pulls: &[Pin],
+    allow_fork: bool,
+    lock: &BuildLock,
+) -> Result<Build, String> {
     let _ = paths::prepare_cache(cache)?;
-    match obtain(cache, pulls, lock)? {
+    match obtain(cache, pulls, allow_fork, lock)? {
         Some(built) => Ok(built),
         None => build_local(cache, pulls, lock),
     }
@@ -53,15 +60,15 @@ pub fn provide_locked(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<B
 
 /// A downloaded build, or `None` when this source has to be compiled.
 /// A quarantined file is an error: axd does not run it and does not strip it.
-fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>, String> {
-    let kind = if pulls.is_empty() {
-        Kind::Main
-    } else if pulls.len() == 1 {
-        Kind::Pull
-    } else {
-        Kind::Combine
-    };
-    // Only a single pull request can come from gh; the others never ask it.
+fn obtain(
+    cache: &Path,
+    pulls: &[Pin],
+    allow_fork: bool,
+    lock: &BuildLock,
+) -> Result<Option<Build>, String> {
+    let kind = download::kind(pulls);
+    // Only a single pull request from axio-sh/axio can come from gh; the
+    // others never ask it.
     let gh = if matches!(kind, Kind::Pull) {
         download::gh_auth()
     } else {
@@ -116,11 +123,11 @@ fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>
                 return Ok(None);
             };
             let pin = &pulls[0];
-            if github::full_sha(&pin.sha).is_none() {
+            let Some(commit) = download::same_repo_commit(pin) else {
                 return Ok(None);
-            }
+            };
             let parent = cache.join("downloads");
-            match download::download_pr_artifact(&parent, &pin.sha, name) {
+            match download::download_pr_artifact(&parent, &commit, name) {
                 Ok(artifact) => {
                     let approved = github::full_sha(&pin.sha);
                     let got = github::full_sha(&artifact.commit);
@@ -147,6 +154,7 @@ fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>
                                 pulls: vec![Pin {
                                     number,
                                     sha: artifact.commit.clone(),
+                                    head_repo: pin.head_repo.clone(),
                                 }],
                                 dev_version: None,
                                 run_id: Some(artifact.run_id),
@@ -165,8 +173,12 @@ fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>
                         }
                     }
                 }
-                Err(e) if download::stops(&e) => Err(e),
-                Err(_) => Ok(None),
+                Err(download::NoArtifact::Refused(why)) => {
+                    eprintln!("axd: {}", picker::unverified(pin.number, &why, allow_fork)?);
+                    Ok(None)
+                }
+                Err(download::NoArtifact::Missing(e)) if download::stops(&e) => Err(e),
+                Err(download::NoArtifact::Missing(_)) => Ok(None),
             }
         }
     }
@@ -218,6 +230,7 @@ fn build_local(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Build, S
             vec![Pin {
                 number: pulls[0].number,
                 sha,
+                head_repo: pulls[0].head_repo.clone(),
             }],
             tree,
         )
@@ -231,6 +244,7 @@ fn build_local(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Build, S
             pins.push(Pin {
                 number: pin.number,
                 sha: sha.clone(),
+                head_repo: pin.head_repo.clone(),
             });
             specs.push((pin.number, sha));
         }
@@ -1230,7 +1244,8 @@ pub fn worker() -> Result<(), String> {
     };
     let job = read_job(&cache)?;
     note_worker(&cache, std::process::id())?;
-    let built = provide_locked(&cache, &job.pulls, &lock)?;
+    // Background jobs never carry --allow-fork.
+    let built = provide_locked(&cache, &job.pulls, false, &lock)?;
     let published = state::edit(&cache, |state| {
         state::publish_pending(state, job.generation, built.clone(), job.fallback)
     })?;
@@ -1953,15 +1968,17 @@ mod tests {
             Pin {
                 number: 1,
                 sha: "a".repeat(40),
+                head_repo: None,
             },
             Pin {
                 number: 2,
                 sha: "b".repeat(40),
+                head_repo: None,
             },
         ];
         let building = {
             let cache = cache.clone();
-            std::thread::spawn(move || provide(&cache, &pins))
+            std::thread::spawn(move || provide(&cache, &pins, false))
         };
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_millis(1500) {
