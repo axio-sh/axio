@@ -349,6 +349,7 @@ pub fn spec(
             fast: settings.fast.unwrap_or(false),
             permissions: None,
             can_ask: false,
+            no_session: false,
             mcp: parent
                 .mcp
                 .iter()

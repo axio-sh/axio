@@ -51,6 +51,9 @@ pub struct Spec {
     /// Whether the main agent can put a question to a person.
     #[serde(default)]
     pub can_ask: bool,
+    /// Keep no session file (`axio work` without `--session`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_session: bool,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize, Debug, Default, PartialEq)]
@@ -156,6 +159,9 @@ pub fn agent(
         a.set_subagents(h);
     }
     a.keep_tools(&spec.tools)?;
+    if spec.no_session && spec.resume.is_none() {
+        return Ok(a);
+    }
     if let Some(path) = &spec.resume {
         a.messages = crate::session::load(path)?;
         a.session = Some(crate::session::Session::open(path.clone())?);

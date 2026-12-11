@@ -109,6 +109,8 @@ pub mod tools;
 pub mod update;
 /// The `web` module's WebFetch tool.
 pub mod web;
+/// `axio work`: the minimal worker.
+pub mod work;
 /// Opening a workspace: configuration sources, project trust, imports and
 /// the agent built from them, with the questions and notices left to a
 /// host.

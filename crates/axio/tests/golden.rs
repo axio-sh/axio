@@ -436,7 +436,8 @@ fn golden_cli_session() {
 
 /// The fixed overhead of every turn: the system prompt and the tool list
 /// the first request carries, for the built-in minimal and standard
-/// profiles, in an empty project. Sized at four bytes a token, as /context
+/// profiles and for `axio work` with Read, Edit and Grep, in an empty
+/// project. Sized at four bytes a token, as /context
 /// and compaction estimate. `bench/ratchet.json` holds each at what it is:
 /// lower it there when it shrinks; raising it needs a reason
 /// (bench/README.md, "Ratchets").
@@ -444,9 +445,21 @@ fn golden_cli_session() {
 fn fixed_overhead_per_turn() {
     let ratchet: Value = serde_json::from_str(include_str!("../../../bench/ratchet.json")).unwrap();
     let mut wrong = Vec::new();
-    for profile in ["minimal", "standard"] {
-        let measured = first_request_overhead(profile);
-        let key = format!("overhead.{profile}.tokens");
+    for name in ["minimal", "standard", "worker"] {
+        let measured = if name == "worker" {
+            first_request(&[
+                "work",
+                "-m",
+                "golden/fixture",
+                "--tools",
+                "Read,Edit,Grep",
+                "hi",
+            ])
+            .0
+        } else {
+            first_request_overhead(name)
+        };
+        let key = format!("overhead.{name}.tokens");
         let held = ratchet["measures"][&key]["held"]
             .as_u64()
             .unwrap_or_else(|| panic!("bench/ratchet.json has no {key}"));
@@ -464,6 +477,24 @@ fn fixed_overhead_per_turn() {
 }
 
 fn first_request_overhead(profile: &str) -> u64 {
+    first_request(&[
+        "--no-session",
+        "--no-project-config",
+        "--profile",
+        profile,
+        "-m",
+        "golden/fixture",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "hi",
+    ])
+    .0
+}
+
+/// Runs axio with `args` against a stand-in that answers "ok" once, and
+/// returns the first request's fixed overhead in tokens and axio's stdout.
+fn first_request(args: &[&str]) -> (u64, String) {
     let temp = Temp::new();
     let root = &temp.0;
     let home = root.join("axio-home");
@@ -485,27 +516,16 @@ fn first_request_overhead(profile: &str) -> u64 {
     let port = listener.local_addr().unwrap().port();
     let reply = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
-        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
         "data: [DONE]\n\n"
     );
     let (running, exited) = mpsc::channel();
     let server = std::thread::spawn(move || serve(listener, &[reply.to_owned()], exited));
     let mut axio = fixture_command(root, &home, &work, port);
-    axio.args([
-        "--no-session",
-        "--no-project-config",
-        "--profile",
-        profile,
-        "-m",
-        "golden/fixture",
-        "-p",
-        "--output-format",
-        "stream-json",
-        "hi",
-    ])
-    .stdin(Stdio::null())
-    .stdout(fs::File::create(root.join("stdout")).unwrap())
-    .stderr(fs::File::create(root.join("stderr")).unwrap());
+    axio.args(args)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(root.join("stdout")).unwrap())
+        .stderr(fs::File::create(root.join("stderr")).unwrap());
     let mut child = axio.spawn().expect("launch axio");
     let deadline = Instant::now() + LIMIT;
     let status = wait_for_exit(&mut child, root, deadline);
@@ -528,5 +548,33 @@ fn first_request_overhead(profile: &str) -> u64 {
         .map(|m| m["content"].as_str().unwrap().len())
         .sum();
     let tools = request.get("tools").map_or(0, |t| t.to_string().len());
-    ((system + tools) / 4) as u64
+    (
+        ((system + tools) / 4) as u64,
+        fs::read_to_string(root.join("stdout")).unwrap(),
+    )
+}
+
+/// `axio work --json`: one JSON object with the answer, how the run ended,
+/// its turns, tokens and the model that ran.
+#[test]
+fn work_reports_one_json_result() {
+    let (_, stdout) = first_request(&[
+        "work",
+        "-m",
+        "golden/fixture",
+        "--tools",
+        "Read",
+        "--json",
+        "say ok",
+    ]);
+    let result: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("one JSON object on stdout ({e}): {stdout}"));
+    assert_eq!(result["answer"], "ok");
+    assert_eq!(result["stopped"], "done");
+    assert_eq!(result["turns"], 1);
+    assert_eq!(result["model"], "golden/fixture");
+    assert_eq!(result["tokens"]["input"], 10);
+    assert_eq!(result["tokens"]["output"], 2);
+    assert_eq!(result["tools"], json!(["Read"]));
+    assert!(result["seconds"].is_number(), "{result}");
 }

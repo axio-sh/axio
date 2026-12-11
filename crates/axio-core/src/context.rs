@@ -308,6 +308,19 @@ pub fn context_parts(
     parts
 }
 
+const WORKER: &str = "You are a worker in axio. You have one task, in the first message, and no one to ask: make reasonable choices and say what you assumed. Use only the tools you have and the files the task names. Only say something is done when tool output shows it. Your final reply is all that is returned: say what you changed, by path, and anything you could not do.";
+
+/// `axio work`'s system prompt: the worker's role, the project's
+/// instructions only when `rules` is set, and where it works.
+pub fn worker_prompt(cwd: &Path, rules: bool) -> String {
+    let mut prompt = WORKER.to_string();
+    if rules {
+        prompt.push_str(&project_instructions(cwd));
+    }
+    prompt.push_str(&place(cwd));
+    prompt
+}
+
 /// A sub-agent's system prompt: its role, the project's instructions when
 /// `rules` is set, and where it works.
 pub fn sub_agent_prompt(cwd: &Path, instructions: &str, rules: bool) -> String {
