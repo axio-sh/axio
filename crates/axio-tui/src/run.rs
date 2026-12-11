@@ -628,7 +628,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         cwd,
         mut prompt,
         prepared,
-        first_run,
+        terminal,
     } = launch;
     let workspace::Prepared {
         mut agent,
@@ -645,10 +645,18 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         source,
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
-    let mut term = crate::term_for(&cwd, theme.as_deref());
-
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
-    term.keys = Some(term::Keys::spawn());
+    // After setup, its terminal and key reader carry on, and its sign-in
+    // was the offer: Esc there is not asked again here.
+    let after_setup = terminal.is_some();
+    let (mut term, _raw, mut models) = match terminal {
+        Some(t) => (t.term, t.raw, t.models),
+        None => {
+            let mut term = crate::term_for(&cwd, theme.as_deref());
+            let raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
+            term.keys = Some(term::Keys::spawn());
+            (term, raw, interactive::ModelCache::new())
+        }
+    };
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
@@ -684,21 +692,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     editor.history = load_history();
     editor.cwd = Some(cwd.clone());
     editor.commands = command_list(&library);
-    let mut models = interactive::ModelCache::new();
     editor.color = term.color;
     // With no credential for the model's provider there is nothing to talk
     // to yet: offer every way to sign in, a subscription included, before
     // the first prompt. Leaving the list still gets a prompt.
-    if first_run {
-        eprintln!(
-            "{}",
-            term.dim("not signed in yet: a few questions first, each skippable with Esc")
-        );
-        let config = settings::Settings::load(&home, None).unwrap_or_default();
-        let answered = crate::first_run::pieces(&crate::first_run::pieces_file());
-        let steps = crate::first_run::unanswered(&config, &answered);
-        crate::setup::ask(&steps, Some(&mut agent), &mut term, &home, &mut models);
-    } else if auth::missing_key(&agent.model.provider) {
+    if !after_setup && auth::missing_key(&agent.model.provider) {
         eprintln!(
             "{}",
             term.dim(&format!("not signed in to {} yet", agent.model.provider))

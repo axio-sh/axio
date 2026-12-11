@@ -211,7 +211,6 @@ fn acp_answers_a_prompt_with_no_sign_in_with_an_error_naming_ax_setup() {
         prompt["error"]["message"], "not signed in; run ax setup or set ANTHROPIC_API_KEY",
         "{prompt}"
     );
-    drop(call);
     child.kill().unwrap();
     child.wait().unwrap();
 }

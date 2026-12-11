@@ -342,7 +342,7 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
             preview: true,
             ..workspace::Options::default()
         };
-        match workspace::prepare(&preview_home, cwd, &options, &mut setup::Console)? {
+        match workspace::prepare(&preview_home, cwd, &options, &mut setup::Console::default())? {
             workspace::Opened::Ready(p) => Ok(p.agent),
             _ => Err("nothing to run".into()),
         }
@@ -366,7 +366,7 @@ fn acp_main(flags: &[String]) -> Result<(), String> {
             ..workspace::Options::default()
         };
         let workspace::Opened::Ready(p) =
-            workspace::prepare(&home, cwd, &options, &mut setup::Console)?
+            workspace::prepare(&home, cwd, &options, &mut setup::Console::default())?
         else {
             return Err("nothing to run".into());
         };
@@ -489,7 +489,7 @@ fn run() -> Result<ExitCode, String> {
     }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
-        let accepted = workspace::imports(&home, true, true, &mut setup::Console)?;
+        let accepted = workspace::imports(&home, true, true, &mut setup::Console::default())?;
         // Scanning is off until the user opts in; accepting something
         // turns it on so those items load and new ones are offered.
         if !accepted.is_empty() {
@@ -577,7 +577,7 @@ fn run() -> Result<ExitCode, String> {
             .import_from_other_harnesses
             .is_some_and(|v| v == "ask");
         let imported = if importing {
-            workspace::imports(&home, false, false, &mut setup::Console)?
+            workspace::imports(&home, false, false, &mut setup::Console::default())?
         } else {
             Vec::new()
         };
@@ -624,18 +624,36 @@ fn run() -> Result<ExitCode, String> {
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
     }
-    // First run: nothing signed in anywhere, which costs one stat. Only a
-    // terminal asks; with CI set it names the command instead.
-    let first_run = interactive
-        && !first_run::anything_signed_in(
-            &home.join("auth.json"),
-            std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
-        );
-    if first_run && (std::env::var_os("CI").is_some() || !io::stdout().is_terminal()) {
-        return Err(first_run::default_hint());
+    // Only a terminal that a person can answer asks anything about signing
+    // in; anything else stops with one line naming `ax setup`, before a
+    // session is picked or started.
+    let can_ask =
+        io::stdin().is_terminal() && io::stdout().is_terminal() && std::env::var_os("CI").is_none();
+    let mut options = args.options(interactive);
+    options.require_key = !(interactive && can_ask);
+    // Setup runs before the workspace opens, so its answers build the
+    // session. Once it has finished this costs one stat.
+    #[cfg(feature = "tui")]
+    let mut terminal = None;
+    #[cfg(feature = "tui")]
+    if interactive && can_ask {
+        let usable = || {
+            !axio_core::auth::missing_key(&workspace::configured_model(&home, &options).provider)
+        };
+        if first_run::needed(&home, usable) {
+            terminal = Some(axio_tui::first_run(&home, &cwd, usable())?);
+        }
     }
-    let opened = workspace::prepare(&home, &cwd, &args.options(interactive), &mut setup::Console)?;
+    #[cfg(feature = "tui")]
+    let mut keys = terminal
+        .as_mut()
+        .map(|t: &mut axio_tui::Terminal| move |q: &str| t.ask(q));
+    let mut console = setup::Console::default();
+    #[cfg(feature = "tui")]
+    if let Some(keys) = keys.as_mut() {
+        console.keys = Some(keys);
+    }
+    let opened = workspace::prepare(&home, &cwd, &options, &mut console)?;
     let mut prepared = match opened {
         workspace::Opened::Ready(p) => *p,
         workspace::Opened::Mcp(servers) => {
@@ -645,6 +663,13 @@ fn run() -> Result<ExitCode, String> {
         workspace::Opened::Roles(roles) => {
             list_roles(&roles);
             return Ok(ExitCode::SUCCESS);
+        }
+        workspace::Opened::NotSignedIn { model, hint } => {
+            if args.format == print::Format::Text {
+                return Err(hint);
+            }
+            print::stopped(&model, &hint, &mut io::stdout().lock());
+            return Ok(ExitCode::FAILURE);
         }
     };
 
@@ -656,15 +681,11 @@ fn run() -> Result<ExitCode, String> {
             cwd,
             prompt,
             prepared,
-            first_run,
+            terminal,
         })?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    // Nothing here can ask for a key: name the command that does.
-    if let Some(hint) = first_run::hint(&prepared.agent.model.provider) {
-        return Err(hint);
-    }
     // With a prompt argument, stdin is extra input (`git diff | axio -p
     // "review"`); wait a little for it rather than forever.
     let has_input = prompt.is_empty() || stdin::input_within(Duration::from_secs(3));

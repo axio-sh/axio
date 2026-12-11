@@ -1,6 +1,7 @@
-//! First run: whether anything is signed in at all, which costs one file
-//! stat, the questions `axio setup` asks, and which of them are answered on
-//! disk already. Asking them is the terminal front end's.
+//! First run: whether setup runs before a terminal session (one file stat
+//! once it has finished), the questions `axio setup` asks, and which of
+//! them are answered on disk already. Asking them is the terminal front
+//! end's.
 
 use crate::settings::Settings;
 use serde_json::Value;
@@ -52,33 +53,56 @@ impl Step {
     }
 }
 
-/// Whether any provider could be signed in: a saved `auth.json` (one stat),
-/// a known provider's key in the environment, or another provider's base URL
-/// there. The exact check for the model in use comes later, when a key is
-/// needed.
-pub fn anything_signed_in(auth: &Path, vars: impl IntoIterator<Item = (String, String)>) -> bool {
-    if auth.is_file() {
+/// Setup finished, or a start found the model's provider usable before
+/// setup ever ran: a normal start looks at this file and nothing more.
+fn done_file(home: &Path) -> PathBuf {
+    home.join("setup.done")
+}
+
+/// Setup began and has not finished: the next start at a terminal resumes
+/// it, even though signing in, its first step, already worked.
+fn started_file(home: &Path) -> PathBuf {
+    home.join("setup.started")
+}
+
+/// Whether a start at a terminal runs setup first. `usable` says whether
+/// the model axio would use has what its provider needs; it is asked only
+/// while setup has never finished.
+pub fn needed(home: &Path, usable: impl FnOnce() -> bool) -> bool {
+    if done_file(home).exists() {
+        return false;
+    }
+    if started_file(home).exists() {
         return true;
     }
-    let keys: Vec<String> = crate::provider::KNOWN
-        .iter()
-        .flat_map(|p| crate::auth::key_names(p))
-        .chain(["ANTHROPIC_AUTH_TOKEN".to_string()])
-        .collect();
-    vars.into_iter().any(|(name, value)| {
-        if value.is_empty() {
-            return false;
+    if usable() {
+        let _ = mark(&done_file(home));
+        return false;
+    }
+    true
+}
+
+/// Records that setup began, before its first question.
+pub fn begin(home: &Path) -> Result<(), String> {
+    mark(&started_file(home))
+}
+
+/// Records that setup ran to its end, answered or skipped.
+pub fn finish(home: &Path) -> Result<(), String> {
+    mark(&done_file(home))?;
+    match std::fs::remove_file(started_file(home)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", started_file(home).display()))
         }
-        if keys.contains(&name) {
-            return true;
-        }
-        // `<NAME>_BASE_URL` sets up a provider of its own; a known one's
-        // only moves where its key goes.
-        name.strip_suffix("_BASE_URL").is_some_and(|p| {
-            let p = p.to_lowercase().replace('_', "-");
-            !crate::provider::KNOWN.contains(&p.as_str())
-        })
-    })
+        _ => Ok(()),
+    }
+}
+
+fn mark(file: &Path) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(file, "").map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// One line naming what to run when `provider` has no key, for the runs
@@ -94,14 +118,6 @@ pub fn hint(provider: &str) -> Option<String> {
             crate::auth::key_names(p)[0]
         ),
     })
-}
-
-/// The hint before a model is chosen: the default provider's key.
-pub fn default_hint() -> String {
-    format!(
-        "not signed in; run ax setup or set {}",
-        crate::auth::key_names("anthropic")[0]
-    )
 }
 
 /// `pieces.json`, where the installer writes its choices (`preset`, the
@@ -126,41 +142,28 @@ pub fn pieces(file: &Path) -> Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-/// Sets `key` in `pieces.json`, keeping the rest. A file that is there but
-/// is not a JSON object is left alone.
+/// Sets `key` in `pieces.json`, keeping the rest, under the same lock and
+/// whole-file replace as settings. A file that is there but is not a JSON
+/// object is left alone.
 pub fn save_piece(file: &Path, key: &str, value: Value) -> Result<(), String> {
-    let mut doc = match std::fs::read_to_string(file) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(doc)) => doc,
-            _ => {
-                return Err(format!(
-                    "{} is not a JSON object; fix it and try again",
-                    file.display()
-                ));
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
-    doc.insert(key.into(), value);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(file, format!("{:#}\n", Value::Object(doc)))
-        .map_err(|e| format!("{}: {e}", file.display()))
+    crate::settings::update_object(file, |doc| {
+        doc.insert(key.into(), value);
+        Ok(())
+    })
 }
 
-/// The questions a first run asks: all but those answered in settings or
-/// by the installer in `pieces`. Signing in is always asked, since a first
-/// run means nothing is signed in.
-pub fn unanswered(settings: &Settings, pieces: &Value) -> Vec<Step> {
+/// The questions setup asks: all but those answered in settings or by the
+/// installer in `pieces`, and the sign-in once the model's provider is
+/// usable (`signed_in`), as when setup resumes after it. The installer's
+/// `preset` is no profile: only a profile in settings skips that question.
+pub fn unanswered(settings: &Settings, pieces: &Value, signed_in: bool) -> Vec<Step> {
     Step::ALL
         .into_iter()
         .filter(|s| match s {
-            Step::SignIn => true,
+            Step::SignIn => !signed_in,
             Step::Model => settings.model.is_none(),
             Step::Import => settings.import_from_other_harnesses.is_none(),
-            Step::Profile => settings.profile.is_none() && pieces.get("preset").is_none(),
+            Step::Profile => settings.profile.is_none(),
             Step::Theme => settings.theme.is_none(),
             Step::Pieces => pieces.get("pieces").is_none(),
         })
@@ -170,12 +173,6 @@ pub fn unanswered(settings: &Settings, pieces: &Value) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn vars(list: &[(&str, &str)]) -> Vec<(String, String)> {
-        list.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

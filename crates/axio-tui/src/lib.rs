@@ -36,9 +36,54 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub prompt: String,
     pub prepared: Prepared,
-    /// Nothing is signed in: ask the setup questions not answered on disk
-    /// before the first prompt.
-    pub first_run: bool,
+    /// The terminal [`first_run`] set up, which the session goes on with.
+    pub terminal: Option<Terminal>,
+}
+
+/// The terminal in raw mode with its key reader, kept from setup for the
+/// session after it: a process has one reader of stdin.
+pub struct Terminal {
+    term: ui::Term,
+    raw: term::RawMode,
+    models: interactive::ModelCache,
+}
+
+impl Terminal {
+    /// One line typed after `question`, for the questions opening the
+    /// workspace asks (trust, which session); Esc is an empty answer.
+    pub fn ask(&mut self, question: &str) -> String {
+        let keys = self.term.keys.as_mut().expect("keys");
+        let answer = menu::ask(keys, question, false).unwrap_or_default();
+        eprintln!("{question}{answer}");
+        answer
+    }
+}
+
+/// Setup before the first session at the terminal, so the answers (model,
+/// profile, imports) build it: the questions not answered on disk, and the
+/// sign-in unless the model's provider is usable already (`signed_in`, as
+/// when setup resumes after it). Marked begun before the first question and
+/// finished after the last, so a run cut short resumes.
+pub fn first_run(home: &Path, cwd: &Path, signed_in: bool) -> Result<Terminal, String> {
+    let config = settings::Settings::load(home, None).unwrap_or_default();
+    let mut term = term_for(cwd, config.theme.as_deref());
+    let raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
+    term.keys = Some(term::Keys::spawn());
+    first_run::begin(home)?;
+    eprintln!(
+        "{}",
+        term.dim(if signed_in {
+            "setup did not finish: picking up where it stopped, each question skippable with Esc"
+        } else {
+            "not signed in yet: a few questions first, each skippable with Esc"
+        })
+    );
+    let answered = first_run::pieces(&first_run::pieces_file());
+    let steps = first_run::unanswered(&config, &answered, signed_in);
+    let mut models = interactive::ModelCache::new();
+    setup::ask(&steps, &mut term, home, &mut models);
+    first_run::finish(home)?;
+    Ok(Terminal { term, raw, models })
 }
 
 /// A session at the terminal until the user leaves it. The terminal is in
@@ -56,7 +101,10 @@ pub fn setup(home: &Path, cwd: &Path, steps: &[first_run::Step]) -> Result<(), S
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     let mut models = interactive::ModelCache::new();
-    setup::ask(steps, None, &mut term, home, &mut models);
+    setup::ask(steps, &mut term, home, &mut models);
+    if steps.len() == first_run::Step::ALL.len() {
+        first_run::finish(home)?;
+    }
     Ok(())
 }
 

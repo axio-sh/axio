@@ -447,6 +447,11 @@ fn problems(doc: &serde_json::Value, file: &Path) -> Vec<String> {
     {
         out.push(format!("{v} is not ask or off"));
     }
+    if let Some(v) = &settings.theme
+        && !matches!(v.as_str(), "dark" | "light" | "none")
+    {
+        out.push(format!("{v} is not dark, light or none"));
+    }
     let mut hooks = crate::hooks::Hooks::new(PathBuf::new());
     hooks.add(doc, None, file);
     out.extend(hooks.skipped);

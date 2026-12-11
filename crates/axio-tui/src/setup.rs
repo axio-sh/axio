@@ -2,7 +2,6 @@
 //! skippable with Esc, and saved as it is answered, so a run cut short
 //! resumes where it stopped.
 
-use crate::agent::Agent;
 use crate::first_run::{self, Step};
 use crate::interactive::{self, ModelCache, note};
 use crate::menu::{self, Choice, Picker};
@@ -10,21 +9,16 @@ use crate::provider::{self, Model};
 use crate::{settings, ui, workspace};
 use std::path::{Path, PathBuf};
 
-/// Asks `steps` in order. In a session, `agent` takes the model picked.
-pub fn ask(
-    steps: &[Step],
-    mut agent: Option<&mut Agent>,
-    term: &mut ui::Term,
-    home: &Path,
-    models: &mut ModelCache,
-) {
+/// Asks `steps` in order, before any session: what they save is what the
+/// next session starts from.
+pub fn ask(steps: &[Step], term: &mut ui::Term, home: &Path, models: &mut ModelCache) {
     let mut signed = None;
     for step in steps {
         match step {
             Step::SignIn => signed = sign_in(term),
-            Step::Model => model(agent.as_deref_mut(), term, home, models, signed.as_deref()),
+            Step::Model => model(term, home, models, signed.as_deref()),
             Step::Import => import(term, home),
-            Step::Profile => profile(term, home, agent.is_some()),
+            Step::Profile => profile(term, home),
             Step::Theme => theme(term, home),
             Step::Pieces => pieces(term),
         }
@@ -74,13 +68,7 @@ fn sign_in(term: &mut ui::Term) -> Option<String> {
 /// The models of the provider just signed in, else of the default model's
 /// provider, else of the first one signed in. The default is the one
 /// configured, else axio's default model, else the first listed.
-fn model(
-    agent: Option<&mut Agent>,
-    term: &mut ui::Term,
-    home: &Path,
-    models: &mut ModelCache,
-    signed: Option<&str>,
-) {
+fn model(term: &mut ui::Term, home: &Path, models: &mut ModelCache, signed: Option<&str>) {
     let configured = current(home).model;
     let signed_in = provider::signed_in();
     let Some(provider) = signed
@@ -137,9 +125,6 @@ fn model(
         serde_json::json!(spec),
         &format!("model: {spec} (default for new sessions)"),
     );
-    if let Some(agent) = agent {
-        agent.model = Model::parse(&spec);
-    }
 }
 
 /// Answers every startup question with "use everything that works".
@@ -215,7 +200,7 @@ fn import(term: &mut ui::Term, home: &Path) {
     }
 }
 
-fn profile(term: &mut ui::Term, home: &Path, in_session: bool) {
+fn profile(term: &mut ui::Term, home: &Path) {
     const PROFILES: [(&str, &str); 3] = [
         ("minimal", "Read, Write, Edit and Bash only"),
         (
@@ -231,21 +216,18 @@ fn profile(term: &mut ui::Term, home: &Path, in_session: bool) {
     let Some(i) = pick(term, "Profile", choices, default) else {
         return;
     };
-    let when = if in_session {
-        ", from the next start"
-    } else {
-        ""
-    };
     match crate::profile::set_default(home, PROFILES[i].0) {
-        Ok(name) => note(term, &format!("profile: {name}{when}")),
+        Ok(name) => note(term, &format!("profile: {name}")),
         Err(e) => note(term, &format!("axio: {e}")),
     }
 }
 
 fn theme(term: &mut ui::Term, home: &Path) {
+    // Both colour themes use the terminal's own palette, so they look the
+    // same today; `light` is kept so the choice stands when they differ.
     const THEMES: [(&str, &str); 3] = [
-        ("dark", "colour, for a dark background"),
-        ("light", "colour, for a light background"),
+        ("dark", "colour in the terminal's own palette"),
+        ("light", "the same as dark for now: the terminal's palette"),
         ("none", "no colour, as with NO_COLOR"),
     ];
     let configured = current(home).theme;

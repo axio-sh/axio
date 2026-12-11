@@ -167,7 +167,8 @@ ok('resume: picks up at the model', seen('Default model') and b'Sign in to' not 
 os.write(fd, b'\r')
 for title in ('Profile', 'Theme', 'Pieces'):
     seen(title); os.write(fd, b'\x1b')
-ok('resume: the rest is asked once', prompt() and load(H3, 'settings.json').get('model') == 'anthropic/claude-opus-5-5')
+# The session's header: the last Esc was read alone, not with what follows.
+ok('resume: the rest is asked once', seen('Ctrl-D exits') and prompt() and load(H3, 'settings.json').get('model') == 'anthropic/claude-opus-5-5')
 os.write(fd, b'\x04'); exited()
 fd, state, seen, since, exited, prompt = run(H3)
 ok('resume: then a normal start', prompt() and b'Default model' not in state['out'])
@@ -204,6 +205,7 @@ os.write(fd, b'\x1b[B\r')
 ok('full: chosen', seen('profile: full') and load(H5, 'settings.json').get('profile') == 'full')
 for title in ('Theme', 'Pieces'):
     seen(title); os.write(fd, b'\x1b')
+seen('Ctrl-D exits')
 if sys.platform == 'darwin' or shutil.which('bwrap'):
     ok('full: then the prompt', prompt())
     posted.clear()
