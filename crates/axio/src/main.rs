@@ -421,11 +421,19 @@ fn command_help(command: &str) -> Option<&'static str> {
     })
 }
 
+/// `-h` or `--help` anywhere after a subcommand, up to a `--`, after which
+/// every argument is a value.
+fn wants_help(rest: &[String]) -> bool {
+    rest.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help")
+}
+
 fn run() -> Result<ExitCode, String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     // Before anything touches the axio home, starts a program or reads stdin.
     if let [command, rest @ ..] = all.as_slice()
-        && rest.iter().any(|a| a == "-h" || a == "--help")
+        && wants_help(rest)
         && let Some(help) = command_help(command)
     {
         println!("{help}");
@@ -634,6 +642,16 @@ fn open_app(os: &str, run: impl FnOnce(&str, &[&str]) -> bool) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_after_a_double_dash_is_a_value() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(wants_help(&args(&["-o", "x", "--help"])));
+        assert!(wants_help(&args(&["-h"])));
+        assert!(!wants_help(&args(&["-o", "--", "--help"])));
+        assert!(!wants_help(&args(&["--", "-h"])));
+        assert!(!wants_help(&args(&["list"])));
+    }
 
     #[test]
     fn version_line_distinguishes_release_main_and_pr_builds() {

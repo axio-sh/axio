@@ -43,6 +43,7 @@ const COMMANDS: &[&[&str]] = &[
 
 /// Programs axio can start. On `PATH` each is a script that leaves a mark,
 /// and `PATH` holds nothing else.
+#[cfg(unix)]
 const PROGRAMS: &[&str] = &[
     "open", "xdg-open", "cmd", "stty", "git", "sh", "bash", "rg", "grep", "bwrap", "kill",
     "taskkill",
