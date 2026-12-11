@@ -159,4 +159,10 @@ leaks=$(git ls-files -z | xargs -0 grep -aoE "$home" 2>/dev/null |
 [ -z "$leaks" ] || fail "tracked files name a home folder: $(echo "$leaks" | tr '\n' ' ')"
 echo "consistency: no tracked bytecode or home folders"
 
+# 8. Tests sleep no more than they did: a test waits on a signal, not a
+#    sleep. scripts/check-test-sleeps.py says which sleeps count and how the
+#    baseline moves; its fixtures run first.
+sh scripts/test-check-test-sleeps.sh >/dev/null || fail "scripts/test-check-test-sleeps.sh failed"
+python3 -I scripts/check-test-sleeps.py || fail "tests sleep more than scripts/test-sleep-baseline.json allows"
+
 echo "consistency: everything agrees"
