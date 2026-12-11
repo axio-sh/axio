@@ -507,6 +507,13 @@ fn ioctl_width() -> Option<usize> {
     None
 }
 
+/// Get, set the raw flags, get, restore, get. Not implemented yet: the pty
+/// test expects this to succeed.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn raw_mode_round_trip(_fd: i32) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +605,78 @@ mod tests {
             keys(b"\x1b[200~a\r\nb\x1b[201~x"),
             [Key::Paste("a\nb".into()), Key::Char('x')]
         );
+    }
+
+    /// A pty's mode survives get → raw → get → restore → get. No pty (a
+    /// test run with no `/dev/ptmx`) skips; CI has one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn raw_mode_round_trips_on_a_pty() {
+        let Some((master, slave)) = open_pty() else {
+            eprintln!("no pty; skipping raw-mode round trip");
+            return;
+        };
+        struct Close(i32);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                unsafe extern "C" {
+                    fn close(fd: i32) -> i32;
+                }
+                unsafe { close(self.0) };
+            }
+        }
+        let _master = Close(master);
+        let _slave = Close(slave);
+        assert!(
+            super::raw_mode_round_trip(slave),
+            "tcgetattr, the raw flags, tcsetattr, and the saved state"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn open_pty() -> Option<(i32, i32)> {
+        use std::ffi::c_char;
+        unsafe extern "C" {
+            fn open(path: *const c_char, flags: i32) -> i32;
+            fn grantpt(fd: i32) -> i32;
+            fn unlockpt(fd: i32) -> i32;
+            fn ptsname(fd: i32) -> *mut c_char;
+        }
+        const O_RDWR: i32 = 2;
+        #[cfg(target_os = "linux")]
+        const O_NOCTTY: i32 = 0x100;
+        #[cfg(target_os = "macos")]
+        const O_NOCTTY: i32 = 0x20000;
+        // SAFETY: the path is a C string; grantpt/unlockpt/ptsname/open take
+        // the master fd we just opened, and ptsname's pointer is only read
+        // before the next call that would overwrite it.
+        unsafe {
+            let master = open(c"/dev/ptmx".as_ptr(), O_RDWR | O_NOCTTY);
+            if master < 0 || grantpt(master) != 0 || unlockpt(master) != 0 {
+                if master >= 0 {
+                    close_fd(master);
+                }
+                return None;
+            }
+            let name = ptsname(master);
+            if name.is_null() {
+                close_fd(master);
+                return None;
+            }
+            let slave = open(name, O_RDWR | O_NOCTTY);
+            if slave < 0 {
+                close_fd(master);
+                return None;
+            }
+            Some((master, slave))
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn close_fd(fd: i32) {
+        unsafe extern "C" {
+            fn close(fd: i32) -> i32;
+        }
+        unsafe { close(fd) };
     }
 }
