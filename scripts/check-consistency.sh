@@ -118,5 +118,34 @@ echo "consistency: no file outside CHANGELOG.md names the old repository"
 slow=$(python3 -I scripts/check-e2e-loopback.py e2e) || fail "scripts/check-e2e-loopback.py failed"
 [ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
 echo "consistency: every e2e stub server skips the reverse lookup"
+# 6. Development releases publish only commits ci passed: they start when a
+#    ci run on a push to main succeeds (or, run by hand, take the newest
+#    such commit), and they build and tag that commit, never the branch tip.
+dev=.github/workflows/dev-release.yml
+grep -q '^name: ci$' .github/workflows/ci.yml ||
+  fail ".github/workflows/ci.yml is no longer named ci, which $dev waits for"
+! grep -Eq '^  (push|pull_request|pull_request_target|schedule):' "$dev" ||
+  fail "$dev starts on an event other than a finished ci run or a manual run"
+grep -q "workflows: \[ci\]" "$dev" ||
+  fail "$dev does not wait for the ci workflow"
+grep -q "github.event.workflow_run.conclusion == 'success'" "$dev" ||
+  fail "$dev does not check that ci passed"
+grep -q "github.event.workflow_run.event == 'push'" "$dev" ||
+  fail "$dev does not check that ci ran on a push"
+[ "$(grep -l '^name: ci$' .github/workflows/*.yml | wc -l | tr -d ' ')" = 1 ] ||
+  fail "more than one workflow is named ci, so $dev could wait for the wrong one"
+grep -q "github.event.workflow_run.path == '.github/workflows/ci.yml'" "$dev" ||
+  fail "$dev does not check which workflow file passed"
+# The release steps run from the newest main commit's workflow files, so
+# they may only publish that commit (a newer one publishes when it passes).
+grep -q "github.event.workflow_run.head_sha == github.workflow_sha" "$dev" ||
+  fail "$dev can publish a commit older than the workflow it runs"
+grep -q -- '--commit "$commit"' "$dev" ||
+  fail "$dev, run by hand, does not check that ci passed its own commit"
+grep -q -- '--verify-tag' "$dev" ||
+  fail "$dev can attach a release to an existing tag on another commit"
+! grep -q -- '--target "$GITHUB_SHA"' "$dev" ||
+  fail "$dev tags the branch tip instead of the commit ci passed"
+echo "consistency: development releases publish only commits ci passed"
 
 echo "consistency: everything agrees"
