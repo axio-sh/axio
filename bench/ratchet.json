@@ -55,10 +55,10 @@
     },
     "tui.first_frame_heavy.prompt_ready": {
       "unit": "ms",
-      "held": 13.93,
-      "slack": 2,
+      "held": 19.06,
+      "slack": 6,
       "source": "bench",
-      "what": "fork to the prompt with 50 skills, 5 plugins, 5 slow MCP connectors and nested instruction files. Held is the hosted median on #245 (13.93 ms, 40 samples). Slack is 2 ms for runner noise; the same build measured 14.44 ms on the base side"
+      "what": "fork to the prompt with 50 skills, 5 plugins, 5 slow MCP connectors and nested instruction files. Held is the higher hosted median on #245 (19.06 ms, after 13.93 ms on the previous run). Slack is 6 ms, a little more than the gap between those two runs"
     }
   }
 }
