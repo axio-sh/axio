@@ -6,6 +6,8 @@ use std::time::Duration;
 
 const SID: &str = "1765497600000-4242";
 const EPOCH: &str = "6f1c9a2e4b7d8c01";
+const QUESTION: &str = "6a289cc5baf7b7a5";
+const TOOL_CALL: &str = "call_12";
 
 #[derive(Default)]
 struct FakeClock(u64);
@@ -88,11 +90,25 @@ fn client() -> Client {
 }
 
 fn live(seq: u64, update: Value) -> Frame {
-    Frame::notification(
-        method::UPDATE,
-        json!({"sessionId":SID,"seq":seq,"update":update}),
-    )
+    live_in_epoch(EPOCH, seq, update)
+}
+
+fn live_in_epoch(epoch: &str, seq: u64, update: Value) -> Frame {
+    wire::SessionUpdate {
+        session_id: SID.into(),
+        seq,
+        epoch: Some(epoch.into()),
+        update: serde_json::from_value(update).unwrap(),
+    }
+    .into_frame()
     .unwrap()
+}
+
+fn answer_command(session: &str, answer: wire::PermissionParams) -> Input {
+    Input::Command(Command::Answer {
+        session: session.into(),
+        answer,
+    })
 }
 
 fn chunk(kind: &str, text: &str) -> Value {
@@ -157,7 +173,7 @@ fn list_and_attach_fold_a_reset_snapshot() {
         matches!(&view.items[1], Item::Tool(tool) if tool.status.as_deref() == Some("completed"))
     );
     assert!(view.running);
-    assert_eq!(view.pending.as_ref().unwrap().question_id, "q-19");
+    assert_eq!(view.pending.as_ref().unwrap().question_id, QUESTION);
 
     h.server.expect_fixture(method::HISTORY, 0);
     let outputs = h.step(Input::Command(Command::Older(SID.into())));
@@ -228,8 +244,11 @@ fn new_epoch_replaces_the_view() {
     let mut h = Harness::new();
     h.online();
     h.open();
-    let outputs = h.step(Input::Frame(Frame::notification(method::UPDATE,
-        json!({"sessionId":SID,"epoch":"new","seq":1,"update":chunk("agent_message_chunk","stale")})).unwrap()));
+    let outputs = h.step(Input::Frame(live_in_epoch(
+        "new",
+        1,
+        chunk("agent_message_chunk", "stale"),
+    )));
     let mut result = fake::fixture_result(method::ATTACH, 0);
     result["epoch"] = json!("new");
     result["seq"] = json!(2);
@@ -301,10 +320,11 @@ fn permission_resolved_elsewhere_withdraws_and_late_answer_is_handled() {
     h.open();
     let answer = wire::PermissionParams {
         session_id: SID.into(),
-        question_id: "q-19".into(),
+        question_id: QUESTION.into(),
+        tool_call_id: TOOL_CALL.into(),
         option_id: "0".into(),
     };
-    let outputs = h.step(Input::Command(Command::Answer(answer.clone())));
+    let outputs = h.step(answer_command(SID, answer.clone()));
     let answer_id = outputs
         .iter()
         .find_map(|output| match output {
@@ -315,7 +335,7 @@ fn permission_resolved_elsewhere_withdraws_and_late_answer_is_handled() {
     let resolved = h.live(
         4181,
         json!({"sessionUpdate":"_axio/permission_resolved",
-        "questionId":"q-19","outcome":{"outcome":"selected","optionId":"3"},
+        "questionId":QUESTION,"outcome":{"outcome":"selected","optionId":"3"},
         "by":{"kind":"terminal","name":"Terminal"}}),
     );
     assert!(has_event(
@@ -334,7 +354,7 @@ fn permission_resolved_elsewhere_withdraws_and_late_answer_is_handled() {
         |event| matches!(event, Event::RpcError { error, .. } if error.reason() == Some("already_answered"))
     ));
     assert!(
-        !h.step(Input::Command(Command::Answer(answer)))
+        !h.step(answer_command(SID, answer))
             .iter()
             .any(|out| matches!(out, Output::Send(_)))
     );
@@ -374,20 +394,20 @@ fn fake_clock_drives_backoff_to_30_seconds_and_foreground_resets_it() {
     );
 }
 
+struct OneConnection(Mutex<Option<memory::Pipe>>);
+impl Transport for OneConnection {
+    fn connect(&self, _: &Endpoint) -> Result<Box<dyn Conn>, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Conn>)
+            .ok_or_else(|| "offline".into())
+    }
+}
 #[test]
 fn oversized_frame_surfaces_as_a_driver_connection_error() {
     use std::io::Write;
-    struct OneConnection(Mutex<Option<memory::Pipe>>);
-    impl Transport for OneConnection {
-        fn connect(&self, _: &Endpoint) -> Result<Box<dyn Conn>, String> {
-            self.0
-                .lock()
-                .unwrap()
-                .take()
-                .map(|pipe| Box::new(pipe) as Box<dyn Conn>)
-                .ok_or_else(|| "offline".into())
-        }
-    }
     let (local, mut server) = memory::pipe();
     let driver = Driver::spawn(
         client(),
@@ -482,74 +502,62 @@ fn heartbeat_disconnects_without_a_reply() {
 }
 
 #[test]
-fn dismissal_and_timeout_send_only_the_offered_no() {
+fn explicit_dismiss_sends_no_but_phone_timeout_is_local_only() {
     for cause in [wire::Unanswered::Dismissed, wire::Unanswered::TimedOut] {
         let mut h = Harness::new();
         h.online();
         h.open();
         let outputs = h.step(Input::Command(Command::EndQuestion {
             session: SID.into(),
-            id: "q-19".into(),
+            id: QUESTION.into(),
+            tool_call_id: TOOL_CALL.into(),
             cause,
         }));
-        assert!(outputs.iter().any(|out| matches!(out, Output::Send(Frame::Request { method, params, .. })
-            if method == wire::method::PERMISSION && params == &json!({"sessionId":SID,"questionId":"q-19","optionId":"3"}))));
-        let replies = h.exchange(outputs);
-        assert!(!has_event(&replies, |event| matches!(
-            event,
-            Event::RpcError { .. }
-        )));
-        assert_eq!(
-            h.server.resolution(SID, "q-19").unwrap().outcome,
-            wire::PermissionOutcome::Selected {
-                option_id: "3".into()
-            },
-        );
+        assert!(has_event(
+            &outputs,
+            |event| matches!(event, Event::QuestionResolved { resolution, .. }
+            if resolution.by.kind == "device")
+        ));
+        let sends_no = cause == wire::Unanswered::Dismissed;
+        assert_eq!(outputs.iter().any(is_permission_send), sends_no);
+        if sends_no {
+            assert!(outputs.iter().any(
+                |out| matches!(out, Output::Send(Frame::Request { method, params, .. })
+                if method == wire::method::PERMISSION && params == &json!({
+                    "sessionId":SID,"questionId":QUESTION,"toolCallId":TOOL_CALL,"optionId":"3"}))
+            ));
+        }
+        h.exchange(outputs);
+        assert_eq!(h.server.resolution(SID, QUESTION).is_some(), sends_no);
+        assert_eq!(h.server.open_question(SID).is_some(), !sends_no);
         assert!(h.view().pending.is_none());
     }
 }
 
 #[test]
-fn disconnect_and_withdrawal_clear_questions_as_no() {
-    let mut h = Harness::new();
-    h.online();
-    h.open();
-    let denied = |event: &Event| {
-        matches!(event, Event::QuestionResolved { resolution, .. }
-        if resolution.outcome == (wire::PermissionOutcome::Selected { option_id: "3".into() }))
-    };
-    assert!(has_event(
-        &h.step(Input::TransportDown("offline".into())),
-        denied
-    ));
-    assert!(h.view().pending.is_none());
-    let decisions = h.server.disconnected();
-    assert_eq!(decisions.len(), 1);
-    assert_eq!(
-        decisions[0].outcome,
-        wire::PermissionOutcome::Selected {
-            option_id: "3".into()
-        }
-    );
-
-    let mut h = Harness::new();
-    h.online();
-    h.open();
-    assert!(has_event(
-        &h.step(Input::Command(Command::Close(SID.into()))),
-        denied
-    ));
-    let server_resolution = h
-        .server
-        .end_question(SID, wire::Unanswered::Withdrawn)
-        .unwrap();
-    assert_eq!(
-        server_resolution.outcome,
-        wire::PermissionOutcome::Selected {
-            option_id: "3".into()
-        }
-    );
-    assert!(h.view().pending.is_none());
+fn disconnect_and_close_leave_the_host_question_open_without_clients() {
+    for disconnect in [true, false] {
+        let mut h = Harness::new();
+        h.online();
+        h.open();
+        let outputs = if disconnect {
+            let outputs = h.step(Input::TransportDown("offline".into()));
+            h.server.disconnected();
+            outputs
+        } else {
+            h.server.expect_fixture(method::DETACH, 0);
+            let close = h.step(Input::Command(Command::Close(SID.into())));
+            h.exchange(close)
+        };
+        assert!(!outputs.iter().any(is_permission_send));
+        assert!(has_event(&outputs, |event| {
+            matches!(event, Event::QuestionResolved { resolution, .. }
+                if resolution.outcome == (wire::PermissionOutcome::Selected { option_id: "3".into() }))
+        }));
+        assert!(h.view().pending.is_none());
+        assert!(h.server.resolution(SID, QUESTION).is_none());
+        assert_eq!(h.server.open_question(SID).unwrap().question_id, QUESTION);
+    }
 }
 
 #[test]
@@ -557,8 +565,11 @@ fn a_resume_reply_to_a_reset_request_closes_the_connection() {
     let mut h = Harness::new();
     h.online();
     h.open();
-    let outputs = h.step(Input::Frame(Frame::notification(method::UPDATE,
-        json!({"sessionId":SID,"epoch":"new","seq":1,"update":chunk("agent_message_chunk","stale")})).unwrap()));
+    let outputs = h.step(Input::Frame(live_in_epoch(
+        "new",
+        1,
+        chunk("agent_message_chunk", "stale"),
+    )));
     h.server.expect(
         method::ATTACH,
         Some(json!({"sessionId":SID,"limit":40})),
@@ -596,4 +607,360 @@ fn creating_a_task_rejects_non_text_prompt_blocks() {
         Event::Error(_)
     )));
     assert!(!outputs.iter().any(|out| matches!(out, Output::Send(_))));
+}
+
+#[test]
+fn stale_permission_tap_after_a_new_epoch_sends_nothing() {
+    let mut h = Harness::new();
+    h.online();
+    h.open();
+    let old = h.view().pending.clone().unwrap();
+    assert_eq!(
+        old.tool_call.raw_input.as_ref().unwrap()["command"],
+        "npm test -- login --repeat 20"
+    );
+    h.step(Input::TransportDown("offline".into()));
+    h.tick(1000);
+    h.server.expect_fixture(method::LIST, 0);
+    let mut reset = fake::fixture_result(method::ATTACH, 0);
+    reset["epoch"] = json!("new-epoch");
+    let new = &mut reset["_meta"]["axio"]["state"]["_meta"]["axio"]["pending"];
+    let new_id = h.server.mint_question_id();
+    new["questionId"] = json!(&new_id);
+    new["toolCall"]["toolCallId"] = json!("new-call");
+    new["toolCall"]["rawInput"]["command"] = json!("npm run deploy");
+    h.server.expect(method::ATTACH, None, Ok(reset));
+    h.connect();
+
+    for question_id in [old.question_id, new_id] {
+        let outputs = h.step(answer_command(
+            SID,
+            wire::PermissionParams {
+                session_id: SID.into(),
+                question_id,
+                tool_call_id: old.tool_call.tool_call_id.clone(),
+                option_id: "0".into(),
+            },
+        ));
+        assert!(has_event(&outputs, |e| matches!(e, Event::Error(_))));
+        assert!(!outputs.iter().any(|out| matches!(out, Output::Send(_))));
+    }
+}
+
+#[test]
+fn offline_dismiss_sends_once_only_if_the_original_tool_is_still_open() {
+    for same in [true, false] {
+        let mut h = Harness::new();
+        h.online();
+        h.open();
+        let old = h.view().pending.clone().unwrap();
+        h.step(Input::TransportDown("offline".into()));
+        let offline = h.step(Input::Command(Command::EndQuestion {
+            session: SID.into(),
+            id: old.question_id.clone(),
+            tool_call_id: old.tool_call.tool_call_id.clone(),
+            cause: wire::Unanswered::Dismissed,
+        }));
+        assert!(!offline.iter().any(is_permission_send));
+        h.tick(1000);
+        h.server.expect_fixture(method::LIST, 0);
+        let mut reset = fake::fixture_result(method::ATTACH, 0);
+        if !same {
+            reset["_meta"]["axio"]["state"]["_meta"]["axio"]["pending"]["toolCall"]["toolCallId"] =
+                json!("replacement");
+        }
+        h.server.expect(method::ATTACH, None, Ok(reset));
+        let online = h.connect();
+        assert_eq!(
+            online.iter().filter(|o| is_permission_send(o)).count(),
+            usize::from(same)
+        );
+        assert_eq!(h.server.resolution(SID, &old.question_id).is_some(), same);
+        h.step(Input::TransportDown("offline".into()));
+        h.tick(2000);
+        h.server.expect_fixture(method::LIST, 0);
+        h.server.expect(
+            method::ATTACH,
+            None,
+            Ok(fake::fixture_result(method::ATTACH, 0)),
+        );
+        assert!(!h.connect().iter().any(is_permission_send));
+    }
+}
+
+fn is_permission_send(out: &Output) -> bool {
+    matches!(out, Output::Send(Frame::Request { method: name, .. }) if name == method::PERMISSION)
+}
+
+#[test]
+fn lost_steer_ack_is_retried_with_the_same_id_after_busy_or_direct_send() {
+    for busy in [false, true] {
+        let mut h = Harness::new();
+        h.online();
+        if !busy {
+            h.open();
+        }
+        let text = "include the tests";
+        let outputs = h.step(Input::Command(Command::Send {
+            session: SID.into(),
+            id: "same-id".into(),
+            text: text.into(),
+            input: InputKind::Keyboard,
+        }));
+        let steer_outputs = if busy {
+            let prompt = outputs
+                .into_iter()
+                .find_map(|out| match out {
+                    Output::Send(frame) => Some(frame),
+                    _ => None,
+                })
+                .unwrap();
+            h.server.expect(
+                method::PROMPT,
+                None,
+                Err(wire::RpcError::new(
+                    wire::ErrorReason::Busy,
+                    "busy",
+                    wire::Extras::new(),
+                )),
+            );
+            let busy = h.server.receive(prompt).unwrap().pop().unwrap();
+            h.step(Input::Frame(busy))
+        } else {
+            outputs
+        };
+        let frame = steer_outputs
+            .into_iter()
+            .find_map(|out| match out {
+                Output::Send(frame) => Some(frame),
+                _ => None,
+            })
+            .unwrap();
+        h.server.expect(
+            method::STEER,
+            Some(json!({"sessionId":SID,"clientMessageId":"same-id","text":text})),
+            Ok(json!({"queued":true})),
+        );
+        h.server.receive(frame).unwrap();
+        assert_eq!(h.client.outbox_len(), 1);
+        h.step(Input::TransportDown("offline".into()));
+        h.tick(1000);
+        h.server.expect_fixture(method::LIST, 0);
+        if !busy {
+            h.server.expect_fixture(method::ATTACH, 1);
+        }
+        let output = h.connect();
+        assert!(has_event(
+            &output,
+            |event| matches!(event, Event::Steered { id, .. } if id == "same-id")
+        ));
+        assert_eq!(h.server.queued_steers(), 1);
+        assert_eq!(h.client.outbox_len(), 0);
+    }
+}
+
+#[test]
+fn reset_withdraws_replaced_question_and_reports_unsteered_messages() {
+    let mut h = Harness::new();
+    h.online();
+    h.open();
+    let old = h.view().pending.as_ref().unwrap().question_id.clone();
+    let output = h.step(Input::Frame(live_in_epoch(
+        "new",
+        1,
+        chunk("agent_message_chunk", "stale"),
+    )));
+    let mut reset = fake::fixture_result(method::ATTACH, 0);
+    reset["epoch"] = json!("new");
+    let replacement = h.server.mint_question_id();
+    reset["_meta"]["axio"]["state"]["_meta"]["axio"]["pending"]["questionId"] = json!(&replacement);
+    reset["updates"] = json!([{"sessionUpdate":"_axio/turn_end","turnId":"old-turn","stopReason":"end_turn",
+        "usage":{"totalTokens":1,"inputTokens":1,"outputTokens":0,"cachedReadTokens":0,"cachedWriteTokens":0},"unsteered":["lost-id"]}]);
+    h.server.expect(method::ATTACH, None, Ok(reset));
+    let output = h.exchange(output);
+    assert!(has_event(
+        &output,
+        |e| matches!(e, Event::QuestionResolved { resolution, .. }
+        if resolution.question_id == old && resolution.meta.as_ref().unwrap().axio.cause == wire::Unanswered::Withdrawn)
+    ));
+    assert!(has_event(
+        &output,
+        |e| matches!(e, Event::TurnEnded { unsent, .. } if unsent == &["lost-id"])
+    ));
+    assert_eq!(h.view().pending.as_ref().unwrap().question_id, replacement);
+}
+
+#[test]
+fn seeded_retries_use_full_jitter_without_piling_up_at_the_cap() {
+    let mut client = Client::new(
+        wire::Info {
+            name: "test".into(),
+            version: "1".into(),
+            title: None,
+        },
+        7,
+    );
+    client.handle(Input::Command(Command::Foreground));
+    let mut now = 0;
+    let mut capped = std::collections::BTreeSet::new();
+    for upper in [1000, 2000, 4000, 8000, 16000]
+        .into_iter()
+        .chain([30_000; 12])
+    {
+        client.handle(Input::TransportDown("offline".into()));
+        let Connection::Offline { retry_at } = client.connection() else {
+            panic!("expected retry")
+        };
+        let delay = retry_at - now;
+        assert!(
+            (upper / 2..=upper).contains(&delay),
+            "{delay} outside the jitter window for {upper}"
+        );
+        if upper == 30_000 {
+            capped.insert(delay);
+        }
+        now = retry_at;
+        client.handle(Input::Tick(now));
+    }
+    assert!(capped.len() > 8);
+}
+
+#[test]
+fn incompatible_version_frame_stops_reconnects() {
+    let mut h = Harness::new();
+    h.online();
+    let out = h.step(Input::UnsupportedVersion(2));
+    assert!(out.contains(&Output::Disconnect));
+    assert_eq!(h.client.connection(), Connection::Incompatible);
+    assert!(!h.tick(60_000).contains(&Output::Connect));
+    assert!(
+        !h.step(Input::Command(Command::Foreground))
+            .contains(&Output::Connect)
+    );
+}
+
+#[test]
+fn unsupported_version_error_without_a_request_id_stops_reconnects() {
+    let mut h = Harness::new();
+    h.online();
+    let error = wire::RpcError::new(
+        wire::ErrorReason::UnsupportedVersion,
+        "version",
+        wire::Extras::from([("supported".into(), json!([2, 2]))]),
+    );
+    let out = h.step(Input::Frame(Frame::error(None, error)));
+    assert!(has_event(
+        &out,
+        |e| matches!(e, Event::RpcError { error, .. } if error.reason() == Some("unsupported_version"))
+    ));
+    assert_eq!(h.client.connection(), Connection::Incompatible);
+}
+
+#[test]
+fn fake_host_reports_its_range_for_an_incompatible_wire_version() {
+    let mut server = fake::Script::default();
+    let frames = server
+        .receive_line(
+            br#"{"jsonrpc":"2.0","protocolVersion":3,"id":1,"method":"initialize","params":{}}"#,
+        )
+        .unwrap();
+    assert!(matches!(&frames[..], [Frame::Error { error, .. }]
+        if error.reason() == Some("unsupported_version") && error.data.as_ref().unwrap()["supported"] == json!([1, 1])));
+}
+
+#[test]
+fn rejects_an_answer_delivered_to_a_different_session_on_the_same_host() {
+    let mut h = Harness::new();
+    h.online();
+    h.open();
+    let sid_b = "session-b";
+    let mut reset = fake::fixture_result(method::ATTACH, 0);
+    reset["sessionId"] = json!(sid_b);
+    let qid_b = h.server.mint_question_id();
+    reset["_meta"]["axio"]["state"]["_meta"]["axio"]["pending"]["questionId"] = json!(&qid_b);
+    h.server.expect(method::ATTACH, None, Ok(reset));
+    let open = h.step(Input::Command(Command::Open(sid_b.into())));
+    h.exchange(open);
+    let outputs = h.step(answer_command(
+        sid_b,
+        wire::PermissionParams {
+            session_id: SID.into(),
+            question_id: QUESTION.into(),
+            tool_call_id: TOOL_CALL.into(),
+            option_id: "0".into(),
+        },
+    ));
+    assert!(has_event(&outputs, |event| matches!(
+        event,
+        Event::Error(_)
+    )));
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| matches!(output, Output::Send(_)))
+    );
+    assert_eq!(h.server.open_question(sid_b).unwrap().question_id, qid_b);
+}
+
+#[test]
+fn reconnect_shows_the_same_unanswered_question_and_qualifies_an_old_tap() {
+    let mut h = Harness::new();
+    h.online();
+    h.open();
+    let original = h.view().pending.clone().unwrap();
+    let tap = wire::PermissionParams {
+        session_id: SID.into(),
+        question_id: original.question_id.clone(),
+        tool_call_id: original.tool_call.tool_call_id.clone(),
+        option_id: "0".into(),
+    };
+    h.step(Input::TransportDown("offline".into()));
+    h.server.disconnected();
+    assert_eq!(h.server.open_question(SID), Some(&original));
+    assert!(h.server.resolution(SID, QUESTION).is_none());
+    h.tick(1000);
+    h.server.expect_fixture(method::LIST, 0);
+    h.server.expect_fixture(method::ATTACH, 1);
+    let outputs = h.connect();
+    assert!(has_event(
+        &outputs,
+        |e| matches!(e, Event::Question { session, question }
+        if session == SID && question.as_ref() == &original)
+    ));
+    assert_eq!(h.server.open_question(SID), Some(&original));
+    let wrong = wire::PermissionParams {
+        question_id: h.server.mint_question_id(),
+        ..tap.clone()
+    };
+    let stale = h.step(answer_command(SID, wrong));
+    assert!(has_event(&stale, |e| matches!(e, Event::Error(_))));
+    assert!(!stale.iter().any(is_permission_send));
+    let matching = h.step(answer_command(SID, tap));
+    assert_eq!(matching.iter().filter(|o| is_permission_send(o)).count(), 1);
+    h.exchange(matching);
+    assert!(h.server.resolution(SID, QUESTION).is_some());
+}
+
+#[test]
+fn driver_routes_an_incompatible_wire_frame_to_the_client() {
+    use std::io::Write;
+    let (local, mut server) = memory::pipe();
+    let driver = Driver::spawn(
+        client(),
+        endpoint(),
+        OneConnection(Mutex::new(Some(local))),
+        None,
+    );
+    driver.command(Command::Foreground).unwrap();
+    server
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"protocolVersion\":2,\"id\":1,\"result\":{}}\n")
+        .unwrap();
+    loop {
+        let event = driver.recv_timeout(Duration::from_secs(2)).unwrap();
+        if let Event::Connection(Connection::Incompatible) = event {
+            break;
+        }
+        assert!(!matches!(event, Event::Disconnected(_)));
+    }
+    assert_eq!(driver.inspect(Client::connection), Connection::Incompatible);
 }

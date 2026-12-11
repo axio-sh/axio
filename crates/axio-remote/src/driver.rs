@@ -28,6 +28,7 @@ enum Message {
     Command(Command),
     Frame(u64, Frame),
     ReaderDown(u64, String),
+    UnsupportedVersion(u64, u32),
     Shutdown,
 }
 
@@ -173,6 +174,11 @@ impl DriverLoop<'_> {
                 Ok(Message::Frame(generation, frame)) if self.is_current(generation) => {
                     self.deliver(Input::Frame(frame));
                 }
+                Ok(Message::UnsupportedVersion(generation, version))
+                    if self.is_current(generation) =>
+                {
+                    self.deliver(Input::UnsupportedVersion(version));
+                }
                 Ok(Message::ReaderDown(generation, error)) if self.is_current(generation) => {
                     self.deliver(Input::TransportDown(error));
                 }
@@ -279,6 +285,10 @@ fn read_frames(reader: Box<dyn Conn>, generation: u64, send: &mpsc::Sender<Messa
                 }
             }
             Ok(None) => break "host closed the connection".into(),
+            Err(FrameError::Version(version)) => {
+                let _ = send.send(Message::UnsupportedVersion(generation, version));
+                return;
+            }
             Err(err) => break err.to_string(),
         }
     };

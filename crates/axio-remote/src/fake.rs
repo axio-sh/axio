@@ -19,8 +19,10 @@ pub struct Script {
     pub supported: [u32; 2],
     ready: bool,
     expected: VecDeque<Exchange>,
-    prompt_ids: BTreeMap<String, VecDeque<(String, Value)>>,
+    accepted_messages: BTreeMap<String, VecDeque<(String, String, Value)>>,
     started_turns: usize,
+    queued_steers: usize,
+    question_rng: u64,
     questions: BTreeMap<String, wire::Question>,
     resolutions: BTreeMap<(String, String), wire::PermissionResolved>,
 }
@@ -31,8 +33,10 @@ impl Default for Script {
             supported: [wire::VERSION, wire::VERSION],
             ready: false,
             expected: VecDeque::new(),
-            prompt_ids: BTreeMap::new(),
+            accepted_messages: BTreeMap::new(),
             started_turns: 0,
+            queued_steers: 0,
+            question_rng: 0x27fa_3b6f_921c_845d,
             questions: BTreeMap::new(),
             resolutions: BTreeMap::new(),
         }
@@ -41,31 +45,26 @@ impl Default for Script {
 
 impl Script {
     pub fn connected(&mut self) {
-        if self.ready {
-            self.disconnected();
-        }
-    }
-
-    pub fn disconnected(&mut self) -> Vec<wire::PermissionResolved> {
         self.ready = false;
-        std::mem::take(&mut self.questions)
-            .into_iter()
-            .map(|(session, question)| {
-                self.record(
-                    &session,
-                    question.unanswered(wire::Unanswered::Disconnected),
-                )
-            })
-            .collect()
     }
 
-    pub fn end_question(
-        &mut self,
-        session: &str,
-        cause: wire::Unanswered,
-    ) -> Option<wire::PermissionResolved> {
-        let question = self.questions.remove(session)?;
-        Some(self.record(session, question.unanswered(cause)))
+    pub fn disconnected(&mut self) {
+        self.ready = false;
+    }
+
+    pub fn open_question(&self, session: &str) -> Option<&wire::Question> {
+        self.questions.get(session)
+    }
+
+    pub fn mint_question_id(&mut self) -> String {
+        // Xorshift64* with a fixed nonzero seed makes fake-host tests repeatable.
+        self.question_rng ^= self.question_rng >> 12;
+        self.question_rng ^= self.question_rng << 25;
+        self.question_rng ^= self.question_rng >> 27;
+        format!(
+            "{:016x}",
+            self.question_rng.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        )
     }
 
     pub fn resolution(&self, session: &str, id: &str) -> Option<&wire::PermissionResolved> {
@@ -94,11 +93,10 @@ impl Script {
             ]);
             return Ok(host_error(id, err, data));
         }
-        let Some(question) = self
-            .questions
-            .get(session)
-            .filter(|question| question.question_id == answer.question_id)
-        else {
+        let Some(question) = self.questions.get(session).filter(|question| {
+            question.question_id == answer.question_id
+                && question.tool_call.tool_call_id == answer.tool_call_id
+        }) else {
             return Ok(host_error(
                 id,
                 wire::ErrorReason::UnknownQuestion,
@@ -125,7 +123,7 @@ impl Script {
                     name: "iPhone".into(),
                     extra: wire::Extras::new(),
                 },
-                cause: None,
+                meta: None,
                 extra: wire::Extras::new(),
             },
         );
@@ -134,6 +132,10 @@ impl Script {
 
     pub fn started_turns(&self) -> usize {
         self.started_turns
+    }
+
+    pub fn queued_steers(&self) -> usize {
+        self.queued_steers
     }
 
     pub fn expect(
@@ -168,6 +170,20 @@ impl Script {
         Ok(())
     }
 
+    pub fn receive_line(&mut self, bytes: &[u8]) -> Result<Vec<Frame>, String> {
+        match wire::decode(bytes) {
+            Ok(frame) => self.receive(frame),
+            Err(wire::FrameError::Version(_)) => Ok(vec![self.unsupported_version(None)]),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn unsupported_version(&self, id: Option<u64>) -> Frame {
+        let reason = wire::ErrorReason::UnsupportedVersion;
+        let data = wire::Extras::from([("supported".into(), json!(self.supported))]);
+        Frame::error(id, wire::RpcError::new(reason, reason.as_str(), data))
+    }
+
     pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, String> {
         let Frame::Request {
             id, method, params, ..
@@ -188,12 +204,7 @@ impl Script {
             if hello.protocol_version < self.supported[0]
                 || !(self.supported[0]..=self.supported[1]).contains(&wire::VERSION)
             {
-                let data = BTreeMap::from([("supported".into(), json!(self.supported))]);
-                return Ok(vec![host_error(
-                    id,
-                    wire::ErrorReason::UnsupportedVersion,
-                    data,
-                )]);
+                return Ok(vec![self.unsupported_version(Some(id))]);
             }
             self.ready = true;
             return Ok(vec![response(id, fixture_result(method::INITIALIZE, 0))?]);
@@ -201,19 +212,22 @@ impl Script {
         if method == method::PING {
             return Ok(vec![response(id, json!({}))?]);
         }
-        if method == method::PROMPT {
+        let message = if matches!(method.as_str(), method::PROMPT | method::STEER) {
             let session = params["sessionId"].as_str().ok_or("missing session id")?;
-            let prompt_id = params["clientMessageId"]
+            let idempotency_key = params["clientMessageId"]
                 .as_str()
                 .ok_or("missing client message id")?;
-            if let Some(existing) = self
-                .prompt_ids
-                .get(session)
-                .and_then(|entries| entries.iter().find(|(key, _)| key == prompt_id))
-            {
-                return Ok(vec![response(id, existing.1.clone())?]);
+            if let Some((_, _, result)) = self.accepted_messages.get(session).and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(operation, key, _)| operation == &method && key == idempotency_key)
+            }) {
+                return Ok(vec![response(id, result.clone())?]);
             }
-        }
+            Some((session, idempotency_key))
+        } else {
+            None
+        };
         if method == method::PERMISSION
             && self
                 .expected
@@ -238,11 +252,15 @@ impl Script {
             Ok(mut result) => {
                 if method == method::ATTACH {
                     let session = params["sessionId"].as_str().ok_or("missing session id")?;
-                    if let Some(question) = result["state"].get("pending") {
+                    let state = result
+                        .pointer_mut("/_meta/axio/state/_meta/axio")
+                        .and_then(Value::as_object_mut)
+                        .ok_or("attach reply has no session metadata")?;
+                    if let Some(question) = state.get("pending") {
                         let question: wire::Question = serde_json::from_value(question.clone())
                             .map_err(|err| err.to_string())?;
                         if self.resolution(session, &question.question_id).is_some() {
-                            result["state"].as_object_mut().unwrap().remove("pending");
+                            state.remove("pending");
                         } else {
                             self.questions.insert(session.into(), question);
                         }
@@ -250,19 +268,19 @@ impl Script {
                         self.questions.remove(session);
                     }
                 }
-                if method == method::DETACH {
-                    let session = params["sessionId"].as_str().ok_or("missing session id")?;
-                    self.end_question(session, wire::Unanswered::Withdrawn);
-                }
-                if method == method::PROMPT {
-                    let session = params["sessionId"].as_str().unwrap();
-                    let prompt_id = params["clientMessageId"].as_str().unwrap();
-                    let ids = self.prompt_ids.entry(session.into()).or_default();
+                if let Some((session, key)) = message
+                    && (method == method::PROMPT || result["queued"] == true)
+                {
+                    let ids = self.accepted_messages.entry(session.into()).or_default();
                     if ids.len() == 256 {
                         ids.pop_front();
                     }
-                    ids.push_back((prompt_id.into(), result.clone()));
-                    self.started_turns += 1;
+                    ids.push_back((method.clone(), key.into(), result.clone()));
+                    if method == method::PROMPT {
+                        self.started_turns += 1;
+                    } else {
+                        self.queued_steers += 1;
+                    }
                 }
                 response(id, result)?
             }

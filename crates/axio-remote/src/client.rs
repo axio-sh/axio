@@ -28,6 +28,7 @@ pub enum Input {
     Command(Command),
     TransportUp,
     TransportDown(String),
+    UnsupportedVersion(u32),
     Cached {
         session: String,
         view: Box<ThreadView>,
@@ -50,10 +51,14 @@ pub enum Command {
         input: wire::InputKind,
     },
     Cancel(String),
-    Answer(wire::PermissionParams),
+    Answer {
+        session: String,
+        answer: wire::PermissionParams,
+    },
     EndQuestion {
         session: String,
         id: String,
+        tool_call_id: String,
         cause: wire::Unanswered,
     },
     Projects,
@@ -155,6 +160,20 @@ impl Pending {
     }
 }
 
+enum Outbox {
+    Prompt(wire::PromptParams),
+    Steer(wire::SteerParams),
+}
+
+impl Outbox {
+    fn matches(&self, session: &str, id: &str) -> bool {
+        match self {
+            Self::Prompt(p) => p.session_id == session && p.client_message_id == id,
+            Self::Steer(p) => p.session_id == session && p.client_message_id == id,
+        }
+    }
+}
+
 pub struct Client {
     info: wire::Info,
     hello: Option<wire::InitializeResult>,
@@ -167,7 +186,9 @@ pub struct Client {
     deadline: Option<u64>,
     next_ping: Option<u64>,
     pending: BTreeMap<u64, Pending>,
-    outbox: Vec<wire::PromptParams>,
+    outbox: Vec<Outbox>,
+    hidden_questions: BTreeMap<String, wire::Question>,
+    dismissals: BTreeMap<String, wire::PermissionParams>,
     rows: BTreeMap<String, wire::SessionRow>,
     next_row: Option<String>,
     threads: BTreeMap<String, ThreadView>,
@@ -193,6 +214,8 @@ impl Client {
             next_ping: None,
             pending: BTreeMap::new(),
             outbox: Vec::new(),
+            hidden_questions: BTreeMap::new(),
+            dismissals: BTreeMap::new(),
             rows: BTreeMap::new(),
             next_row: None,
             threads: BTreeMap::new(),
@@ -246,6 +269,12 @@ impl Client {
             {
                 self.down(reason, &mut out);
             }
+            Input::UnsupportedVersion(version)
+                if matches!(self.connection, Connection::Connecting | Connection::Online) =>
+            {
+                self.incompatible(&mut out);
+                error(&format!("unsupported protocol version {version}"), &mut out);
+            }
             Input::Frame(frame)
                 if matches!(self.connection, Connection::Connecting | Connection::Online) =>
             {
@@ -298,8 +327,9 @@ impl Client {
             if let Some(question) = view.pending.take() {
                 out.push(resolved(
                     session,
-                    question.unanswered(wire::Unanswered::Disconnected),
+                    phone_resolution(&self.info, &question, wire::Unanswered::Disconnected),
                 ));
+                self.hidden_questions.insert(session.clone(), question);
                 self.dirty
                     .entry(session.clone())
                     .or_insert(view.items.len());
@@ -310,19 +340,24 @@ impl Client {
         out.push(Output::Disconnect);
     }
 
+    fn incompatible(&mut self, out: &mut Vec<Output>) {
+        self.stop_link(out);
+        self.set_connection(Connection::Incompatible, out);
+    }
+
     fn down(&mut self, reason: String, out: &mut Vec<Output>) {
         self.stop_link(out);
         let base = self.next_retry;
         self.next_retry = (base * 2).min(MAX_RETRY);
-        let delay = if self.jitter == 0 || base == FIRST_RETRY {
+        let delay = if self.jitter == 0 {
             base
         } else {
             self.jitter = self
                 .jitter
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1);
-            let spread = base / 5;
-            (base - spread + (self.jitter >> 32) % (2 * spread + 1)).min(MAX_RETRY)
+            let floor = base / 2;
+            floor + (self.jitter >> 32) % (base - floor + 1)
         };
         self.set_connection(
             Connection::Offline {
@@ -365,8 +400,10 @@ impl Client {
                 }
             }
             Command::Background => {
-                self.stop_link(out);
-                self.set_connection(Connection::Paused, out);
+                if self.connection != Connection::Incompatible {
+                    self.stop_link(out);
+                    self.set_connection(Connection::Paused, out);
+                }
             }
             Command::Open(session) => {
                 self.wanted.insert(session.clone());
@@ -377,13 +414,18 @@ impl Client {
             Command::Close(session) => {
                 self.wanted.remove(&session);
                 self.attached.remove(&session);
-                if let Some(id) = self
+                if let Some(question) = self
                     .threads
                     .get(&session)
                     .and_then(|view| view.pending.as_ref())
-                    .map(|q| q.question_id.clone())
                 {
-                    self.end_question(session.clone(), id, wire::Unanswered::Withdrawn, out);
+                    self.end_question(
+                        session.clone(),
+                        question.question_id.clone(),
+                        question.tool_call.tool_call_id.clone(),
+                        wire::Unanswered::Withdrawn,
+                        out,
+                    );
                 }
                 self.pending.retain(|_, pending| !matches!(pending, Pending::Attach(params) if params.session_id == session)
                     && !matches!(pending, Pending::History { params, .. } if params.session_id == session));
@@ -403,9 +445,12 @@ impl Client {
                 text,
                 input,
             } => self.send_text(session, id, text, input, out),
-            Command::EndQuestion { session, id, cause } => {
-                self.end_question(session, id, cause, out)
-            }
+            Command::EndQuestion {
+                session,
+                id,
+                tool_call_id,
+                cause,
+            } => self.end_question(session, id, tool_call_id, cause, out),
             _ if !online => error("host is offline", out),
             Command::List => self.list(None, out),
             Command::MoreThreads => {
@@ -414,7 +459,7 @@ impl Client {
                 }
             }
             Command::Older(session) => self.older(session, out),
-            Command::Answer(answer) => self.answer(answer, out),
+            Command::Answer { session, answer } => self.answer(&session, answer, out),
             Command::Cancel(session_id) => {
                 if self.read_only(&session_id) {
                     error("session is held by another process", out);
@@ -519,7 +564,7 @@ impl Client {
     fn prompt_limit(&self) -> usize {
         self.hello
             .as_ref()
-            .map_or(65536, |hello| hello.limits.prompt_text)
+            .map_or(65536, |hello| hello.meta.axio.limits.prompt_text)
     }
 
     fn new_task(&mut self, params: wire::NewParams, out: &mut Vec<Output>) {
@@ -564,71 +609,81 @@ impl Client {
             error("cannot send this prompt", out);
             return;
         }
-        if self.outbox.iter().any(|p| p.session_id == session && p.client_message_id == id)
-            || self.pending.values().any(|p| matches!(p, Pending::Steer { session: sid, id: mid } if sid == &session && mid == &id))
+        if self
+            .outbox
+            .iter()
+            .any(|message| message.matches(&session, &id))
         {
             return;
         }
         let online = self.connection == Connection::Online;
         let active = self.threads.get(&session).is_some_and(|view| view.running);
-        if online
-            && active
-            && self
-                .hello
-                .as_ref()
-                .is_some_and(|hello| hello.agent_capabilities.meta.axio.steer)
-        {
-            self.steer(session, id, text, out);
-            return;
-        }
-        let prompt = wire::PromptParams {
-            session_id: session,
-            prompt: vec![wire::ContentBlock::text(text)],
-            client_message_id: id,
-            meta: Some(wire::AxioMeta::new(wire::PromptMeta { input })),
+        let message = if online && active && self.supports_steer() {
+            Outbox::Steer(wire::SteerParams {
+                session_id: session,
+                client_message_id: id,
+                text,
+            })
+        } else {
+            Outbox::Prompt(wire::PromptParams {
+                session_id: session,
+                prompt: vec![wire::ContentBlock::text(text)],
+                client_message_id: id,
+                meta: Some(wire::AxioMeta::new(wire::PromptMeta { input })),
+            })
         };
         if online {
-            self.send_prompt(&prompt, out);
+            self.send_outbox(&message, out);
         }
-        self.outbox.push(prompt);
+        self.outbox.push(message);
     }
 
-    fn send_prompt(&mut self, prompt: &wire::PromptParams, out: &mut Vec<Output>) {
-        self.request(
-            Pending::Prompt {
-                session: prompt.session_id.clone(),
-                id: prompt.client_message_id.clone(),
-            },
-            prompt,
-            out,
-        );
+    fn supports_steer(&self) -> bool {
+        self.hello
+            .as_ref()
+            .is_some_and(|hello| hello.agent_capabilities.meta.axio.steer)
     }
 
-    fn steer(&mut self, session: String, id: String, text: String, out: &mut Vec<Output>) {
-        let params = wire::SteerParams {
-            session_id: session.clone(),
-            client_message_id: id.clone(),
-            text,
-        };
-        self.request(Pending::Steer { session, id }, params, out);
+    fn send_outbox(&mut self, message: &Outbox, out: &mut Vec<Output>) {
+        match message {
+            Outbox::Prompt(params) => self.request(
+                Pending::Prompt {
+                    session: params.session_id.clone(),
+                    id: params.client_message_id.clone(),
+                },
+                params,
+                out,
+            ),
+            Outbox::Steer(params) => self.request(
+                Pending::Steer {
+                    session: params.session_id.clone(),
+                    id: params.client_message_id.clone(),
+                },
+                params,
+                out,
+            ),
+        }
     }
 
-    fn answer(&mut self, answer: wire::PermissionParams, out: &mut Vec<Output>) {
-        let current = self.attached.contains(&answer.session_id)
+    fn answer(&mut self, session: &str, answer: wire::PermissionParams, out: &mut Vec<Output>) {
+        let current = answer.session_id == session
+            && self.attached.contains(session)
             && self
                 .threads
-                .get(&answer.session_id)
+                .get(session)
                 .and_then(|view| view.pending.as_ref())
                 .is_some_and(|q| {
-                    q.question_id == answer.question_id && q.can_select(&answer.option_id)
+                    same_question(q, &answer.question_id, &answer.tool_call_id)
+                        && q.can_select(&answer.option_id)
                 });
-        if !current || self.read_only(&answer.session_id) {
+        if !current || self.read_only(session) {
             error("permission option is no longer available", out);
             return;
         }
         if !self.pending.values().any(|pending| {
             matches!(pending, Pending::Permission(params)
-            if params.session_id == answer.session_id && params.question_id == answer.question_id)
+                if params.session_id == answer.session_id && params.question_id == answer.question_id
+                    && params.tool_call_id == answer.tool_call_id)
         }) {
             self.request(Pending::Permission(answer.clone()), answer, out);
         }
@@ -638,30 +693,42 @@ impl Client {
         &mut self,
         session: String,
         id: String,
+        tool_call_id: String,
         cause: wire::Unanswered,
         out: &mut Vec<Output>,
     ) {
-        let Some(view) = self.threads.get_mut(&session) else {
+        let shown = self
+            .threads
+            .get(&session)
+            .and_then(|view| view.pending.as_ref())
+            .filter(|q| same_question(q, &id, &tool_call_id));
+        let verified = self.attached.contains(&session);
+        let hidden = self.hidden_questions.get(&session).filter(|q| {
+            !verified && self.wanted.contains(&session) && same_question(q, &id, &tool_call_id)
+        });
+        let Some(question) = shown.or(hidden) else {
             return;
         };
-        if !view.pending.as_ref().is_some_and(|q| q.question_id == id) {
-            return;
+        let reply = permission_reply_after_local_close(&session, question, cause);
+        if shown.is_some() {
+            let view = self.threads.get_mut(&session).unwrap();
+            let question = view.pending.take().unwrap();
+            let index = view.items.len();
+            out.push(resolved(
+                &session,
+                phone_resolution(&self.info, &question, cause),
+            ));
+            self.publish(session.clone(), index, out);
         }
-        let question = view.pending.take().unwrap();
-        let index = view.items.len();
-        let resolution = question.unanswered(cause);
-        if self.connection == Connection::Online
-            && let wire::PermissionOutcome::Selected { option_id } = &resolution.outcome
+        if let Some(reply) = reply
+            && !self.read_only(&session)
         {
-            let params = wire::PermissionParams {
-                session_id: session.clone(),
-                question_id: id,
-                option_id: option_id.clone(),
-            };
-            self.request(Pending::Permission(params.clone()), params, out);
+            if verified {
+                self.request(Pending::Permission(reply.clone()), reply, out);
+            } else if self.wanted.contains(&session) {
+                self.dismissals.insert(session, reply);
+            }
         }
-        out.push(resolved(&session, resolution));
-        self.publish(session, index, out);
     }
 
     fn request(&mut self, pending: Pending, params: impl Serialize, out: &mut Vec<Output>) {
@@ -683,6 +750,13 @@ impl Client {
                     self.reply(pending, result, out)?;
                 }
             }
+            Frame::Error { id, error, .. } if error.reason() == Some("unsupported_version") => {
+                let method = id
+                    .and_then(|id| self.pending.remove(&id))
+                    .map_or(method::INITIALIZE, |pending| pending.method());
+                self.incompatible(out);
+                out.push(Output::Event(Event::RpcError { method, error }));
+            }
             Frame::Error { id, error, .. } => {
                 if let Some(pending) = id.and_then(|id| self.pending.remove(&id)) {
                     self.rpc_error(pending, error, out)?;
@@ -690,13 +764,19 @@ impl Client {
                     return Err(error.message);
                 }
             }
-            Frame::Notification { method, params, .. } if self.connection == Connection::Online => {
-                match method.as_str() {
-                    method::UPDATE => self.live(payload(params)?, out),
-                    method::SESSIONS_CHANGED => self.row_changed(payload(params)?, out),
-                    _ => {}
-                }
-            }
+            Frame::Notification {
+                method,
+                params,
+                extra,
+            } if self.connection == Connection::Online => match method.as_str() {
+                method::UPDATE => self.live(
+                    wire::SessionUpdate::from_parts(params, extra)
+                        .map_err(|err| format!("invalid host payload: {err}"))?,
+                    out,
+                ),
+                method::SESSIONS_CHANGED => self.row_changed(payload(params)?, out),
+                _ => {}
+            },
             Frame::Request { .. } => return Err("server sent a request".into()),
             Frame::Notification { .. } => return Err("notification before initialize".into()),
         }
@@ -713,11 +793,10 @@ impl Client {
             Pending::Hello => {
                 let hello: wire::InitializeResult = payload(result)?;
                 if hello.protocol_version != wire::VERSION
-                    || hello.device.is_none()
+                    || hello.meta.axio.device.is_none()
                     || hello.pairing.is_some()
                 {
-                    self.stop_link(out);
-                    self.set_connection(Connection::Incompatible, out);
+                    self.incompatible(out);
                     return Ok(());
                 }
                 self.hello = Some(hello);
@@ -726,12 +805,14 @@ impl Client {
                 self.next_retry = FIRST_RETRY;
                 self.set_connection(Connection::Online, out);
                 self.list(None, out);
-                for session in self.wanted.clone() {
+                let mut sessions = self.wanted.clone();
+                sessions.extend(self.dismissals.keys().cloned());
+                for session in sessions {
                     self.attach(session, false, out);
                 }
-                for prompt in std::mem::take(&mut self.outbox) {
-                    self.send_prompt(&prompt, out);
-                    self.outbox.push(prompt);
+                for message in std::mem::take(&mut self.outbox) {
+                    self.send_outbox(&message, out);
+                    self.outbox.push(message);
                 }
             }
             Pending::Ping => {
@@ -755,7 +836,7 @@ impl Client {
             }
             Pending::Prompt { session, id } => {
                 let accepted: wire::PromptResult = payload(result)?;
-                self.take_prompt(&session, &id);
+                self.acknowledge(&session, &id);
                 out.push(Output::Event(Event::PromptAccepted {
                     session,
                     id,
@@ -765,6 +846,7 @@ impl Client {
             Pending::Steer { session, id } => {
                 let steer: wire::SteerResult = payload(result)?;
                 if steer.queued {
+                    self.acknowledge(&session, &id);
                     out.push(Output::Event(Event::Steered { session, id }));
                 } else {
                     error("host did not queue the message", out);
@@ -783,6 +865,8 @@ impl Client {
                 self.set_connection(Connection::Paused, out);
                 self.wanted.clear();
                 self.outbox.clear();
+                self.hidden_questions.clear();
+                self.dismissals.clear();
                 out.push(Output::Event(Event::Forgotten));
             }
             Pending::Permission(_) | Pending::Plain(_) => {
@@ -800,40 +884,36 @@ impl Client {
     ) -> Result<(), String> {
         let name = pending.method();
         match pending {
-            Pending::Hello => {
-                if rpc.reason() == Some("unsupported_version") {
-                    self.stop_link(out);
-                    self.set_connection(Connection::Incompatible, out);
-                } else {
-                    return Err(rpc.message);
-                }
-            }
-            Pending::Ping => return Err(rpc.message),
+            Pending::Hello | Pending::Ping => return Err(rpc.message),
             Pending::Prompt { session, id } => {
-                let prompt = self.take_prompt(&session, &id);
                 if rpc.reason() == Some("busy")
-                    && self
-                        .hello
-                        .as_ref()
-                        .is_some_and(|hello| hello.agent_capabilities.meta.axio.steer)
-                    && let Some(text) = prompt
-                        .as_ref()
-                        .and_then(|p| p.prompt.first())
-                        .and_then(wire::ContentBlock::as_text)
+                    && self.supports_steer()
+                    && let Some(index) = self
+                        .outbox
+                        .iter()
+                        .position(|message| message.matches(&session, &id))
+                    && let Outbox::Prompt(prompt) = &self.outbox[index]
+                    && let Some(text) = prompt.prompt.first().and_then(wire::ContentBlock::as_text)
                 {
-                    self.steer(session, id, text.into(), out);
+                    let message = Outbox::Steer(wire::SteerParams {
+                        session_id: session,
+                        client_message_id: id,
+                        text: text.into(),
+                    });
+                    self.send_outbox(&message, out);
+                    self.outbox[index] = message;
                     return Ok(());
                 }
+                self.acknowledge(&session, &id);
             }
             Pending::Permission(params)
                 if matches!(rpc.reason(), Some("already_answered" | "unknown_question")) =>
             {
                 let session = params.session_id;
                 if let Some(view) = self.threads.get_mut(&session)
-                    && view
-                        .pending
-                        .as_ref()
-                        .is_some_and(|q| q.question_id == params.question_id)
+                    && view.pending.as_ref().is_some_and(|q| {
+                        same_question(q, &params.question_id, &params.tool_call_id)
+                    })
                 {
                     view.pending = None;
                     let index = view.items.len();
@@ -849,7 +929,7 @@ impl Client {
                                 question_id: params.question_id,
                                 outcome,
                                 by,
-                                cause: None,
+                                meta: None,
                                 extra: wire::Extras::new(),
                             },
                         ));
@@ -866,12 +946,8 @@ impl Client {
         Ok(())
     }
 
-    fn take_prompt(&mut self, session: &str, id: &str) -> Option<wire::PromptParams> {
-        let index = self
-            .outbox
-            .iter()
-            .position(|p| p.session_id == session && p.client_message_id == id)?;
-        Some(self.outbox.remove(index))
+    fn acknowledge(&mut self, session: &str, id: &str) {
+        self.outbox.retain(|message| !message.matches(session, id));
     }
 
     fn attached(
@@ -884,13 +960,13 @@ impl Client {
         if result.session_id != session {
             return Err("attach reply names a different session".into());
         }
-        if !self.wanted.contains(&session) {
+        let wanted = self.wanted.contains(&session);
+        if !wanted && !self.dismissals.contains_key(&session) {
             return Ok(());
         }
         let previous = self.threads.get(&session);
-        let previous_question = previous
-            .and_then(|view| view.pending.as_ref())
-            .map(|q| q.question_id.clone());
+        let previous_question = previous.and_then(|view| view.pending.clone());
+        let is_reset = !result.resumed;
         let mut view = if result.resumed {
             if request.since.is_none() {
                 return Err("host resumed a thread after a reset request".into());
@@ -921,15 +997,56 @@ impl Client {
             }
             let mut view = ThreadView::default();
             for update in result.updates.ok_or("reset has no updates")? {
+                if let wire::Update::TurnEnd(done) = &update
+                    && !done.unsteered.is_empty()
+                {
+                    out.push(turn_ended(&session, done));
+                }
                 view.apply(update);
             }
             view.older_cursor = result.older_cursor;
             view
         };
-        view.set_state(result.state);
+        let hidden = self.hidden_questions.remove(&session);
+        view.set_state(result.meta.axio.state);
         view.cursor = Some(result.cursor);
+        if is_reset
+            && let Some(old) = previous_question.as_ref().or(hidden.as_ref())
+            && !view
+                .pending
+                .as_ref()
+                .is_some_and(|q| same_question(q, &old.question_id, &old.tool_call.tool_call_id))
+        {
+            out.push(resolved(
+                &session,
+                old.unanswered(wire::Unanswered::Withdrawn),
+            ));
+        }
+        if let Some(dismissal) = self.dismissals.remove(&session)
+            && view.elsewhere.is_none()
+            && view.pending.as_ref().is_some_and(|q| {
+                same_question(q, &dismissal.question_id, &dismissal.tool_call_id)
+                    && q.reject_option()
+                        .is_some_and(|option| option.option_id == dismissal.option_id)
+            })
+        {
+            self.request(Pending::Permission(dismissal.clone()), dismissal, out);
+            view.pending = None;
+        }
+        if !wanted {
+            self.request(
+                Pending::Plain(method::DETACH),
+                wire::SessionId {
+                    session_id: session,
+                },
+                out,
+            );
+            return Ok(());
+        }
         if let Some(question) = &view.pending
-            && previous_question.as_deref() != Some(question.question_id.as_str())
+            && !previous_question.as_ref().is_some_and(|q| {
+                same_question(q, &question.question_id, &question.tool_call.tool_call_id)
+            })
         {
             out.push(question_event(&session, question.clone()));
         }
@@ -1028,8 +1145,8 @@ impl Client {
                     cwd: event.cwd,
                     updated_at: event.updated_at,
                     meta: Some(wire::AxioMeta::new(wire::RowState {
-                        state: event.state,
-                        pending: event.pending,
+                        state: event.meta.axio.state,
+                        pending: event.meta.axio.pending,
                         project,
                     })),
                 },
@@ -1096,14 +1213,51 @@ fn notify_update(session: &str, view: &ThreadView, update: &wire::Update, out: &
                     question.unanswered(wire::Unanswered::Withdrawn),
                 ));
             }
-            out.push(Output::Event(Event::TurnEnded {
-                session: session.into(),
-                stop: done.stop_reason.clone(),
-                unsent: done.unsteered.clone(),
-            }));
+            out.push(turn_ended(session, done));
         }
         _ => {}
     }
+}
+
+fn turn_ended(session: &str, done: &wire::TurnEnd) -> Output {
+    Output::Event(Event::TurnEnded {
+        session: session.into(),
+        stop: done.stop_reason.clone(),
+        unsent: done.unsteered.clone(),
+    })
+}
+
+fn same_question(question: &wire::Question, id: &str, tool_call_id: &str) -> bool {
+    question.question_id == id && question.tool_call.tool_call_id == tool_call_id
+}
+
+fn phone_resolution(
+    info: &wire::Info,
+    question: &wire::Question,
+    cause: wire::Unanswered,
+) -> wire::PermissionResolved {
+    let mut resolution = question.unanswered(cause);
+    resolution.by.kind = "device".into();
+    resolution.by.name = info.title.clone().unwrap_or_else(|| info.name.clone());
+    resolution
+}
+
+// A close, disconnect, or local timeout never decides a host permission.
+// An explicit dismiss may decline the specific question the user saw.
+fn permission_reply_after_local_close(
+    session: &str,
+    question: &wire::Question,
+    cause: wire::Unanswered,
+) -> Option<wire::PermissionParams> {
+    if cause != wire::Unanswered::Dismissed {
+        return None;
+    }
+    Some(wire::PermissionParams {
+        session_id: session.into(),
+        question_id: question.question_id.clone(),
+        tool_call_id: question.tool_call.tool_call_id.clone(),
+        option_id: question.reject_option()?.option_id.clone(),
+    })
 }
 
 fn payload<T: DeserializeOwned>(value: Value) -> Result<T, String> {

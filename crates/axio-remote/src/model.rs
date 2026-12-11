@@ -43,13 +43,13 @@ impl ThreadView {
     pub(crate) fn set_state(&mut self, state: SessionState) {
         self.title = state.title;
         self.cwd = state.cwd;
-        self.project = state.project;
+        self.project = state.meta.axio.project;
         self.mode = state.mode;
         self.model = state.model;
         self.running = state.running;
         self.turn = state.turn_id;
         self.elsewhere = state.elsewhere;
-        self.pending = state.pending;
+        self.pending = state.meta.axio.pending;
         self.usage = state.usage;
         self.streaming &= self.running;
         if !self.running {
@@ -125,7 +125,7 @@ impl ThreadView {
                 end
             }
             Update::Status(status) => {
-                self.status = Some(status.text.unwrap_or(status.state));
+                self.status = Some(status.text.unwrap_or(status.meta.axio.state));
                 end
             }
             Update::UsageUpdate(usage) => {
