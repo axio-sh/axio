@@ -352,7 +352,10 @@ fn heading(line: &str) -> Option<&str> {
 
 /// `**bold**`, `*italic*`, `` `code` `` and `[text](url)` in one line.
 fn osc_link(uri: &str, visible: &str) -> String {
-    if uri.is_empty() || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    let web_or_file = ["https://", "http://", "file://"]
+        .iter()
+        .any(|p| uri.starts_with(p));
+    if !web_or_file || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return visible.to_string();
     }
     format!("\x1b]8;;{uri}\x1b\\{visible}\x1b]8;;\x1b\\")
@@ -557,6 +560,17 @@ fn inline_in(s: &str, base: &str, links: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A link from model output opens only on the web or in a file. Other
+    /// schemes (`vscode:`, `ssh:`, app handlers) stay plain text.
+    #[test]
+    fn only_web_and_file_links_are_clickable() {
+        assert!(super::osc_link("https://axio.sh", "x").contains("\x1b]8;;https://axio.sh"));
+        assert!(super::osc_link("file:///tmp/a", "x").contains("\x1b]8;;file:///tmp/a"));
+        assert_eq!(super::osc_link("vscode://open?x", "x"), "x");
+        assert_eq!(super::osc_link("ssh://host", "x"), "x");
+        assert_eq!(super::osc_link("javascript:alert(1)", "x"), "x");
+    }
     use super::*;
 
     #[test]
