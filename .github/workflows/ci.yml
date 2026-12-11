@@ -45,15 +45,15 @@ jobs:
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
-  check:
+  # One job per OS rather than a matrix: a matrix leg cancelled before it
+  # gets a runner can still report success in needs.<job>.result, which
+  # would let gate pass without that OS.
+  check-ubuntu:
+    name: check (ubuntu-latest)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    runs-on: ubuntu-latest
+    steps: &check-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -78,15 +78,26 @@ jobs:
           cargo tree -p axio --no-default-features --locked -e features > "$RUNNER_TEMP/axio-cli-tree.txt"
           ! grep -F axio-tui "$RUNNER_TEMP/axio-cli-tree.txt"
 
-  terminal:
+  check-macos:
+    name: check (macos-latest)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    runs-on: macos-latest
+    steps: *check-steps
+
+  check-windows:
+    name: check (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    steps: *check-steps
+
+  terminal-ubuntu:
+    name: terminal (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps: &terminal-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -99,6 +110,13 @@ jobs:
       - run: cargo build --release --no-default-features --locked
       - run: python3 e2e/cli_only.py target/release/axio
       - run: python3 e2e/stdin_wait.py target/release/axio "$RUNNER_TEMP/cli-stdin"
+
+  terminal-macos:
+    name: terminal (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    steps: *terminal-steps
 
   supply-chain:
     needs: changes
@@ -125,14 +143,17 @@ jobs:
   # `changes` found a docs-only change and they were skipped.
   gate:
     if: always()
-    needs: [changes, check, terminal, supply-chain]
+    needs: [changes, check-ubuntu, check-macos, check-windows, terminal-ubuntu, terminal-macos, supply-chain]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         env:
           CODE: ${{ needs.changes.outputs.code }}
           CHANGES: ${{ needs.changes.result }}
-          RESULTS: ${{ needs.check.result }} ${{ needs.terminal.result }} ${{ needs.supply-chain.result }}
+          RESULTS: >-
+            ${{ needs.check-ubuntu.result }} ${{ needs.check-macos.result }}
+            ${{ needs.check-windows.result }} ${{ needs.terminal-ubuntu.result }}
+            ${{ needs.terminal-macos.result }} ${{ needs.supply-chain.result }}
         run: |
           echo "changes=$CHANGES code=$CODE jobs: $RESULTS"
           [ "$CHANGES" = success ] || exit 1
