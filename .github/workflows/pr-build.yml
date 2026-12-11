@@ -7,14 +7,17 @@ permissions:
   contents: read
 
 jobs:
+  # Every PR builds, so the five build checks always report and can be
+  # required. Only PRs from this repository are stamped and uploaded: axd
+  # offers uploaded PR builds to install, and a fork's build must never be
+  # one of them.
   prepare:
-    if: >-
-      github.repository == 'axio-sh/axio' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.repository == 'axio-sh/axio'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.metadata.outputs.version }}
       built: ${{ steps.metadata.outputs.built }}
+      trusted: ${{ steps.metadata.outputs.trusted }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,17 +29,22 @@ jobs:
         shell: bash
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: |
           version=$(sh scripts/dev-version.sh --pr "$PR_NUMBER")
           built=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-          printf 'version=%s\nbuilt=%s\n' "$version" "$built" >> "$GITHUB_OUTPUT"
+          trusted=false
+          if [ "$HEAD_REPO" = "$REPO" ]; then trusted=true; fi
+          printf 'version=%s\nbuilt=%s\ntrusted=%s\n' "$version" "$built" "$trusted" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
     uses: ./.github/workflows/build-binaries.yml
     with:
       ref: ${{ github.event.pull_request.head.sha }}
-      version: ${{ needs.prepare.outputs.version }}
+      version: ${{ needs.prepare.outputs.trusted == 'true' && needs.prepare.outputs.version || '' }}
       source: '#${{ github.event.pull_request.number }}'
       built: ${{ needs.prepare.outputs.built }}
       retention-days: 7
+      upload: ${{ needs.prepare.outputs.trusted == 'true' }}
