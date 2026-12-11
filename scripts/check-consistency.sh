@@ -119,4 +119,15 @@ slow=$(python3 -I scripts/check-e2e-loopback.py e2e) || fail "scripts/check-e2e-
 [ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
 echo "consistency: every e2e stub server skips the reverse lookup"
 
+# 7. Nothing tracked leaks a machine: no Python bytecode (it embeds the path
+#    it was compiled at), and no home folder other than the fixture accounts
+#    the tests use (dev, ada, u, linuxbrew).
+bytecode=$(git ls-files | grep -E '(^|/)__pycache__/|\.py[cod]$' || true)
+[ -z "$bytecode" ] || fail "Python bytecode is tracked: $(echo "$bytecode" | tr '\n' ' ')"
+home='(/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[Cc]:\\+Users\\+[A-Za-z0-9._-]+)'
+leaks=$(git ls-files -z | xargs -0 grep -aoE "$home" 2>/dev/null |
+  grep -vE ':(/Users/(dev|ada)|/home/(u|linuxbrew))$' | sort -u || true)
+[ -z "$leaks" ] || fail "tracked files name a home folder: $(echo "$leaks" | tr '\n' ' ')"
+echo "consistency: no tracked bytecode or home folders"
+
 echo "consistency: everything agrees"
