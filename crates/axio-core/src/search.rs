@@ -108,25 +108,31 @@ fn segment(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>, stop: &mut dyn FnMut() -> bool) {
+fn walk(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<PathBuf>,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<(), String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return Ok(());
     };
     for e in entries.flatten() {
         if stop() {
-            break;
+            return Err(crate::tools::STOPPED.into());
         }
         let path = e.path();
         let name = e.file_name();
         // As ripgrep without -L: a symlinked folder may lead out of the search.
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             if !SKIP.iter().any(|s| name == *s) {
-                walk(&path, root, out, stop);
+                walk(&path, root, out, stop)?;
             }
         } else if let Ok(rel) = path.strip_prefix(root) {
             out.push(rel.to_path_buf());
         }
     }
+    Ok(())
 }
 
 pub fn glob(cwd: &Path, input: &Value, use_rg: bool) -> Result<String, String> {
@@ -155,7 +161,7 @@ pub(crate) fn glob_polled(
             .collect()
     } else {
         let mut all = Vec::new();
-        walk(&root, &root, &mut all, stop);
+        walk(&root, &root, &mut all, stop)?;
         all.into_iter()
             .filter(|p| glob_match(pattern, &p.to_string_lossy()))
             .collect()

@@ -2954,18 +2954,19 @@ mod tests {
         let server = std::thread::spawn(move || {
             std::thread::scope(|scope| {
                 let mut wait_for_fast = Some(wait_for_fast);
+                let mut fast_client = None;
+                let send = |mut client: std::net::TcpStream, body: &str| {
+                    write!(
+                        client,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                };
                 for _ in 0..2 {
                     let (client, _) = listener.accept().unwrap();
                     let mut line = String::new();
                     BufReader::new(&client).read_line(&mut line).unwrap();
-                    let send = |mut client: std::net::TcpStream, body: &str| {
-                        write!(
-                            client,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .unwrap();
-                    };
                     if line.starts_with("GET /slow ") {
                         let wait = wait_for_fast.take().unwrap();
                         scope.spawn(move || {
@@ -2977,10 +2978,11 @@ mod tests {
                         });
                     } else {
                         assert!(line.starts_with("GET /fast "), "{line}");
-                        send(client, "fast finished first");
-                        let _ = fast_done.send(());
+                        fast_client = Some(client);
                     }
                 }
+                send(fast_client.unwrap(), "fast finished first");
+                let _ = fast_done.send(());
             });
         });
         let mut agent = agent(move |req, _| {
