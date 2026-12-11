@@ -180,6 +180,7 @@ impl Sources {
     }
 
     /// Hooks from global settings and plugins, then a trusted project's.
+    #[inline(never)]
     fn hooks(&self, cwd: &std::path::Path) -> Result<hooks::Hooks, String> {
         let mut h = hooks::Hooks::new(self.project.as_deref().unwrap_or(cwd).to_path_buf());
         let mut add = |settings: std::path::PathBuf, dir: std::path::PathBuf| {
@@ -214,6 +215,7 @@ impl Sources {
 
     /// Role files: plugins' (global, imported, then the project's), then
     /// `~/.axio/agent/agents`, then a trusted project's `.axio/agents`.
+    #[inline(never)]
     fn roles(&self) -> (Vec<roles::Role>, Vec<String>) {
         let mut plugin_roots: Vec<std::path::PathBuf> = self
             .plugins(self.home.join("plugins"))
@@ -264,6 +266,7 @@ impl Sources {
     }
 
     /// MCP servers from `mcp.json` and plugins, then a trusted project's.
+    #[inline(never)]
     fn mcp(&self) -> Result<mcp::Config, String> {
         let mut c = mcp::Config::default();
         let mut add = |file: std::path::PathBuf, dir: std::path::PathBuf| {
@@ -302,6 +305,7 @@ impl Sources {
 
     /// Skills and commands: a trusted project's first, so it can override
     /// global ones, then `~/.axio/agent` and its plugins.
+    #[inline(never)]
     fn library(&self) -> skills::Library {
         let mut lib = skills::Library::default();
         if let Some(root) = &self.project {
@@ -674,16 +678,18 @@ fn gather(sources: &Sources, cwd: &Path) -> World {
             roles: sources.roles(),
         };
     }
+    // One extra thread for hooks, MCP and roles. Skills stay on this thread:
+    // they are the slow read, and four scoped threads cost more code than
+    // they save.
     std::thread::scope(|scope| {
-        let library = scope.spawn(|| sources.library());
-        let hooks = scope.spawn(|| sources.hooks(cwd));
-        let servers = scope.spawn(|| sources.mcp());
-        let roles = scope.spawn(|| sources.roles());
+        let rest = scope.spawn(|| (sources.hooks(cwd), sources.mcp(), sources.roles()));
+        let library = sources.library();
+        let (hooks, servers, roles) = rest.join().expect("startup reads");
         World {
-            library: library.join().expect("skills"),
-            hooks: hooks.join().expect("hooks"),
-            servers: servers.join().expect("mcp"),
-            roles: roles.join().expect("roles"),
+            library,
+            hooks,
+            servers,
+            roles,
         }
     })
 }
