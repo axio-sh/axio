@@ -6,12 +6,15 @@
 mod tests;
 
 use crate::transcript::{self, Item};
-use axio_core::front_end::{ABORTED, Event, FrontEnd, InputWake, Permission, Session, SessionHost};
+use axio_core::front_end::{
+    ABORTED, Event, FrontEnd, InputWake, Permission, SavedSession, Session, SessionHost,
+};
 use axio_core::text;
 use axio_core::workspace::{ImportDecision, ImportReview, Notice, SetupHost};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::Waker;
 
 pub(crate) enum Update {
     Row(Item),
@@ -23,7 +26,6 @@ pub(crate) struct PermissionRequest {
     pub prompt: String,
     pub detail: Option<String>,
     pub options: Vec<String>,
-    pub epoch: u64,
     pub answer: mpsc::Sender<Option<usize>>,
 }
 
@@ -33,11 +35,56 @@ impl PermissionRequest {
     }
 }
 
-pub(crate) struct Worker(mpsc::Sender<Request>);
+pub(crate) struct Worker(mpsc::Sender<Command>);
+
+enum Command {
+    Prompt(Request),
+    End(mpsc::Sender<()>),
+}
+
+#[derive(Default)]
+pub(crate) struct UpdateWake(Mutex<Option<Waker>>);
+
+impl UpdateWake {
+    pub fn register(&self, waker: &Waker) {
+        self.0
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| waker.clone())
+            .clone_from(waker);
+    }
+
+    pub(crate) fn wake(&self) {
+        let pending = self.0.lock().unwrap().take();
+        if let Some(waker) = pending {
+            waker.wake();
+        }
+    }
+}
+
+struct Updates {
+    tx: Option<mpsc::Sender<Update>>,
+    wake: Arc<UpdateWake>,
+}
+
+impl Updates {
+    fn send(&self, update: Update) -> bool {
+        let sent = self.tx.as_ref().unwrap().send(update).is_ok();
+        self.wake.wake();
+        sent
+    }
+}
+
+impl Drop for Updates {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        self.wake.wake();
+    }
+}
 
 struct Request {
     prompt: String,
-    updates: mpsc::Sender<Update>,
+    updates: Updates,
     control: Arc<Control>,
 }
 
@@ -49,6 +96,7 @@ struct Control {
 
 pub(crate) struct Running {
     pub updates: mpsc::Receiver<Update>,
+    pub wake: Arc<UpdateWake>,
     control: Arc<Control>,
 }
 
@@ -73,22 +121,26 @@ impl Drop for Running {
 }
 
 impl Worker {
-    pub fn spawn(
-        home: PathBuf,
-        path: PathBuf,
-        cwd: PathBuf,
-        focus_epoch: Arc<AtomicU64>,
-    ) -> Result<Self, String> {
-        let (commands, requests) = mpsc::channel::<Request>();
+    pub fn spawn(mut saved: SavedSession) -> Result<Self, String> {
+        let cwd = saved.info().cwd.clone();
+        let home = saved.home().to_path_buf();
+        let (commands, requests) = mpsc::channel::<Command>();
         std::thread::Builder::new()
             .name("axio-gui-turn".into())
             .spawn(move || {
                 let mut session = None;
-                for request in requests {
+                let mut end = None;
+                for command in requests {
+                    let request = match command {
+                        Command::Prompt(request) => request,
+                        Command::End(ack) => {
+                            end = Some(ack);
+                            break;
+                        }
+                    };
                     let mut ui = Adapter {
                         updates: &request.updates,
                         control: &request.control,
-                        focus_epoch: &focus_epoch,
                         cwd: &cwd,
                     };
                     let result = (|| {
@@ -97,17 +149,26 @@ impl Worker {
                         }
                         if session.is_none() {
                             let mut host = GuiSetupHost(&request.updates);
-                            session = Some(host.resume(&home, &path, &mut ui)?);
+                            session = Some(host.resume(&home, &mut saved, &mut ui)?);
                         }
                         if ui.interrupted() {
                             return Err(ABORTED.into());
                         }
                         session.as_mut().unwrap().prompt(&request.prompt, &mut ui)
                     })();
+                    if let Err(error) = &result
+                        && let Some(row) = transcript::row(Event::TurnError(error), &cwd)
+                    {
+                        request.updates.send(Update::Row(row));
+                    }
                     let _ = request.updates.send(Update::Done(result));
                 }
                 if let Some(session) = session {
                     session.end(&mut Closed);
+                }
+                axio_core::background::stop_all();
+                if let Some(ack) = end {
+                    let _ = ack.send(());
                 }
             })
             .map_err(|e| format!("could not start the turn worker: {e}"))?;
@@ -117,34 +178,45 @@ impl Worker {
     pub fn send(&self, prompt: String) -> Result<Running, String> {
         let (updates, receiver) = mpsc::channel();
         let control = Arc::new(Control::default());
+        let wake = Arc::new(UpdateWake::default());
         self.0
-            .send(Request {
+            .send(Command::Prompt(Request {
                 prompt,
-                updates,
+                updates: Updates {
+                    tx: Some(updates),
+                    wake: wake.clone(),
+                },
                 control: control.clone(),
-            })
+            }))
             .map_err(|_| "the turn worker has closed".to_string())?;
         Ok(Running {
             updates: receiver,
             control,
+            wake,
         })
+    }
+
+    pub fn end(self) -> mpsc::Receiver<()> {
+        let (ack, received) = mpsc::channel();
+        let _ = self.0.send(Command::End(ack));
+        received
     }
 }
 
-struct GuiSetupHost<'a>(&'a mpsc::Sender<Update>);
+struct GuiSetupHost<'a>(&'a Updates);
 
 impl GuiSetupHost<'_> {
     fn resume(
         &mut self,
         home: &Path,
-        path: &Path,
+        saved: &mut SavedSession,
         ui: &mut dyn FrontEnd,
     ) -> Result<Session, String> {
         axio_core::private::dir(home).map_err(|e| format!("{}: {e}", home.display()))?;
         axio_core::auth::set_home(home);
         axio_core::private::set_logs(home.join("logs"));
         axio_core::authlog::set_launch("gui");
-        Session::resume(home, path, self, ui)
+        Session::resume(saved, self, ui)
     }
 }
 
@@ -199,9 +271,8 @@ impl FrontEnd for Closed {
 }
 
 struct Adapter<'a> {
-    updates: &'a mpsc::Sender<Update>,
+    updates: &'a Updates,
     control: &'a Control,
-    focus_epoch: &'a AtomicU64,
     cwd: &'a Path,
 }
 
@@ -229,37 +300,24 @@ impl FrontEnd for Adapter<'_> {
     }
 
     fn permission(&mut self, question: Permission<'_>) -> Option<usize> {
-        let epoch = self.focus_epoch.load(Ordering::Acquire);
         let (answer, received) = mpsc::channel();
         let request = PermissionRequest {
             prompt: text::clean(question.prompt),
-            detail: question.tool.map(|(name, input)| {
-                let mut preview = format!("{}\n", text::clean(name));
-                let json = serde_json::to_string_pretty(input).unwrap_or_default();
-                for ch in json.chars() {
-                    // Show directional controls as escapes so a command
-                    // cannot rearrange the text in its own permission prompt.
-                    if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-                        preview.extend(ch.escape_unicode());
-                    } else {
-                        preview.push(ch);
-                    }
-                }
-                preview
-            }),
+            detail: question
+                .tool
+                .map(|(name, input)| permission_detail(name, input)),
             options: question
                 .options
                 .iter()
                 .map(|option| text::clean(option))
                 .collect(),
-            epoch,
             answer,
         };
-        if self.interrupted() || self.updates.send(Update::Permission(request)).is_err() {
+        if self.interrupted() || !self.updates.send(Update::Permission(request)) {
             return None;
         }
         let answer = received.recv().ok().flatten();
-        if self.interrupted() || self.focus_epoch.load(Ordering::Acquire) != epoch {
+        if self.interrupted() {
             return None;
         }
         answer
@@ -272,4 +330,19 @@ impl FrontEnd for Adapter<'_> {
             tool: None,
         }) == Some(0)
     }
+}
+
+fn permission_detail(name: &str, input: &serde_json::Value) -> String {
+    let mut preview = format!("{}\n", text::clean(name));
+    let json = serde_json::to_string_pretty(input).unwrap_or_default();
+    for ch in json.chars() {
+        // Directional controls must not rearrange the command in the dialog.
+        if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            preview.extend(ch.escape_unicode());
+        } else {
+            preview.push(ch);
+        }
+    }
+    preview
 }

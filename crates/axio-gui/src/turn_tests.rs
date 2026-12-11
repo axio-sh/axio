@@ -136,10 +136,18 @@ fn replays_an_anthropic_turn_with_permissions_and_stop() {
 fn replay_in_child(case: &str) {
     let cwd = std::env::current_dir().unwrap();
     let home = cwd.join("axio");
-    let path = cwd.join("session.jsonl");
+    let dir = axio_core::session::dir_for(&home, &cwd);
+    std::fs::create_dir_all(&dir).unwrap();
+    if case == "once" {
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"echo ended > end-marker"}]}]}}"#,
+        ).unwrap();
+    }
+    let path = dir.join("session.jsonl");
     let header = serde_json::json!({"type":"session","version":1,"cwd":cwd,"created_ms":0});
     std::fs::write(&path, format!("{header}\n")).unwrap();
-    let worker = Worker::spawn(home.clone(), path.clone(), cwd.clone(), Arc::default()).unwrap();
+    let worker = Worker::spawn(Session::directory(&home, &path).unwrap()).unwrap();
     let turn = worker.send("Run the project check.".into()).unwrap();
     let mut transcript = Transcript::new(&cwd);
     let mut asked = false;
@@ -176,10 +184,30 @@ fn replay_in_child(case: &str) {
             Update::Done(result) => break result,
         }
     };
-    transcript.finish_turn(result);
+    let task = if case == "once" {
+        let started =
+            axio_core::background::start(&cwd, &serde_json::json!({"command": "sleep 30"}))
+                .unwrap();
+        Some(started.split_whitespace().nth(1).unwrap().to_owned())
+    } else {
+        None
+    };
+    worker.end().recv_timeout(WAIT).unwrap();
+    if let Some(id) = task {
+        assert!(cwd.join("end-marker").is_file());
+        assert!(
+            axio_core::background::finished()
+                .iter()
+                .any(|note| note.contains(&id))
+        );
+    }
     let items = &transcript.items;
     if case == "error" {
         assert!(!asked);
+        assert_eq!(
+            result,
+            Err("invalid_request_error: Fixture request declined".into())
+        );
         assert_eq!(
             items.as_slice(),
             [Item::Notice {
@@ -208,10 +236,51 @@ fn replay_in_child(case: &str) {
     }
     let saved = std::fs::read_to_string(path).unwrap();
     if case == "stop" {
+        assert_eq!(result, Err(ABORTED.into()));
         assert!(items.contains(&Item::Stopped));
         assert!(saved.contains("interrupted the previous turn"));
     } else {
+        assert_eq!(result, Ok(()));
         assert!(saved.contains("The command returned."));
         assert_eq!(saved.contains("the user declined this call"), !ran);
     }
+}
+
+#[test]
+fn relayed_permission_detail_displays_both_lines_and_the_truncation_marker() {
+    fn request_detail(input: &serde_json::Value) -> String {
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let updates = Updates {
+                    tx: Some(tx),
+                    wake: Arc::default(),
+                };
+                let control = Control::default();
+                Adapter {
+                    updates: &updates,
+                    control: &control,
+                    cwd: Path::new("."),
+                }
+                .permission(Permission {
+                    prompt: "Run the command?",
+                    tool: Some(("Bash", input)),
+                    options: &["No".into()],
+                })
+            });
+            let Update::Permission(request) = rx.recv_timeout(WAIT).unwrap() else {
+                panic!("expected a permission request")
+            };
+            let detail = request.detail.clone();
+            request.reply(None);
+            detail.unwrap()
+        })
+    }
+    let input = serde_json::json!({"command":"printf first\nprintf second\u{202e}"});
+    let detail = request_detail(&input);
+    assert!(detail.contains("printf first\\nprintf second"));
+    assert!(detail.contains("\\u{202e}"));
+    assert!(!detail.contains('\u{202e}'));
+    let input = serde_json::json!({"preview":"command details…truncated (64000 bytes more)"});
+    assert!(request_detail(&input).contains("…truncated (64000 bytes more)"));
 }

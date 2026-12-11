@@ -1,6 +1,6 @@
 //! The composer's editable text and its platform input handler.
 
-use crate::theme::Theme;
+use crate::{components, theme::Theme};
 use gpui::{
     Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
     FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle,
@@ -8,6 +8,8 @@ use gpui::{
     px, relative, size,
 };
 use std::ops::Range;
+
+const PASTE_LIMIT: usize = 256 * 1024;
 
 pub(crate) struct Prompt {
     pub focus: FocusHandle,
@@ -18,14 +20,26 @@ pub(crate) struct Prompt {
     layout: Option<TextLayout>,
     selecting: bool,
     scroll: ScrollHandle,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    typing: bool,
+    paste_rejected: bool,
 }
 
-struct Snapshot {
-    text: String,
-    anchor: usize,
-    caret: usize,
+struct Edit {
+    start: usize,
+    removed: String,
+    inserted: String,
+    before: (usize, usize),
+    after: usize,
+    composition: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Typing,
+    Composition,
+    Other,
 }
 
 impl Prompt {
@@ -41,6 +55,8 @@ impl Prompt {
             scroll: ScrollHandle::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            typing: false,
+            paste_rejected: false,
         }
     }
 
@@ -53,6 +69,7 @@ impl Prompt {
         self.marked = None;
         self.undo.clear();
         self.redo.clear();
+        self.paste_rejected = false;
         self.select(0, false, window, cx);
         window.notify_text_input_changed(&self.focus);
     }
@@ -62,6 +79,7 @@ impl Prompt {
     }
 
     fn select(&mut self, at: usize, extend: bool, window: &Window, cx: &mut Context<Self>) {
+        self.typing = false;
         self.caret = at;
         if !extend {
             self.anchor = at;
@@ -95,48 +113,94 @@ impl Prompt {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
+        self.replace_as(range, text, Change::Other, window, cx)
+    }
+
+    fn replace_as(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        kind: Change,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
         let range = range
             .map(|r| self.byte(r.start)..self.byte(r.end))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        if self.marked.is_none() && self.text[range.clone()] != *text {
-            if self.undo.len() == 32 {
-                self.undo.remove(0);
+        let inserted = range.start..range.start + text.len();
+        let typing = kind == Change::Typing
+            && range.is_empty()
+            && text.chars().count() == 1
+            && !text.contains('\n')
+            && self.marked.is_none();
+        if self.text[range.clone()] != *text {
+            if let Some(edit) = self.undo.last_mut()
+                && edit.composition
+                && self.marked.as_ref() == Some(&range)
+            {
+                edit.inserted = text.to_owned();
+                edit.after = inserted.end;
+            } else if let Some(edit) = self.undo.last_mut()
+                && typing
+                && self.typing
+                && edit.after == range.start
+            {
+                edit.inserted.push_str(text);
+                edit.after = inserted.end;
+            } else {
+                if self.undo.len() == 32 {
+                    self.undo.remove(0);
+                }
+                self.undo.push(Edit {
+                    start: range.start,
+                    removed: self.text[range.clone()].to_owned(),
+                    inserted: text.to_owned(),
+                    before: (self.anchor, self.caret),
+                    after: inserted.end,
+                    composition: kind == Change::Composition,
+                });
             }
-            self.undo.push(self.snapshot());
             self.redo.clear();
         }
         self.text.replace_range(range.clone(), text);
         self.marked = None;
         self.layout = None;
-        let inserted = range.start..range.start + text.len();
+        self.paste_rejected = false;
         self.select(inserted.end, false, window, cx);
+        self.typing = typing;
         window.notify_text_input_changed(&self.focus);
         inserted
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            text: self.text.clone(),
-            anchor: self.anchor,
-            caret: self.caret,
-        }
-    }
-
     fn undo(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
-        let current = self.snapshot();
         let (from, to) = if forward {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        if let Some(previous) = from.pop() {
-            to.push(current);
-            self.text = previous.text;
-            self.anchor = previous.anchor;
+        if let Some(edit) = from.pop() {
+            let (old, new, selection) = if forward {
+                (&edit.removed, &edit.inserted, (edit.after, edit.after))
+            } else {
+                (&edit.inserted, &edit.removed, edit.before)
+            };
+            self.text
+                .replace_range(edit.start..edit.start + old.len(), new);
+            self.anchor = selection.0;
             self.layout = None;
-            self.select(previous.caret, true, window, cx);
+            self.select(selection.1, true, window, cx);
             window.notify_text_input_changed(&self.focus);
+            to.push(edit);
+        }
+    }
+
+    fn paste_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.text.len() - self.selection().len() + text.len() > PASTE_LIMIT {
+            self.paste_rejected = true;
+            cx.notify();
+        } else {
+            self.replace(None, &text.replace("\r\n", "\n"), window, cx);
         }
     }
 
@@ -157,7 +221,8 @@ impl Prompt {
         if self.marked.is_some() {
             return;
         }
-        if m.secondary(cx) {
+        let mac = cx.platform_info().is_mac();
+        if m.secondary(cx) && matches!(key, "z" | "y" | "a" | "c" | "x" | "v") {
             match key {
                 "z" => self.undo(m.shift, window, cx),
                 "y" if !cx.platform_info().is_mac() => self.undo(true, window, cx),
@@ -178,7 +243,7 @@ impl Prompt {
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.replace(None, &text.replace("\r\n", "\n"), window, cx);
+                        self.paste_text(&text, window, cx);
                     }
                 }
                 _ => return,
@@ -186,24 +251,33 @@ impl Prompt {
             cx.stop_propagation();
             return;
         }
-        let previous = self.text[..self.caret]
+        let words = if mac { m.alt } else { m.control };
+        let line = mac && m.platform;
+        let mut previous = self.text[..self.caret]
             .char_indices()
             .next_back()
             .map_or(0, |(ix, _)| ix);
-        let next = self.text[self.caret..]
+        let mut next = self.text[self.caret..]
             .chars()
             .next()
             .map_or(self.caret, |c| self.caret + c.len_utf8());
         let selection = self.selection();
+        if line {
+            previous = line_start(&self.text, self.caret);
+            next = line_end(&self.text, self.caret);
+        } else if words {
+            previous = word_left(&self.text, self.caret);
+            next = word_right(&self.text, self.caret, !mac && key == "right");
+        }
         let at = match key {
             "left" if !m.shift && !selection.is_empty() => selection.start,
             "right" if !m.shift && !selection.is_empty() => selection.end,
             "left" => previous,
             "right" => next,
-            "home" => self.text[..self.caret].rfind('\n').map_or(0, |ix| ix + 1),
-            "end" => self.text[self.caret..]
-                .find('\n')
-                .map_or(self.text.len(), |ix| self.caret + ix),
+            "home" => line_start(&self.text, self.caret),
+            "end" => line_end(&self.text, self.caret),
+            "up" if line => 0,
+            "down" if line => self.text.len(),
             "up" | "down" => {
                 let Some(layout) = &self.layout else { return };
                 let Some(mut position) = layout.position_for_index(self.caret) else {
@@ -244,7 +318,75 @@ impl Prompt {
     }
 }
 
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |ix| ix + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |ix| at + ix)
+}
+
+fn word_class(ch: char) -> u8 {
+    if ch.is_whitespace() {
+        0
+    } else if ch.is_alphanumeric() || ch == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+fn word_left(text: &str, at: usize) -> usize {
+    let before = text[..at].trim_end_matches(char::is_whitespace);
+    let Some(last) = before.chars().next_back() else {
+        return 0;
+    };
+    before
+        .trim_end_matches(|ch| word_class(ch) == word_class(last))
+        .len()
+}
+
+fn word_right(text: &str, at: usize, skip_trailing_space: bool) -> usize {
+    let tail = text[at..].trim_start_matches(char::is_whitespace);
+    let Some(first) = tail.chars().next() else {
+        return text.len();
+    };
+    let tail = tail.trim_start_matches(|ch| word_class(ch) == word_class(first));
+    text.len()
+        - if skip_trailing_space {
+            tail.trim_start_matches(char::is_whitespace).len()
+        } else {
+            tail.len()
+        }
+}
+
+fn click_selection(text: &str, at: usize, clicks: usize) -> Range<usize> {
+    match clicks {
+        3.. => line_start(text, at)..line_end(text, at),
+        2 => {
+            let Some(ch) = text[at..].chars().next() else {
+                return at..at;
+            };
+            let class = word_class(ch);
+            let start = text[..at]
+                .trim_end_matches(|c| word_class(c) == class)
+                .len();
+            let end = text.len()
+                - text[at..]
+                    .trim_start_matches(|c| word_class(c) == class)
+                    .len();
+            start..end
+        }
+        _ => at..at,
+    }
+}
+
 impl EntityInputHandler for Prompt {
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.paste_text(&text, window, cx);
+        }
+    }
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -303,7 +445,7 @@ impl EntityInputHandler for Prompt {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(range, text, window, cx);
+        self.replace_as(range, text, Change::Typing, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -314,7 +456,7 @@ impl EntityInputHandler for Prompt {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let inserted = self.replace(range, text, window, cx);
+        let inserted = self.replace_as(range, text, Change::Composition, window, cx);
         if let Some(selected) = selected {
             let start = self.units(inserted.start);
             let end = self.units(inserted.end);
@@ -356,6 +498,7 @@ impl Render for Prompt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let accent = theme.colors.accent;
+        let ring = components::focus_ring(theme);
         let empty = self.text.is_empty();
         let focused = self.focus.is_focused(window);
         let display_text = if empty {
@@ -424,7 +567,7 @@ impl Render for Prompt {
             .rounded(theme.space.radius)
             .border_1()
             .border_color(theme.colors.border.opacity(0.))
-            .focus(move |style| style.border_color(accent))
+            .focus_visible(move |style| style.shadow(ring))
             .font_family(theme.font.sans.clone())
             .text_size(theme.font.body)
             .line_height(relative(theme.font.line))
@@ -440,7 +583,13 @@ impl Render for Prompt {
                     prompt.focus.focus(window, cx);
                     prompt.selecting = true;
                     if let Some(at) = prompt.index(event.position) {
-                        prompt.select(at, event.modifiers.shift, window, cx);
+                        if event.click_count == 1 {
+                            prompt.select(at, event.modifiers.shift, window, cx);
+                        } else {
+                            let range = click_selection(&prompt.text, at, event.click_count);
+                            prompt.anchor = range.start;
+                            prompt.select(range.end, true, window, cx);
+                        }
                     }
                 }),
             )
@@ -483,12 +632,104 @@ impl Render for Prompt {
                     .child(display)
                     .child(editor.absolute().top_0().left_0().size_full()),
             )
+            .when(self.paste_rejected, |field| {
+                field.child(
+                    components::text(
+                        theme,
+                        components::Tone::Error,
+                        "Paste exceeds the 256 KB message limit.",
+                    )
+                    .id("paste-limit")
+                    .role(Role::Alert)
+                    .aria_label("Paste exceeds the 256 KB message limit."),
+                )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_and_click_ranges_keep_unicode_and_line_boundaries() {
+        let text = "🪷 hello_world next\nlast";
+        let word = "🪷 ".len();
+        assert_eq!(word_right(text, word, false), "🪷 hello_world".len());
+        assert_eq!(word_right(text, word, true), "🪷 hello_world ".len());
+        assert_eq!(word_left(text, "🪷 hello_world ".len()), word);
+        assert_eq!(&text[click_selection(text, word + 2, 2)], "hello_world");
+        assert_eq!(
+            &text[click_selection(text, word + 2, 3)],
+            "🪷 hello_world next"
+        );
+    }
+
+    #[gpui::test]
+    async fn navigation_uses_platform_word_and_line_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(crate::theme::Mode::Light)));
+        let window = cx
+            .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Prompt::new)))
+            .await
+            .unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let prompt = window.root(&mut cx).unwrap();
+        cx.update(|window, cx| {
+            prompt.update(cx, |prompt, cx| {
+                let mac = cx.platform_info().is_mac();
+                let key =
+                    |prompt: &mut Prompt, name, window: &mut Window, cx: &mut Context<Prompt>| {
+                        prompt.key(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse(name).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    };
+                prompt.replace(None, "one two\nthree four", window, cx);
+                key(
+                    prompt,
+                    if mac { "alt-left" } else { "ctrl-left" },
+                    window,
+                    cx,
+                );
+                assert_eq!(&prompt.text[prompt.caret..], "four");
+                key(
+                    prompt,
+                    if mac { "alt-right" } else { "ctrl-right" },
+                    window,
+                    cx,
+                );
+                assert_eq!(prompt.caret, prompt.text.len());
+                key(
+                    prompt,
+                    if mac {
+                        "alt-backspace"
+                    } else {
+                        "ctrl-backspace"
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(prompt.text, "one two\nthree ");
+                if mac {
+                    key(prompt, "cmd-left", window, cx);
+                    assert_eq!(&prompt.text[prompt.caret..], "three ");
+                    key(prompt, "cmd-right", window, cx);
+                    assert_eq!(prompt.caret, prompt.text.len());
+                    key(prompt, "cmd-backspace", window, cx);
+                    assert_eq!(prompt.text, "one two\n");
+                    key(prompt, "cmd-up", window, cx);
+                    assert_eq!(prompt.caret, 0);
+                    key(prompt, "cmd-down", window, cx);
+                    assert_eq!(prompt.caret, prompt.text.len());
+                }
+            })
+        });
+    }
 
     #[gpui::test]
     async fn composing_and_undoing_preserves_unicode_and_lines(cx: &mut gpui::TestAppContext) {
@@ -512,6 +753,14 @@ mod tests {
                 prompt.undo(false, window, cx);
                 assert_eq!(prompt.text, "🪷\n");
                 prompt.undo(true, window, cx);
+                assert_eq!(prompt.text, "🪷\n你好");
+                for ch in ["a", "b", "c"] {
+                    prompt.replace_text_in_range(None, ch, window, cx);
+                }
+                prompt.undo(false, window, cx);
+                assert_eq!(prompt.text, "🪷\n你好");
+                prompt.paste_text(&"é".repeat(PASTE_LIMIT / 2 + 1), window, cx);
+                assert!(prompt.paste_rejected);
                 assert_eq!(prompt.text, "🪷\n你好");
             })
         });

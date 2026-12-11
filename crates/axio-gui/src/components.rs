@@ -4,8 +4,8 @@
 
 use crate::{markdown, theme::Theme};
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Role, SharedString,
-    Stateful, StyledText, Window, div, prelude::*, px, relative,
+    App, BoxShadow, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Role,
+    SharedString, Stateful, StyledText, Window, div, prelude::*, px, relative,
 };
 
 /// What a piece of text is for.
@@ -58,7 +58,7 @@ pub fn button(
 ) -> Stateful<Div> {
     let label = label.into();
     let hover = theme.colors.hover;
-    let accent = theme.colors.accent;
+    let ring = focus_ring(theme);
     div()
         .id(id)
         .role(Role::Button)
@@ -74,13 +74,20 @@ pub fn button(
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(hover))
         .tab_index(0)
-        .focus(move |style| style.border_color(accent))
+        .focus_visible(move |style| style.shadow(ring))
         .cursor_pointer()
         .font_family(theme.font.sans.clone())
         .text_size(theme.font.small)
         .text_color(theme.colors.text)
         .on_click(on_click)
         .child(label)
+}
+
+pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), theme.colors.accent).spread_radius(px(4.)),
+        BoxShadow::new(px(0.), px(0.), theme.colors.background).spread_radius(px(2.)),
+    ]
 }
 
 /// A row of a list: a short leading label in the gutter, then the body,
@@ -197,7 +204,7 @@ pub(crate) fn send_button(
     ready: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let accent = theme.colors.accent;
+    let ring = focus_ring(theme);
     div()
         .id("send")
         .role(Role::Button)
@@ -207,7 +214,7 @@ pub(crate) fn send_button(
         .rounded_full()
         .border_1()
         .border_color(theme.colors.text.opacity(0.))
-        .focus(move |style| style.border_color(accent))
+        .focus_visible(move |style| style.shadow(ring))
         .bg(theme.colors.text.opacity(if ready { 1. } else { 0.30 }))
         .text_color(theme.colors.background)
         .flex()
@@ -229,11 +236,18 @@ pub(crate) fn assistant_markdown(theme: &Theme, content: &str) -> Div {
             .into_iter()
             .enumerate()
             .map(|(ix, block)| match block {
-                markdown::Block::Code(code) => panel(theme).bg(theme.colors.raised).child(text(
-                    theme,
-                    Tone::Code,
-                    code.trim_end_matches('\n').to_owned(),
-                )),
+                markdown::Block::Code(code) => div().child(
+                    panel(theme)
+                        .id(("code", ix))
+                        .role(Role::Code)
+                        .aria_label(code.to_owned())
+                        .bg(theme.colors.raised)
+                        .child(text(
+                            theme,
+                            Tone::Code,
+                            code.trim_end_matches('\n').to_owned(),
+                        )),
+                ),
                 markdown::Block::Heading(level, value) => div().child(
                     prose(theme, Tone::Title, value)
                         .id(("heading", ix))
@@ -241,16 +255,27 @@ pub(crate) fn assistant_markdown(theme: &Theme, content: &str) -> Div {
                         .aria_level(level)
                         .aria_label(value.to_owned()),
                 ),
-                markdown::Block::Paragraph(value) => prose(theme, Tone::Body, value),
+                markdown::Block::Paragraph(value) => div().child(
+                    prose(theme, Tone::Body, value)
+                        .id(("paragraph", ix))
+                        .role(Role::Paragraph)
+                        .aria_label(value.to_owned()),
+                ),
                 markdown::Block::Quote(value) => prose(theme, Tone::Muted, value)
                     .pl(theme.space.md)
                     .border_l_1()
                     .border_color(theme.colors.border),
-                markdown::Block::List(marker, value) => div()
-                    .flex()
-                    .gap(theme.space.sm)
-                    .child(text(theme, Tone::Muted, marker.to_owned()).flex_shrink_0())
-                    .child(prose(theme, Tone::Body, value).min_w(px(0.))),
+                markdown::Block::List(indent, marker, value) => div().child(
+                    div()
+                        .id(("list-item", ix))
+                        .role(Role::ListItem)
+                        .aria_label(format!("{marker} {value}"))
+                        .pl(theme.space.sm * indent.min(12) as f32)
+                        .flex()
+                        .gap(theme.space.sm)
+                        .child(text(theme, Tone::Muted, marker.to_owned()).flex_shrink_0())
+                        .child(prose(theme, Tone::Body, value).min_w(px(0.))),
+                ),
             }),
     )
 }

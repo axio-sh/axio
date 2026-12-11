@@ -6,7 +6,7 @@ use crate::prompt::Prompt;
 use crate::theme::{Mode, Theme};
 use crate::transcript::{Item, Transcript};
 use crate::turn::{PermissionRequest, Running, Update, Worker};
-use axio_core::front_end::{Event, FrontEnd, Session, SessionInfo};
+use axio_core::front_end::{Event, FrontEnd, SavedSession, Session, SessionInfo};
 use axio_core::text;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, ListAlignment,
@@ -14,14 +14,17 @@ use gpui::{
     div, list, prelude::*, px, size,
 };
 use std::{
+    future::{Future, poll_fn},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    pin::Pin,
+    sync::mpsc,
+    task::Poll,
     time::{Duration, Instant},
 };
+
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+const PERMISSION_INPUT_DELAY: Duration = Duration::from_millis(400);
+const PERMISSION_PREVIEW: usize = 64 * 1024;
 
 /// Where a window's session is in loading.
 enum State {
@@ -37,13 +40,13 @@ pub struct SessionView {
     /// What the theme button chose; `None` follows the system.
     chosen: Option<Mode>,
     bench: Option<Bench>,
-    home: PathBuf,
-    session_info: Option<Result<SessionInfo, String>>,
+    session_info: Option<SessionInfo>,
+    saved: Option<SavedSession>,
     prompt: Entity<Prompt>,
     worker: Option<Worker>,
     running: Option<Running>,
     permission: Option<PermissionDialog>,
-    focus_epoch: Arc<AtomicU64>,
+    pending_permission: Option<PermissionRequest>,
     dialog_focus: FocusHandle,
     close_when_done: bool,
     started: Option<Instant>,
@@ -55,12 +58,13 @@ struct PermissionDialog {
     request: PermissionRequest,
     choices: Vec<FocusHandle>,
     previous_focus: Option<FocusHandle>,
+    ready_at: Instant,
+    expanded: bool,
 }
 
 impl SessionView {
     pub fn new(
         path: PathBuf,
-        cwd: PathBuf,
         home: PathBuf,
         chosen: Option<Mode>,
         bench: Option<Bench>,
@@ -68,17 +72,22 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> SessionView {
         // Reading a long session takes a while; the window opens first.
+        let loading_home = home.clone();
         let load = cx.background_executor().spawn(async move {
-            let info = Session::directory(&path);
-            let transcript =
-                Transcript::load(&path, info.as_ref().map_or(cwd.as_path(), |info| &info.cwd));
-            (transcript, info)
+            let mut saved = Session::directory(&loading_home, &path)?;
+            let history = saved.history()?;
+            let transcript = Transcript::from_history(&history, &saved.info().cwd);
+            Ok((transcript, saved))
         });
         cx.spawn(async move |view, cx| {
-            let (loaded, info) = load.await;
-            view.update(cx, |view, cx| {
-                view.session_info = Some(info);
-                view.show(loaded, cx);
+            let loaded = load.await;
+            view.update(cx, |view, cx| match loaded {
+                Ok((transcript, saved)) => {
+                    view.session_info = Some(saved.info().clone());
+                    view.saved = Some(saved);
+                    view.show(Ok(transcript), cx);
+                }
+                Err(error) => view.show(Err(error), cx),
             })
             .ok();
         })
@@ -97,27 +106,28 @@ impl SessionView {
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
-                view.focus_epoch.fetch_add(1, Ordering::AcqRel);
                 view.close_permission(None, window, cx);
+            } else if let Some(request) = view.pending_permission.take() {
+                view.show_permission(request, window, cx);
             }
         })
         .detach();
         window.on_window_should_close(cx, {
             let view = cx.weak_entity();
             move |window, cx| {
-                view.update(cx, |view, cx| {
-                    view.close_permission(None, window, cx);
-                    if view.running.is_some() {
-                        view.close_when_done = true;
-                        view.stop(window, cx);
-                        false
-                    } else {
-                        true
-                    }
-                })
-                .unwrap_or(true)
+                view.update(cx, |view, cx| view.close_window(window, cx))
+                    .unwrap_or(true)
             }
         });
+        cx.on_app_quit(|view, cx| {
+            let ending = view.shutdown(cx);
+            async move {
+                if let Some(ending) = ending {
+                    ending.await;
+                }
+            }
+        })
+        .detach();
         let prompt = cx.new(Prompt::new);
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
         SessionView {
@@ -126,13 +136,13 @@ impl SessionView {
             state: State::Loading,
             chosen,
             bench,
-            home,
             session_info: None,
+            saved: None,
             prompt,
             worker: None,
             running: None,
             permission: None,
-            focus_epoch: Arc::default(),
+            pending_permission: None,
             dialog_focus,
             close_when_done: false,
             started: None,
@@ -172,14 +182,10 @@ impl SessionView {
         let facts = match &self.state {
             State::Loading => "opening…".to_string(),
             State::Failed(_) => "could not be read".to_string(),
-            State::Ready => self
-                .session_info
-                .as_ref()
-                .and_then(|dir| dir.as_ref().ok())
-                .map_or_else(
-                    || "Saved transcript".into(),
-                    |info| text::clean(&info.cwd.display().to_string()),
-                ),
+            State::Ready => self.session_info.as_ref().map_or_else(
+                || "Saved transcript".into(),
+                |info| text::clean(&info.cwd.display().to_string()),
+            ),
         };
         let label = match theme.mode {
             Mode::Light => "Dark",
@@ -325,16 +331,11 @@ impl SessionView {
         {
             return false;
         }
-        let Some(Ok(info)) = &self.session_info else {
-            return false;
-        };
         if self.worker.is_none() {
-            match Worker::spawn(
-                self.home.clone(),
-                info.path.clone(),
-                info.cwd.clone(),
-                self.focus_epoch.clone(),
-            ) {
+            let Some(saved) = self.saved.take() else {
+                return false;
+            };
+            match Worker::spawn(saved) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     self.notice(error, cx);
@@ -354,6 +355,7 @@ impl SessionView {
         self.transcript.push(Item::Prompt(text::clean(&prompt)));
         self.list.splice(before..before, 1);
         self.list.scroll_to_end();
+        let wake = running.wake.clone();
         self.running = Some(running);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -361,12 +363,26 @@ impl SessionView {
         window.set_window_title("axio · Working");
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
-            while let Ok(true) = cx.update(|window, cx| {
-                view.update(cx, |view, cx| view.receive(window, cx))
-                    .unwrap_or(false)
-            }) {
-                background.timer(Duration::from_millis(16)).await;
-            }
+            let mut tick = background.timer(Duration::from_secs(1));
+            poll_fn(|task| {
+                wake.register(task.waker());
+                if Pin::new(&mut tick).poll(task).is_ready() {
+                    tick = background.timer(Duration::from_secs(1));
+                    task.waker().wake_by_ref();
+                }
+                let running = cx
+                    .update(|window, cx| {
+                        view.update(cx, |view, cx| view.receive(window, cx))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if running {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
         })
         .detach();
         cx.notify();
@@ -393,7 +409,7 @@ impl SessionView {
         let tick = elapsed != self.elapsed;
         self.elapsed = elapsed;
         // A burst of tokens only invalidates the affected rows once per poll.
-        for _ in 0..1024 {
+        for n in 0..1024 {
             let update = self.running.as_ref().unwrap().updates.try_recv();
             match update {
                 Ok(Update::Row(item)) => {
@@ -417,7 +433,13 @@ impl SessionView {
                 }
                 Ok(Update::Permission(request)) => self.show_permission(request, window, cx),
                 Ok(Update::Done(result)) => {
-                    changed |= self.transcript.finish_turn(result);
+                    if let Err(error) = result {
+                        self.activity = if error == axio_core::front_end::ABORTED {
+                            "Stopped"
+                        } else {
+                            "Failed"
+                        };
+                    }
                     done = true;
                     break;
                 }
@@ -432,6 +454,9 @@ impl SessionView {
                     done = true;
                     break;
                 }
+            }
+            if n == 1023 {
+                self.running.as_ref().unwrap().wake.wake();
             }
         }
         if changed {
@@ -452,9 +477,6 @@ impl SessionView {
                 _ => "axio · Done",
             };
             window.set_window_title(title);
-            if self.close_when_done {
-                window.remove_window();
-            }
         }
         if changed || done || tick {
             cx.notify();
@@ -464,12 +486,55 @@ impl SessionView {
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(running) = &self.running {
+            if running.stopping() {
+                self.close_permission(None, window, cx);
+                if let Some(ending) = self.shutdown(cx) {
+                    ending.detach();
+                }
+                self.notice(
+                    "Force stopped. This window's worker has been detached.".into(),
+                    cx,
+                );
+                window.set_window_title("axio · Stopped");
+                return;
+            }
             running.stop();
             self.activity = "Stopping";
             self.close_permission(None, window, cx);
+            if let Some(request) = self.pending_permission.take() {
+                request.reply(None);
+            }
             window.set_window_title("axio · Stopping");
             cx.notify();
         }
+    }
+
+    fn shutdown(&mut self, cx: &Context<Self>) -> Option<gpui::Task<()>> {
+        self.running.take();
+        self.pending_permission.take();
+        self.permission.take();
+        let ended = self.worker.take()?.end();
+        Some(cx.background_executor().spawn(async move {
+            let _ = ended.recv_timeout(SHUTDOWN_WAIT);
+        }))
+    }
+
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_when_done {
+            return false;
+        }
+        self.close_permission(None, window, cx);
+        let Some(ending) = self.shutdown(cx) else {
+            return true;
+        };
+        self.close_when_done = true;
+        cx.spawn_in(window, async move |_, cx| {
+            ending.await;
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+        cx.notify();
+        false
     }
 
     fn show_permission(
@@ -478,15 +543,27 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !window.is_window_active()
-            || request.epoch != self.focus_epoch.load(Ordering::Acquire)
+        if self.close_when_done
             || self.running.as_ref().is_some_and(Running::stopping)
             || self.permission.is_some()
+            || self.pending_permission.is_some()
         {
             request.reply(None);
             return;
         }
-        let choices: Vec<_> = (0..=request.options.len())
+        window.set_window_title("axio · Needs you");
+        if !window.is_window_active() {
+            self.pending_permission = Some(request);
+            cx.notify();
+            return;
+        }
+        let additional = 1 + usize::from(
+            request
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.len() > PERMISSION_PREVIEW),
+        );
+        let choices: Vec<_> = (0..request.options.len() + additional)
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect();
         if let Some(deny) = choices.last() {
@@ -496,6 +573,8 @@ impl SessionView {
                 request,
                 choices,
                 previous_focus,
+                ready_at: cx.background_executor().now() + PERMISSION_INPUT_DELAY,
+                expanded: false,
             });
             if let Some(Phase::Capture { asked, .. }) =
                 self.bench.as_mut().map(|bench| &mut bench.phase)
@@ -515,11 +594,14 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if answer.is_some() && !self.permission_input_ready(cx) {
+            return;
+        }
         if let Some(dialog) = self.permission.take() {
             let answer = answer.filter(|_| {
                 window.is_window_active()
                     && !self.close_when_done
-                    && dialog.request.epoch == self.focus_epoch.load(Ordering::Acquire)
+                    && cx.background_executor().now() >= dialog.ready_at
             });
             dialog.request.reply(answer);
             if let Some(focus) = dialog.previous_focus {
@@ -530,15 +612,39 @@ impl SessionView {
         }
     }
 
+    fn permission_input_ready(&self, cx: &App) -> bool {
+        self.permission
+            .as_ref()
+            .is_some_and(|dialog| cx.background_executor().now() >= dialog.ready_at)
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.permission.is_some() && !self.permission_input_ready(cx) {
+            cx.stop_propagation();
+            return;
+        }
         let stroke = &event.keystroke;
         match stroke.key.as_str() {
+            "q" if stroke.modifiers.secondary(cx) => {
+                if self.close_window(window, cx) {
+                    window.remove_window();
+                }
+            }
             "escape" if self.permission.is_some() => self.close_permission(None, window, cx),
             "." if stroke.modifiers.secondary(cx) && self.permission.is_some() => {
                 self.close_permission(None, window, cx);
             }
             "." if stroke.modifiers.secondary(cx) && self.running.is_some() => {
                 self.stop(window, cx)
+            }
+            "enter"
+                if !stroke.modifiers.modified()
+                    && self.running.is_some()
+                    && self.permission.is_none()
+                    && self.prompt.read(cx).focus.is_focused(window) =>
+            {
+                self.activity = "Wait for this turn, or press Stop";
+                cx.notify();
             }
             "enter"
                 if !stroke.modifiers.modified()
@@ -565,13 +671,15 @@ impl SessionView {
 
     fn composer(&self, cx: &Context<Self>) -> AnyElement {
         let theme = Theme::get(cx);
-        let action = if self.running.as_ref().is_some_and(Running::stopping) {
-            div().into_any_element()
-        } else if self.running.is_some() {
+        let action = if let Some(running) = &self.running {
             components::button(
                 theme,
                 "stop",
-                "Stop",
+                if running.stopping() {
+                    "Force stop"
+                } else {
+                    "Stop"
+                },
                 cx.listener(|view, _, window, cx| view.stop(window, cx)),
             )
             .aria_keyshortcuts(if cx.platform_info().is_mac() {
@@ -583,7 +691,7 @@ impl SessionView {
         } else {
             components::send_button(
                 theme,
-                self.prompt.read(cx).ready(),
+                self.prompt.read(cx).ready() && (self.worker.is_some() || self.saved.is_some()),
                 cx.listener(|view, _, window, cx| {
                     view.send(window, cx);
                 }),
@@ -601,10 +709,27 @@ impl SessionView {
     fn permission_dialog(&self, dialog: &PermissionDialog, cx: &Context<Self>) -> AnyElement {
         let theme = Theme::get(cx);
         let request = &dialog.request;
+        let detail = request.detail.as_deref().map(|detail| {
+            if detail.len() <= PERMISSION_PREVIEW {
+                detail.to_owned()
+            } else {
+                let end = detail.floor_char_boundary(PERMISSION_PREVIEW);
+                format!("{}\n(+{} more bytes)", &detail[..end], detail.len() - end)
+            }
+        });
+        let expandable = request
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.len() > PERMISSION_PREVIEW);
+        let shown = if dialog.expanded {
+            request.detail.as_deref()
+        } else {
+            detail.as_deref()
+        };
         let buttons = request
             .options
             .iter()
-            .zip(&dialog.choices[1..])
+            .zip(&dialog.choices[1 + usize::from(expandable)..])
             .enumerate()
             .map(|(ix, (option, focus))| {
                 let label = match option.as_str() {
@@ -627,11 +752,13 @@ impl SessionView {
                 components::dialog(theme)
                     .track_focus(&self.dialog_focus)
                     .aria_label(request.prompt.clone())
-                    .when_some(request.detail.as_ref(), |el, detail| {
+                    .when_some(detail.as_ref(), |el, detail| {
                         el.aria_description(detail.clone())
                     })
                     .on_mouse_down_out(cx.listener(|view, _: &gpui::MouseDownEvent, window, cx| {
-                        view.close_permission(None, window, cx);
+                        if view.permission_input_ready(cx) {
+                            view.close_permission(None, window, cx);
+                        }
                     }))
                     .child(
                         div()
@@ -646,7 +773,9 @@ impl SessionView {
                                     "dismiss-permission",
                                     "Close",
                                     cx.listener(|view, _, window, cx| {
-                                        view.close_permission(None, window, cx)
+                                        if view.permission_input_ready(cx) {
+                                            view.close_permission(None, window, cx);
+                                        }
                                     }),
                                 )
                                 .track_focus(&dialog.choices[0])
@@ -654,11 +783,37 @@ impl SessionView {
                                 .aria_keyshortcuts("Escape"),
                             ),
                     )
-                    .when_some(request.detail.as_ref(), |el, detail| {
+                    .when_some(shown, |el, detail| {
                         el.child(
                             components::panel(theme)
                                 .bg(theme.colors.raised)
-                                .child(components::text(theme, Tone::Code, detail.clone())),
+                                .id("permission-preview")
+                                .max_h(theme.space.prompt_height)
+                                .overflow_y_scroll()
+                                .child(components::text(theme, Tone::Code, detail.to_owned())),
+                        )
+                    })
+                    .when(expandable, |el| {
+                        el.child(
+                            components::button(
+                                theme,
+                                "permission-details",
+                                if dialog.expanded {
+                                    "Show less detail"
+                                } else {
+                                    "Show full detail"
+                                },
+                                cx.listener(|view, _, _, cx| {
+                                    if view.permission_input_ready(cx)
+                                        && let Some(dialog) = &mut view.permission
+                                    {
+                                        dialog.expanded = !dialog.expanded;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .track_focus(&dialog.choices[1])
+                            .aria_expanded(dialog.expanded),
                         )
                     })
                     .child(
@@ -785,16 +940,7 @@ impl Render for SessionView {
             .into_any_element(),
         };
         let theme = Theme::get(cx);
-        let footer = match (&self.state, &self.session_info) {
-            (State::Ready, Some(Ok(_))) => Some(self.composer(cx)),
-            (State::Ready, Some(Err(error))) => Some(
-                components::text(theme, Tone::Error, error.clone())
-                    .px(theme.space.xl)
-                    .py(theme.space.md)
-                    .into_any_element(),
-            ),
-            _ => None,
-        };
+        let footer = matches!(self.state, State::Ready).then(|| self.composer(cx));
         let permission = self
             .permission
             .as_ref()
@@ -827,7 +973,7 @@ impl Render for SessionView {
 
 /// Opens the window and runs until it closes. `chosen` overrides the
 /// system's light or dark.
-pub fn run(path: PathBuf, cwd: PathBuf, home: PathBuf, chosen: Option<Mode>, bench: Option<Bench>) {
+pub fn run(path: PathBuf, home: PathBuf, chosen: Option<Mode>, bench: Option<Bench>) {
     gpui_platform::application().run(move |cx: &mut App| {
         let mode = chosen.unwrap_or_else(|| Mode::of(cx.window_appearance()));
         cx.set_global(Theme::new(mode));
@@ -853,7 +999,7 @@ pub fn run(path: PathBuf, cwd: PathBuf, home: PathBuf, chosen: Option<Mode>, ben
             options.inactive_frame_interval = None;
         }
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| SessionView::new(path, cwd, home, chosen, bench, window, cx))
+            cx.new(|cx| SessionView::new(path, home, chosen, bench, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -865,6 +1011,7 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn recorded(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -872,23 +1019,53 @@ mod tests {
             .join(name)
     }
 
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "axio-gui-view-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn session(&self, name: &str) -> (PathBuf, PathBuf) {
+            let home = self.0.join("home");
+            let dir = axio_core::session::dir_for(&home, &self.0);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            if name == "small.jsonl" {
+                let fixture = std::fs::read_to_string(recorded(name)).unwrap();
+                let header = serde_json::json!({"type": "session", "version": 1, "cwd": self.0});
+                std::fs::write(
+                    &path,
+                    format!("{header}\n{}", fixture.split_once('\n').unwrap().1),
+                )
+                .unwrap();
+            }
+            (path, home)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
     #[gpui::test]
     async fn permission_is_denied_on_escape_focus_loss_and_close(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::new(Mode::Light)));
+        let fixture = Fixture::new();
+        let (path, home) = fixture.session("small.jsonl");
         let window = cx
             .update(|cx| {
                 cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| {
-                        SessionView::new(
-                            recorded("small.jsonl"),
-                            PathBuf::from("/work"),
-                            PathBuf::from("/home"),
-                            None,
-                            None,
-                            window,
-                            cx,
-                        )
-                    })
+                    cx.new(|cx| SessionView::new(path, home, None, None, window, cx))
                 })
             })
             .await
@@ -897,10 +1074,21 @@ mod tests {
         let view = window.root(&mut cx).unwrap();
         cx.run_until_parked();
 
-        for action in ["enter", "up enter", "tab enter", "escape", "blur", "close"] {
+        for action in [
+            "inactive",
+            "enter",
+            "up enter",
+            "tab enter",
+            "escape",
+            "blur",
+            "close",
+        ] {
             let (answer, received) = std::sync::mpsc::channel();
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
+            if action == "inactive" {
+                cx.deactivate_window();
+            }
             cx.update(|window, cx| {
                 view.update(cx, |view, cx| {
                     view.show_permission(
@@ -908,7 +1096,6 @@ mod tests {
                             prompt: "Run the project check?".into(),
                             detail: Some("touch permission.txt".into()),
                             options: vec!["Yes".into(), "No".into()],
-                            epoch: view.focus_epoch.load(std::sync::atomic::Ordering::Relaxed),
                             answer,
                         },
                         window,
@@ -917,12 +1104,26 @@ mod tests {
                 })
             });
             cx.run_until_parked();
+            if action == "inactive" {
+                assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
+                assert!(view.read_with(&cx, |view, _| view.pending_permission.is_some()));
+                cx.update(|window, _| window.activate_window());
+                cx.run_until_parked();
+                cx.simulate_keystrokes("enter");
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+                assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
+            }
+            cx.background_executor.advance_clock(PERMISSION_INPUT_DELAY);
+            cx.run_until_parked();
             match action {
                 "blur" => cx.deactivate_window(),
                 "close" => {
                     cx.simulate_close();
                 }
                 key => {
+                    let key = if key == "inactive" { "up enter" } else { key };
                     cx.simulate_keystrokes(key);
                     cx.simulate_event(gpui::KeyUpEvent {
                         keystroke: gpui::Keystroke::parse(key.split_whitespace().last().unwrap())
@@ -932,7 +1133,7 @@ mod tests {
             }
             let expected = match action {
                 "enter" => Some(1),
-                "up enter" => Some(0),
+                "up enter" | "inactive" => Some(0),
                 _ => None,
             };
             assert_eq!(received.try_recv(), Ok(expected), "{action}");
@@ -942,21 +1143,12 @@ mod tests {
     #[gpui::test]
     async fn a_recorded_session_opens_in_a_window(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::new(Mode::Light)));
-        let path = recorded("small.jsonl");
+        let fixture = Fixture::new();
+        let (path, home) = fixture.session("small.jsonl");
         let window = cx
             .update(|cx| {
                 cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| {
-                        SessionView::new(
-                            path,
-                            PathBuf::from("/work"),
-                            PathBuf::from("/home"),
-                            None,
-                            None,
-                            window,
-                            cx,
-                        )
-                    })
+                    cx.new(|cx| SessionView::new(path, home, None, None, window, cx))
                 })
             })
             .await
@@ -994,21 +1186,12 @@ mod tests {
     #[gpui::test]
     async fn a_session_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::new(Mode::Dark)));
-        let path = recorded("none.jsonl");
+        let fixture = Fixture::new();
+        let (path, home) = fixture.session("none.jsonl");
         let window = cx
             .update(|cx| {
                 cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| {
-                        SessionView::new(
-                            path,
-                            PathBuf::from("/work"),
-                            PathBuf::from("/home"),
-                            None,
-                            None,
-                            window,
-                            cx,
-                        )
-                    })
+                    cx.new(|cx| SessionView::new(path, home, None, None, window, cx))
                 })
             })
             .await

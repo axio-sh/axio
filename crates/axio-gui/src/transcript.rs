@@ -52,15 +52,6 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    /// Adds the error from a failed turn, including a stopped turn.
-    pub(crate) fn finish_turn(&mut self, result: Result<(), String>) -> bool {
-        if let Err(error) = result {
-            self.event(Event::TurnError(&error));
-            return true;
-        }
-        false
-    }
-
     pub fn new(cwd: &Path) -> Transcript {
         Transcript {
             cwd: cwd.to_path_buf(),
@@ -132,6 +123,7 @@ impl Transcript {
             },
             Item::Thinking(piece) => match self.items.last_mut() {
                 Some(Item::Thinking(text)) => text.push_str(&piece),
+                _ if piece.trim().is_empty() => {}
                 _ => self.items.push(Item::Thinking(piece)),
             },
             _ => self.items.push(item),
@@ -147,8 +139,13 @@ fn clean(s: &str) -> String {
 pub(crate) fn row(event: Event<'_>, cwd: &Path) -> Option<Item> {
     Some(match event {
         Event::Text(piece) => Item::Reply(text::clean(piece)),
-        Event::Thinking => Item::Thinking(String::new()),
-        Event::ThinkingText(piece) => Item::Thinking(text::clean(piece)),
+        Event::ThinkingText(piece) => {
+            let text = text::clean(piece);
+            if text.is_empty() {
+                return None;
+            }
+            Item::Thinking(text)
+        }
         Event::ToolStart { name, input } => tool(name, input, cwd),
         Event::ToolEnd(result) => match result {
             Ok(value) => output(value, false),
@@ -285,7 +282,6 @@ mod tests {
                 output("a.rs\nb.rs", 0, false),
                 // Escape sequences from outside never reach the screen.
                 Item::Reply("Done".into()),
-                Item::Thinking(String::new()),
                 Item::Notice {
                     text: "compacted".into(),
                     error: false,

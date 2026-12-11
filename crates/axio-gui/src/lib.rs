@@ -29,7 +29,7 @@ use std::path::Path;
 
 pub const USAGE: &str = "Usage: axio gui [-s <session>] [--theme light|dark]
 
-Opens a saved session in the desktop app by its file or its id,
+Opens an Axio-managed session in the desktop app by its file or its id,
 or the latest in this directory. In development.";
 
 /// `axio gui`: which session, then the window until it closes.
@@ -71,6 +71,6 @@ pub fn main(args: &[String], home: &Path, cwd: &Path) -> Result<(), String> {
     } else {
         None
     };
-    window::run(path, cwd.to_path_buf(), home.to_path_buf(), chosen, bench);
+    window::run(path, home.to_path_buf(), chosen, bench);
     Ok(())
 }

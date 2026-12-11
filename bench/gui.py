@@ -97,16 +97,19 @@ def cpu_seconds(pid):
 def write_inputs(folder):
     """The recorded inputs: sessions in the form axio writes, and a reply in
     the pieces it streamed in."""
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(folder))
+    sessions = folder / "home" / "sessions" / f"-{slug}-"
+    sessions.mkdir(parents=True)
     files = {}
     for name, turns in {"small": 2, "long": 2500}.items():
-        files[name] = folder / f"{name}.jsonl"
+        files[name] = sessions / f"{name}.jsonl"
         bench.write_session(files[name], folder, turns)
     diff = "\n".join(
         ["diff --git a/src/parse.rs b/src/parse.rs", "--- a/src/parse.rs", "+++ b/src/parse.rs"]
         + [f"@@ -{n},3 +{n},3 @@\n-    let v{n} = old({n});\n+    let v{n} = new({n});\n     keep({n});"
            for n in range(1, 1251)])
     assert len(diff.splitlines()) >= 5000
-    files["diff"] = folder / "diff.jsonl"
+    files["diff"] = sessions / "diff.jsonl"
     with open(files["diff"], "w") as f:
         f.write(json.dumps({"type": "session", "version": 1, "cwd": str(folder), "created_ms": 0}) + "\n")
         for m in (
@@ -117,7 +120,7 @@ def write_inputs(folder):
             {"role": "assistant", "content": [{"type": "text", "text": "That is the whole change."}]},
         ):
             f.write(json.dumps({"type": "message", "message": m}) + "\n")
-    files["stream"] = folder / "stream.jsonl"
+    files["stream"] = sessions / "stream.jsonl"
     bench.write_session(files["stream"], folder, 2)
     reply = REPLY * 80
     pieces = [reply[i:i + 6] for i in range(0, len(reply), 6)]
@@ -352,7 +355,6 @@ def main():
     capture_error = None
     try:
         files = write_inputs(folder)
-        (folder / "home").mkdir()
         if a.screenshots:
             a.screenshots.mkdir(parents=True, exist_ok=True)
             for case, theme in (("small", "light"), ("small", "dark"), ("long", "light")):
@@ -368,7 +370,7 @@ def main():
                         compare.add(into, key, [value])
                     bench.log(f"round {i + 1}/{a.rounds} {case} {side}")
         if a.capture_turn:
-            demo = folder / "permission-demo.jsonl"
+            demo = files["small"].with_name("permission-demo.jsonl")
             bench.write_session(demo, folder, 2)
             try:
                 capture_turn(a.head, demo, folder, a.screenshots)

@@ -2,8 +2,38 @@ use crate::compact;
 use crate::message::{Block, Message};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+
+pub(crate) const MAX_JSONL_RECORD: usize = 16 * 1024 * 1024;
+
+/// Reads one newline-terminated record without allocating past its limit.
+pub(crate) fn read_record(reader: &mut impl BufRead, record: &mut Vec<u8>) -> Result<bool, String> {
+    record.clear();
+    let n = reader
+        .take((MAX_JSONL_RECORD + 1) as u64)
+        .read_until(b'\n', record)
+        .map_err(|e| e.to_string())?;
+    if n > MAX_JSONL_RECORD {
+        return Err("session record exceeds 16 MiB".into());
+    }
+    if n != 0 && record.last() != Some(&b'\n') {
+        return Err("unterminated session record".into());
+    }
+    Ok(n != 0)
+}
+
+#[cfg(test)]
+#[test]
+fn jsonl_reader_rejects_unterminated_and_oversized_records() {
+    let mut record = Vec::new();
+    assert!(read_record(&mut &b"{}"[..], &mut record).is_err());
+    let mut large = vec![b' '; MAX_JSONL_RECORD + 1];
+    large.push(b'\n');
+    assert!(read_record(&mut large.as_slice(), &mut record).is_err());
+    assert!(read_record(&mut &b"{}\n"[..], &mut record).unwrap());
+    assert_eq!(record, b"{}\n");
+}
 
 /// An append-only JSONL transcript: a header line, then one line per message.
 pub struct Session {
@@ -12,6 +42,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn from_open_file(path: PathBuf, file: File) -> Session {
+        Session { path, file }
+    }
+
     pub fn create(dir: &Path, cwd: &Path) -> Result<Session, String> {
         crate::private::dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let now = std::time::SystemTime::now()
@@ -88,16 +122,24 @@ pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
 /// what a line means. `said` is filled only when `keep_said`.
 fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    replay_reader(BufReader::new(file), keep_said).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(crate) fn replay_reader(
+    mut reader: impl BufRead,
+    keep_said: bool,
+) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let mut messages = Vec::new();
     // Each entry with the history's length once it was in, which is what a
     // rewind counts in.
     let mut said: Vec<(usize, Entry)> = Vec::new();
     // Entries before this predate the last compaction; no rewind reaches them.
     let mut floor = 0;
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|e| e.to_string())?;
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue; // a line cut short by a crash
+    let mut line = Vec::new();
+    while read_record(&mut reader, &mut line)? {
+        let line_text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
+        let Ok(v) = serde_json::from_str::<Value>(line_text) else {
+            continue; // An older writer may have sealed a partial record.
         };
         match v["type"].as_str() {
             Some("message") => {
@@ -381,6 +423,13 @@ mod tests {
             .write_all(b"{\"type\":\"mess")
             .unwrap();
 
+        assert!(
+            load(&path)
+                .unwrap_err()
+                .contains("unterminated session record")
+        );
+        // The append opener seals a torn line. Replay still repairs its open tool call.
+        drop(Session::open(path.clone()).unwrap());
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0], Message::user_text("hi"));
