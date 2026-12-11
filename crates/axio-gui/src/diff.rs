@@ -141,7 +141,7 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let list_id = SharedString::from(format!("diff-lines-{:?}", cx.entity_id()));
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_stop(true);
         bind_keys(cx);
         let number_width = diff.line_number_width();
         let mut view = Self {
@@ -963,7 +963,7 @@ mod tests {
                     cx.new(|cx| {
                         let diff = cx.new(|cx| DiffView::new(diff, 4_000, window, cx));
                         TabHost {
-                            before: cx.focus_handle(),
+                            before: cx.focus_handle().tab_stop(true),
                             diff,
                         }
                     })
