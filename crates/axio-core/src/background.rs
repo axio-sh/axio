@@ -34,9 +34,9 @@ pub fn stop_spec() -> crate::tool_types::ToolSpec {
 pub fn extend_bash(spec: &mut crate::tool_types::ToolSpec) {
     spec.schema["properties"]["run_in_background"] = json!({
         "type": "boolean",
-        "description": "Start the command and return at once, for dev servers, watchers and long builds"
+        "description": "Start the command and return at once (dev servers, watchers, long builds)"
     });
-    spec.description.push_str(" With run_in_background, the command keeps running after the call: you get a task id and a log file to Read, TaskStop ends it, and you are told when it exits.");
+    spec.description.push_str(" With run_in_background the command keeps running after the call: you get a task id and a log file to Read, TaskStop ends it, and you are told when it exits.");
 }
 
 pub fn start(cwd: &Path, input: &Value) -> Result<String, String> {

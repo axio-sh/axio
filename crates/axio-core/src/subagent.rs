@@ -81,7 +81,7 @@ impl Host {
         ToolSpec {
             name: "Agent".into(),
             description: format!(
-                "Hand a self-contained task to a sub-agent and get back its final answer. The sub-agent starts fresh: it sees only your prompt (plus the project's AGENTS.md for roles that use rules), so write a prompt that stands on its own, with the goal, the files involved and what to report. Use sub-agents for searches, research or reviews whose details you do not need in your own context, and for independent pieces of work. Several Agent calls in one reply run at the same time. Roles:{list}"
+                "Hand a self-contained task to a sub-agent and get back its final answer. It starts fresh and sees only your prompt (plus the project's AGENTS.md for roles that use rules), so the prompt must stand on its own: the goal, the files involved and what to report. Use one for a search, research or review whose details you do not need in your own context, or for an independent piece of work. Several Agent calls in one reply run at the same time. Roles:{list}"
             ),
             schema: json!({
                 "type": "object",
@@ -91,7 +91,7 @@ impl Host {
                     "subagent_type": {"type": "string", "enum": names, "description": "The role to run"},
                     "model": {"type": "string", "description": "Only for roles whose model is `choose`: provider/model, or fast"},
                     "effort": {"type": "string", "description": "Only for roles whose effort is `choose`"},
-                    "context": {"type": "string", "enum": ["brief", "rules", "fork"], "description": "What the sub-agent sees besides the prompt; fork adds a transcript of this conversation. Leave out to use the role's default"}
+                    "context": {"type": "string", "enum": ["brief", "rules", "fork"], "description": "What the sub-agent sees besides the prompt. fork adds a transcript of this conversation. Leave out for the role's default."}
                 },
                 "required": ["description", "prompt", "subagent_type"],
                 "additionalProperties": false

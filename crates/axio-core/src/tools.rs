@@ -74,7 +74,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "Write".into(),
-            description: "Write a file, creating parent directories and replacing any existing content.".into(),
+            description: "Write a file, creating parent directories and replacing existing content.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -102,12 +102,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "Bash".into(),
-            description: "Run a bash command in the working directory. Returns stdout and stderr combined. Long output keeps its beginning and end, and the result names a log file holding the full output, which you can read or search.".into(),
+            description: "Run a bash command in the working directory. stdout and stderr come back combined. Long output keeps its beginning and end, and names a log file with the full output, which you can read or search.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
                     "command": {"type": "string"},
-                    "timeout": {"type": "integer", "description": "Milliseconds before the command is killed (default 120000, at most 600000)"}
+                    "timeout": {"type": "integer", "description": "Milliseconds before the command is killed (default 120000, max 600000)"}
                 },
                 "required": ["command"],
                 "additionalProperties": false
