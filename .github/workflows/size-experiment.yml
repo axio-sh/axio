@@ -1,0 +1,49 @@
+name: size-experiment
+
+# Experiment only, never merged: builds today's axio, the CLI-only build and
+# a worker-only binary in release mode, and reports their size, start time
+# and memory, for the crate map.
+on:
+  pull_request:
+    paths:
+      - "crates/axio-work/**"
+      - ".github/workflows/size-experiment.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  sizes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build three ways
+        run: |
+          cargo build --release --locked -p axio
+          cp target/release/axio "$RUNNER_TEMP/axio-default"
+          cargo build --release --locked -p axio --no-default-features
+          cp target/release/axio "$RUNNER_TEMP/axio-cli"
+          cargo build --release --locked -p axio-work
+          cp target/release/axio-work "$RUNNER_TEMP/axio-work"
+      - name: Measure
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import os, subprocess, time, statistics
+          rows = [("axio (default, TUI)", "./axio-default", ["--version"]),
+                  ("axio --no-default-features (CLI)", "./axio-cli", ["--version"]),
+                  ("axio-work (worker only)", "./axio-work", ["--help"])]
+          print("| build | bytes | start median (300 runs) | max RSS KiB |")
+          print("|---|---|---|---|")
+          for name, path, args in rows:
+              size = os.path.getsize(path)
+              ts = []
+              for _ in range(300):
+                  t = time.perf_counter(); subprocess.run([path, *args], stdout=subprocess.DEVNULL); ts.append(time.perf_counter() - t)
+              out = subprocess.run(["/usr/bin/time", "-f", "%M", path, *args], capture_output=True, text=True)
+              print(f"| {name} | {size:,} | {statistics.median(ts)*1000:.2f} ms | {out.stderr.strip().splitlines()[-1]} |")
+          PY

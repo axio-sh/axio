@@ -1,0 +1,12 @@
+[package]
+name = "axio-work"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Experiment: axio work as its own binary, to measure a worker-only build"
+
+[dependencies]
+axio-core = { path = "../axio-core" }
