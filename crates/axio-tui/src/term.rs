@@ -35,7 +35,7 @@ use std::process::{Command, Stdio};
     windows
 )))]
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -237,6 +237,22 @@ impl Keys {
     fn byte(&mut self, wait: Option<Duration>) -> Option<u8> {
         self.refill(wait)?;
         self.pending.pop_front()
+    }
+
+    /// The next key, or `Some(None)` if none arrives within `wait`. `None`
+    /// means stdin closed.
+    pub fn next_for(&mut self, wait: Duration) -> Option<Option<Key>> {
+        if let Some(k) = self.typed_ahead.pop_front() {
+            return Some(Some(k));
+        }
+        if self.pending.is_empty() {
+            match self.rx.recv_timeout(wait) {
+                Ok(bytes) => self.pending = bytes.into(),
+                Err(RecvTimeoutError::Timeout) => return Some(None),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        Some(parse(&mut |w| self.byte(w), ESC_WAIT))
     }
 
     /// Blocks for the next key, typed-ahead keys first; `None` when stdin closed.
@@ -647,6 +663,11 @@ mod mode {
     #[cfg(target_os = "macos")]
     const VTIME: usize = 17;
 
+    #[cfg(all(test, target_os = "linux"))]
+    const PENDIN: u32 = 0x4000;
+    #[cfg(all(test, target_os = "macos"))]
+    const PENDIN: u64 = 0x2000_0000;
+
     /// `TCSADRAIN`, what `stty` uses: wait for output, then apply.
     const TCSADRAIN: i32 = 1;
 
@@ -726,6 +747,7 @@ mod mode {
         }
     }
 
+    #[cfg(test)]
     pub fn round_trip(fd: i32) -> bool {
         let Some(original) = get(fd) else {
             return false;
@@ -750,7 +772,14 @@ mod mode {
         let Some(back) = get(fd) else {
             return false;
         };
-        raw_ok && back == original
+        // The kernel may set PENDIN (retype pending input) on its own when a
+        // terminal returns to canonical mode; macOS does. It is state, not a
+        // setting `restore` chose, so the comparison leaves that bit out.
+        let settled = |t: Termios| Termios {
+            c_lflag: t.c_lflag & !PENDIN,
+            ..t
+        };
+        raw_ok && settled(back) == settled(original)
     }
 }
 
@@ -792,6 +821,7 @@ mod mode {
 
 /// Get, set the same flags `stty -icanon -echo -isig -ixon -iexten min 1 time 0`
 /// sets, get, restore the saved state, get. Used by the pty test.
+#[cfg(test)]
 #[cfg(any(
     all(
         target_os = "linux",

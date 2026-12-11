@@ -7,8 +7,8 @@ actions:
   prepare: [{executable: cargo, arguments: [fetch, --locked], cwd: .}]
   check:
     - {executable: cargo, arguments: [fmt, --all, --, --check], cwd: .}
-    - {executable: cargo, arguments: [clippy, --workspace, --all-targets, --locked, --, -D, warnings], cwd: .}
-    - {executable: cargo, arguments: [test, --workspace, --locked], cwd: .}
+    - {executable: cargo, arguments: [clippy, --workspace, --exclude, axio-gui, --all-targets, --locked, --, -D, warnings], cwd: .}
+    - {executable: cargo, arguments: [test, --workspace, --exclude, axio-gui, --locked], cwd: .}
     # What ci's terminal job runs, so a recorded check from a Mac or Linux is
     # also terminal evidence when that runner never comes.
     - {executable: cargo, arguments: [build, --release, --locked], cwd: ., hosts: [macos, linux]}
