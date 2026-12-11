@@ -332,4 +332,24 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// Without ripgrep, the walk does not follow a symlinked folder out of
+    /// the search, as ripgrep does not without -L.
+    #[cfg(unix)]
+    #[test]
+    fn the_fallback_walk_does_not_follow_symlinked_folders() {
+        let root = tree();
+        let outside = root.with_extension("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.rs"), "hello\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("src/link")).unwrap();
+        for rg in [false, true] {
+            let found = glob(&root, &json!({"pattern": "**/*.rs"}), rg).unwrap();
+            assert!(!found.contains("secret"), "rg={rg}: {found}");
+            let files = grep(&root, &json!({"pattern": "hello"}), rg).unwrap();
+            assert!(!files.contains("secret"), "rg={rg}: {files}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
 }

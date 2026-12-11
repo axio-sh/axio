@@ -682,6 +682,37 @@ fn work_keeps_the_file_tools_to_the_scope() {
     );
 }
 
+/// Lines put in the brief are data: an `@path` in them attaches nothing,
+/// and neither does one in the task, since it would skip the scope.
+#[test]
+fn work_does_not_attach_mentions_with_a_scope() {
+    let run = run_axio(
+        &[
+            "work",
+            "-m",
+            "golden/fixture",
+            "--read",
+            "src/a.rs:1-1",
+            "--json",
+            "see @other/key.txt",
+        ],
+        &[answer("ok")],
+        |work| {
+            fs::create_dir_all(work.join("src")).unwrap();
+            fs::create_dir_all(work.join("other")).unwrap();
+            fs::write(work.join("src/a.rs"), "@other/secret.txt\n").unwrap();
+            fs::write(work.join("other/secret.txt"), "hidden-one\n").unwrap();
+            fs::write(work.join("other/key.txt"), "hidden-two\n").unwrap();
+        },
+    );
+    assert!(run.status.success(), "axio {}\n{}", run.status, run.stderr);
+    assert!(
+        !run.requests.contains("hidden-"),
+        "an out-of-scope file reached the model:\n{}",
+        run.requests
+    );
+}
+
 /// A tool that the scope cannot judge is refused before any model call.
 #[test]
 fn work_refuses_bash_with_a_scope() {
