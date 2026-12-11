@@ -569,7 +569,8 @@ def bench_print(root, runs, exe=RELEASE_BIN):
 
 def bench_turn(root, runs, exe=RELEASE_BIN):
     enters, replies = [], []
-    with stub(reply=FIRST_TOKEN, finish_delay=0.1) as srv:
+    # The Markdown renderer keeps a partial word until it has a delimiter.
+    with stub(reply=FIRST_TOKEN + "\n", finish_delay=0.1) as srv:
         try:
             for i in range(runs):
                 srv.reply_stopped.clear()

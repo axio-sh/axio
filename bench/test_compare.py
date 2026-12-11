@@ -171,6 +171,12 @@ class Measurements(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exactly one"):
             run.turn_latencies(server, 0, 1, 1.75)
 
+    def test_tui_fixture_sends_a_complete_markdown_line_before_stop(self):
+        with mock.patch.object(run, "stub") as fixture:
+            run.bench_turn(Path("."), 0)
+        self.assertEqual(fixture.call_args.kwargs["reply"], run.FIRST_TOKEN + "\n")
+        self.assertEqual(fixture.call_args.kwargs["finish_delay"], 0.1)
+
     def test_a_token_read_after_the_stop_is_not_a_streaming_sample(self):
         server = SimpleNamespace(requests=[{}], timings=[(1.125, 1.5, 1.875)])
         with self.assertRaisesRegex(RuntimeError, "before stop"):

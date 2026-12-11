@@ -71,6 +71,7 @@ harness fails if axio does not report resuming every message.
   The request timestamp follows the complete body read. The SSE timestamp is
   just before the content chunk is written. The stub waits 100 ms to send
   the stop event and the harness requires the first token before that event.
+  The first TUI chunk is a complete Markdown line so it can render immediately.
 - **Idle wakeups** are platform-specific counters. The comparison opens base
   and head together and samples both across the same five-second window.
 - **Terminal latencies** are a few milliseconds and include Python's own
