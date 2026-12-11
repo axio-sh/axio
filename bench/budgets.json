@@ -3,7 +3,7 @@
   "baseline": "bench/baseline/macos-arm64.json",
   "commit": "f959d5c3761d00faa4aa200bec2e1a8f30d2771a",
   "machine": "Apple M5 Max, macOS 27.3 (26C60), rustc 1.98.1 (48a229cea 2026-09-01)",
-  "rule": "budget = baseline + max(baseline * margin, minimum slack). Keys are paths into a run.py report's results. Budgets are absolute for the baseline machine; on CI, compare a pull request with main on the same runner using the same margins (bench/README.md).",
+  "rule": "budget = baseline + max(baseline * margin, minimum slack). Keys are paths into a run.py report's results. Budgets are absolute for the baseline machine. Pull requests are held to the relative rules in 'compare' instead (bench/README.md).",
   "budgets": {
     "build.clean_release.median": {
       "unit": "s",
@@ -124,6 +124,130 @@
       "baseline": 28.781,
       "margin": "+15%, at least +2 MiB",
       "budget": 33.098
+    }
+  },
+  "compare": {
+    "rule": "bench/compare.py runs base and head interleaved on one machine and compares medians. A measure is over budget when head - base > max(base * margin, slack). 'block' fails the check; 'warn' only reports. Keys with * match any name.",
+    "measures": {
+      "size.release_bytes": {
+        "level": "block",
+        "unit": "bytes",
+        "margin": 0.05,
+        "slack": 0,
+        "what": "size of the release binary"
+      },
+      "version.python_spawn": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 1.0,
+        "what": "axio --version, wall time from Python"
+      },
+      "tui.first_frame.prompt_ready": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 5.0,
+        "what": "start to the drawn prompt"
+      },
+      "tui.typing_while_streaming.stream_token_to_screen": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 2.0,
+        "what": "a streamed token, stub write to the terminal"
+      },
+      "tui.typing_while_streaming.enter_to_queued_notice": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.25,
+        "slack": 8.0,
+        "what": "Enter during a reply to the queued notice"
+      },
+      "tui.esc_to_stopped": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.25,
+        "slack": 5.0,
+        "what": "Esc during a reply to the stopped line"
+      },
+      "memory.idle_rss": {
+        "level": "block",
+        "unit": "MiB",
+        "margin": 0.15,
+        "slack": 1.0,
+        "what": "resident size at idle"
+      },
+      "tui.typing_while_streaming.rss_after_reply": {
+        "level": "block",
+        "unit": "MiB",
+        "margin": 0.15,
+        "slack": 1.0,
+        "what": "resident size after a streamed reply"
+      },
+      "memory.session_in_context.resume_to_prompt": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 5.0,
+        "what": "resume a 60-turn session to the prompt"
+      },
+      "memory.session_in_context.peak_rss": {
+        "level": "block",
+        "unit": "MiB",
+        "margin": 0.15,
+        "slack": 1.0,
+        "what": "peak resident size, 60-turn session and one turn"
+      },
+      "memory.session_long.resume_to_prompt": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 5.0,
+        "what": "resume a 1,000-turn session to the prompt"
+      },
+      "memory.session_long.rss_after_resume": {
+        "level": "block",
+        "unit": "MiB",
+        "margin": 0.15,
+        "slack": 1.0,
+        "what": "resident size after resuming 1,000 turns"
+      },
+      "memory.session_long.peak_rss": {
+        "level": "block",
+        "unit": "MiB",
+        "margin": 0.15,
+        "slack": 2.0,
+        "what": "peak resident size, 1,000 turns and a compacting turn"
+      },
+      "build.release_workspace": {
+        "level": "warn",
+        "unit": "s",
+        "margin": 0.15,
+        "slack": 10.0,
+        "what": "cargo build --release of the workspace crates, dependencies built"
+      },
+      "build.clean_*": {
+        "level": "warn",
+        "unit": "s",
+        "margin": 0.15,
+        "slack": 5.0,
+        "what": "clean build, from run.py reports"
+      },
+      "incremental.*": {
+        "level": "warn",
+        "unit": "s",
+        "margin": 0.25,
+        "slack": 0.25,
+        "what": "incremental rebuild, from run.py reports"
+      },
+      "test.workspace": {
+        "level": "warn",
+        "unit": "s",
+        "margin": 0.3,
+        "slack": 2.0,
+        "what": "cargo test --workspace, from run.py reports"
+      }
     }
   }
 }

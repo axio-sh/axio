@@ -40,7 +40,7 @@ and `stdev`, plus `p95` when there are at least 10 samples. `--runs`
 | `tui` | `first_frame` | From `fork` to axio's first byte, and to the drawn prompt with the cursor on it (`\r\e[2C`, the marker `e2e/golden_tui.py` waits for). 20 runs after two warm-ups, fresh `AXIO_HOME` each. Also lists any request axio sent the stub before its first frame. |
 | | `typing_while_streaming` | The stub streams 1,200 tokens, one every 20 ms. axio does not echo the prompt editor during a turn (`echo_while_streaming` records whether any typed text appeared before Enter), so each of 40 samples types a word and presses Enter, and the measure is Enter to the `queued: <word>` notice. The terminal reader wakes the turn loop on Enter. `stream_token_to_screen` is the time from the stub writing a token to that token reaching the terminal. The process's CPU time and peak RSS for the whole session are recorded too. |
 | | `esc_to_stopped` | Esc during a streaming reply to the `stopped` line. On Unix during a turn, Esc can stop immediately if the rest of an escape sequence is not already buffered. |
-| `memory` | `idle_rss`, `idle_peak_rss` | Resident size one second after the first frame (`ps -o rss`), and peak resident size over the process's life (`wait4` `ru_maxrss`). |
+| `memory` | `idle_rss`, `idle_peak_rss` | Resident size one second after the first frame, and peak resident size over the process's life: `VmRSS` and `VmHWM` from `/proc/<pid>/status` on Linux, `ps -o rss` and `wait4` `ru_maxrss` elsewhere. |
 | | `session_in_context` | A generated 60-turn session (240 messages, about 300 KB) resumed with `--session`: time to the prompt, RSS after resume, then one more turn that sends the whole history, RSS after it and peak RSS. |
 | | `session_long` | The same with 1,000 turns (4,000 messages, about 5 MB; `--session-turns`). It is over the stub model's 128k-token window, so the next turn compacts first; `next_turn_requests` shows the request sizes. |
 | `ci` | `jobs`, `slowest_steps` | Duration of each job of `ci.yml` in the last five successful runs on `main`, from `gh run view --json jobs`, and the four slowest steps per job. |
@@ -66,7 +66,10 @@ harness fails if axio does not report resuming every message.
   scheduling. They are good at catching a jump from 5 to 50 ms, not a change
   from 5 to 6 ms. `stream_token_to_screen` is sub-millisecond on loopback.
 - **Memory** is stable to a few hundred KiB between runs. macOS reports
-  `ru_maxrss` in bytes and Linux in KiB; the harness converts both.
+  `ru_maxrss` in bytes. Linux reports it in KiB and, worse, carries the
+  high-water mark across `execve`, so the pty child's `ru_maxrss` would
+  include the forked Python process (tens of MiB); the harness reads
+  axio's own `VmHWM` there instead.
 - **CI times** depend on the runner and its caches, and the job set changes
   when `ci.yml` does: read `n` beside each step.
 
@@ -78,7 +81,7 @@ harness fails if axio does not report resuming every message.
   module) and `wait4`, so they are skipped there with a reason in `skipped`.
   A Windows version would need ConPTY and the process's
   `PeakWorkingSetSize`.
-- **Linux memory** uses the same `ps -o rss` and `wait4`. Without the
+- **Linux memory** reads `/proc/<pid>/status` (see Noise). Without the
   harness, `/usr/bin/time -v axio ...` prints "Maximum resident set size
   (kbytes)", and `/proc/<pid>/status` has `VmRSS` and `VmHWM` (peak).
   On macOS the equivalent is `/usr/bin/time -l` ("maximum resident set
@@ -92,20 +95,134 @@ proposes a budget per measure: the baseline (median, or p95 for the
 queued-notice and token latencies) plus a stated margin, never less than a
 minimum slack in the measure's unit, so tiny numbers are not flagged for
 jitter.
-The budgets are absolute for that machine; nothing enforces them yet.
+The budgets are absolute for that machine. Pull requests are held to the
+relative rules below instead, because hosted runners differ from this Mac
+and from each other.
 
-A CI check would compare a pull request against `main` on the same runner,
-in the same job, rather than against these absolute numbers, because hosted
-runners differ from this Mac and from each other:
+## Pull request check
 
-1. Check out the base (`main`'s merge base) and the head in two worktrees.
-2. Run `python3 bench/run.py --only incremental,test,size,version,tui,memory`
-   on each, alternating base and head so that drift on the runner hits both.
-   Skip `build` on pull requests; its clean builds are slow and noisy.
-3. For each measure, fail when the head's median exceeds the base's median
-   by more than that measure's `margin` in `budgets.json`, and the
-   difference is larger than the spread of both (for example, the head's
-   `min` above the base's `max`). Binary size and memory are steady enough
-   to compare directly.
-4. Post both medians as a job summary, so a reviewer can accept a known
-   cost.
+`compare.py` measures two builds on one machine and compares them with the
+rules in `budgets.json` (`compare.measures`): a measure is over budget when
+the head's median exceeds the base's by more than
+`max(base median × margin, slack)`. The slack is in the measure's unit, so
+scheduler jitter on a 2 ms measure is not a regression. Measures marked
+`block` fail the check; `warn` measures are reported and never fail it.
+
+The runtime measures run in rounds that alternate base and head (A B, B A,
+...), so drift on the machine (thermal, other load, cache) falls on both.
+Each round runs, per binary: 30 `--version` spawns, 4 launches to the first
+frame (after two warm-ups), one streamed 300-token reply with 16 queued
+messages, 5 Esc stops, one idle launch, and one resume each of the 60- and
+1,000-turn sessions. The table shows each median with its sample count.
+
+| Measure | Level | Margin | At least |
+|---|---|---|---|
+| `size.release_bytes` | block | +5% | |
+| `version.python_spawn` (`axio --version`) | block | +50% | +1 ms |
+| `tui.first_frame.prompt_ready` | block | +50% | +5 ms |
+| `tui.typing_while_streaming.stream_token_to_screen` | block | +50% | +2 ms |
+| `tui.typing_while_streaming.enter_to_queued_notice` | block | +25% | +8 ms |
+| `tui.esc_to_stopped` | block | +25% | +5 ms |
+| `memory.idle_rss` | block | +15% | +1 MiB |
+| `tui.typing_while_streaming.rss_after_reply` | block | +15% | +1 MiB |
+| `memory.session_in_context.resume_to_prompt` | block | +50% | +5 ms |
+| `memory.session_in_context.peak_rss` | block | +15% | +1 MiB |
+| `memory.session_long.resume_to_prompt` | block | +50% | +5 ms |
+| `memory.session_long.rss_after_resume` | block | +15% | +1 MiB |
+| `memory.session_long.peak_rss` | block | +15% | +2 MiB |
+| `build.release_workspace` | warn | +15% | +10 s |
+| `build.clean_*` (reports only) | warn | +15% | +5 s |
+| `incremental.*` (reports only) | warn | +25% | +0.25 s |
+| `test.workspace` (reports only) | warn | +30% | +2 s |
+
+Why these block: size is exact; memory moves by a few hundred KiB between
+runs; the latencies are medians of many samples from the same runner minutes
+apart, and their allowance is well above the spread between two identical
+builds (below). Build, rebuild and test times swing 10 to 30
+percent with the runner's load and caches, and each sample costs from
+seconds to minutes, so they only warn. CI job times are not compared: a pull
+request's own CI runs alongside this job, and `run.py --only ci` reads
+`main`'s history.
+
+Ten rounds take about 5.5 minutes (16 s per binary per round) and give
+these sample counts per side: 300 `--version`, 40 first frames, 160 queued
+notices, 3,000 streamed tokens, 50 Esc stops and 10 of each memory and
+session measure. To choose them, two identical builds were compared over 10
+rounds on an M5 Max and in the `rust:1.98.1-bookworm` container (4 CPUs),
+and the rounds resampled: the 99th percentile of the difference between the
+two medians, against each allowance (macOS / Linux):
+
+| Measure | macOS 5 rounds | macOS 10 | Linux 5 | Linux 10 | Allowed |
+|---|---|---|---|---|---|
+| `version.python_spawn` | 0.65 ms | 0.44 ms | 0.18 ms | 0.13 ms | 1.40 / 1.00 ms |
+| `tui.first_frame.prompt_ready` | 2.02 ms | 1.19 ms | 0.68 ms | 0.53 ms | 5 ms |
+| `tui.typing_while_streaming.enter_to_queued_notice` | 4.32 ms | 2.82 ms | 8.47 ms | 5.80 ms | 8 ms |
+| `tui.typing_while_streaming.stream_token_to_screen` | 0.02 ms | 0.02 ms | 0.06 ms | 0.04 ms | 2 ms |
+| `tui.esc_to_stopped` | 7.96 ms | 4.68 ms | 9.15 ms | 6.51 ms | 10.6 / 10.9 ms |
+| `memory.session_in_context.resume_to_prompt` | 4.43 ms | 3.38 ms | 2.09 ms | 1.37 ms | 5 ms |
+| `memory.session_long.resume_to_prompt` | 5.77 ms | 2.48 ms | 5.29 ms | 3.86 ms | 9.3 / 7.4 ms |
+| `memory.session_long.peak_rss` | 0.19 MiB | 0.12 MiB | 0.19 MiB | 0.18 MiB | 4.3 / 4.2 MiB |
+| other memory measures | ≤ 0.27 MiB | ≤ 0.13 MiB | ≤ 0.08 MiB | ≤ 0.02 MiB | ≥ 1 MiB |
+
+At five rounds several measures come close to or past their allowance, so
+an unchanged pull request would fail by chance; at ten every measure keeps
+at least a quarter of it. The queued notice has the wider 8 ms floor: its
+samples spread evenly over the 20 ms input check, so its median moves by up
+to 6 ms between identical builds on Linux, while the regressions it guards
+(a slower or missing input check) move it by 10 ms or more. Hosted runners
+are noisier than either machine: raise `--rounds` (a `workflow_dispatch`
+input) before widening a margin.
+
+`build.release_workspace` is `cargo build --release --locked` of the two
+workspace crates, the dependencies already built: one sample per tree. Both
+trees build into one target folder, so the dependencies build once. Cargo
+names workspace crates by their path inside the workspace, so the two trees
+share those artifacts and cargo judges them by file times; each build
+therefore touches its crate roots first, or a tree checked out before the
+other was built would look up to date and the comparison would measure one
+binary twice. When base and head are byte-identical anyway (a change outside
+the crates), the summary says so.
+
+### Running it locally
+
+```sh
+# Two source trees: both are built into one target folder (default
+# <head-tree>/target), then measured.
+git worktree add --detach ../axio-main origin/main
+python3 bench/compare.py --base-tree ../axio-main --head-tree .
+
+# Two binaries you built; each must be named axio.
+python3 bench/compare.py --base /path/a/axio --head /path/b/axio --rounds 4
+
+# Any two run.py reports, for the warn-only build, rebuild and test times.
+# Not interleaved: run both back to back on an idle machine.
+python3 bench/compare.py --base-report main.json --head-report branch.json
+```
+
+It exits 1 when a blocking budget fails, prints the markdown table, and
+appends it to `$GITHUB_STEP_SUMMARY` when that is set. `--out file.json`
+keeps the samples. The comparison rules have unit tests:
+
+```sh
+python3 -m unittest discover -s bench
+```
+
+### In CI
+
+`.github/workflows/bench.yml` runs on pull requests (except docs-only
+changes, as `ci.yml`) and by hand (`workflow_dispatch`, with the base branch
+and the round count as inputs). On `ubuntu-latest` it checks out the merge
+commit, adds the base (the merge commit's first parent) as a `git worktree`,
+builds both into one `target` folder so the dependencies build once, and
+runs `compare.py` with 10 rounds. A newer push cancels the older run.
+In the 4-CPU container the whole comparison took 7 minutes: 34 s for the
+dependencies, about 30 s per tree for the workspace crates, and 5.3 minutes
+of rounds. The rounds are mostly fixed waits (streams at one token per
+20 ms, one-second settles before memory readings), so they take about as
+long on a hosted runner; the builds there are slower, so expect 9 to 11
+minutes per run with the toolchain install. The job's timeout is 30 minutes.
+Nothing is cached between runs.
+
+It runs on Linux only. Windows has no pty for the terminal and memory
+measures, and Linux runs every measure; a macOS job would repeat the same
+code paths at ten times the per-minute cost of a Linux runner.

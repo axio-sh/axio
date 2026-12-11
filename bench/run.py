@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
 RELEASE_BIN = ROOT / "target" / "release" / f"axio{EXE}"
 HAS_PTY = os.name == "posix"
+LINUX = sys.platform.startswith("linux")
 if HAS_PTY:
     import fcntl
     import pty
@@ -356,7 +357,7 @@ READY = b"\r\x1b[2C"  # the cursor back on the empty prompt, as e2e/golden_tui.p
 class Tui:
     """axio in a 100x30 pseudo-terminal, with every read timestamped."""
 
-    def __init__(self, root, srv, args, cwd=None):
+    def __init__(self, root, srv, args, cwd=None, exe=RELEASE_BIN):
         self.home = Path(tempfile.mkdtemp(prefix="h", dir=root))
         for d in ("home", "tmp", "config", "cache", "data", "state", "axio", "work"):
             (self.home / d).mkdir()
@@ -370,7 +371,7 @@ class Tui:
             "STUB_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "TERM": "xterm-256color", "LC_ALL": "C",
         }
         self.out, self.chunks, self.reaped = bytearray(), [], None
-        argv = [str(RELEASE_BIN)] + args
+        argv = [str(exe)] + args
         self.t0 = time.perf_counter()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -422,13 +423,29 @@ class Tui:
         os.write(self.fd, data.encode() if isinstance(data, str) else data)
         return time.perf_counter()
 
+    def proc_status(self, field):
+        """A size field of /proc/<pid>/status (Linux) in bytes, or None."""
+        try:
+            for line in Path(f"/proc/{self.pid}/status").read_text().splitlines():
+                if line.startswith(field + ":"):
+                    return int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return None
+
     def rss_bytes(self):
-        """Resident set now, via ps (KiB on macOS and Linux)."""
+        """Resident set now: VmRSS on Linux, else ps (KiB)."""
+        if LINUX:
+            return self.proc_status("VmRSS")
         text = capture(["ps", "-o", "rss=", "-p", str(self.pid)])
         return int(text) * 1024 if text and text.isdigit() else None
 
     def close(self, timeout=10.0):
-        """Ctrl-U, Ctrl-D, then the child's peak RSS in bytes from wait4."""
+        """Ctrl-U, Ctrl-D, then the child's peak RSS in bytes and CPU time."""
+        # Linux carries the pre-exec high-water mark across execve, so wait4's
+        # ru_maxrss would include the forked Python child (tens of MiB, more than
+        # axio at idle). VmHWM belongs to axio's own address space.
+        hwm = self.proc_status("VmHWM") if LINUX and self.reaped is None else None
         if self.reaped is None:
             try:
                 self.send(b"\x15\x04")
@@ -447,15 +464,15 @@ class Tui:
         os.close(self.fd)
         usage = self.reaped[1]
         # ru_maxrss is bytes on macOS and KiB on Linux.
-        peak = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+        peak = hwm or (usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024)
         return {"peak_rss_bytes": peak, "cpu_s": round(usage.ru_utime + usage.ru_stime, 3)}
 
 
-def bench_first_frame(root, runs):
+def bench_first_frame(root, runs, exe=RELEASE_BIN):
     srv = stub()
     first_byte, ready = [], []
     for i in range(runs + 2):
-        tui = Tui(root, srv, ["--no-session"])
+        tui = Tui(root, srv, ["--no-session"], exe=exe)
         t, _ = tui.wait_for(READY)
         if i >= 2:  # two warm-up launches
             ready.append((t - tui.t0) * 1000)
@@ -469,12 +486,12 @@ def bench_first_frame(root, runs):
     }
 
 
-def bench_typing(root, samples, tokens):
+def bench_typing(root, samples, tokens, exe=RELEASE_BIN):
     """Keys sent while a long reply streams. axio does not echo the prompt
     editor during a turn, so per sample this types a word and presses Enter,
     and measures Enter to the "queued: <word>" notice."""
     srv = stub(tokens=tokens, interval=0.02)
-    tui = Tui(root, srv, ["--no-session"])
+    tui = Tui(root, srv, ["--no-session"], exe=exe)
     tui.wait_for(READY)
     mark = len(tui.out)
     tui.send("BENCH_STREAM go\r")
@@ -518,9 +535,9 @@ def bench_typing(root, samples, tokens):
     }
 
 
-def bench_esc(root, runs):
+def bench_esc(root, runs, exe=RELEASE_BIN):
     srv = stub(tokens=400, interval=0.02)
-    tui = Tui(root, srv, ["--no-session"])
+    tui = Tui(root, srv, ["--no-session"], exe=exe)
     tui.wait_for(READY)
     samples = []
     for _ in range(runs):
@@ -564,25 +581,26 @@ def write_session(path, cwd, turns):
     return turns * 4
 
 
-def bench_memory(root, runs, sessions):
+def bench_memory(root, runs, sessions, exe=RELEASE_BIN):
     srv = stub()
     idle, idle_peak = [], []
     for _ in range(runs):
-        tui = Tui(root, srv, ["--no-session"])
+        tui = Tui(root, srv, ["--no-session"], exe=exe)
         tui.wait_for(READY)
         tui.drain(1.0)
         idle.append(tui.rss_bytes())
         idle_peak.append(tui.close()["peak_rss_bytes"])
     mib = lambda xs: stats([x / 2**20 for x in xs], "MiB")
     out = {"idle_rss": mib(idle), "idle_peak_rss": mib(idle_peak),
-           "method": "ps -o rss for resident size; peak from wait4() ru_maxrss"}
+           "method": "resident size from /proc VmRSS on Linux, ps -o rss elsewhere; "
+                     "peak from VmHWM on Linux, wait4() ru_maxrss elsewhere"}
     for name, turns in sessions.items():
         ready, resumed, after, peak, compacted = [], [], [], [], False
         for _ in range(runs):
             home = Path(tempfile.mkdtemp(prefix="s", dir=root))
             session = home / "long.jsonl"
             msgs = write_session(session, home, turns)
-            tui = Tui(root, srv, ["--session", str(session)], cwd=home)
+            tui = Tui(root, srv, ["--session", str(session)], cwd=home, exe=exe)
             t, end = tui.wait_for(READY, timeout=60)
             if f"resumed {msgs} messages".encode() not in tui.out:
                 raise RuntimeError(f"session not resumed: {bytes(tui.out[-600:])!r}")
