@@ -1,0 +1,106 @@
+//! Blocking front-end callbacks for one session. Events borrow their payloads
+//! for the duration of the call. A GUI can construct its adapter on a worker,
+//! or move a `FrontEnd + Send` there, and forward owned updates to its UI thread.
+
+use crate::cost::Spend;
+use crate::message::Block;
+use crate::provider::{Stop, Usage};
+use serde_json::Value;
+
+/// The caller owns the adapter and invokes it on the thread running the turn.
+/// A blocking question should return on cancellation or connection closure.
+pub trait FrontEnd {
+    /// Receives an update at the point it occurs, in turn order.
+    fn event(&mut self, event: Event<'_>);
+
+    /// Whether the caller should stop the turn. Polled while work is in flight.
+    fn interrupted(&mut self) -> bool {
+        false
+    }
+
+    /// Takes queued messages to include with the next tool results.
+    fn take_steered(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether a permission question can reach a person.
+    fn can_ask_permission(&self) -> bool {
+        false
+    }
+
+    /// Chooses a zero-based option. Closing the question returns `None`.
+    fn permission(&mut self, _: Permission<'_>) -> Option<usize> {
+        None
+    }
+
+    /// Asks a yes/no question. The default answer is no.
+    fn confirm(&mut self, _: &str) -> bool {
+        false
+    }
+
+    /// Runs a tool the front end owns. Returns `None` to use the local runner.
+    fn remote_tool(&mut self, _: &str, _: &Value) -> Option<ToolReply> {
+        None
+    }
+}
+
+/// A tool result and any image blocks to send to the model.
+pub type ToolReply = (Result<String, String>, Vec<Block>);
+
+/// An ordered permission picker. The core interprets the selected index.
+#[derive(Clone, Copy, Debug)]
+pub struct Permission<'a> {
+    pub prompt: &'a str,
+    pub options: &'a [String],
+    /// The tool and input for a local call. Relayed child questions omit them.
+    pub tool: Option<(&'a str, &'a Value)>,
+}
+
+/// Notifications sent to the front end. Each streamed piece is delivered
+/// separately, with its original boundaries.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum Event<'a> {
+    Text(&'a str),
+    Thinking,
+    ThinkingText(&'a str),
+    ToolCallDelta(&'a str),
+    ToolInputDelta(&'a str),
+    /// Sent before the corresponding local permission question.
+    PermissionPreview {
+        name: &'a str,
+        input: &'a Value,
+    },
+    ToolStart {
+        name: &'a str,
+        input: &'a Value,
+    },
+    ToolEnd(&'a Result<String, String>),
+    /// The latest display line from a running command, cleared when it ends.
+    CommandLine(Option<&'a str>),
+    /// Usage reported by a model reply.
+    Usage(Usage),
+    /// Cumulative session spend after a model reply or child result is counted.
+    Cost(Spend),
+    Stopped(&'a Stop),
+    Waiting(&'a str),
+    Notice(&'a str),
+    /// The prompt returned this error.
+    TurnError(&'a str),
+    /// The tool just started will finish through `SubagentDone`.
+    SubagentPlanned {
+        call: &'a str,
+        label: &'a str,
+    },
+    SubagentsRunning(&'a str),
+    SubagentStep {
+        call: &'a str,
+        title: &'a str,
+    },
+    SubagentDone {
+        call: &'a str,
+        label: &'a str,
+        result: &'a Result<String, String>,
+        summary: &'a str,
+    },
+}

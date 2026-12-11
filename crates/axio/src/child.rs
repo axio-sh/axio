@@ -3,9 +3,10 @@
 //! no hooks, plugins, MCP servers or imports, and only the tools it is given.
 //! The spec itself is in axio-core, with the rest of the protocol types.
 
-use crate::agent::{Agent, Ui};
-use crate::provider::{Delta, Model, Stop, Usage};
+use crate::agent::Agent;
+use crate::provider::{Model, Usage};
 use crate::tools::Modules;
+use axio_core::front_end::{Event, FrontEnd, Permission, ToolReply};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -130,36 +131,48 @@ impl Lines<'_> {
             self.gone = true;
         }
     }
-}
 
-impl Ui for Lines<'_> {
-    fn delta(&mut self, _: Delta) {}
     fn tool_start(&mut self, name: &str, input: &Value) {
         let (_, detail) = crate::ui::tool_title(name, input, &self.cwd);
         self.emit(json!({"type": "tool", "name": name, "detail": detail}));
     }
-    fn tool_end(&mut self, result: &Result<String, String>) {
-        self.emit(json!({"type": "tool_end", "ok": result.is_ok()}));
-    }
-    fn stopped(&mut self, _: &Stop) {}
+
     fn usage(&mut self, u: Usage) {
         self.usage.input += u.input;
         self.usage.output += u.output;
         self.usage.cache_read += u.cache_read;
         self.usage.cache_write += u.cache_write;
     }
+}
+
+impl FrontEnd for Lines<'_> {
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::ToolStart { name, input } => self.tool_start(name, input),
+            Event::ToolEnd(result) => self.emit(json!({"type": "tool_end", "ok": result.is_ok()})),
+            Event::Usage(usage) => self.usage(usage),
+            Event::Notice(text) => self.emit(json!({"type": "notice", "text": text})),
+            _ => {}
+        }
+    }
+
     fn interrupted(&mut self) -> bool {
         self.gone || CANCEL.load(std::sync::atomic::Ordering::Relaxed)
     }
-    fn notice(&mut self, text: &str) {
-        self.emit(json!({"type": "notice", "text": text}));
-    }
-    fn can_ask(&self) -> bool {
+
+    fn can_ask_permission(&self) -> bool {
         self.can_ask
     }
 
     /// Asks through the main agent, which puts the question to the user.
-    fn permission(&mut self, question: &str, options: &[String]) -> Option<usize> {
+    fn permission(
+        &mut self,
+        Permission {
+            prompt: question,
+            options,
+            ..
+        }: Permission<'_>,
+    ) -> Option<usize> {
         self.next_call += 1;
         let id = self.next_call;
         self.emit(json!({"type": "ask", "id": id, "question": question, "options": options}));
@@ -175,11 +188,7 @@ impl Ui for Lines<'_> {
         }
     }
 
-    fn remote_tool(
-        &mut self,
-        name: &str,
-        input: &Value,
-    ) -> Option<(Result<String, String>, Vec<crate::message::Block>)> {
+    fn remote_tool(&mut self, name: &str, input: &Value) -> Option<ToolReply> {
         if !self.remote.iter().any(|r| r == name) {
             return None;
         }
@@ -382,6 +391,7 @@ mod tests {
     use super::*;
     use crate::message::{Block, Message};
     use crate::provider::Reply;
+    use crate::provider::Stop;
 
     fn spec(text: &str) -> Result<Spec, String> {
         serde_json::from_str(text).map_err(|e| e.to_string())
