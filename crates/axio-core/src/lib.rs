@@ -85,6 +85,7 @@ pub mod sandbox;
 pub mod scope;
 /// The search module: the Grep and Glob tools.
 pub mod search;
+pub mod secrets;
 /// Sessions: the append-only JSONL transcripts of a conversation.
 pub mod session;
 /// Settings files, project trust and the profiles they point at.
