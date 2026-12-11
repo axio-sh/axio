@@ -22,6 +22,12 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 pub const DIM: &str = "\x1b[2m";
+
+/// Summary of a run of read-only tools. A single call is not summarised.
+pub fn read_group_line(files: usize, searches: usize) -> String {
+    let _ = (files, searches);
+    String::new()
+}
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
@@ -721,6 +727,14 @@ mod tests {
             &std::env::current_dir().unwrap(),
             turn_paint(color),
         )
+    }
+
+    #[test]
+    fn a_run_of_reads_is_one_line_and_one_read_is_not() {
+        assert_eq!(read_group_line(4, 2), "read 4 files, searched 2 times");
+        assert_eq!(read_group_line(1, 1), "read 1 file, searched 1 time");
+        assert_eq!(read_group_line(1, 0), "", "one Read stays its own line");
+        assert_eq!(read_group_line(0, 1), "", "one search stays its own line");
     }
 
     #[test]
