@@ -303,7 +303,7 @@ impl Pending {
                 ("resource", API),
             ],
         )?;
-        let fresh = credential(&token, now())?;
+        let fresh = credential(&token, now(), false)?;
         let email = token["id_token"].as_str().and_then(email_in);
         change(|entry| {
             entry.extend(fresh);
@@ -399,10 +399,16 @@ code{{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--lin
 }
 
 /// What is saved from a token reply. The grant must allow direct use; a
-/// refresh may leave the refresh token out, which keeps the old one.
-fn credential(token: &Value, at: u64) -> Result<Map<String, Value>, String> {
-    let scopes = token["scope"].as_str().unwrap_or("");
-    if !scopes.split_whitespace().any(|s| s == DIRECT) {
+/// refresh may leave the refresh token out, which keeps the old one. A
+/// refresh may also leave `scope` out when it is unchanged (RFC 6749 5.1),
+/// so only a sign-in must show it.
+fn credential(token: &Value, at: u64, refresh: bool) -> Result<Map<String, Value>, String> {
+    let scopes = token["scope"].as_str();
+    let granted = match scopes {
+        Some(scopes) => scopes.split_whitespace().any(|s| s == DIRECT),
+        None => refresh,
+    };
+    if !granted {
         return Err(format!(
             "this ChatGPT account did not allow axio to use its plan ({DIRECT} was not granted)"
         ));
@@ -479,7 +485,7 @@ fn bearer_at(path: &Path, token_url: &str, rejected: Option<&str>) -> Result<Str
             "the ChatGPT sign-in has ended (signed out, disconnected in ChatGPT settings, or unused for 30 days); run /login chatgpt ({e})"
         )
     })?;
-    let fresh = credential(&token, now())?;
+    let fresh = credential(&token, now(), true)?;
     let access = fresh["access"].as_str().unwrap_or("").to_string();
     crate::auth::change_section(&held, path, PROVIDER, |saved| saved.extend(fresh))?;
     Ok(access)
@@ -631,10 +637,10 @@ mod tests {
     fn a_grant_without_direct_use_is_refused() {
         let token = json!({"access_token": "a", "refresh_token": "r", "expires_in": 3600,
                            "scope": "openid profile"});
-        assert!(credential(&token, 100).unwrap_err().contains(DIRECT));
+        assert!(credential(&token, 100, false).unwrap_err().contains(DIRECT));
         let token = json!({"access_token": "a", "expires_in": 3600,
                            "scope": format!("openid {DIRECT}")});
-        let c = credential(&token, 100).unwrap();
+        let c = credential(&token, 100, false).unwrap();
         assert_eq!(c["expires"], 100 + 3600 - MARGIN);
         assert!(
             c.get("refresh").is_none(),
@@ -696,6 +702,14 @@ mod tests {
     /// A token endpoint that, like OpenAI's, replaces the refresh token on
     /// every use and refuses one that was already used.
     fn rotating_token_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        rotating_token_server_granting(Some(DIRECT))
+    }
+
+    /// [`rotating_token_server`] whose replies carry `scope`, or leave it
+    /// out as RFC 6749 allows when it is the scope already granted.
+    fn rotating_token_server_granting(
+        scope: Option<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::Read;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -725,12 +739,12 @@ mod tests {
                     current = format!("r{n}");
                     // Slow enough for a second caller to arrive meanwhile.
                     std::thread::sleep(std::time::Duration::from_millis(300));
-                    (
-                        "200 OK",
-                        json!({"access_token": format!("a{n}"), "refresh_token": current,
-                                      "expires_in": 3600, "scope": DIRECT})
-                        .to_string(),
-                    )
+                    let mut reply = json!({"access_token": format!("a{n}"),
+                                           "refresh_token": current, "expires_in": 3600});
+                    if let Some(scope) = scope {
+                        reply["scope"] = json!(scope);
+                    }
+                    ("200 OK", reply.to_string())
                 } else {
                     (
                         "400 Bad Request",
@@ -759,6 +773,27 @@ mod tests {
         };
         crate::auth::set_section(&path, PROVIDER, entry).unwrap();
         path
+    }
+
+    #[test]
+    fn a_refresh_reply_without_a_scope_keeps_the_sign_in() {
+        let (url, refreshes) = rotating_token_server_granting(None);
+        let path = signed_in_home("no-scope", 0);
+        assert_eq!(bearer_at(&path, &url, None).unwrap(), "a1");
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved = crate::auth::section(&path, PROVIDER);
+        assert_eq!(saved["refresh"], "r1", "the replaced refresh token is kept");
+        assert_eq!(saved["access"], "a1");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        // A sign-in must show the grant, and a refresh that narrows it is refused.
+        let bare = json!({"access_token": "a", "refresh_token": "r", "expires_in": 3600});
+        assert!(credential(&bare, 100, false).unwrap_err().contains(DIRECT));
+        let narrowed = json!({"access_token": "a", "expires_in": 3600, "scope": "openid"});
+        assert!(
+            credential(&narrowed, 100, true)
+                .unwrap_err()
+                .contains(DIRECT)
+        );
     }
 
     #[test]
