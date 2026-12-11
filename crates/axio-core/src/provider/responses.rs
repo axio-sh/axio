@@ -3,7 +3,7 @@
 //! model keeps its reasoning across tool calls without OpenAI storing it.
 
 use super::anthropic::parse_input;
-use super::{Delta, Reply, Request, Stop, Usage, post_stream};
+use super::{Delta, ErrorDetails, Reply, Request, Stop, Usage, post_stream};
 use crate::message::{Block, Message};
 use crate::sse;
 use serde_json::{Value, json};
@@ -13,14 +13,20 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
     let explained = |e: String| crate::chatgpt::explain(&e).unwrap_or(e);
     let url = format!("{}/responses", crate::chatgpt::API);
     let body = body(req);
-    let token = crate::chatgpt::bearer()?;
-    let send =
-        |token: &str| post_stream(&url, &[("authorization", format!("Bearer {token}"))], &body);
-    let reader = match send(&token) {
-        // Refused before its expiry time, as after a clock change: refresh once.
-        Err(e) if e.starts_with("401 ") => send(&crate::chatgpt::bearer_after_rejection(&token)?),
-        other => other,
-    }
+    let send = |token: &str| {
+        post_stream(
+            &url,
+            &[("authorization", format!("Bearer {token}"))],
+            &body,
+            ErrorDetails::ChatGpt,
+        )
+    };
+    let reader = crate::chatgpt::with_retry(
+        "api-401",
+        crate::chatgpt::bearer()?,
+        &send,
+        crate::chatgpt::bearer_after_rejection,
+    )
     .map_err(explained)?;
     parse_stream(reader, req, on).map_err(explained)
 }

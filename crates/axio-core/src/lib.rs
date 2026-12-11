@@ -17,6 +17,8 @@ pub mod agent;
 /// The `axio auth` command, which reads secrets from the terminal, is the
 /// binary's.
 pub mod auth;
+/// One line per ChatGPT sign-in failure: `logs/auth.log`, no token values.
+pub mod authlog;
 /// Background commands that outlive the call that started them.
 pub mod background;
 /// Sign in with ChatGPT: the token, its refresh and the model list.

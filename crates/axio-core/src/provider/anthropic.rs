@@ -76,14 +76,23 @@ pub fn complete(req: &Request, on: &mut dyn FnMut(Delta)) -> Result<Reply, Strin
         web_search: req.web_search && first_party(&base),
         ..*req
     };
-    let reader = post_stream(&format!("{base}/v1/messages"), &headers, &body(req))?;
+    let reader = post_stream(
+        &format!("{base}/v1/messages"),
+        &headers,
+        &body(req),
+        super::ErrorDetails::Provider,
+    )?;
     parse_stream(reader, req, on)
 }
 
 /// The model ids the account can use.
 pub fn models() -> Result<Vec<String>, String> {
     let (base, headers) = connection()?;
-    let list = super::get_json(&format!("{base}/v1/models?limit=1000"), &headers)?;
+    let list = super::get_json(
+        &format!("{base}/v1/models?limit=1000"),
+        &headers,
+        super::ErrorDetails::Provider,
+    )?;
     for m in list["data"].as_array().into_iter().flatten() {
         if let (Some(id), Some(name)) = (m["id"].as_str(), m["display_name"].as_str()) {
             super::learn(
