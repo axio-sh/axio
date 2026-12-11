@@ -58,8 +58,10 @@ jobs:
         with:
           key: gui
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy -p axio-gui --all-targets --locked -- -D warnings
-      - run: cargo clippy -p axio --features gui --locked -- -D warnings
+      # --no-deps: 1.100's clippy has lints 1.98.1's lacks, and axio-core is
+      # linted on the pinned compiler by ci.yml; here only the app's own code.
+      - run: cargo clippy -p axio-gui --all-targets --locked --no-deps -- -D warnings
+      - run: cargo clippy -p axio --features gui --locked --no-deps -- -D warnings
       - run: cargo test -p axio-gui --locked
       # The app as people run it: `axio gui`, linked on this system.
       - run: cargo build -p axio --features gui --locked
