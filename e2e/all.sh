@@ -107,14 +107,20 @@ awk '{ print NR, $0 }' > "$T/list" <<'LIST'
 LIST
 cases=$(wc -l < "$T/list" | tr -d ' ')
 xargs -L 1 -P "$jobs" sh "$D/all.sh" --one < "$T/list"
+status=$?
 
-i=1
-while [ "$i" -le "$cases" ]; do
-  cat "$T/r.$i"
-  cat "$T/e.$i" >&2
-  i=$((i + 1))
-done > "$T/results.txt"
-echo "slowest: $(cat "$T"/s.* | sort -rn | head -5 | awk '{ printf "%s %ss  ", $2, $1 }')" >&2
+# s.<n> is written last, so a script without one did not finish: its worker
+# was killed, or xargs stopped before starting it.
+while read -r i seconds name; do
+  if [ -f "$T/s.$i" ]; then
+    cat "$T/r.$i"
+    cat "$T/e.$i" >&2
+  else
+    echo "FAIL $name did not finish"
+  fi
+done < "$T/list" > "$T/results.txt"
+[ "$status" -eq 0 ] || echo "FAIL xargs exited with status $status" >> "$T/results.txt"
+echo "slowest: $(cat "$T"/s.* 2>/dev/null | sort -rn | head -5 | awk '{ printf "%s %ss  ", $2, $1 }')" >&2
 awk -v cases="$cases" -v jobs="$jobs" '
   /^PASS/ { passed++ }
   /^FAIL/ { failed++; print }

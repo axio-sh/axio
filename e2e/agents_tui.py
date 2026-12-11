@@ -1,6 +1,11 @@
 """Sub-agents in the terminal: the progress line, finished lines, and Esc stopping them all."""
 import http.server, json, os, pty, select, subprocess, sys, threading, time
 BIN, HOME = sys.argv[1], sys.argv[2]
+# A private copy, so the pgrep for leftover sub-agents below sees only this
+# script's, even when other checks run at the same time.
+import shutil
+os.makedirs(HOME + '/bin', exist_ok=True)
+BIN = shutil.copy2(BIN, HOME + '/bin/axio')
 mode = {'slow': 1.0}
 
 def sse(delta, fin):
