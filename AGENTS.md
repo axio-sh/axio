@@ -80,18 +80,18 @@ disposable container. See `e2e/README.md`.
 
 ## Layout
 
-- `crates/axio-core/`: the harness without a front end: messages, sessions, settings, the built-in modules, the providers, the credential store, MCP and the tools' primitives
+- `crates/axio-core/`: the harness without a front end: messages, sessions, settings, the built-in modules, the providers, the credential store, MCP, the roles and skills, and the tools' primitives
 - `crates/axio/src/main.rs`: arguments, terminal output, interactive loop
 - `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
 - `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
 - `crates/axio/src/menu.rs`: pickers, the model browser (providers and their models) and the effort slider
 - `crates/axio/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
 - `crates/axio-core/src/import.rs`, `crates/axio-core/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
-- `crates/axio/src/plugin_cli.rs`: `axio plugin install | list | update | remove`
+- `crates/axio/src/plugin_cli.rs`, `crates/axio-core/src/plugin_cli.rs`: `axio plugin install | list | update | remove`; the plugin management itself is in core
 - `crates/axio-core/src/profile.rs`, `crates/axio-core/src/plugins.rs`: profiles and plugin folders
 - `crates/axio-core/src/search.rs`, `crates/axio-core/src/plan.rs`, `crates/axio-core/src/background.rs`, `crates/axio-core/src/sandbox.rs`: the built-in modules
 - `crates/axio-core/src/web.rs`: the built-in module that fetches a page
-- `crates/axio/src/skills.rs`: skills, slash commands and the small frontmatter reader
+- `crates/axio-core/src/skills.rs`: skills, slash commands and the small frontmatter reader
 - `crates/axio-core/src/auth.rs`: the `auth.json` store (keys, tokens, the lock); `crates/axio/src/auth.rs` is `axio auth`, which reads secrets from the terminal
 - `crates/axio-core/src/oauth.rs`, `crates/axio-core/src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs (`crates/axio/src/oauth.rs` opens the browser)
 - `crates/axio-core/src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
@@ -102,8 +102,8 @@ disposable container. See `e2e/README.md`.
 - `crates/axio/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
 - `crates/axio/src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
 - `crates/axio/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
-- `crates/axio/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout)
-- `crates/axio/src/subagent.rs`, `crates/axio/src/roles.rs`, `crates/axio/agents/`: the Agent tool, role files and the four built-in roles
+- `crates/axio/src/child.rs`, `crates/axio-core/src/child.rs`: `axio agent`, a sub-agent's process (JSON spec on stdin, JSON lines on stdout); the task spec and its protocol types are in core
+- `crates/axio/src/subagent.rs`, `crates/axio-core/src/roles.rs`, `crates/axio-core/agents/`: the Agent tool, role files and the four built-in roles
 - `crates/axio-core/src/provider.rs`, `crates/axio-core/src/provider/`: model names, what model lists report (context, effort levels), retries; Anthropic Messages, OpenAI-compatible chat completions, and the Responses API for ChatGPT sign-ins
 - `crates/axio-core/src/message.rs`, `crates/axio-core/src/sse.rs`: message and block types; the server-sent events reader
 - `crates/axio/src/tools.rs`: read, write, edit, bash

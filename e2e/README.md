@@ -18,3 +18,49 @@ Temporary homes go under `$TMPDIR`. Python 3 is the only requirement.
 container, as a non-root user so bwrap works.
 
 Run one full suite at a time; they start many short-lived processes.
+
+## Golden CLI and TUI session
+
+Both tests replay the same eight OpenAI-compatible SSE replies over loopback.
+The session uses Bash, Read, Edit, Grep, Write and Glob, then a Bash command
+that exits with code 7. Both use fresh workspaces and isolated HOME, XDG and
+AXIO directories. No model service, credentials or new dependencies are
+required. On Windows, the CLI test uses Git for Windows Bash and makes its
+grep available as a fallback if ripgrep is absent.
+
+```sh
+cargo test --locked --test golden
+cargo build --release --locked
+python3 e2e/golden_tui.py
+```
+
+The Rust test also runs in the workspace test suite. The TUI test runs as a
+standalone macOS and Linux CI step with a 100-column, 30-row PTY. It exits
+nonzero and prints a diff on mismatch.
+
+The baseline in `crates/axio/tests/golden/` comes from pre-split commit
+`6e1769fb`. It records all eight request bodies, including the system prompt,
+tool schemas and results, plus stream-JSON stdout, the PTY transcript and the
+final workspace file names and contents. The TUI test also checks prompt
+history. Both runs pass `--no-session` to avoid generating session IDs.
+
+Request and CLI snapshots replace the absolute fixture paths, including
+Windows path separators, and the UTC date in the system prompt. The PTY
+capture keeps ANSI escape sequences and carriage returns. It replaces the
+temporary work path and measured elapsed times, omits the speed field that
+appears only above a timing threshold, and keeps the first frame of each
+spinner draw while replacing the animated glyph and dropping later frames.
+
+To accept an intentional change, record from the chosen built binary, then
+review the snapshot diff and rerun both tests without `GOLDEN_UPDATE`.
+Run the CLI recording first because the TUI test verifies the same request
+and file snapshots.
+
+```sh
+export AXIO_GOLDEN_BIN=/absolute/path/to/axio
+GOLDEN_UPDATE=1 cargo test --locked --test golden
+GOLDEN_UPDATE=1 python3 e2e/golden_tui.py
+cargo test --locked --test golden
+python3 e2e/golden_tui.py
+unset AXIO_GOLDEN_BIN
+```

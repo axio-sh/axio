@@ -25,7 +25,7 @@ pub const CHILD_TOOLS: [&str; 9] = [
     "Glob",
     "TodoWrite",
     "WebFetch",
-    crate::tools::WEB_SEARCH,
+    crate::tool_types::WEB_SEARCH,
 ];
 
 /// Where a model or effort comes from.
@@ -192,7 +192,7 @@ pub struct Parent<'a> {
     /// Whether the sub-agent may start sub-agents of its own.
     pub may_nest: bool,
     /// The main agent's MCP tools, which it runs for sub-agents.
-    pub mcp: &'a [crate::tools::ToolSpec],
+    pub mcp: &'a [crate::tool_types::ToolSpec],
 }
 
 /// One request for a sub-agent.
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn mcp_tools_come_from_the_main_agents_servers() {
         let model = Model::parse("anthropic/claude-opus-5-5");
-        let spec_of = |n: &str| crate::tools::ToolSpec {
+        let spec_of = |n: &str| crate::tool_types::ToolSpec {
             name: n.into(),
             description: String::new(),
             schema: serde_json::json!({}),

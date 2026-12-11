@@ -1705,7 +1705,7 @@ impl Agent {
                 plan.call = id.to_string();
                 ui.agent_planned(id, &plan.label);
                 // Sub-agents ask first exactly as the main agent does.
-                plan.spec.permissions = Some(crate::child::PermSpec::of(&self.permissions()));
+                plan.spec.permissions = Some(crate::child::perm_spec(&self.permissions()));
                 plan.spec.can_ask = ui.can_ask();
                 let granted: Vec<String> = plan.spec.mcp.iter().map(|t| t.name.clone()).collect();
                 if !granted.is_empty()

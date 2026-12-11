@@ -12,8 +12,6 @@ mod panels;
 mod permissions;
 mod plugin_cli;
 mod print;
-mod roles;
-mod skills;
 mod subagent;
 mod term;
 mod tools;
@@ -23,7 +21,8 @@ mod update;
 // The core crate holds the leaves; the binary keeps their old paths.
 pub use axio_core::{
     background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message, plan,
-    plugins, private, profile, provider, sandbox, search, session, settings, sse, toml_lite, web,
+    plugins, private, profile, provider, roles, sandbox, search, session, settings, skills, sse,
+    toml_lite, web,
 };
 
 use agent::Agent;

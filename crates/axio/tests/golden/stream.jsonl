@@ -1,0 +1,18 @@
+{"cwd":"<WORK>","model":"golden/fixture","session":null,"tools":["Read","Write","Edit","Bash","Grep","Glob"],"type":"start"}
+{"input":{"command":"printf 'cedar\\nriver\\n' > notes.txt; printf 'seeded\\n'"},"name":"Bash","type":"tool"}
+{"ok":true,"text":"seeded","type":"tool_end"}
+{"input":{"file_path":"notes.txt"},"name":"Read","type":"tool"}
+{"ok":true,"text":"cedar\nriver\n","type":"tool_end"}
+{"input":{"file_path":"notes.txt","new_string":"willow","old_string":"cedar"},"name":"Edit","type":"tool"}
+{"ok":true,"text":"edited <WORK>/notes.txt","type":"tool_end"}
+{"input":{"path":"notes.txt","pattern":"willow"},"name":"Grep","type":"tool"}
+{"ok":true,"text":"<WORK>/notes.txt","type":"tool_end"}
+{"input":{"content":"Willow by the river.\n","file_path":"summary.txt"},"name":"Write","type":"tool"}
+{"ok":true,"text":"wrote 21 bytes to <WORK>/summary.txt","type":"tool_end"}
+{"input":{"pattern":"summary.*"},"name":"Glob","type":"tool"}
+{"ok":true,"text":"<WORK>/summary.txt","type":"tool_end"}
+{"input":{"command":"printf 'deliberate failure\\n' >&2; exit 7"},"name":"Bash","type":"tool"}
+{"ok":false,"text":"deliberate failure\n[exit code 7]","type":"tool_end"}
+{"text":"**Field notes updated.**\n","type":"text"}
+{"text":"The check exited with code 7.\n","type":"text"}
+{"model":"golden/fixture","refused":[],"session":null,"spend":{"onPlan":false,"unpricedTokens":1560,"usd":0.0},"text":"**Field notes updated.**\nThe check exited with code 7.\n","type":"result","usage":{"cacheRead":0,"cacheWrite":0,"input":1520,"output":40}}
