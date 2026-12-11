@@ -47,16 +47,6 @@ jobs:
           persist-credentials: false
       # rust-toolchain.toml pins the compiler; rustup installs it here.
       - run: rustup toolchain install
-      # The dependencies of a release build, from the cache ci.yml's
-      # terminal-ubuntu job saves on main (`cargo build --release --locked`,
-      # this runner, this toolchain): the shared key is that job's own key.
-      # rust-cache adds the rustc version and Cargo.lock to it. Only main
-      # saves, and through ci.yml, so a pull request cannot change what later
-      # runs restore.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: terminal-ubuntu
-          save-if: false
       - run: python3 -m unittest discover -s bench
       - name: Check out the base
         env:
