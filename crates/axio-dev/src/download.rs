@@ -1,7 +1,8 @@
 //! Prefer a published binary over a local build.
 //!
-//! Latest main uses the newest `-dev` prerelease (never GitHub's "latest"),
-//! checked against that release's SHA256SUMS. One pull request uses its
+//! Latest main uses the newest `-dev` prerelease when that commit is still
+//! main's head (never GitHub's "latest"), checked against that release's
+//! SHA256SUMS. One pull request uses its
 //! Actions artifact when `gh` is installed and signed in. Combined pull
 //! requests, and anything missing, are built from source.
 //!
@@ -66,6 +67,9 @@ pub struct DevRelease {
     pub version: String,
     pub asset_url: String,
     pub sums_url: String,
+    /// Commit the release was built from, when the release records one.
+    /// A full SHA is kept in preference to a short one.
+    pub commit: Option<String>,
 }
 
 /// The asset name in a release and in an Actions artifact. Same table as
@@ -131,12 +135,57 @@ pub fn select_dev_release(list: &Value, asset: &str) -> Option<DevRelease> {
             version: tag.trim_start_matches('v').to_string(),
             asset_url,
             sums_url,
+            commit: release_commit(release),
         };
         if best.as_ref().is_none_or(|(have, _)| rank > *have) {
             best = Some((rank, found));
         }
     }
     best.map(|(_, release)| release)
+}
+
+/// The commit a dev release was built from.
+///
+/// A full SHA wins over a short one. Among equal lengths, `target_commitish`
+/// wins, then the sha after `+` on the tag, then the notes line
+/// `Commit <sha>`. A branch name in `target_commitish` is not a commit.
+pub fn release_commit(release: &Value) -> Option<String> {
+    let candidates = [
+        release["target_commitish"].as_str().and_then(hex_sha),
+        release["tag_name"].as_str().and_then(tag_sha),
+        release["body"].as_str().and_then(notes_sha),
+    ];
+    let mut first = None;
+    let mut full = None;
+    for sha in candidates.into_iter().flatten() {
+        if first.is_none() {
+            first = Some(sha.clone());
+        }
+        if sha.len() == 40 && full.is_none() {
+            full = Some(sha);
+        }
+    }
+    full.or(first)
+}
+
+fn hex_sha(text: &str) -> Option<String> {
+    let text = text.trim();
+    if (7..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(text.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn tag_sha(tag: &str) -> Option<String> {
+    hex_sha(tag.split_once('+')?.1)
+}
+
+fn notes_sha(body: &str) -> Option<String> {
+    body.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Commit ")?;
+        hex_sha(rest.trim().trim_matches('`'))
+    })
 }
 
 /// `v0.13.2-dev.4` or `0.13.2-dev.4+ff5c632` as (major, minor, patch, dev).
@@ -593,6 +642,7 @@ mod tests {
         let got = select_dev_release(&list, "axio-test").unwrap();
         assert_eq!(got.version, "0.13.2-dev.4");
         assert_eq!(got.asset_url, "http://files/new");
+        assert!(got.commit.is_none());
         assert!(select_dev_release(&json!([]), "axio-test").is_none());
         assert_eq!(
             asset_name("aarch64", "macos"),
@@ -602,6 +652,36 @@ mod tests {
             artifact_name("axio-x86_64-pc-windows-msvc.exe"),
             "axio-x86_64-pc-windows-msvc"
         );
+    }
+
+    #[test]
+    fn a_release_commit_prefers_the_full_sha() {
+        let full = "7b6081f42089ab1fef335551d8f316a42d746d40";
+        let with_target = json!({
+            "tag_name": "v0.13.2-dev.22",
+            "target_commitish": full,
+            "body": "Commit `7b6081f`\n"
+        });
+        assert_eq!(release_commit(&with_target).as_deref(), Some(full));
+        let branch = json!({
+            "tag_name": "v0.13.2-dev.22+7b6081f",
+            "target_commitish": "main",
+            "body": "Commit `abcdef0`\n"
+        });
+        assert_eq!(release_commit(&branch).as_deref(), Some("7b6081f"));
+        let notes_only = json!({
+            "tag_name": "v0.13.2-dev.22",
+            "target_commitish": "main",
+            "body": "Development build\n\nCommit `7b6081f`\n"
+        });
+        assert_eq!(release_commit(&notes_only).as_deref(), Some("7b6081f"));
+        let tag_full = json!({
+            "tag_name": format!("v0.13.2-dev.22+{full}"),
+            "target_commitish": "main",
+            "body": "Commit `7b6081f`\n"
+        });
+        assert_eq!(release_commit(&tag_full).as_deref(), Some(full));
+        assert!(release_commit(&json!({"target_commitish": "main"})).is_none());
     }
 
     #[test]
