@@ -169,10 +169,12 @@ build() {
     exit 1
   fi
   echo "axio: no release binary for $1; building from source, which takes a few minutes"
+  # The repository holds two binary packages (axio, and axd's axio-dev);
+  # cargo needs the one to install named.
   if [ -n "${AXIO_VERSION:-}" ]; then
-    cargo install --git "https://github.com/$repo" --locked --root "$tmp/build" --tag "v${AXIO_VERSION#v}"
+    cargo install --git "https://github.com/$repo" --locked --root "$tmp/build" --tag "v${AXIO_VERSION#v}" axio
   else
-    cargo install --git "https://github.com/$repo" --locked --root "$tmp/build"
+    cargo install --git "https://github.com/$repo" --locked --root "$tmp/build" axio
   fi
   mv "$tmp/build/bin/axio" "$tmp/axio"
 }
