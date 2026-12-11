@@ -49,7 +49,8 @@ Options:
       --output-format <format>  With -p: text (default), json (one object
                         at the end) or stream-json (a line for each step)
   -m, --model <model>   provider/model, e.g. anthropic/claude-opus-5-5,
-                        openai/<id>, openrouter/<vendor>/<id> (env AXIO_MODEL)
+                        openai/<id>, openrouter/<vendor>/<id>,
+                        ollama-cloud/<model>, opencode-go/<model> (env AXIO_MODEL)
   -e, --effort <level>  low, medium, high, xhigh or max (env AXIO_EFFORT)
       --ultra           Turn ultra on, on a model whose list offers it
   -c, --continue        Continue the most recent session in this directory
@@ -76,8 +77,9 @@ Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, 
 /hooks, /plugins, /session, /help, /quit, plus your own
 
 Credentials come from the environment (ANTHROPIC_API_KEY or
-ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, <NAME>_BASE_URL and
-<NAME>_API_KEY for other providers) or from ~/.axio/agent/auth.json, which
+ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_CLOUD_API_KEY,
+OPENCODE_GO_API_KEY or OPENCODE_API_KEY, <NAME>_BASE_URL and <NAME>_API_KEY
+for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
 
 /// The interactive header's name. A dev build adds a short `dev` tag.
@@ -1670,6 +1672,23 @@ mod tests {
         // OpenRouter says what each reply cost, so its spend is known.
         assert_eq!(at("openrouter/x/y"), "$0.00");
         assert_eq!(at("openai/gpt-x"), "no price list");
+        // Subscription models have no per-token price to list.
+        assert_eq!(at("ollama-cloud/gemma4:31b"), "no price list");
+        assert_eq!(at("opencode-go/kimi-k3"), "no price list");
+    }
+
+    #[test]
+    fn the_help_names_each_builtin_providers_key() {
+        assert!(USAGE.contains("openrouter/<vendor>/<id>"));
+        for key in [
+            "OLLAMA_CLOUD_API_KEY",
+            "OPENCODE_GO_API_KEY",
+            "OPENCODE_API_KEY",
+        ] {
+            assert!(USAGE.contains(key), "the help does not name {key}");
+        }
+        // A local Ollama's key is not Ollama Cloud's.
+        assert!(!USAGE.contains("OLLAMA_API_KEY"));
     }
 
     #[test]
