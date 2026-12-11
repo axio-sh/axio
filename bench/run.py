@@ -490,6 +490,122 @@ def bench_first_frame(root, runs, exe=RELEASE_BIN):
     }
 
 
+class McpHttp(http.server.BaseHTTPRequestHandler):
+    """A streamable HTTP MCP server. `initialize` waits `server.delay` seconds."""
+
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("content-length", "0") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw)
+        except json.JSONDecodeError:
+            body = {}
+        method = body.get("method")
+        if method == "initialize" and self.server.delay:
+            time.sleep(self.server.delay)
+        if "id" not in body:
+            self.send_response(202)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "remote"},
+            }
+            extra = "mcp-session-id: s1\r\n"
+        elif method == "tools/list":
+            result = {"tools": [{
+                "name": "ping",
+                "description": "Ping.",
+                "inputSchema": {"type": "object"},
+            }]}
+            extra = ""
+        else:
+            self.send_error(404)
+            return
+        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        if extra:
+            self.send_header("mcp-session-id", "s1")
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def mcp_http(delay):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), McpHttp)
+    srv.delay = delay
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    return srv
+
+
+STDIO_MCP = r"""
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        msg = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "local"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "ping", "description": "Ping.",
+                             "inputSchema": {"type": "object"}}]}
+    else:
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"""
+
+
+def bench_configured_frame(root, runs, exe=RELEASE_BIN, delay=0.3):
+    """Prompt time with a stdio MCP server and an HTTP one that delays initialize."""
+    model = stub()
+    remote = mcp_http(delay)
+    script = root / "stdio_mcp.py"
+    script.write_text(STDIO_MCP)
+    doc = json.dumps({
+        "mcpServers": {
+            "remote": {"type": "http", "url": f"http://127.0.0.1:{remote.server_port}/mcp"},
+            "local": {"command": sys.executable, "args": [str(script)]},
+        }
+    })
+
+    def configure(home, _cwd, _env):
+        (home / "axio" / "mcp.json").write_text(doc)
+
+    ready = []
+    for i in range(runs + 2):
+        tui = Tui(root, model, ["--no-session"], exe=exe, configure=configure)
+        t, _ = tui.wait_for(READY)
+        if i >= 2:
+            ready.append((t - tui.t0) * 1000)
+        tui.close()
+    remote.shutdown()
+    model.shutdown()
+    return {
+        "prompt_ready": stats(ready, "ms", {
+            "what": "fork to the prompt, with a stdio MCP server and an HTTP one "
+                    f"that waits {delay:.3f}s on initialize",
+        }),
+    }
+
+
 def bench_typing(root, samples, tokens, exe=RELEASE_BIN):
     """Keys sent while a long reply streams. axio does not echo the prompt
     editor during a turn, so per sample this types a word and presses Enter,
@@ -639,6 +755,7 @@ def bench_tui(runs, samples, tokens):
         root = Path(raw).resolve()
         return {
             "first_frame": bench_first_frame(root, runs),
+            "first_frame_mcp": bench_configured_frame(root, runs),
             "typing_while_streaming": bench_typing(root, samples, tokens),
             "esc_to_stopped": bench_esc(root, max(5, runs // 2)),
         }
