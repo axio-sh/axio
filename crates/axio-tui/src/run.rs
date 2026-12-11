@@ -444,7 +444,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 30] = [
+const BUILTINS: [(&str, &str, &str, &str); 31] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
     ("compact", "", "summarize the conversation now", "Session"),
@@ -547,6 +547,12 @@ const BUILTINS: [(&str, &str, &str, &str); 30] = [
     ),
     ("help", "", "list the commands", "Help"),
     ("quit", "", "exit (or Ctrl-D)", "Help"),
+    (
+        "notify",
+        "[off|bell|osc]",
+        "notify when unfocused",
+        "Session",
+    ),
     ("exit", "", "exit (or Ctrl-D)", "Help"),
     ("clear", "", "start a new session", "Session"),
     ("models", "", "pick the model", "Model"),
@@ -636,6 +642,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         project,
         profile,
         mut status_line,
+        notify,
         servers,
         mcp_failed: _,
         role_list,
@@ -647,6 +654,10 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
 
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
+    term.notify = notify;
+    if notify != settings::Notify::Off {
+        term::enable_focus_reporting();
+    }
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
@@ -817,6 +828,18 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     );
                 }
             }
+            ("/notify", value) => {
+                if let Some(mode) = settings::Notify::parse(value) {
+                    term.notify = mode;
+                    if mode != settings::Notify::Off {
+                        term::enable_focus_reporting();
+                    }
+                } else if !value.is_empty() {
+                    eprintln!("usage: /notify [off|bell|osc]");
+                    continue;
+                }
+                eprintln!("notifications: {}", term.notify.name());
+            }
             ("/permissions", _) => {
                 let p = agent.permissions();
                 eprintln!(
@@ -914,7 +937,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 let notes = shell_notes
                     .drain(..)
                     .map(|text| message::Block::Text { text });
-                match agent.prompt_with(&text, notes.collect(), &mut term) {
+                let result = agent.prompt_with(&text, notes.collect(), &mut term);
+                term::notify(term.keys.as_mut(), term.notify, term::Notification::Done);
+                match result {
                     Ok(()) => {}
                     Err(e) if e == agent::ABORTED => {
                         term.event(Event::Notice("stopped"));
