@@ -1,12 +1,17 @@
 use axio_core::message::{Block, Message};
 use axio_core::session::Entry;
-use axio_core::{compact, text, tools::STOPPED};
+use axio_core::tool_status::{
+    BASH_EXIT_CODE_PREFIX, DENY_RULE_PREFIX, HOOK_BLOCK_PREFIX, HOOK_ENDED_TURN_PREFIX,
+    INTERRUPTED_BEFORE_RUN, NOT_RUN_PREFIX, PERMISSION_WITHOUT_PROMPT, PLAN_MODE_DENIAL_PREFIX,
+    POST_TOOL_USE_MARKER, SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED,
+    WORK_SCOPE_REFUSAL_PREFIX,
+};
+use axio_core::{compact, text};
 use serde_json::Value;
 use std::{borrow::Cow, collections::HashMap, path::Path, time::Duration};
 
 pub(super) const PREVIEW_LINES: usize = 8;
 const MAX_LINE_CHARS: usize = 2_000;
-const INTERRUPTED: &str = "interrupted before the tool ran";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -153,11 +158,12 @@ impl ToolCard {
         let text = text::clean(output);
         let text = text.trim_end();
         let result_text = text
-            .split_once("\n\n[PostToolUse hook]")
-            .map_or(text, |(result, _)| result);
+            .match_indices(POST_TOOL_USE_MARKER)
+            .find_map(|(index, _)| text[..index].strip_suffix("\n\n"))
+            .unwrap_or(text);
         let exit_code = if self.kind == ToolKind::Bash && is_error {
             result_text.trim_end().lines().next_back().and_then(|line| {
-                line.strip_prefix("[exit code ")?
+                line.strip_prefix(BASH_EXIT_CODE_PREFIX)?
                     .strip_suffix(']')?
                     .parse()
                     .ok()
@@ -291,21 +297,21 @@ fn failure_status(output: &str) -> ToolStatus {
     let first = output.lines().next().unwrap_or("");
     if matches!(
         first,
-        INTERRUPTED | "not run: the user stopped the turn" | "not run: the turn limit was reached"
-    ) || first.starts_with("not run: a hook ended the turn (")
+        INTERRUPTED_BEFORE_RUN | SKIPPED_AFTER_STOP | TURN_LIMIT_REACHED
+    ) || first.starts_with(HOOK_ENDED_TURN_PREFIX)
         || output
             .split("\n\n")
             .any(|part| part.trim_end().ends_with(STOPPED))
     {
         ToolStatus::Cancelled
-    } else if first == "the user declined this call"
-        || first.starts_with("the user declined this call (")
-        || first.starts_with("denied by the rule ")
-        || first.starts_with("blocked by a hook: ")
-        || first.starts_with("plan mode: files and commands are read-only;")
-        || first.starts_with("Refused by axio work's scope: ")
-        || first.starts_with("not run: ")
-            && first.contains(" needs permission and there is no one to ask;")
+    } else if first
+        .strip_prefix(USER_DECLINED)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" ("))
+        || first.starts_with(DENY_RULE_PREFIX)
+        || first.starts_with(HOOK_BLOCK_PREFIX)
+        || first.starts_with(PLAN_MODE_DENIAL_PREFIX)
+        || first.starts_with(WORK_SCOPE_REFUSAL_PREFIX)
+        || first.starts_with(NOT_RUN_PREFIX) && first.contains(PERMISSION_WITHOUT_PROMPT)
     {
         ToolStatus::Denied
     } else {
@@ -409,7 +415,7 @@ pub fn tool_rows(entries: &[Entry], cwd: &Path, live: bool) -> Vec<ToolRow> {
                     if let Some((output, is_error)) = results.remove(card.id.as_str()) {
                         card.finish(output, is_error, None);
                     } else if Some(entry_index) != active_batch {
-                        card.finish(INTERRUPTED, true, None);
+                        card.finish(INTERRUPTED_BEFORE_RUN, true, None);
                     }
                     let joins = matches!(card.kind, ToolKind::Read | ToolKind::Search)
                         && card.status == ToolStatus::Done;

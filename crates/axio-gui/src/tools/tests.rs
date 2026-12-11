@@ -174,13 +174,14 @@ fn only_the_latest_assistant_batch_can_keep_unanswered_calls_running() {
 #[test]
 fn core_refusals_and_interruptions_have_distinct_statuses() {
     use ToolStatus::{Cancelled, Denied, Failed};
-    // crates/axio-core/src/permissions.rs:852,863: deny rule and plan mode.
-    // crates/axio-core/src/agent.rs:523-533,592,1672,1688: absent prompt, refusal and hook overrides.
-    // crates/axio-core/src/scope.rs:126-158: scoped work refuses a path or search.
-    // crates/axio-core/src/agent.rs:1225,1273,1275,1353-1354,1662,1797: skipped or cancelled.
-    // crates/axio-core/src/subagent.rs:348,358 and mcp.rs:1162: stopped children and MCP.
-    // crates/axio-core/src/tool_types.rs:33, tools.rs:435 and agent.rs:1717-1724: stop and hook notes.
-    // crates/axio-core/src/session.rs:158: repaired interrupted request.
+    // Keep the recorded wording literal to check that old transcripts still classify.
+    // crates/axio-core/src/permissions.rs:854,866: deny rule and plan mode.
+    // crates/axio-core/src/agent.rs:537-542,601,1694,1711: absent prompt, refusal and hook overrides.
+    // crates/axio-core/src/scope.rs:126-163: scoped work refuses a path or search.
+    // crates/axio-core/src/agent.rs:1235,1283-1286,1367-1372,1682,1824: skipped or cancelled.
+    // crates/axio-core/src/subagent.rs:350,363 and mcp.rs:1162: stopped children and MCP.
+    // crates/axio-core/src/tool_status.rs:66, tools.rs:436 and agent.rs:1741: stop and hook notes.
+    // crates/axio-core/src/session.rs:159: repaired interrupted request.
     let cases = [
         ("denied by the rule Bash(cargo)", Denied),
         (
