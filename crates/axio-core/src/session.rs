@@ -294,6 +294,20 @@ pub fn dir_for(home: &Path, cwd: &Path) -> PathBuf {
     home.join("sessions").join(format!("-{slug}-"))
 }
 
+/// The per-project session folders under `home`, newest first.
+pub fn folders(home: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    dirs.sort_by(|a, b| b.cmp(a));
+    dirs.into_iter().map(|(_, p)| p).collect()
+}
+
 /// The session in `dir` used most recently.
 pub fn latest(dir: &Path) -> Option<PathBuf> {
     by_last_use(dir).into_iter().next()
@@ -328,6 +342,8 @@ pub struct Summary {
     pub modified: std::time::SystemTime,
     /// Set with `/name` or `--name`. Absent on sessions written before titles.
     pub title: Option<String>,
+    /// The working directory from the session header.
+    pub cwd: Option<String>,
     pub first_prompt: String,
     pub messages: usize,
 }
@@ -345,12 +361,9 @@ impl Summary {
 /// The sessions in `dir`, most recently used first.
 pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
     // Only the newest few are opened, however many sessions there are.
-    // A short list can count messages from a prefix. Listing every session
-    // stops once the title and the first prompt are known.
-    let count_rest = limit <= 64;
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path, count_rest))
+        .filter_map(|path| preview(&path))
         .take(limit)
         .collect()
 }
@@ -364,7 +377,7 @@ pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
     }
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path, false))
+        .filter_map(|path| preview(&path))
         .filter(|s| {
             s.title.as_deref().unwrap_or("").to_lowercase().contains(&q)
                 || s.first_prompt.to_lowercase().contains(&q)
@@ -491,60 +504,46 @@ fn replace_file(tmp: &Path, dest: &Path) -> Result<(), String> {
     }
 }
 
-/// A line, or just its ends when the middle is not needed. JSON objects
-/// written here sort their keys, so `"type"` is at the end; other writers
-/// put it first. The ends are enough to tell those apart.
-struct Snip {
-    head: String,
-    tail: String,
-}
+/// Listing a session never reads more than this much of its file.
+const LIST_BYTES: usize = 64 * 1024;
 
-impl Snip {
-    fn whole(&self) -> bool {
-        self.tail.is_empty()
-    }
-}
-
-/// Title and first prompt from the start of the file. When `count_rest`,
-/// later lines contribute only a message count: a long tool result is not
-/// parsed and not kept. Otherwise reading stops at the first prompt.
-fn preview(path: &Path, count_rest: bool) -> Option<Summary> {
+/// Title, directory and first prompt from the start of the file. Reading
+/// stops at the first user prompt, and never past [`LIST_BYTES`].
+fn preview(path: &Path) -> Option<Summary> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
+    let mut left = LIST_BYTES;
     let mut title = None;
+    let mut cwd = None;
     let mut first_prompt = String::new();
     let mut messages = 0usize;
     let mut last_user = false;
-    let mut prompted = false;
-    loop {
-        if prompted && !count_rest {
-            break;
-        }
-        let Some(snip) = next_line(&mut reader, !prompted).ok()? else {
+    while left > 0 {
+        let Some(line) = read_bounded_line(&mut reader, &mut left).ok()? else {
             break;
         };
-        if snip.head.is_empty() {
+        if line.is_empty() {
             continue;
         }
-        if snip.whole() {
-            let Ok(v) = serde_json::from_str::<Value>(&snip.head) else {
-                continue;
-            };
-            if v["type"] == "session" {
-                title = v["title"]
-                    .as_str()
-                    .map(sanitize_title)
-                    .filter(|t| !t.is_empty());
-                continue;
-            }
-            if !prompted && let Some(text) = user_text_of(&v) {
-                first_prompt = text;
-                prompted = true;
-            }
-            note_value(&v, &mut messages, &mut last_user);
-        } else {
-            note_snip(&snip, &mut messages, &mut last_user);
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"] == "session" {
+            title = v["title"]
+                .as_str()
+                .map(sanitize_title)
+                .filter(|t| !t.is_empty());
+            cwd = v["cwd"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            continue;
+        }
+        note_value(&v, &mut messages, &mut last_user);
+        if let Some(text) = user_text_of(&v) {
+            first_prompt = text;
+            break;
         }
     }
     if messages == 0 && title.is_none() {
@@ -554,77 +553,62 @@ fn preview(path: &Path, count_rest: bool) -> Option<Summary> {
         path: path.to_path_buf(),
         modified,
         title,
+        cwd,
         first_prompt,
         messages,
     })
 }
 
-const SNIP: usize = 160;
-
-/// The next line, without its newline. `full` keeps every byte. Otherwise
-/// only the first and last [`SNIP`] bytes are kept, and the middle is discarded.
-fn next_line(reader: &mut BufReader<File>, full: bool) -> std::io::Result<Option<Snip>> {
-    let mut head = Vec::new();
-    let mut tail = Vec::new();
-    let mut len = 0usize;
-    let mut saw = false;
-    loop {
-        let (end, n) = {
-            let available = reader.fill_buf()?;
-            if available.is_empty() {
-                break;
-            }
-            saw = true;
-            let end = available.iter().position(|b| *b == b'\n');
-            let chunk = if let Some(i) = end {
-                &available[..i]
-            } else {
-                available
-            };
-            if full {
-                head.extend_from_slice(chunk);
-            } else {
-                let room = SNIP.saturating_sub(head.len());
-                if room > 0 {
-                    let take = room.min(chunk.len());
-                    head.extend_from_slice(&chunk[..take]);
-                }
-                if chunk.len() >= SNIP {
-                    tail.clear();
-                    tail.extend_from_slice(&chunk[chunk.len() - SNIP..]);
-                } else if tail.len() + chunk.len() <= SNIP {
-                    tail.extend_from_slice(chunk);
-                } else {
-                    let keep = SNIP - chunk.len();
-                    tail.drain(..tail.len() - keep);
-                    tail.extend_from_slice(chunk);
-                }
-                len += chunk.len();
-            }
-            (end, available.len())
-        };
-        if let Some(i) = end {
-            reader.consume(i + 1);
-            break;
-        }
-        reader.consume(n);
-    }
-    if !saw && head.is_empty() {
+/// The next line, stopping once `left` bytes have been taken. A line that
+/// would cross the bound is not returned, so a partial JSON object is not parsed.
+fn read_bounded_line(
+    reader: &mut BufReader<File>,
+    left: &mut usize,
+) -> std::io::Result<Option<String>> {
+    if *left == 0 {
         return Ok(None);
     }
-    if head.last() == Some(&b'\r') {
-        head.pop();
+    let mut line = Vec::new();
+    loop {
+        let step = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                None
+            } else {
+                let take = available.len().min(*left);
+                if let Some(i) = available[..take].iter().position(|b| *b == b'\n') {
+                    line.extend_from_slice(&available[..i]);
+                    Some((i + 1, true))
+                } else if take < available.len() {
+                    Some((take, false))
+                } else {
+                    line.extend_from_slice(&available[..take]);
+                    Some((take, false))
+                }
+            }
+        };
+        let Some((used, newline)) = step else {
+            break;
+        };
+        reader.consume(used);
+        *left -= used;
+        if newline {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+        }
+        if *left == 0 {
+            return Ok(None);
+        }
     }
-    if tail.last() == Some(&b'\r') {
-        tail.pop();
+    if line.is_empty() {
+        return Ok(None);
     }
-    if full || len <= SNIP {
-        tail.clear();
+    if line.last() == Some(&b'\r') {
+        line.pop();
     }
-    Ok(Some(Snip {
-        head: String::from_utf8_lossy(&head).into_owned(),
-        tail: String::from_utf8_lossy(&tail).into_owned(),
-    }))
+    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
 fn note_value(v: &Value, messages: &mut usize, last_user: &mut bool) {
@@ -648,55 +632,6 @@ fn note_value(v: &Value, messages: &mut usize, last_user: &mut bool) {
         }
         _ => {}
     }
-}
-
-/// A long line's kind, from whichever end holds `"type"`.
-fn note_snip(snip: &Snip, messages: &mut usize, last_user: &mut bool) {
-    let kind = outer_type(&snip.head).or_else(|| outer_type(&snip.tail));
-    match kind {
-        Some("message") => {
-            let user = snip.tail.contains(r#""role":"user""#)
-                || (snip.tail.is_empty() && snip.head.contains(r#""role":"user""#));
-            if !(user && *last_user) {
-                *messages += 1;
-            }
-            *last_user = user;
-        }
-        Some("compaction") => {
-            *messages = 1;
-            *last_user = true;
-        }
-        Some("rewind") => {
-            let line = if snip.tail.is_empty() {
-                snip.head.as_str()
-            } else {
-                snip.tail.as_str()
-            };
-            if let Some(keep) = line
-                .split("\"keep\":")
-                .nth(1)
-                .and_then(|s| s.split([',', '}']).next())
-                .and_then(|s| s.trim().parse::<usize>().ok())
-            {
-                *messages = keep.min(*messages);
-                *last_user = false;
-            }
-        }
-        _ => {}
-    }
-}
-
-fn outer_type(part: &str) -> Option<&'static str> {
-    const KINDS: [&str; 4] = ["message", "session", "compaction", "rewind"];
-    let part = part.trim();
-    for kind in KINDS {
-        if part.starts_with(&format!(r#"{{"type":"{kind}""#))
-            || part.ends_with(&format!(r#""type":"{kind}"}}"#))
-        {
-            return Some(kind);
-        }
-    }
-    None
 }
 
 fn user_text_of(v: &Value) -> Option<String> {
@@ -1019,5 +954,102 @@ mod tests {
             Some("do the thing (fork)")
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn folders_lists_project_directories_newest_first() {
+        let home = scratch("folders");
+        let sessions = home.join("sessions");
+        let older = sessions.join("-old-");
+        let newer = sessions.join("-new-");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+        std::fs::write(sessions.join("note.txt"), "not a folder").unwrap();
+        #[cfg(unix)]
+        {
+            let t0 =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            std::fs::File::open(&older)
+                .unwrap()
+                .set_modified(t0)
+                .unwrap();
+            std::fs::File::open(&newer)
+                .unwrap()
+                .set_modified(t0 + std::time::Duration::from_secs(50))
+                .unwrap();
+        }
+        let listed = folders(&home);
+        assert!(listed.iter().all(|p| p.is_dir()));
+        assert!(listed.contains(&older) && listed.contains(&newer));
+        #[cfg(unix)]
+        assert_eq!(listed, vec![newer, older]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_summary_carries_the_header_cwd() {
+        let dir = scratch("cwd");
+        let mut s = Session::create(&dir, Path::new("/work/app")).unwrap();
+        s.append(&Message::user_text("hello")).unwrap();
+        drop(s);
+        let listed = recent(&dir, 10);
+        assert_eq!(listed[0].cwd.as_deref(), Some("/work/app"));
+        let bare = dir.join("bare.jsonl");
+        std::fs::write(
+            &bare,
+            "{\"type\":\"session\",\"version\":1}\n\
+             {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n",
+        )
+        .unwrap();
+        let found = recent(&dir, 10)
+            .into_iter()
+            .find(|s| s.path == bare)
+            .unwrap();
+        assert_eq!(found.cwd, None);
+        assert_eq!(found.first_prompt, "hi");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_stops_at_the_first_prompt_and_a_byte_bound() {
+        let dir = scratch("bound");
+        let mut s = Session::create(&dir, Path::new("/w")).unwrap();
+        s.append(&Message::user_text("hello")).unwrap();
+        s.append(&Message::Assistant {
+            content: vec![Block::Text {
+                text: "z".repeat(LIST_BYTES * 2),
+            }],
+        })
+        .unwrap();
+        let path = s.path.clone();
+        drop(s);
+        assert!(std::fs::metadata(&path).unwrap().len() > LIST_BYTES as u64);
+        let listed = recent(&dir, 10);
+        assert_eq!(listed[0].first_prompt, "hello");
+        assert_eq!(listed[0].cwd.as_deref(), Some("/w"));
+
+        let late = dir.join("late.jsonl");
+        let mut body = String::from("{\"type\":\"session\",\"version\":1,\"cwd\":\"/late\"}\n");
+        body.push_str(
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"",
+        );
+        body.push_str(&"q".repeat(LIST_BYTES));
+        body.push_str("\"}]}}\n");
+        body.push_str(
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"after the bound\"}]}}\n",
+        );
+        std::fs::write(&late, &body).unwrap();
+        assert!(
+            recent(&dir, 10)
+                .iter()
+                .all(|s| s.first_prompt != "after the bound")
+        );
+        assert!(
+            load(&late)
+                .unwrap()
+                .iter()
+                .any(|m| m.text().contains("after the bound"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
