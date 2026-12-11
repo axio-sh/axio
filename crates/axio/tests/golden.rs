@@ -166,11 +166,12 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
 /// Some Windows runners' Git Bash warns that it has no /tmp before running a
 /// command; that line comes from the runner image, not from axio.
 ///
-/// The warning is the first line of a command's output. With no other output,
-/// axio's output is the warning alone, and a marker axio adds after a newline
-/// ("\\n[stopped by the user]") keeps that newline.
+/// The warning is the first line of a command's output, so only the start of
+/// a JSON string loses it. With no other output, axio's output is the warning
+/// alone, and a marker axio adds after a newline ("\n[stopped by the user]")
+/// keeps that newline.
 fn strip_git_bash_tmp_warning(text: &str) -> String {
-    let warning = "bash.exe: warning: could not find /tmp, please create!";
+    let warning = "\"bash.exe: warning: could not find /tmp, please create!";
     let mut text = text.to_owned();
     for marker in [
         "[stopped by the user]",
@@ -178,10 +179,10 @@ fn strip_git_bash_tmp_warning(text: &str) -> String {
         "[killed after ",
         "[terminated by signal]",
     ] {
-        text = text.replace(&format!("{warning}\\n{marker}"), &format!("\\n{marker}"));
+        text = text.replace(&format!("{warning}\\n{marker}"), &format!("\"\\n{marker}"));
     }
-    text.replace(&format!("{warning}\\n"), "")
-        .replace(&format!("{warning}\""), "\"")
+    text.replace(&format!("{warning}\\n"), "\"")
+        .replace(&format!("{warning}\""), "\"\"")
 }
 
 #[test]
@@ -189,27 +190,36 @@ fn git_bash_tmp_warning_leaves_axio_output_as_it_was() {
     let w = "bash.exe: warning: could not find /tmp, please create!";
     // JSON-escaped tool output, as the snapshots hold it.
     for (with_warning, without) in [
-        (format!("{w}\\nriver\\n"), "river\\n".to_string()),
+        (format!(r#""{w}\nriver\n""#), r#""river\n""#.to_string()),
         // A stopped or failed command that printed nothing: axio's own marker
         // follows a newline, and that newline is axio's, not the warning's.
         (
-            format!("{w}\\n[stopped by the user]"),
-            "\\n[stopped by the user]".to_string(),
+            format!(r#""{w}\n[stopped by the user]""#),
+            r#""\n[stopped by the user]""#.to_string(),
         ),
         (
-            format!("{w}\\n[exit code 1]"),
-            "\\n[exit code 1]".to_string(),
+            format!(r#""{w}\n[exit code 1]""#),
+            r#""\n[exit code 1]""#.to_string(),
         ),
         (
-            format!("{w}\\n[killed after 5s]"),
-            "\\n[killed after 5s]".to_string(),
+            format!(r#""{w}\n[killed after 5s]""#),
+            r#""\n[killed after 5s]""#.to_string(),
         ),
         (
-            format!("{w}\\n[terminated by signal]"),
-            "\\n[terminated by signal]".to_string(),
+            format!(r#""{w}\n[terminated by signal]""#),
+            r#""\n[terminated by signal]""#.to_string(),
         ),
         // A command that succeeded silently.
         (format!(r#""text":"{w}""#), r#""text":"""#.to_string()),
+        // Only the start of a string: bash prints it before anything else.
+        (
+            format!(r#""text":"see {w}""#),
+            format!(r#""text":"see {w}""#),
+        ),
+        (
+            format!(r#""text":"see {w}\nx""#),
+            format!(r#""text":"see {w}\nx""#),
+        ),
     ] {
         assert_eq!(strip_git_bash_tmp_warning(&with_warning), without);
     }
