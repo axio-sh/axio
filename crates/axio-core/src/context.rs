@@ -225,19 +225,7 @@ pub fn files(cwd: &Path) -> Vec<(PathBuf, String)> {
 
 const SUB_AGENT: &str = "You are a sub-agent in axio, a minimal coding agent harness. Another agent gave you the task in the first message. You cannot ask it questions, so make reasonable choices and say what you assumed. Use only the tools you have. Only say something is done, fixed or tested when tool output shows it. Your final reply is all the other agent receives: answer the task completely and concisely, and name files by their paths.";
 
-/// Git state after the working directory. Off unless the setting or
-/// `--git-context` asks for it. `trusted` is the only case that may run git.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GitPrompt {
-    pub on: bool,
-    pub trusted: bool,
-}
-
 pub fn system_prompt(cwd: &Path, skills: Option<&str>) -> String {
-    system_prompt_for(cwd, skills, &GitPrompt::default())
-}
-
-pub fn system_prompt_for(cwd: &Path, skills: Option<&str>, git: &GitPrompt) -> String {
     let mut prompt = BASE.to_string();
     if let Some(skills) = skills {
         prompt.push_str("\n\n");
@@ -245,18 +233,7 @@ pub fn system_prompt_for(cwd: &Path, skills: Option<&str>, git: &GitPrompt) -> S
     }
     prompt.push_str(&project_instructions(cwd));
     prompt.push_str(&place(cwd));
-    if git.on
-        && let Some(section) = git_section(cwd, git.trusted)
-    {
-        prompt.push_str(&section);
-    }
     prompt
-}
-
-/// Branch, dirty counts and recent subjects, or nothing outside a repository.
-/// The dirty count is the only git command, and only when `trusted`.
-fn git_section(cwd: &Path, trusted: bool) -> Option<String> {
-    crate::git::summary(cwd, trusted)
 }
 
 #[cfg(test)]
@@ -276,12 +253,12 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn reset_git_spawns() {
+pub(crate) fn reset_git_spawns() {
     GIT_SPAWNS.with(|n| n.set(0));
 }
 
 #[cfg(test)]
-fn git_spawns() -> u32 {
+pub(crate) fn git_spawns() -> u32 {
     GIT_SPAWNS.with(|n| n.get())
 }
 
@@ -619,19 +596,18 @@ mod tests {
         want
     }
 
+    fn prompt_with_git(cwd: &Path, trusted: bool) -> String {
+        let mut prompt = system_prompt(cwd, None);
+        prompt.push_str(&crate::git::summary(cwd, trusted).unwrap());
+        prompt
+    }
+
     #[test]
     fn git_context_lists_branch_commits_and_dirty_files() {
         let dir = sample_repo("on");
         reset_git_spawns();
         clear_status_child();
-        let prompt = system_prompt_for(
-            &dir,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: true,
-            },
-        );
+        let prompt = prompt_with_git(&dir, true);
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
@@ -642,13 +618,13 @@ mod tests {
         assert!(!rest.contains("alpha"), "{rest:?}");
         assert!(rest.contains(&"L".repeat(20)), "{rest:?}");
         assert!(!rest.contains(&"L".repeat(400)), "{rest:?}");
-        assert_eq!(git_spawns(), 1, "dirty state is one git status");
+        assert_eq!(git_spawns(), 2, "one status and one log");
     }
 
     #[test]
     fn git_context_off_matches_the_prompt_without_it() {
         let dir = sample_repo("off");
-        let got = system_prompt_for(&dir, None, &GitPrompt::default());
+        let got = system_prompt(&dir, None);
         let with_skills = system_prompt(&dir, Some("Skills: ship"));
         let rest = after_place(&got, &dir);
         let want = prompt_without_git(&dir, None);
@@ -664,14 +640,7 @@ mod tests {
         let dir = sample_repo("untrusted");
         reset_git_spawns();
         clear_status_child();
-        let prompt = system_prompt_for(
-            &dir,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: false,
-            },
-        );
+        let prompt = prompt_with_git(&dir, false);
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
@@ -690,14 +659,7 @@ mod tests {
         let dir = sample_repo("escape");
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\u{1b}[31mred\n").unwrap();
         reset_git_spawns();
-        let prompt = system_prompt_for(
-            &dir,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: false,
-            },
-        );
+        let prompt = prompt_with_git(&dir, false);
         let rest = after_place(&prompt, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(rest.starts_with("\n\nGit: mainred"), "{rest:?}");
@@ -723,14 +685,7 @@ mod tests {
         // Relative to the worktree, as git writes it.
         let rel = pathdiff(&gitdir, &linked);
         std::fs::write(&gitdir_file, format!("gitdir: {}\n", rel.display())).unwrap();
-        let prompt = system_prompt_for(
-            &linked,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: false,
-            },
-        );
+        let prompt = prompt_with_git(&linked, false);
         let rest = after_place(&prompt, &linked);
         let sha = std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
@@ -740,14 +695,7 @@ mod tests {
         let sha = String::from_utf8(sha.stdout).unwrap();
         let sha = sha.trim();
         std::fs::write(gitdir.join("HEAD"), format!("{sha}\n")).unwrap();
-        let detached = system_prompt_for(
-            &linked,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: false,
-            },
-        );
+        let detached = prompt_with_git(&linked, false);
         let detached = after_place(&detached, &linked);
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&linked);
@@ -783,14 +731,7 @@ mod tests {
             .unwrap();
         set_status_child(child);
         let started = std::time::Instant::now();
-        let prompt = system_prompt_for(
-            &dir,
-            None,
-            &GitPrompt {
-                on: true,
-                trusted: true,
-            },
-        );
+        let prompt = prompt_with_git(&dir, true);
         let elapsed = started.elapsed();
         clear_status_child();
         let rest = after_place(&prompt, &dir);
@@ -807,7 +748,7 @@ mod tests {
             elapsed < std::time::Duration::from_millis(1500),
             "status waited {elapsed:?}"
         );
-        assert_eq!(git_spawns(), 1);
+        assert_eq!(git_spawns(), 2);
     }
 
     /// `target` relative to `from`.

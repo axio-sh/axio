@@ -455,15 +455,11 @@ pub fn prepare(
     let mut agent = Agent::new(
         Model::parse(&spec),
         cwd.to_path_buf(),
-        context::system_prompt_for(
-            cwd,
-            library.prompt_section().as_deref(),
-            &context::GitPrompt {
-                on: options.git_context || config.git_context.unwrap_or(false),
-                trusted: git_status_allowed(home, cwd, options),
-            },
-        ),
+        context::system_prompt(cwd, library.prompt_section().as_deref()),
     );
+    if options.git_context || config.git_context == Some(true) {
+        agent.git_context = Some((git_status_allowed(home, cwd, options), agent.system.len()));
+    }
     agent.effort = options
         .effort
         .clone()
@@ -793,6 +789,50 @@ mod tests {
                 .is_none()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn opening_a_trusted_workspace_does_not_spawn_git() {
+        let d = Dir::new("git-startup");
+        d.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        std::fs::create_dir_all(d.0.join("home")).unwrap();
+        context::reset_git_spawns();
+        let Opened::Ready(mut ready) = prepare(
+            &d.0.join("home"),
+            &d.0.join("project"),
+            &Options {
+                trust: true,
+                git_context: true,
+                no_session: true,
+                model: Some("stub/test".into()),
+                ..Options::default()
+            },
+            &mut Script::default(),
+        )
+        .unwrap() else {
+            panic!("expected an agent");
+        };
+        assert_eq!(
+            context::git_spawns(),
+            0,
+            "git must wait for the first prompt"
+        );
+
+        struct Quiet;
+        impl crate::front_end::FrontEnd for Quiet {
+            fn event(&mut self, _: crate::front_end::Event<'_>) {}
+        }
+        ready.agent.set_complete(|request, _| {
+            assert_eq!(request.system.matches("\n\nGit: main").count(), 1);
+            Ok(provider::Reply {
+                content: Vec::new(),
+                stop: provider::Stop::EndTurn,
+                usage: provider::Usage::default(),
+            })
+        });
+        ready.agent.prompt("first", &mut Quiet).unwrap();
+        ready.agent.prompt("second", &mut Quiet).unwrap();
+        assert_eq!(context::git_spawns(), 1, "snapshot Git once per agent");
     }
 
     #[test]
