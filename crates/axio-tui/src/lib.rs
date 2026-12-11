@@ -75,3 +75,16 @@ fn term_for(cwd: &Path, theme: Option<&str>) -> ui::Term {
     term.set_theme(theme);
     term
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dumb_or_unknown_terminals_get_no_colour() {
+        assert!(super::color_allowed(false, Some("xterm-256color")));
+        assert!(!super::color_allowed(true, Some("xterm")), "NO_COLOR");
+        assert!(!super::color_allowed(false, Some("dumb")));
+        // Windows consoles set no TERM and still take colour.
+        assert_eq!(super::color_allowed(false, None), cfg!(windows));
+        assert_eq!(super::color_allowed(false, Some("")), cfg!(windows));
+    }
+}
