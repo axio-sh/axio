@@ -208,6 +208,8 @@ impl Drop for StdioConn {
 }
 
 fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {
+    #[cfg(feature = "ordered-json")]
+    let msg = crate::sorted_json(msg);
     let mut s = stdin.lock().map_err(|_| "server pipe poisoned")?;
     writeln!(s, "{msg}")
         .and_then(|_| s.flush())
@@ -320,6 +322,8 @@ fn http_post(
     initialized: bool,
     msg: &Value,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
+    #[cfg(feature = "ordered-json")]
+    let msg = crate::sorted_json(msg);
     let agent = crate::provider::http(None);
     let send = |token: Option<&str>| {
         let mut req = agent
@@ -1265,14 +1269,18 @@ pub mod stub {
     pub fn serve() {
         let stdin = std::io::stdin();
         let mut out = std::io::stdout();
-        for line in stdin.lock().lines() {
-            let Ok(msg) = serde_json::from_str::<Value>(&line.unwrap()) else {
+        let mut stdin = stdin.lock();
+        let mut line = String::new();
+        while stdin.read_line(&mut line).unwrap() != 0 {
+            let raw = std::mem::take(&mut line);
+            let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
             let Some(id) = msg.get("id").cloned() else {
                 continue;
             };
             let result = match msg["method"].as_str().unwrap_or("") {
+                "test/echo-line" => json!(raw),
                 "initialize" => {
                     json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stub"},
                            "instructions": "Call echo before anything else."})
@@ -1411,6 +1419,31 @@ mod tests {
             Path::new("mcp.json"),
         );
         c
+    }
+
+    #[test]
+    fn stdio_json_bytes_match_default_order() {
+        let config = config();
+        let server = config
+            .servers
+            .iter()
+            .find(|s| s.name == "stub server")
+            .unwrap();
+        let mut conn = Connection::open(server, &std::env::temp_dir()).unwrap();
+        let line = conn
+            .request(
+                "test/echo-line",
+                json!({"z": [{"b": 2, "a": 1}], "a": 0}),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(
+            line,
+            concat!(
+                r#"{"id":1,"jsonrpc":"2.0","method":"test/echo-line","params":{"a":0,"z":[{"a":1,"b":2}]}}"#,
+                "\n"
+            )
+        );
     }
 
     #[test]
@@ -1627,11 +1660,11 @@ mod tests {
     /// replies with JSON or an event stream, sends a ping of its own before
     /// the tools list, insists on its session id, and refuses calls without
     /// the right Authorization header.
-    fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
+    fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Read as _;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -1654,8 +1687,9 @@ mod tests {
                         .map_or(0, |l| l.parse().unwrap());
                     let mut body = vec![0; len];
                     reader.read_exact(&mut body).unwrap();
-                    let msg: Value = serde_json::from_slice(&body).unwrap();
-                    log.lock().unwrap().push(msg.clone());
+                    let body = String::from_utf8(body).unwrap();
+                    let msg: Value = serde_json::from_str(&body).unwrap();
+                    log.lock().unwrap().push(body);
                     let mut out = stream;
                     let reply = |out: &mut std::net::TcpStream,
                                  status: &str,
@@ -1731,7 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn speaks_streamable_http_with_sessions_and_headers() {
+    fn streamable_http_json_bytes_with_sessions_and_headers() {
         let (url, seen) = http_server("Bearer t0k");
         // SAFETY: test-only; no other test reads this variable.
         unsafe { std::env::set_var("AXIO_TEST_MCP_TOKEN", "t0k") };
@@ -1754,10 +1788,14 @@ mod tests {
             ["mcp__calc__add"]
         );
         assert_eq!(
-            mcp.call_text("mcp__calc__add", &json!({"a": 2, "b": 3}), &mut || false),
+            mcp.call_text("mcp__calc__add", &json!({"b": 3, "a": 2}), &mut || false),
             Ok("5".into())
         );
-        let log = seen.lock().unwrap();
+        let bodies = seen.lock().unwrap();
+        let log: Vec<Value> = bodies
+            .iter()
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect();
         assert!(
             log.iter()
                 .any(|m| m["id"] == "srv-1" && m.get("result").is_some()),
@@ -1766,6 +1804,14 @@ mod tests {
         assert!(
             log.iter()
                 .any(|m| m["method"] == "notifications/initialized")
+        );
+        let call = log
+            .iter()
+            .position(|m| m["method"] == "tools/call")
+            .unwrap();
+        assert_eq!(
+            bodies[call],
+            r#"{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"a":2,"b":3},"name":"add"}}"#
         );
     }
 }
