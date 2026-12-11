@@ -158,7 +158,10 @@ class Terminal:
             data = data[os.write(self.input, data):]
 
     def poll(self):
-        status = wait(self.process, 0)
+        return self.wait(timeout=0)
+
+    def wait(self, timeout=5000):
+        status = wait(self.process, timeout)
         if status == WAIT_TIMEOUT:
             return None
         if status != 0:

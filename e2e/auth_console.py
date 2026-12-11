@@ -17,6 +17,7 @@ value = b'fixture-typed-value'
 prompt = b'apiKey for fixture:'
 output = b''
 sent = False
+closed = False
 try:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -27,16 +28,15 @@ try:
             try:
                 chunk = term.read(4096)
                 if not chunk:
+                    closed = True
                     break
                 output += chunk
             except OSError:
+                closed = True
                 break
         elif term.poll() is not None:
             break
-    status = term.poll()
-    while status is None and time.monotonic() < deadline:
-        time.sleep(0.01)
-        status = term.poll()
+    status = term.wait() if closed else term.poll()
 finally:
     term.close()
 

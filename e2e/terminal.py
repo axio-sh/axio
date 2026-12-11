@@ -43,6 +43,12 @@ else:
                     self.status = os.waitstatus_to_exitcode(status)
             return self.status
 
+        def wait(self):
+            if self.status is None:
+                _, status = os.waitpid(self.pid, 0)
+                self.status = os.waitstatus_to_exitcode(status)
+            return self.status
+
         def resize(self, columns, rows=30):
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
 
