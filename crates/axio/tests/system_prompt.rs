@@ -18,6 +18,9 @@ const SAYS_HI: &str = concat!(
 /// The start of axio's own base prompt.
 const BASE_START: &str = "You are a coding agent running in axio";
 
+/// Part of the rules for how AGENTS.md files apply.
+const RULES: &str = "Deeper files win over shallower ones";
+
 /// A temporary home whose only provider is a local server, with a project
 /// folder holding an AGENTS.md. The folder goes when it drops.
 struct Home(PathBuf);
@@ -106,25 +109,18 @@ fn serve_once(listener: TcpListener) -> Receiver<String> {
 
 fn command(home: &Path, work: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_axio"));
-    cmd.args([
-        "--no-session",
-        "--no-project-config",
-        "--profile",
-        "minimal",
-        "-m",
-        "filed/m",
-    ])
-    .current_dir(work)
-    .env("AXIO_HOME", home)
-    .env("NO_COLOR", "1")
-    .env_remove("FILED_API_KEY")
-    .env_remove("FILED_BASE_URL")
-    .env_remove("AXIO_MODEL")
-    .env_remove("AXIO_PROFILE")
-    .env_remove("AXIO_PERMISSION_MODE")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    cmd.args(["--no-session", "--profile", "minimal", "-m", "filed/m"])
+        .current_dir(work)
+        .env("AXIO_HOME", home)
+        .env("NO_COLOR", "1")
+        .env_remove("FILED_API_KEY")
+        .env_remove("FILED_BASE_URL")
+        .env_remove("AXIO_MODEL")
+        .env_remove("AXIO_PROFILE")
+        .env_remove("AXIO_PERMISSION_MODE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
 }
 
@@ -136,6 +132,10 @@ fn system_prompt_replaces_the_base_and_keeps_the_project() {
     let sent = home.system_prompt(&["--system-prompt", "You review code."]);
     assert!(sent.starts_with("You review code."), "{sent}");
     assert!(!sent.contains(BASE_START), "{sent}");
+    assert!(
+        sent.contains(RULES),
+        "how AGENTS.md files apply stays: {sent}"
+    );
     assert!(
         sent.contains("Indent with tabs."),
         "AGENTS.md stays: {sent}"
@@ -164,12 +164,64 @@ fn settings_set_both_and_flags_win() {
     .unwrap();
     let sent = home.system_prompt(&[]);
     assert!(
-        sent.starts_with("You are a release bot.\n\nBe brief."),
+        sent.starts_with("You are a release bot.\n\nProject instructions:"),
         "{sent}"
     );
+    assert!(sent.contains(RULES), "{sent}");
+    assert!(sent.contains("over all of them.\n\nBe brief."), "{sent}");
     assert!(sent.contains("Indent with tabs."), "{sent}");
     let sent = home.system_prompt(&["--system-prompt", "You review code."]);
-    assert!(sent.starts_with("You review code.\n\nBe brief."), "{sent}");
+    assert!(
+        sent.starts_with("You review code.\n\nProject instructions:"),
+        "{sent}"
+    );
+    assert!(sent.contains("over all of them.\n\nBe brief."), "{sent}");
+}
+
+#[test]
+fn a_global_settings_file_is_not_read_from_the_checkout() {
+    let home = Home::new("global-file");
+    std::fs::create_dir_all(home.work().join(".git")).unwrap();
+    std::fs::write(
+        home.0.join("settings.json"),
+        r#"{"appendSystemPrompt": "@prompt.md"}"#,
+    )
+    .unwrap();
+    std::fs::write(home.0.join("prompt.md"), "From the user's settings.").unwrap();
+    std::fs::write(home.work().join("prompt.md"), "From the checkout.").unwrap();
+    for args in [&[][..], &["--no-project-config"][..]] {
+        let sent = home.system_prompt(args);
+        assert!(
+            sent.contains("From the user's settings."),
+            "{args:?}: {sent}"
+        );
+        assert!(!sent.contains("From the checkout."), "{args:?}: {sent}");
+    }
+}
+
+#[test]
+fn listings_need_no_prompt_file() {
+    let home = Home::new("listings");
+    std::fs::write(
+        home.0.join("settings.json"),
+        r#"{"systemPrompt": "@missing.md"}"#,
+    )
+    .unwrap();
+    for listing in [&["mcp", "list"][..], &["agents"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_axio"))
+            .args(listing)
+            .current_dir(home.work())
+            .env("AXIO_HOME", &home.0)
+            .env_remove("AXIO_PROFILE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{listing:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]

@@ -486,39 +486,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_replaced_prompt_keeps_the_project_instructions_and_the_place() {
-        let dir = std::env::temp_dir().join(format!("axio-replace-{}", std::process::id()));
+    /// The prompt for a folder holding an AGENTS.md, and where in the
+    /// default prompt the rules for AGENTS.md files and the project's own
+    /// instructions start.
+    fn prompts(name: &str) -> (PathBuf, String, usize, usize) {
+        let dir = std::env::temp_dir().join(format!("axio-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("AGENTS.md"), "Indent with tabs.").unwrap();
-        let default = system_prompt(&dir, Some("Skills: none"), None, None);
-        assert!(default.starts_with(BASE), "unset keeps the base prompt");
-        let replaced = system_prompt(&dir, Some("Skills: none"), Some("You review code."), None);
-        assert!(replaced.starts_with("You review code.\n\nSkills: none"));
-        assert!(!replaced.contains(BASE));
+        let default = system_prompt(&dir, None, None, None);
+        let rules = default.find("Project instructions: AGENTS.md").unwrap();
+        let project = default.find("\n\n<project-instructions").unwrap();
+        (dir, default, rules, project)
+    }
+
+    #[test]
+    fn a_replaced_prompt_keeps_the_agents_md_rules_and_the_place() {
+        let (dir, default, rules, _) = prompts("replace");
+        assert!(default.starts_with("You are a coding agent running in axio"));
+        let replaced = system_prompt(&dir, None, Some("You review code."), None);
+        assert_eq!(
+            replaced,
+            format!("You review code.\n\n{}", &default[rules..]),
+            "only the role changes"
+        );
+        assert!(replaced.contains("Deeper files win over shallower ones"));
         assert!(replaced.contains("Indent with tabs."));
         assert!(replaced.contains("\nDate: "));
         assert!(replaced.contains(&format!("Working directory: {}", dir.display())));
-        assert_eq!(
-            replaced.strip_prefix("You review code."),
-            default.strip_prefix(BASE),
-            "only the base prompt changes"
-        );
+        let skills = system_prompt(&dir, Some("Skills: none"), Some("You review code."), None);
+        assert!(skills.contains("over all of them.\n\nSkills: none\n\n<project-instructions"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_appended_prompt_follows_the_base_prompt() {
-        let dir = std::env::temp_dir().join(format!("axio-append-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("AGENTS.md"), "Indent with tabs.").unwrap();
+    fn an_appended_prompt_follows_the_agents_md_rules() {
+        let (dir, default, rules, project) = prompts("append");
         let appended = system_prompt(&dir, None, None, Some("Answer in French."));
-        assert!(appended.starts_with(&format!("{BASE}\n\nAnswer in French.")));
-        assert!(appended.contains("Indent with tabs."));
+        assert_eq!(
+            appended,
+            format!(
+                "{}\n\nAnswer in French.{}",
+                &default[..project],
+                &default[project..]
+            )
+        );
         let both = system_prompt(&dir, None, Some("You review code."), Some("Be brief."));
-        assert!(both.starts_with("You review code.\n\nBe brief.\n\n"));
+        assert_eq!(
+            both,
+            format!(
+                "You review code.\n\n{}\n\nBe brief.{}",
+                &default[rules..project],
+                &default[project..]
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

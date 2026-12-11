@@ -3287,6 +3287,22 @@ mod tests {
     }
 
     #[test]
+    fn the_held_tool_list_replaces_only_its_own_section() {
+        let mut agent = agent(|_, _| reply(Vec::new(), Stop::EndTurn, 1));
+        // A custom system prompt may quote the heading of axio's own list.
+        agent.system = "Quote: \"\n\nThese MCP tools are not loaded yet.\"\n\n<project-instructions>Indent with tabs.</project-instructions>\n\nWorking directory: /w".into();
+        let custom = agent.system.clone();
+        agent.set_tools(Modules::default(), mcp_with(&[("mcp__a__one", 10)]));
+        agent.mcp = Arc::new(mcp_with(&[("mcp__b__two", 10)]));
+        agent.sync_held();
+        let system = &agent.system;
+        assert!(system.starts_with(&custom), "{system}");
+        assert!(system.contains("mcp__b__two"), "{system}");
+        assert!(!system.contains("mcp__a__one"), "{system}");
+        assert_eq!(system.matches("Call LoadTools").count(), 1, "{system}");
+    }
+
+    #[test]
     fn every_mcp_tool_waits_until_the_model_loads_it() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();

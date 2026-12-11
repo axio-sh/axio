@@ -243,6 +243,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_command_line_splits_at_any_whitespace() {
+        assert_eq!(
+            split_command("/compact\nfocus on the parser"),
+            ("/compact", "focus on the parser")
+        );
+        assert_eq!(
+            split_command(" /compact  keep\tit \n"),
+            ("/compact", "keep\tit")
+        );
+        assert_eq!(split_command("/compact"), ("/compact", ""));
+    }
+
+    #[test]
     fn reads_the_frontmatter_real_skills_use() {
         let text = "---\nname: shipit\ndescription: >-\n  Carries work to a\n  merged change.\nversion: 4.3.1\nuser-invocable: true\nargument-hint: \"[a · b]\"\nmetadata:\n  rex-stub: \"2\"\n---\n\n# Body\n";
         let (f, body) = frontmatter(text);

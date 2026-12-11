@@ -1710,6 +1710,57 @@ mod tests {
         assert_eq!(said.last().unwrap()["content"]["text"], "done");
     }
 
+    /// What the compaction requests of `compact_takes_a_focus_and_text_only`
+    /// asked for.
+    static SUMMARIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn compact_takes_a_focus_and_text_only() {
+        let dir = temp("compact");
+        let mut c = Client::start(&dir, |req| {
+            if req.system.contains("compaction") {
+                SUMMARIES.lock().unwrap().push(req.messages[0].text());
+                return reply(Stop::EndTurn, vec![text("<summary>old work</summary>")]);
+            }
+            reply(Stop::EndTurn, vec![text("ok")])
+        });
+        let sid = c.new_session(&dir);
+        let prompt = |sid: &str, blocks: Value| json!({"sessionId": sid, "prompt": blocks});
+        c.call(
+            "session/prompt",
+            prompt(&sid, json!([{"type": "text", "text": "start"}])),
+        );
+        let r = c.call(
+            "session/prompt",
+            prompt(
+                &sid,
+                json!([{"type": "text", "text": "/compact\nfocus on the parser"}]),
+            ),
+        );
+        assert_eq!(r["result"]["stopReason"], "end_turn", "{r}");
+        let asked = SUMMARIES.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "a newline separates the focus: {asked:?}");
+        assert!(asked[0].contains("focus on the parser"), "{asked:?}");
+
+        c.call(
+            "session/prompt",
+            prompt(&sid, json!([{"type": "text", "text": "more"}])),
+        );
+        let r = c.call(
+            "session/prompt",
+            prompt(
+                &sid,
+                json!([
+                    {"type": "text", "text": "/compact keep this"},
+                    {"type": "image", "mimeType": "image/png", "data": "iVBORw=="}
+                ]),
+            ),
+        );
+        let error = r["error"]["message"].as_str().unwrap_or_default();
+        assert!(error.contains("/compact takes text only"), "{r}");
+        assert_eq!(SUMMARIES.lock().unwrap().len(), 1, "nothing compacted");
+    }
+
     #[test]
     fn replies_either_side_of_a_tool_call_stay_apart() {
         let dir = temp("gap");

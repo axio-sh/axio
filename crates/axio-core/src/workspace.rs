@@ -865,6 +865,90 @@ mod tests {
         assert!(!mark.exists(), "no MCP server started");
     }
 
+    fn system_of(home: &Path, cwd: &Path, options: &Options) -> Result<String, String> {
+        match prepare(home, cwd, options, &mut Script::default())? {
+            Opened::Ready(p) => Ok(p.agent.system),
+            _ => Err("no agent".into()),
+        }
+    }
+
+    #[test]
+    fn a_settings_prompt_file_is_read_beside_its_settings() {
+        let d = Dir::new("prompt-files");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        d.write(
+            "home/settings.json",
+            r#"{"appendSystemPrompt": "@extra.md"}"#,
+        );
+        d.write("home/extra.md", "From the user's settings.");
+        d.write("work/extra.md", "From the checkout.");
+        d.write("work/sub/extra.md", "From the folder.");
+        d.write("work/sub/role.md", "From the folder.");
+        d.write(
+            "work/.axio/settings.json",
+            r#"{"systemPrompt": "@role.md"}"#,
+        );
+        d.write("work/role.md", "From the project.");
+        let options = Options {
+            no_session: true,
+            profile: Some("minimal".into()),
+            ..Options::default()
+        };
+        let sub = work.join("sub");
+        // Untrusted: the project's setting is left out, and the user's
+        // relative file is read from the settings folder, not the checkout.
+        let untrusted = system_of(&home, &sub, &options).unwrap();
+        assert!(
+            untrusted.contains("From the user's settings."),
+            "{untrusted}"
+        );
+        assert!(!untrusted.contains("From the checkout."), "{untrusted}");
+        assert!(!untrusted.contains("From the folder."), "{untrusted}");
+        assert!(
+            untrusted.starts_with("You are a coding agent"),
+            "{untrusted}"
+        );
+        let ignored = Options {
+            no_project_config: true,
+            ..options.clone()
+        };
+        assert_eq!(system_of(&home, &sub, &ignored).unwrap(), untrusted);
+        // Trusted: the project's file is read from the project root.
+        let trusted = Options {
+            trust: true,
+            ..options.clone()
+        };
+        let system = system_of(&home, &sub, &trusted).unwrap();
+        assert!(system.starts_with("From the project."), "{system}");
+        assert!(system.contains("From the user's settings."), "{system}");
+        // A flag stays relative to the working directory.
+        let flag = Options {
+            system_prompt: Some("@role.md".into()),
+            ..options
+        };
+        let system = system_of(&home, &sub, &flag).unwrap();
+        assert!(system.starts_with("From the folder."), "{system}");
+    }
+
+    #[test]
+    fn a_listing_needs_no_prompt_file() {
+        let d = Dir::new("listing-prompt");
+        let (home, work) = (d.0.join("home"), d.0.join("work"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        d.write("home/settings.json", r#"{"systemPrompt": "@missing.md"}"#);
+        for inspect in [Inspect::Mcp, Inspect::Roles] {
+            let options = Options {
+                no_session: true,
+                append_system_prompt: Some("@gone.md".into()),
+                inspect: Some(inspect),
+                ..Options::default()
+            };
+            assert!(prepare(&home, &work, &options, &mut Script::default()).is_ok());
+        }
+    }
+
     #[test]
     fn inspecting_mcp_stops_before_servers_and_roles() {
         let d = Dir::new("inspect");
