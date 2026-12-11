@@ -9,6 +9,8 @@ requests in `umbra-me/axio`. Versions follow
 
 - The developer tool `ax-dev` is now `axd`; install it again with the
   command in the README.
+- `--dev` from axio.sh needs the site update; until then, install `axd`
+  with the `cargo install` command in the README.
 
 ## [0.13.1] - 2026-12-11
 
