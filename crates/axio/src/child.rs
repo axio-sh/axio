@@ -3,7 +3,10 @@
 //! The sub-agent itself, its JSON lines and the protocol types are in
 //! axio-core.
 
-pub use axio_core::child::*;
+pub use axio_core::child::{Confine, RESULT_LIMIT, Sees, Spec};
+use axio_core::child::{
+    agent, attach, drive, nested_host, perm_spec, permissions_of, without_sandbox,
+};
 
 /// `axio agent [--attached]`: reads the spec from stdin and runs it. An
 /// attached child reads one line and then stops its turn when its input
