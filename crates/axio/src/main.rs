@@ -3,6 +3,7 @@ mod child;
 mod export;
 mod oauth;
 mod plugin_cli;
+mod settings_cli;
 mod setup;
 mod stdin;
 #[cfg(not(feature = "tui"))]
@@ -29,6 +30,7 @@ Usage: axio [options] [prompt...]
        axio mcp list | login <name> | logout <name>
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
+       axio settings [get <key> | set <key> <value> | list | path]
        axio update [--check]   (install the latest release)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
@@ -443,6 +445,7 @@ fn command_help(command: &str) -> Option<&'static str> {
         #[cfg(feature = "gui")]
         "gui" => axio_gui::USAGE,
         "export" => export::USAGE,
+        "settings" => settings_cli::USAGE,
         "profile" => {
             "Usage: axio profile [name]\n\nShows the default profile, or sets it to <name>: minimal (min), standard,\nfull, or one in ~/.axio/agent/profiles/<name>.json."
         }
@@ -472,6 +475,11 @@ fn run() -> Result<ExitCode, String> {
     {
         println!("{help}");
         return Ok(ExitCode::SUCCESS);
+    }
+    // Settings need no session, sign-in or network.
+    if all.first().is_some_and(|a| a == "settings") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        return settings_cli::main(&all[1..], &context::home(), &cwd);
     }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();

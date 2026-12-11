@@ -36,6 +36,7 @@ axio -p --output-format json "list the TODOs"   # the answer as JSON, for a scri
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
 axio export -o session.md # the last session here as Markdown, to read or pass on
+axio settings set effort high   # change a setting without starting a session
 axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
@@ -451,6 +452,26 @@ project's `.axio/settings.json` overrides them, but project configuration
 trust the project: axio asks once, remembers the answer in
 `~/.axio/agent/trust.json`, and `--trust` or `--no-project-config` decide it for
 one run. Flags beat environment variables, which beat settings.
+
+`axio settings` reads and changes these files without starting a session,
+signing in or touching the network, so it works on a fresh machine or
+offline. With no arguments at a terminal it opens the list `/settings` shows,
+saving each change as it is made; Esc leaves. For scripts:
+
+```sh
+axio settings get effort
+axio settings set statusLine.afterTurn '["context","speed"]'
+axio settings set fastMode true      # the value is JSON when it parses, else text
+axio settings set compactModel null  # null removes the key
+axio settings list --json            # every setting that is set
+axio settings path                   # the files in effect, in the order they apply
+```
+
+Keys are dotted; an unknown one is refused with the closest known key named,
+and a value of the wrong kind is refused too. Writes keep the file's other
+keys and nesting, and a file that does not parse or is not a JSON object is
+never written over. `--project` reads and writes this project's
+`.axio/settings.json` instead.
 
 ## Hooks and plugins
 
