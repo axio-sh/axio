@@ -13,10 +13,3 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.149"
 # Blocking HTTP with rustls + ring: no async runtime, no CMake or NASM on Windows.
 ureq = { version = "3", features = ["json"] }
-
-# Test-only shims for tests still in the binary crate (PR 3b: the ACP and
-# print tests need `Agent::set_complete`). Enabled only by the binary's
-# dev-dependency; remove the feature and its shims when those tests move
-# (3c).
-[features]
-test-fixtures = []

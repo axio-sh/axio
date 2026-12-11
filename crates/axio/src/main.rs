@@ -1,4 +1,3 @@
-mod acp;
 mod auth;
 mod child;
 mod editor;
@@ -9,7 +8,6 @@ mod menu;
 mod oauth;
 mod panels;
 mod plugin_cli;
-mod print;
 mod setup;
 mod term;
 mod ui;
@@ -17,8 +15,8 @@ mod update;
 
 // The core crate holds the harness; the binary keeps its old paths.
 pub use axio_core::{
-    agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
-    permissions, plan, plugins, private, profile, provider, roles, sandbox, search, session,
+    acp, agent, background, chatgpt, compact, context, cost, crypto, hooks, import, mcp, message,
+    permissions, plan, plugins, print, private, profile, provider, roles, sandbox, search, session,
     settings, skills, sse, subagent, toml_lite, tools, web, workspace,
 };
 
@@ -1152,7 +1150,9 @@ fn run() -> Result<ExitCode, String> {
         if args.format != print::Format::Text {
             let prompt = expand(prompt)?;
             let out = &mut io::stdout().lock();
-            let ok = print::run(&mut agent, source, &prompt, args.format, out);
+            let ok = print::run(&mut agent, source, &prompt, args.format, out, &mut |text| {
+                eprintln!("axio: {text}")
+            });
             background::stop_all();
             return Ok(if ok {
                 ExitCode::SUCCESS

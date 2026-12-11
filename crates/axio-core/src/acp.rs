@@ -1,14 +1,15 @@
-//! `axio acp`: the Agent Client Protocol (version 1) on stdin and stdout, so
-//! an editor or Axio Atrium can run axio as its agent. One JSON-RPC message
-//! per line. Prompts run one at a time on the main thread; the reader thread
+//! `axio acp`: the Agent Client Protocol (version 1), so an editor or Axio
+//! Atrium can run axio as its agent. One JSON-RPC message per line, written
+//! to the `Peer`'s writer; the host reads its input and hands each message
+//! to `Peer::route`. Prompts run one at a time on the main thread; the reader thread
 //! hands the client's replies to permission requests straight to the waiting
 //! turn and turns `session/cancel` into a stop.
 
 use crate::agent::Agent;
+use crate::front_end::{Event, FrontEnd, Permission, ToolReply};
 use crate::message::{Block, Message};
 use crate::provider::{Model, Stop, Usage};
 use crate::skills::Library;
-use axio_core::front_end::{Event, FrontEnd, Permission, ToolReply};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -18,7 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const PROTOCOL_VERSION: u64 = 1;
+const PROTOCOL_VERSION: u64 = 1;
 /// Characters of a tool's output shown to the client; the model gets it all.
 const OUTPUT_LIMIT: usize = 20_000;
 /// Files larger than this are shown as the edit alone, not the whole file.
@@ -590,7 +591,7 @@ fn session_id(path: &Path) -> String {
 }
 
 /// The client's MCP servers as an `mcp.json` document.
-pub fn mcp_doc(list: &Value) -> Value {
+fn mcp_doc(list: &Value) -> Value {
     let pairs = |v: &Value, key: &str| -> serde_json::Map<String, Value> {
         v.as_array()
             .into_iter()
@@ -622,7 +623,7 @@ pub fn mcp_doc(list: &Value) -> Value {
 
 /// The prompt's text, with linked files as `@` mentions, and the blocks
 /// that stand on their own (images, embedded file contents).
-pub fn content(blocks: &Value) -> (String, Vec<Block>) {
+fn content(blocks: &Value) -> (String, Vec<Block>) {
     let mut text = String::new();
     let mut attached = Vec::new();
     for b in blocks.as_array().into_iter().flatten() {
@@ -879,7 +880,7 @@ fn kind(tool: &str) -> &'static str {
 }
 
 fn title(tool: &str, input: &Value, cwd: &Path) -> String {
-    let (_, detail) = crate::ui::tool_title(tool, input, cwd);
+    let (_, detail) = crate::text::tool_title(tool, input, cwd);
     if detail.is_empty() {
         tool.to_string()
     } else {

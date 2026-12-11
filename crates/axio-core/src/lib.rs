@@ -4,9 +4,12 @@
 //!
 //! The binary still calls these modules by their old paths: it re-exports
 //! them, so `crate::message` in the binary is `axio_core::message` here. The
-//! modules with a command-line half — `auth`, `child`, `export`, `oauth`,
-//! `update` — keep that half in the binary.
+//! modules with a command-line half — `acp`, `auth`, `child`, `export`,
+//! `oauth`, `print`, `update`, `workspace` — keep that half in the binary.
 
+/// `axio acp`: the Agent Client Protocol over a reader and a writer the
+/// host supplies. Reading stdin and writing stdout is the binary's.
+pub mod acp;
 /// The turn loop: the model, the tools and again, the tool lists and the
 /// turn limit.
 pub mod agent;
@@ -60,6 +63,9 @@ pub mod plan;
 pub mod plugin_cli;
 /// Plugin folders and the plugins in them.
 pub mod plugins;
+/// `axio -p --output-format json|stream-json`: a turn as JSON lines on a
+/// writer the host supplies, with notices to a sink of its own.
+pub mod print;
 /// Files only this user can read: transcripts, history and tool output.
 pub mod private;
 /// Ending the processes the tools and the hooks start.
