@@ -63,6 +63,12 @@ fn secrets_find_provider_shapes() {
         );
     }
     assert_span(
+        "id ",
+        &format!("AKI\nA{}\n{}", "Z".repeat(15), "Z"),
+        "\n",
+        Kind::ApiKey,
+    );
+    assert_span(
         "(",
         &format!("{}.{}", "a".repeat(32), "b".repeat(32)),
         ")",
@@ -218,22 +224,31 @@ fn secrets_keep_wrapped_credentials_whole_inside_assignments() {
 
 #[test]
 fn secrets_keep_two_provider_credentials_on_adjacent_lines_separate() {
-    let first = format!("sk-{}", "A".repeat(30));
-    let second = format!("ghp_{}", "B".repeat(40));
-    let text = format!("{first}\n{second}");
-    assert_eq!(
-        find(&text),
-        [
-            Match {
-                range: 0..first.len(),
-                kind: Kind::ApiKey
-            },
-            Match {
-                range: first.len() + 1..text.len(),
-                kind: Kind::ApiKey
-            },
-        ],
-    );
+    for (first, second) in [
+        (
+            format!("sk-{}", "A".repeat(30)),
+            format!("ghp_{}", "B".repeat(40)),
+        ),
+        (
+            format!("AKIA{}", "Z".repeat(16)),
+            format!("ASIA{}", "X".repeat(16)),
+        ),
+    ] {
+        let text = format!("{first}\n{second}");
+        assert_eq!(
+            find(&text),
+            [
+                Match {
+                    range: 0..first.len(),
+                    kind: Kind::ApiKey
+                },
+                Match {
+                    range: first.len() + 1..text.len(),
+                    kind: Kind::ApiKey
+                },
+            ],
+        );
+    }
 }
 
 #[test]

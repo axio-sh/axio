@@ -149,15 +149,34 @@ fn provider(bytes: &[u8]) -> Option<usize> {
             if let Some(gap) = after_break(&bytes[start..]) {
                 start += gap;
             }
-            let (end, count) = wrapped_run(&bytes[start..], |b| {
-                b.is_ascii_digit() || b.is_ascii_uppercase()
-            });
-            if count == 16 && !bytes.get(start + end).is_some_and(|&b| word_byte(b)) {
+            if let Some(end) = aws_id_end(&bytes[start..]) {
                 return Some(start + end);
             }
         }
     }
     None
+}
+
+fn aws_id_end(bytes: &[u8]) -> Option<usize> {
+    let (mut at, mut remaining) = (0, 16);
+    while remaining > 0 {
+        let end = bytes.len().min(at + remaining);
+        let width = run(&bytes[at..end], |b| {
+            b.is_ascii_digit() || b.is_ascii_uppercase()
+        });
+        if width == 0 {
+            return None;
+        }
+        at += width;
+        remaining -= width;
+        if remaining > 0 {
+            at += after_break(&bytes[at..])?;
+            if bytes[at..].starts_with(b"AKIA") || bytes[at..].starts_with(b"ASIA") {
+                return None;
+            }
+        }
+    }
+    (!bytes.get(at).is_some_and(|&b| word_byte(b))).then_some(at)
 }
 
 fn dot(bytes: &[u8], end: usize) -> Option<usize> {
