@@ -35,17 +35,25 @@ pub struct Job {
     pub fallback: bool,
 }
 
+/// Waits for the build lock, then builds or downloads `pulls`.
 pub fn provide(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
     let _ = paths::prepare_cache(cache)?;
-    match obtain(cache, pulls)? {
+    let lock = lock_builds(cache)?;
+    provide_locked(cache, pulls, &lock)
+}
+
+/// [`provide`] for a caller that already holds the build lock.
+pub fn provide_locked(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Build, String> {
+    let _ = paths::prepare_cache(cache)?;
+    match obtain(cache, pulls, lock)? {
         Some(built) => Ok(built),
-        None => build_local(cache, pulls),
+        None => build_local(cache, pulls, lock),
     }
 }
 
 /// A downloaded build, or `None` when this source has to be compiled.
 /// A quarantined file is an error: ax-dev does not run it and does not strip it.
-fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
+fn obtain(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Option<Build>, String> {
     let kind = if pulls.is_empty() {
         Kind::Main
     } else if pulls.len() == 1 {
@@ -53,7 +61,12 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
     } else {
         Kind::Combine
     };
-    let gh = download::gh_auth();
+    // Only a single pull request can come from gh; the others never ask it.
+    let gh = if matches!(kind, Kind::Pull) {
+        download::gh_auth()
+    } else {
+        download::Gh::Absent
+    };
     let asset = download::platform_asset();
     let timeout = Duration::from_secs(30);
     let listed = match (kind, asset) {
@@ -72,7 +85,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
             );
             if let Some((sha, line)) = local_main(&choice) {
                 eprintln!("{line}");
-                return build_pinned_main(cache, &sha).map(Some);
+                return build_pinned_main(cache, &sha, lock).map(Some);
             }
             let name = asset.unwrap_or("");
             let id = release_id(&release.version)?;
@@ -187,7 +200,7 @@ pub fn commit_id(sha: &str) -> Result<String, String> {
     github::full_sha(sha).ok_or_else(|| "refusing to cache a short commit id".into())
 }
 
-fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
+fn build_local(cache: &Path, pulls: &[Pin], lock: &BuildLock) -> Result<Build, String> {
     ensure_tool("git")?;
     ensure_tool("cargo")?;
     let repo = ensure_repo(cache)?;
@@ -195,11 +208,11 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
     let label = picker::label(&numbers);
     let (sha, pins, tree) = if pulls.is_empty() {
         let sha = commit_id(&git::ok(&repo, &["rev-parse", "origin/main"])?)?;
-        let tree = stage(cache, &repo, &sha)?;
+        let tree = stage(cache, &repo, &sha, lock)?;
         (sha, vec![], tree)
     } else if pulls.len() == 1 {
         let sha = fetch_exact(&repo, pulls[0].number, &pulls[0].sha)?;
-        let tree = stage(cache, &repo, &sha)?;
+        let tree = stage(cache, &repo, &sha, lock)?;
         (
             sha.clone(),
             vec![Pin {
@@ -210,7 +223,7 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         )
     } else {
         let base = commit_id(&git::ok(&repo, &["rev-parse", "origin/main"])?)?;
-        let tree = stage(cache, &repo, &base)?;
+        let tree = stage(cache, &repo, &base, lock)?;
         let mut pins = Vec::new();
         let mut specs: Vec<(u64, String)> = Vec::new();
         for pin in pulls {
@@ -231,7 +244,7 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         let sha = commit_id(&git::ok(&tree, &["rev-parse", "HEAD"])?)?;
         (sha, pins, tree)
     };
-    finish_build(cache, &repo, &sha, &label, pins, tree)
+    finish_build(cache, &repo, &sha, &label, pins, tree, lock)
 }
 
 fn finish_build(
@@ -241,6 +254,7 @@ fn finish_build(
     label: &str,
     pins: Vec<Pin>,
     tree: PathBuf,
+    _lock: &BuildLock,
 ) -> Result<Build, String> {
     let id = commit_id(sha)?;
     paths::managed(cache, "bin", &id)?;
@@ -271,13 +285,59 @@ fn finish_build(
 }
 
 /// Compile one already-chosen commit of main. The cache key is that full SHA.
-fn build_pinned_main(cache: &Path, sha: &str) -> Result<Build, String> {
+fn build_pinned_main(cache: &Path, sha: &str, lock: &BuildLock) -> Result<Build, String> {
     ensure_tool("git")?;
     ensure_tool("cargo")?;
     let repo = ensure_repo(cache)?;
     let sha = fetch_pinned(&repo, sha)?;
-    let tree = stage(cache, &repo, &sha)?;
-    finish_build(cache, &repo, &sha, "main", Vec::new(), tree)
+    let tree = stage(cache, &repo, &sha, lock)?;
+    finish_build(cache, &repo, &sha, "main", Vec::new(), tree, lock)
+}
+
+/// Fetches main from the trusted URL into the cache's clone. Returns the
+/// clone and the commit its `refs/remotes/origin/main` now names.
+pub fn fetch_main(cache: &Path, _lock: &BuildLock) -> Result<(PathBuf, String), String> {
+    ensure_tool("git")?;
+    let repo = ensure_repo(cache)?;
+    let sha = main_ref(&repo)?;
+    Ok((repo, sha))
+}
+
+fn main_ref(repo: &Path) -> Result<String, String> {
+    commit_id(&git::ok(
+        repo,
+        &["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+    )?)
+}
+
+/// Compiles ax-dev itself at the commit the clone's `origin/main` names,
+/// the way axio is compiled. It takes no commit from its caller, so nothing
+/// an API says can choose what is built. Returns that commit and the binary
+/// inside its tree.
+pub fn build_ax_dev(
+    cache: &Path,
+    repo: &Path,
+    lock: &BuildLock,
+) -> Result<(String, PathBuf), String> {
+    ensure_tool("cargo")?;
+    let sha = main_ref(repo)?;
+    let tree = stage(cache, repo, &sha, lock)?;
+    eprintln!("ax-dev: building ax-dev at {}", short_sha(&sha));
+    let status = Command::new("cargo")
+        .current_dir(&tree)
+        .args(["build", "--release", "--locked", "-p", "axio-dev"])
+        .env("CARGO_TARGET_DIR", tree.join("target"))
+        .env("AX_DEV_COMMIT", &sha)
+        .status()
+        .map_err(|e| format!("cargo: {e}"))?;
+    if !status.success() {
+        return Err("the ax-dev build failed".into());
+    }
+    let bin = tree
+        .join("target")
+        .join("release")
+        .join(format!("ax-dev{}", std::env::consts::EXE_SUFFIX));
+    Ok((sha, bin))
 }
 
 /// A file already on disk is reused only when state recorded its digest and
@@ -540,7 +600,9 @@ fn fetch_pinned(repo: &Path, sha: &str) -> Result<String, String> {
     Ok(want)
 }
 
-fn stage(cache: &Path, repo: &Path, sha: &str) -> Result<PathBuf, String> {
+/// Checks `sha` out in its own tree. The lock is what keeps
+/// [`sweep_trees`] from removing that tree while it is being built.
+fn stage(cache: &Path, repo: &Path, sha: &str, _lock: &BuildLock) -> Result<PathBuf, String> {
     let id = commit_id(sha)?;
     let tree = paths::managed(cache, "trees", &id)?;
     if tree.exists() {
@@ -683,9 +745,10 @@ fn copy_binary(from: &Path, to: &Path) -> Result<String, String> {
 
 /// Deletes a build's tree and binary. A bad id or a symlink anywhere inside
 /// the cache is an error, and nothing outside the cache is removed.
-/// The link check runs again immediately before each delete.
-pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
-    remove_tree(cache, id)?;
+/// The link check runs again immediately before each delete. The lock keeps
+/// a build of the same commit from staging that tree meanwhile.
+pub fn discard(cache: &Path, id: &str, lock: &BuildLock) -> Result<(), String> {
+    remove_tree(cache, id, lock)?;
     let bin = paths::managed(cache, "bin", id)?;
     if std::fs::symlink_metadata(&bin).is_ok() {
         paths::recheck(cache, &bin)?;
@@ -696,7 +759,7 @@ pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
 
 /// Removes one build's tree: `git worktree remove --force`, then whatever
 /// is left, each step behind the link checks of `paths`.
-fn remove_tree(cache: &Path, id: &str) -> Result<(), String> {
+fn remove_tree(cache: &Path, id: &str, _lock: &BuildLock) -> Result<(), String> {
     let tree = paths::managed(cache, "trees", id)?;
     if std::fs::symlink_metadata(&tree).is_ok() {
         paths::recheck(cache, &tree)?;
@@ -736,18 +799,19 @@ fn kept_trees(state: &State) -> Vec<String> {
 /// [`kept_trees`]. A tree holds a full cargo target folder and a binary does
 /// not, so `state::remember` keeps three binaries and only two trees stay.
 /// A tree no build in state owns, such as one left by a build that failed,
-/// is removed too. A rebuild in progress holds the worker lock and may be
-/// staging a tree that is not in state yet, so nothing is removed then; the
-/// sweep takes that lock itself so no rebuild starts inside it. Returns the
-/// ids removed.
+/// is removed too. Every build, in the foreground or the background, holds
+/// the build lock and may be staging a tree that is not in state yet, so
+/// nothing is removed then; the sweep takes that lock itself so no build
+/// starts inside it. Returns the ids removed.
 pub fn sweep_trees(cache: &Path) -> Result<Vec<String>, String> {
-    if !claim_worker(cache)? {
+    let Some(lock) = try_lock(cache)? else {
         return Ok(Vec::new());
-    }
-    let _held = WorkerGuard {
-        cache: cache.to_path_buf(),
-        release: true,
     };
+    sweep_trees_locked(cache, &lock)
+}
+
+/// [`sweep_trees`] for a caller that already holds the build lock.
+pub fn sweep_trees_locked(cache: &Path, lock: &BuildLock) -> Result<Vec<String>, String> {
     let keep = kept_trees(&state::load(cache));
     let trees = paths::absolute_dir(cache.to_path_buf()).join("trees");
     let entries = match std::fs::read_dir(&trees) {
@@ -763,10 +827,36 @@ pub fn sweep_trees(cache: &Path) -> Result<Vec<String>, String> {
         if !paths::valid_id(&id) || keep.contains(&id) {
             continue;
         }
-        remove_tree(cache, &id)?;
+        remove_tree(cache, &id, lock)?;
         removed.push(id);
     }
     Ok(removed)
+}
+
+/// Takes the build lock, gets a build from `get`, records it as the
+/// running build, deletes the builds that pushed out and sweeps old trees,
+/// all under that one lock: no other build can stage a tree between the
+/// build and the deletes. A tree that cannot be swept is reported, not
+/// fatal: the build itself is ready.
+pub fn build_and_install(
+    cache: &Path,
+    get: impl FnOnce(&BuildLock) -> Result<Build, String>,
+) -> Result<Build, String> {
+    let lock = lock_builds(cache)?;
+    let built = get(&lock)?;
+    let dropped = state::edit(cache, |state| {
+        state.generation = state.generation.saturating_add(1);
+        let dropped = install(state, built.clone());
+        state.fallback = None;
+        dropped
+    })?;
+    for old in dropped {
+        discard(cache, &old.id, &lock)?;
+    }
+    if let Err(err) = sweep_trees_locked(cache, &lock) {
+        eprintln!("ax-dev: {err}");
+    }
+    Ok(built)
 }
 
 /// Records `built` as the running build. The caller clears a fallback and
@@ -824,8 +914,9 @@ fn lock_path(cache: &Path) -> PathBuf {
     cache.join("rebuilding")
 }
 
-/// `true` when this process created the lock. A live worker, recorded by pid,
-/// keeps it; a dead pid or a lock older than two hours can be taken over.
+/// `true` when this process created the lock. A live process, recorded by
+/// pid, keeps it however long its build takes; a dead pid, or a lock older
+/// than two hours that names no pid, can be taken over.
 ///
 /// Reclaim renames the stale lock to a unique name and then `create_new`s
 /// the lock path. Only the rename that succeeds may go on to create it.
@@ -880,36 +971,119 @@ fn stale_lock(path: &Path) -> bool {
     let pid = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| text.trim().parse::<u32>().ok());
+    // Age alone never frees a lock a live process holds: a cold build of a
+    // pull request with a slow machine can take hours, and its tree would
+    // be swept from under it. A reused pid keeps the lock until that
+    // process exits; the waiting message names the file to delete.
     match pid {
-        Some(pid) if pid_alive(pid) => old,
-        Some(_) => true,
+        Some(pid) => liveness(pid) == Liveness::Dead,
         None => old,
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    Alive,
+    Dead,
+    Unknown,
+}
+
+/// Whether the process that wrote a lock still runs. Only `Dead` frees it.
+fn liveness(pid: u32) -> Liveness {
     if pid == 0 {
-        return false;
+        return Liveness::Dead;
     }
     #[cfg(unix)]
     {
-        Command::new("kill")
+        match Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .is_ok_and(|status| status.success())
+        {
+            Ok(status) if status.success() => Liveness::Alive,
+            Ok(_) => Liveness::Dead,
+            Err(_) => Liveness::Unknown,
+        }
     }
     #[cfg(not(unix))]
     {
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        // The whole list, not a filtered one: an empty filtered answer is a
+        // localized sentence, not proof that the process is gone.
+        match Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+        {
+            Ok(out) => tasklist_liveness(
+                out.status.success(),
+                &String::from_utf8_lossy(&out.stdout),
+                pid,
+                std::process::id(),
+            ),
+            Err(_) => Liveness::Unknown,
+        }
+    }
+}
+
+/// Reads `tasklist /FO CSV /NH`. `Dead` needs a successful run whose every
+/// line parses as a quoted CSV row with a numeric pid, whose rows include
+/// this process (`me`), and none of which is `pid`. Anything less is
+/// `Unknown`, so a lock is never taken from a process that may be running.
+#[cfg_attr(unix, allow(dead_code))]
+fn tasklist_liveness(ok: bool, out: &str, pid: u32, me: u32) -> Liveness {
+    if !ok {
+        return Liveness::Unknown;
+    }
+    let mut pids = Vec::new();
+    for line in out.lines().filter(|line| !line.trim().is_empty()) {
+        let Some(fields) = csv_fields(line.trim_end()) else {
+            return Liveness::Unknown;
+        };
+        let Some(found) = fields.get(1).and_then(|field| field.parse::<u32>().ok()) else {
+            return Liveness::Unknown;
+        };
+        pids.push(found);
+    }
+    if !pids.contains(&me) {
+        Liveness::Unknown
+    } else if pids.contains(&pid) {
+        Liveness::Alive
+    } else {
+        Liveness::Dead
+    }
+}
+
+/// The fields of one CSV line, quotes removed and `""` read as `"`; `None`
+/// for a line that is not quoted CSV.
+#[cfg_attr(unix, allow(dead_code))]
+fn csv_fields(line: &str) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        if chars.next()? != '"' {
+            return None;
+        }
+        let mut field = String::new();
+        loop {
+            match chars.next()? {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                '"' => break,
+                c => field.push(c),
+            }
+        }
+        fields.push(field);
+        match chars.next() {
+            None => return Some(fields),
+            Some(',') => {}
+            Some(_) => return None,
+        }
     }
 }
 
@@ -933,12 +1107,49 @@ pub fn release_worker(cache: &Path) {
     let _ = std::fs::remove_file(lock_path(cache));
 }
 
-struct WorkerGuard {
+/// The build lock, held while a tree is staged, built or swept. Only this
+/// module makes one, so a function that takes `&BuildLock` cannot be called
+/// without it. Dropping it removes the lock file when it still names this
+/// process.
+pub struct BuildLock {
     cache: PathBuf,
     release: bool,
 }
 
-impl Drop for WorkerGuard {
+/// The lock, or `None` when another live process holds it.
+pub fn try_lock(cache: &Path) -> Result<Option<BuildLock>, String> {
+    if !claim_worker(cache)? {
+        return Ok(None);
+    }
+    Ok(Some(BuildLock {
+        cache: cache.to_path_buf(),
+        release: true,
+    }))
+}
+
+/// Waits until no other build holds the lock, then takes it. A build in the
+/// background finishes first; Ctrl-C stops waiting.
+pub fn lock_builds(cache: &Path) -> Result<BuildLock, String> {
+    let mut said = false;
+    loop {
+        if let Some(lock) = try_lock(cache)? {
+            return Ok(lock);
+        }
+        if !said {
+            let path = lock_path(cache);
+            let holder = std::fs::read_to_string(&path).unwrap_or_default();
+            eprintln!(
+                "ax-dev: waiting for another build (process {}) to finish; if none is running, delete {}",
+                holder.trim(),
+                path.display()
+            );
+            said = true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+impl Drop for BuildLock {
     fn drop(&mut self) {
         if !self.release {
             return;
@@ -979,12 +1190,8 @@ pub fn spawn_rebuild(
     generation: u64,
     fallback: bool,
 ) -> Result<(), String> {
-    if !claim_worker(cache)? {
+    let Some(mut claimed) = try_lock(cache)? else {
         return Ok(());
-    }
-    let mut claimed = WorkerGuard {
-        cache: cache.to_path_buf(),
-        release: true,
     };
     write_job(cache, pulls, generation, fallback)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1020,18 +1227,19 @@ pub fn worker() -> Result<(), String> {
     if let Some(warning) = paths::prepare_cache(&cache)? {
         eprintln!("ax-dev: {warning}");
     }
-    let _guard = WorkerGuard {
+    // The process that started this one took the lock and wrote this pid.
+    let lock = BuildLock {
         cache: cache.clone(),
         release: true,
     };
     let job = read_job(&cache)?;
     note_worker(&cache, std::process::id())?;
-    let built = provide(&cache, &job.pulls)?;
+    let built = provide_locked(&cache, &job.pulls, &lock)?;
     let published = state::edit(&cache, |state| {
         state::publish_pending(state, job.generation, built.clone(), job.fallback)
     })?;
     if !published {
-        let _ = discard(&cache, &built.id);
+        let _ = discard(&cache, &built.id, &lock);
     }
     Ok(())
 }
@@ -1071,7 +1279,8 @@ mod tests {
         std::fs::write(victim.join("secret"), b"keep").unwrap();
         std::fs::create_dir_all(cache.join("bin")).unwrap();
         std::fs::create_dir_all(cache.join("trees")).unwrap();
-        let err = discard(&cache, "../../victim").unwrap_err();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let err = discard(&cache, "../../victim", &lock).unwrap_err();
         assert!(err.contains("refusing"), "{err}");
         assert!(
             victim.join("secret").is_file(),
@@ -1089,7 +1298,8 @@ mod tests {
         std::fs::write(outside.join("abcd").join("secret"), b"keep").unwrap();
         std::fs::create_dir_all(&cache).unwrap();
         std::os::unix::fs::symlink(&outside, cache.join("bin")).unwrap();
-        let err = discard(&cache, "abcd").unwrap_err();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let err = discard(&cache, "abcd", &lock).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(
             outside.join("abcd").join("secret").is_file(),
@@ -1106,7 +1316,9 @@ mod tests {
         std::fs::write(real.join("bin").join("abcd").join("secret"), b"keep").unwrap();
         let cache = root.0.join("cache");
         std::os::unix::fs::symlink(&real, &cache).unwrap();
-        let err = discard(&cache, "abcd").unwrap_err();
+        // The lock lives elsewhere so taking it writes nothing through the link.
+        let lock = try_lock(&root.0.join("lock")).unwrap().unwrap();
+        let err = discard(&cache, "abcd", &lock).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(
             real.join("bin").join("abcd").join("secret").is_file(),
@@ -1129,8 +1341,9 @@ mod tests {
             git(&repo, &["commit", "-q", "-m", "c"]);
             shas.push(rev(&repo));
         }
+        let lock = try_lock(&cache).unwrap().unwrap();
         for sha in &shas {
-            stage(&cache, &repo, sha).unwrap();
+            stage(&cache, &repo, sha, &lock).unwrap();
             let bin = paths::binary(&cache, sha);
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
             std::fs::write(&bin, b"axio").unwrap();
@@ -1200,11 +1413,71 @@ mod tests {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "c"]);
         let orphan = rev(&repo);
-        stage(&cache, &repo, &orphan).unwrap();
+        {
+            let lock = try_lock(&cache).unwrap().unwrap();
+            stage(&cache, &repo, &orphan, &lock).unwrap();
+        }
         let removed = sweep_trees(&cache).unwrap();
         assert_eq!(removed, [orphan.as_str()]);
         assert!(!cache.join("trees").join(&orphan).exists());
         assert!(sweep_trees(&cache).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tree_another_build_stages_after_provide_returns_survives_the_install() {
+        let (_root, cache, repo, s) = planted("install-race", 3);
+        saved(&cache, Some(&s[0]), &[&s[0], &s[1], &s[2]], None);
+        std::fs::write(repo.join("b"), b"b").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "b"]);
+        let b = rev(&repo);
+        let bin = paths::binary(&cache, &b);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"axio").unwrap();
+        let built = Build {
+            id: b.clone(),
+            sha: b.clone(),
+            label: "main".into(),
+            built: "t".into(),
+            pulls: vec![],
+            dev_version: None,
+            run_id: None,
+            commit: None,
+            digest: None,
+        };
+        // Installing B pushes s[2] out. Another build of s[2] starts the
+        // moment this build stops providing, and stages its tree as soon as
+        // it holds the lock.
+        let mut other = None;
+        build_and_install(&cache, |_lock| {
+            let (cache, repo, evicted) = (cache.clone(), repo.clone(), s[2].clone());
+            other = Some(std::thread::spawn(move || {
+                loop {
+                    // Claim the moment the lock file is gone.
+                    if !lock_path(&cache).exists()
+                        && let Some(lock) = try_lock(&cache).unwrap()
+                    {
+                        let seen = state::load(&cache).current;
+                        stage(&cache, &repo, &evicted, &lock).unwrap();
+                        return seen;
+                    }
+                    std::hint::spin_loop();
+                }
+            }));
+            Ok(built)
+        })
+        .unwrap();
+        let seen = other.unwrap().join().unwrap();
+        assert_eq!(
+            seen.as_deref(),
+            Some(b.as_str()),
+            "another build took the lock before the install finished"
+        );
+        let tree = cache.join("trees").join(&s[2]);
+        assert!(
+            tree.join("f2").is_file(),
+            "the tree another build staged was deleted"
+        );
     }
 
     #[test]
@@ -1241,6 +1514,67 @@ mod tests {
         let err = sweep_trees(&cache).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(outside.join("secret").is_file());
+    }
+
+    /// A workspace whose `axio-dev` package builds an `ax-dev` that prints
+    /// `marker`.
+    fn tiny_ax_dev(repo: &Path, marker: &str) {
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/axio-dev\"]\nresolver = \"3\"\n",
+        )
+        .unwrap();
+        let krate = repo.join("crates").join("axio-dev");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"axio-dev\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"ax-dev\"\npath = \"src/main.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src").join("main.rs"),
+            format!("fn main() {{ print!(\"{marker}\"); }}\n"),
+        )
+        .unwrap();
+        let status = Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn self_update_builds_the_clones_main_and_nothing_else() {
+        let root = temp("self-build");
+        let cache = root.0.join("cache");
+        let repo = cache.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        tiny_ax_dev(&repo, "main");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "main"]);
+        let main = rev(&repo);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &main]);
+        // A fork's commit is in the clone and checked out; it must not build.
+        git(&repo, &["checkout", "-q", "-b", "fork"]);
+        tiny_ax_dev(&repo, "fork");
+        git(&repo, &["commit", "-q", "-am", "fork"]);
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let (sha, bin) = build_ax_dev(&cache, &repo, &lock).unwrap();
+        assert_eq!(sha, main);
+        let out = Command::new(&bin).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "main");
+        drop(lock);
+        let _ = git::run(
+            &repo,
+            &["worktree", "remove", "--force", &tree_dir_of(&cache, &main)],
+        );
+    }
+
+    fn tree_dir_of(cache: &Path, sha: &str) -> String {
+        paths::tree_dir(cache, sha).display().to_string()
     }
 
     #[test]
@@ -1404,7 +1738,8 @@ mod tests {
     #[test]
     fn a_combined_build_is_stamped_with_the_main_form_of_its_merge_commit() {
         let (root, repo, cache, s) = released("stamp-combine");
-        let tree = stage(&cache, &repo, &s[4]).unwrap();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let tree = stage(&cache, &repo, &s[4], &lock).unwrap();
         merge::merge_each(&tree, &[(173, s[5].as_str())]).unwrap();
         let merged = commit_id(&git::ok(&tree, &["rev-parse", "HEAD"]).unwrap()).unwrap();
         // First-parent from the merge commit follows main to v0.13.1; the
@@ -1445,13 +1780,14 @@ mod tests {
             run(&[], &repo),
             "main"
         );
-        let pr_tree = stage(&cache, &repo, &s[5]).unwrap();
+        let lock = try_lock(&cache).unwrap().unwrap();
+        let pr_tree = stage(&cache, &repo, &s[5], &lock).unwrap();
         assert_eq!(
             dev_stamp(&repo, TOML, &s[5], "#173"),
             run(&["--pr", "173"], &pr_tree),
             "a pull request"
         );
-        let main_tree = stage(&cache, &repo, &s[4]).unwrap();
+        let main_tree = stage(&cache, &repo, &s[4], &lock).unwrap();
         merge::merge_each(&main_tree, &[(173, s[5].as_str())]).unwrap();
         let merged = commit_id(&git::ok(&main_tree, &["rev-parse", "HEAD"]).unwrap()).unwrap();
         assert_eq!(
@@ -1550,8 +1886,101 @@ mod tests {
         .unwrap();
         drop(file);
         assert!(
+            !claim_worker(cache).unwrap(),
+            "a lock held by a live process was taken because it is old"
+        );
+        std::fs::write(cache.join("rebuilding"), "").unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(cache.join("rebuilding"))
+            .unwrap();
+        file.set_modified(
+            std::time::SystemTime::now()
+                .checked_sub(Duration::from_secs(3 * 3600))
+                .unwrap(),
+        )
+        .unwrap();
+        drop(file);
+        assert!(
             claim_worker(cache).unwrap(),
-            "a lock older than two hours is stale"
+            "an old lock that names no process is stale"
+        );
+    }
+
+    #[test]
+    fn only_a_complete_windows_process_list_can_call_a_pid_dead() {
+        let me = 4000;
+        let list = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
+                    \"foo,bar.exe\",\"1234\",\"Console\",\"1\",\"9,000 K\"\r\n\
+                    \"say \"\"hi\"\".exe\",\"77\",\"Console\",\"1\",\"1,024 K\"\r\n\
+                    \"ax-dev.exe\",\"4000\",\"Console\",\"1\",\"2,048 K\"\r\n";
+        // A comma inside a quoted name does not shift the pid column.
+        assert_eq!(tasklist_liveness(true, list, 1234, me), Liveness::Alive);
+        assert_eq!(tasklist_liveness(true, list, 77, me), Liveness::Alive);
+        assert_eq!(tasklist_liveness(true, list, 12, me), Liveness::Dead);
+        assert_eq!(tasklist_liveness(true, list, 123, me), Liveness::Dead);
+        // Anything short of a list that includes this process is unknown.
+        assert_eq!(tasklist_liveness(false, list, 12, me), Liveness::Unknown);
+        assert_eq!(tasklist_liveness(true, "", 12, me), Liveness::Unknown);
+        assert_eq!(
+            tasklist_liveness(
+                true,
+                "INFO: No tasks are running which match the specified criteria.\r\n",
+                12,
+                me
+            ),
+            Liveness::Unknown
+        );
+        assert_eq!(tasklist_liveness(true, list, 12, 5555), Liveness::Unknown);
+        assert_eq!(
+            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\r\n", 12, me),
+            Liveness::Unknown,
+            "an unterminated quote"
+        );
+        assert_eq!(
+            tasklist_liveness(true, "\"ax-dev.exe\",\"4000\"\r\n\"x\",\"n/a\"\r\n", 12, me),
+            Liveness::Unknown,
+            "a pid that is not a number"
+        );
+    }
+
+    #[test]
+    fn a_foreground_build_waits_for_the_build_lock() {
+        let root = temp("foreground");
+        let cache = root.0.join("cache");
+        paths::prepare_cache(&cache).unwrap();
+        // A file where the clone belongs stops the build at its first step,
+        // before any network.
+        std::fs::write(cache.join("src"), b"not a clone").unwrap();
+        assert!(claim_worker(&cache).unwrap());
+        let pins = vec![
+            Pin {
+                number: 1,
+                sha: "a".repeat(40),
+            },
+            Pin {
+                number: 2,
+                sha: "b".repeat(40),
+            },
+        ];
+        let building = {
+            let cache = cache.clone();
+            std::thread::spawn(move || provide(&cache, &pins))
+        };
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(1500) {
+            assert!(
+                !building.is_finished(),
+                "a foreground build ran while another build held the lock"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        release_worker(&cache);
+        let err = building.join().unwrap().unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+        assert!(
+            claim_worker(&cache).unwrap(),
+            "the foreground build kept the lock after it stopped"
         );
     }
 

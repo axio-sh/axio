@@ -11,6 +11,7 @@ use axio_dev::github;
 use axio_dev::keys;
 use axio_dev::paths;
 use axio_dev::picker::{self, Action};
+use axio_dev::self_update::{self, Outcome};
 use axio_dev::state::{self, Pin, Source, State};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -52,7 +53,8 @@ fn cache() -> Result<PathBuf, String> {
 fn pick() -> Result<(), String> {
     let cache = cache()?;
     offer_keys(&cache)?;
-    let pulls = github::open_pulls(&github::api_base())?;
+    let mut pulls = github::open_pulls(&github::api_base())?;
+    github::mark_binary_changes(&github::api_base(), &mut pulls);
     let state = state::load(&cache);
     let release = paths::find_release(std::env::var_os("PATH").unwrap_or_default(), &cache);
     let items = picker::items(&pulls, &state.builds, state.current.as_deref(), release);
@@ -63,25 +65,27 @@ fn pick() -> Result<(), String> {
     let line = read_line()?;
     let action = picker::choose(&items, &line)?.action.clone();
     match action {
-        Action::Main => {
-            let built = compile::provide(&cache, &[])?;
-            finish(&cache, built)
-        }
+        Action::Main => build(&cache, &[]),
         Action::Pull(number) => {
             let sha = pulls
                 .iter()
                 .find(|pr| pr.number == number)
                 .map(|pr| pr.sha.clone())
                 .unwrap_or_default();
-            let built = compile::provide(&cache, &[Pin { number, sha }])?;
-            finish(&cache, built)
+            build(&cache, &[Pin { number, sha }])
         }
+        Action::Unchanged(number) => Err(picker::unchanged_line(number)),
         Action::Combine => {
             eprint!("Pull requests (173+175): ");
             let _ = io::stderr().flush();
             let spec = read_line()?;
             let open: Vec<u64> = pulls.iter().map(|pr| pr.number).collect();
-            let numbers = picker::combine_plan(&spec, &open)?;
+            let unchanged: Vec<u64> = pulls
+                .iter()
+                .filter(|pr| !pr.changes_binary)
+                .map(|pr| pr.number)
+                .collect();
+            let numbers = picker::combine_plan(&spec, &open, &unchanged)?;
             let pins: Vec<Pin> = numbers
                 .iter()
                 .map(|n| Pin {
@@ -93,8 +97,7 @@ fn pick() -> Result<(), String> {
                         .unwrap_or_default(),
                 })
                 .collect();
-            let built = compile::provide(&cache, &pins)?;
-            finish(&cache, built)
+            build(&cache, &pins)
         }
         Action::Previous(id) => {
             let missing = state::edit(&cache, |state| {
@@ -146,29 +149,17 @@ fn pick() -> Result<(), String> {
     }
 }
 
-fn finish(cache: &Path, built: axio_dev::state::Build) -> Result<(), String> {
-    let label = built.label.clone();
-    let sha = check::short_sha(&built.sha).to_string();
-    let dropped = state::edit(cache, |state| {
-        state.generation = state.generation.saturating_add(1);
-        let dropped = compile::install(state, built.clone());
-        state.fallback = None;
-        dropped
-    })?;
-    for old in dropped {
-        compile::discard(cache, &old.id)?;
-    }
-    sweep(cache);
-    println!("ax-dev: ready {label} at {sha}; next launch uses it");
+/// Builds or downloads `pulls`, installs it and removes what it replaced,
+/// all under one hold of the build lock.
+fn build(cache: &Path, pulls: &[Pin]) -> Result<(), String> {
+    let built =
+        compile::build_and_install(cache, |lock| compile::provide_locked(cache, pulls, lock))?;
+    println!(
+        "ax-dev: ready {} at {}; next launch uses it",
+        built.label,
+        check::short_sha(&built.sha)
+    );
     Ok(())
-}
-
-/// Old trees go once a build is installed. One that cannot be removed is
-/// reported, not fatal: the build itself is ready.
-fn sweep(cache: &Path) {
-    if let Err(err) = compile::sweep_trees(cache) {
-        eprintln!("ax-dev: {err}");
-    }
 }
 
 fn status() -> Result<(), String> {
@@ -238,6 +229,7 @@ fn status_text(state: &State, cache: &Path, extra: &[String]) -> String {
 
 fn update() -> Result<(), String> {
     let cache = cache()?;
+    update_self(&cache);
     let state = state::load(&cache);
     let source = state
         .source
@@ -253,30 +245,41 @@ fn update() -> Result<(), String> {
             source.label,
             check::short_sha(&source.sha)
         ),
-        Notice::Ahead { pulls, .. } => {
-            let built = compile::provide(&cache, &pulls)?;
-            finish(&cache, built)?;
-        }
-        Notice::Rebuild { .. } => {
-            let built = compile::provide(&cache, &[])?;
-            finish(&cache, built)?;
-        }
+        Notice::Ahead { pulls, .. } => build(&cache, &pulls)?,
+        Notice::Rebuild { .. } => build(&cache, &[])?,
         Notice::Fallback { number, merged, .. } => {
             println!("{}", check::fallback_line(number, merged));
-            let built = compile::provide(&cache, &[])?;
-            finish(&cache, built)?;
+            build(&cache, &[])?;
         }
-        Notice::Local { .. } => {
-            // provide prints the ahead, behind, or diverged line, then builds.
-            let built = compile::provide(&cache, &[])?;
-            finish(&cache, built)?;
-        }
+        // provide prints the ahead, behind, or diverged line, then builds.
+        Notice::Local { .. } => build(&cache, &[])?,
         Notice::Unchecked { line } => println!("{line}"),
     }
     state::edit(&cache, |state| {
         state.checked = Some(check::now());
     })?;
     Ok(())
+}
+
+/// A failure here is reported and the dev build is still updated.
+fn update_self(cache: &Path) {
+    let manual = self_update::manual_command();
+    match self_update::update(cache) {
+        Ok(Outcome::Current) => {}
+        Ok(Outcome::Updated(sha)) => {
+            println!("ax-dev: updated ax-dev itself to {sha}; the next run uses it")
+        }
+        Ok(Outcome::Skipped(why)) => {
+            eprintln!(
+                "ax-dev: not updating ax-dev itself: {why}; to reinstall it from main: {manual}"
+            )
+        }
+        Err(e) => {
+            eprintln!(
+                "ax-dev: could not update ax-dev itself: {e}; to reinstall it from main: {manual}"
+            )
+        }
+    }
 }
 
 fn launch(args: &[String]) -> Result<(), String> {
@@ -304,8 +307,15 @@ fn launch(args: &[String]) -> Result<(), String> {
         .find(|build| build.id == id)
         .and_then(|build| build.digest.clone());
     if let Err(err) = download::guard_cached(&bin, digest.as_deref()) {
-        if download::rejects_cached(&err) {
-            let discarded = compile::discard(&cache, &id);
+        // Without the lock a build may be writing this id; the rejected
+        // build stays in state and the next launch removes it.
+        let lock = if download::rejects_cached(&err) {
+            compile::try_lock(&cache)?
+        } else {
+            None
+        };
+        if let Some(lock) = lock {
+            let discarded = compile::discard(&cache, &id, &lock);
             let _ = state::edit(&cache, |st| {
                 if st.current.as_deref() == Some(id.as_str()) {
                     st.current = None;
@@ -328,7 +338,12 @@ fn launch(args: &[String]) -> Result<(), String> {
     exec(&bin, args, &home)
 }
 
+/// Installs a finished background build. Skipped while another build holds
+/// the lock: the pending build stays and the next launch installs it.
 fn promote(cache: &Path) -> Result<(), String> {
+    let Some(lock) = compile::try_lock(cache)? else {
+        return Ok(());
+    };
     let action = state::edit(cache, |state| {
         let Some(pending) = state.pending.clone() else {
             return Promote::None;
@@ -356,15 +371,17 @@ fn promote(cache: &Path) -> Result<(), String> {
     })?;
     match action {
         Promote::None => Ok(()),
-        Promote::Discard(id) => compile::discard(cache, &id),
+        Promote::Discard(id) => compile::discard(cache, &id, &lock),
         Promote::Dropped(dropped) => {
             for old in dropped {
-                compile::discard(cache, &old.id)?;
+                compile::discard(cache, &old.id, &lock)?;
             }
             Ok(())
         }
     }?;
-    sweep(cache);
+    if let Err(err) = compile::sweep_trees_locked(cache, &lock) {
+        eprintln!("ax-dev: {err}");
+    }
     Ok(())
 }
 

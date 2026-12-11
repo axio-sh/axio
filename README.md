@@ -90,7 +90,7 @@ $env:AXIO_DEV = '1'; irm https://axio.sh/install.ps1 | iex; $env:AXIO_DEV = $nul
 ax-dev --pick     # main, an open pull request, several combined, a previous build, or the release
 ax-dev            # run the chosen build; arguments pass through (ax-dev -p "hello")
 ax-dev --status   # the build that is running, and where its settings live
-ax-dev --update   # build the current head of the chosen source
+ax-dev --update   # build the current head of the chosen source, and ax-dev itself when main changed it
 ax-dev --help
 ```
 
@@ -100,8 +100,10 @@ still main's head (a prerelease whose tag contains `-dev`, never GitHub's
 before it runs it. When main has moved past that commit, ax-dev says so and
 builds main's head locally. One pull request is its Actions artifact from
 `pr-build.yml`, and only when `gh` is installed and signed in; otherwise,
-and for several pull requests combined, ax-dev builds locally. Picking a
-pull request approves that exact commit. On launch, at most once an hour,
+and for several pull requests combined, ax-dev builds locally. A pull
+request that changes no file under `crates/` or the Cargo files is listed
+last as `no binary change` and is not built, since its build would be
+main's binary. Picking a pull request approves that exact commit. On launch, at most once an hour,
 ax-dev checks whether the chosen source moved. Main may update in the
 background (the checksummed `-dev` prerelease when it is still main's head,
 or a local build when main has moved past it or none is published). A pull
@@ -110,6 +112,14 @@ commits (abc1234); run ax-dev --update to build them`. `--update` is what
 builds that new commit. A pull request that merged or closed falls back to
 main once a main build is installed; until then the pull request build keeps
 running, and `--status` says so. Offline, the current build runs.
+
+ax-dev records the commit it was built from. When main has changed
+`crates/axio-dev`, a crate it uses by path such as `crates/axio-core`, or
+the workspace's build files since, `--update` builds ax-dev at main's head
+from its trusted clone, as it builds axio, and renames
+the new binary over the old one (on Windows the running one is moved aside
+first). An ax-dev built from local changes or from a commit that is not on
+main is left alone, with a notice and the install command that replaces it.
 
 A local build reports the version `scripts/dev-version.sh` gives its commit,
 the same as a downloaded dev build: for main, the next patch version after the

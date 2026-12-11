@@ -1,7 +1,9 @@
 //! The public GitHub API for axio-sh/axio. No token: pulls and releases are
-//! public. `AXIO_DEV_API` replaces the host in tests.
+//! public. The origin is fixed: tests pass a loopback base to each call, and
+//! nothing in the environment can point ax-dev at another API.
 
-use crate::picker::Pull;
+use crate::picker::{self, Pull};
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
@@ -9,10 +11,7 @@ use std::time::Duration;
 const MAX_BYTES: u64 = 256 << 20;
 
 pub fn api_base() -> String {
-    std::env::var("AXIO_DEV_API")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.github.com".into())
+    "https://api.github.com".into()
 }
 
 pub fn open_pulls(base: &str) -> Result<Vec<Pull>, String> {
@@ -47,6 +46,9 @@ pub struct Compare {
     pub behind_by: u64,
 }
 
+/// The most files GitHub lists in a comparison; a list this long may be cut.
+pub const LISTED: usize = 300;
+
 /// `base...head` on the public compare API. `ahead_by` is how many commits
 /// `head` is ahead of `base`.
 pub fn compare(base: &str, from: &str, to: &str, timeout: Duration) -> Result<Compare, String> {
@@ -62,6 +64,90 @@ pub fn compare(base: &str, from: &str, to: &str, timeout: Duration) -> Result<Co
         ahead_by: value["ahead_by"].as_u64().unwrap_or(0),
         behind_by: value["behind_by"].as_u64().unwrap_or(0),
     })
+}
+
+#[derive(Deserialize)]
+struct FilesReply {
+    status: String,
+    ahead_by: u64,
+    behind_by: u64,
+    files: Vec<FileEntry>,
+}
+
+#[derive(Deserialize)]
+struct FileEntry {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+}
+
+/// Every path `from...to` changed, a renamed file under both names (a file
+/// moved out of a folder changed that folder too). The answer must be
+/// complete and agree with itself: a known status, both counts, a `files`
+/// array whose entries each name a file, and counts that fit the status.
+/// Anything else is an error, which callers read as "may change anything".
+pub fn changed_files(
+    base: &str,
+    from: &str,
+    to: &str,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let url = format!(
+        "{}/repos/axio-sh/axio/compare/{from}...{to}",
+        base.trim_end_matches('/')
+    );
+    let (body, _) = get(&url, timeout, true)?;
+    let reply: FilesReply = serde_json::from_slice(&body).map_err(|e| format!("compare: {e}"))?;
+    let (ahead, behind, listed) = (reply.ahead_by, reply.behind_by, !reply.files.is_empty());
+    let consistent = match reply.status.as_str() {
+        "identical" => ahead == 0 && behind == 0 && !listed,
+        "ahead" => ahead > 0 && behind == 0,
+        "behind" => ahead == 0 && behind > 0 && !listed,
+        "diverged" => ahead > 0 && behind > 0,
+        _ => false,
+    };
+    if !consistent {
+        return Err(format!(
+            "compare: an answer that does not add up ({} ahead {ahead} behind {behind})",
+            reply.status
+        ));
+    }
+    let mut paths = Vec::new();
+    for file in reply.files {
+        if file.filename.is_empty() {
+            return Err("compare: a file without a name".into());
+        }
+        paths.push(file.filename);
+        paths.extend(file.previous_filename.filter(|p| !p.is_empty()));
+    }
+    Ok(paths)
+}
+
+/// Marks each pull request whose files, compared with main, change nothing
+/// the binary is built from. A pull whose files cannot be listed keeps
+/// `changes_binary`.
+pub fn mark_binary_changes(base: &str, pulls: &mut [Pull]) {
+    let timeout = Duration::from_secs(15);
+    // A few at a time: one request each, on the unauthenticated rate limit.
+    for chunk in pulls.chunks_mut(8) {
+        std::thread::scope(|scope| {
+            let asks: Vec<_> = chunk
+                .iter()
+                .map(|pr| {
+                    let sha = full_sha(&pr.sha);
+                    scope.spawn(move || {
+                        let sha = sha?;
+                        changed_files(base, "main", &sha, timeout).ok()
+                    })
+                })
+                .collect();
+            for (pr, ask) in chunk.iter_mut().zip(asks) {
+                if let Ok(Some(files)) = ask.join() {
+                    pr.changes_binary = picker::changes_binary(&files);
+                }
+            }
+        });
+    }
 }
 
 pub fn commit_sha(base: &str, rev: &str, timeout: Duration) -> Result<String, String> {
@@ -183,6 +269,7 @@ fn parse_pulls(value: &Value) -> Result<Vec<Pull>, String> {
             draft: item["draft"].as_bool().unwrap_or(false),
             state: item["state"].as_str().unwrap_or("open").to_string(),
             sha: item["head"]["sha"].as_str().unwrap_or("").to_string(),
+            changes_binary: true,
         });
     }
     Ok(out)
@@ -247,5 +334,141 @@ pub mod fake {
             }
         });
         base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints `api_base()` when run as the child of the test below.
+    #[test]
+    fn api_base_in_a_child() {
+        if std::env::var_os("AX_DEV_API_PROBE").is_some() {
+            println!("API={}", api_base());
+        }
+    }
+
+    #[test]
+    fn the_environment_cannot_move_the_api_origin() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "github::tests::api_base_in_a_child",
+                "--nocapture",
+            ])
+            .env("AX_DEV_API_PROBE", "1")
+            .env("AXIO_DEV_API", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(
+            text.contains("API=https://api.github.com\n"),
+            "the API origin followed the environment: {text}"
+        );
+    }
+
+    #[test]
+    fn a_comparison_lists_every_path_it_changed_including_renames() {
+        let body = br#"{"status":"ahead","ahead_by":2,"behind_by":0,"files":[
+            {"filename":".github/workflows/ci.yml","status":"modified"},
+            {"filename":"crates/axio-core/src/new.rs","status":"renamed",
+             "previous_filename":"crates/axio-dev/src/old.rs"}]}"#;
+        let base = fake::serve(vec![("/compare/a...b".into(), body.to_vec())]);
+        let got = changed_files(&base, "a", "b", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            got,
+            [
+                ".github/workflows/ci.yml",
+                "crates/axio-core/src/new.rs",
+                "crates/axio-dev/src/old.rs"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pull_whose_files_are_not_known_still_counts_as_a_change() {
+        let ci = "c".repeat(40);
+        let core = "d".repeat(40);
+        let unknown = "e".repeat(40);
+        let base = fake::serve(vec![
+            (
+                format!("/compare/main...{ci}"),
+                br#"{"status":"ahead","ahead_by":1,"behind_by":0,"files":[{"filename":".github/workflows/ci.yml"}]}"#.to_vec(),
+            ),
+            (
+                format!("/compare/main...{core}"),
+                br#"{"status":"ahead","ahead_by":1,"behind_by":0,"files":[{"filename":"crates/axio-core/src/agent.rs"}]}"#
+                    .to_vec(),
+            ),
+        ]);
+        let pull = |number: u64, sha: &str| Pull {
+            number,
+            title: String::new(),
+            author: String::new(),
+            draft: false,
+            state: "open".into(),
+            sha: sha.into(),
+            changes_binary: true,
+        };
+        let mut pulls = vec![
+            pull(1, &ci),
+            pull(2, &core),
+            pull(3, &unknown),
+            pull(4, "short"),
+        ];
+        mark_binary_changes(&base, &mut pulls);
+        let marks: Vec<bool> = pulls.iter().map(|p| p.changes_binary).collect();
+        assert_eq!(marks, [false, true, true, true]);
+    }
+
+    #[test]
+    fn an_incomplete_or_inconsistent_comparison_counts_as_a_binary_change() {
+        let bodies: Vec<(String, &[u8])> = vec![
+            // A complete answer that changes only CI: the control.
+            (
+                "a".repeat(40),
+                br#"{"status":"ahead","ahead_by":1,"behind_by":0,"files":[{"filename":".github/x.yml"}]}"#,
+            ),
+            ("b".repeat(40), br#"{"status":"ahead","ahead_by":1,"behind_by":0}"#),
+            ("c".repeat(40), br#"{"ahead_by":1,"behind_by":0,"files":[]}"#),
+            ("d".repeat(40), br#"{"status":"sideways","ahead_by":1,"behind_by":0,"files":[]}"#),
+            (
+                "e".repeat(40),
+                br#"{"status":"ahead","ahead_by":1,"behind_by":0,"files":[{"name":"x"}]}"#,
+            ),
+            (
+                "f".repeat(40),
+                br#"{"status":"identical","ahead_by":0,"behind_by":0,"files":[{"filename":"README.md"}]}"#,
+            ),
+            (
+                "0".repeat(40),
+                br#"{"status":"ahead","ahead_by":0,"behind_by":0,"files":[{"filename":"README.md"}]}"#,
+            ),
+            ("1".repeat(40), br#"{"status":"ahead","ahead_by":1,"behind_by":0,"files":{}}"#),
+        ];
+        let base = fake::serve(
+            bodies
+                .iter()
+                .map(|(sha, body)| (format!("/compare/main...{sha}"), body.to_vec()))
+                .collect(),
+        );
+        let mut pulls: Vec<Pull> = bodies
+            .iter()
+            .enumerate()
+            .map(|(i, (sha, _))| Pull {
+                number: i as u64,
+                title: String::new(),
+                author: String::new(),
+                draft: false,
+                state: "open".into(),
+                sha: sha.clone(),
+                changes_binary: true,
+            })
+            .collect();
+        mark_binary_changes(&base, &mut pulls);
+        let marks: Vec<bool> = pulls.iter().map(|p| p.changes_binary).collect();
+        assert_eq!(marks, [false, true, true, true, true, true, true, true]);
     }
 }
