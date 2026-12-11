@@ -45,9 +45,6 @@ fn own_file(path: &str) -> bool {
         )
 }
 
-/// GitHub lists at most this many files in a comparison.
-const LISTED: usize = 300;
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
     Current,
@@ -61,7 +58,7 @@ pub fn plan(compare: &Compare) -> Plan {
     match compare.status.as_str() {
         "identical" => Plan::Current,
         "ahead" => {
-            if compare.files.len() >= LISTED || compare.files.iter().any(|f| own_file(f)) {
+            if compare.files.len() >= github::LISTED || compare.files.iter().any(|f| own_file(f)) {
                 Plan::Rebuild
             } else {
                 Plan::Current

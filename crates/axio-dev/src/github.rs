@@ -1,7 +1,7 @@
 //! The public GitHub API for axio-sh/axio. No token: pulls and releases are
 //! public. `AXIO_DEV_API` replaces the host in tests.
 
-use crate::picker::Pull;
+use crate::picker::{self, Pull};
 use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
@@ -46,9 +46,12 @@ pub struct Compare {
     pub ahead_by: u64,
     pub behind_by: u64,
     /// Every path the comparison changed, renamed files under both names.
-    /// GitHub lists at most 300.
+    /// GitHub lists at most [`LISTED`].
     pub files: Vec<String>,
 }
+
+/// The most files GitHub lists in a comparison; a list this long may be cut.
+pub const LISTED: usize = 300;
 
 /// `base...head` on the public compare API. `ahead_by` is how many commits
 /// `head` is ahead of `base`.
@@ -66,6 +69,33 @@ pub fn compare(base: &str, from: &str, to: &str, timeout: Duration) -> Result<Co
         behind_by: value["behind_by"].as_u64().unwrap_or(0),
         files: changed_paths(&value["files"]),
     })
+}
+
+/// Marks each pull request whose files, compared with main, change nothing
+/// the binary is built from. A pull whose files cannot be listed keeps
+/// `changes_binary`.
+pub fn mark_binary_changes(base: &str, pulls: &mut [Pull]) {
+    let timeout = Duration::from_secs(15);
+    // A few at a time: one request each, on the unauthenticated rate limit.
+    for chunk in pulls.chunks_mut(8) {
+        std::thread::scope(|scope| {
+            let asks: Vec<_> = chunk
+                .iter()
+                .map(|pr| {
+                    let sha = full_sha(&pr.sha);
+                    scope.spawn(move || {
+                        let sha = sha?;
+                        compare(base, "main", &sha, timeout).ok()
+                    })
+                })
+                .collect();
+            for (pr, ask) in chunk.iter_mut().zip(asks) {
+                if let Ok(Some(found)) = ask.join() {
+                    pr.changes_binary = picker::changes_binary(&found.files);
+                }
+            }
+        });
+    }
 }
 
 /// The `filename` of each entry, and the `previous_filename` of a rename:
@@ -201,6 +231,7 @@ fn parse_pulls(value: &Value) -> Result<Vec<Pull>, String> {
             draft: item["draft"].as_bool().unwrap_or(false),
             state: item["state"].as_str().unwrap_or("open").to_string(),
             sha: item["head"]["sha"].as_str().unwrap_or("").to_string(),
+            changes_binary: true,
         });
     }
     Ok(out)
@@ -289,5 +320,41 @@ mod tests {
                 "crates/axio-dev/src/old.rs"
             ]
         );
+    }
+
+    #[test]
+    fn a_pull_whose_files_are_not_known_still_counts_as_a_change() {
+        let ci = "c".repeat(40);
+        let core = "d".repeat(40);
+        let unknown = "e".repeat(40);
+        let base = fake::serve(vec![
+            (
+                format!("/compare/main...{ci}"),
+                br#"{"status":"ahead","files":[{"filename":".github/workflows/ci.yml"}]}"#.to_vec(),
+            ),
+            (
+                format!("/compare/main...{core}"),
+                br#"{"status":"ahead","files":[{"filename":"crates/axio-core/src/agent.rs"}]}"#
+                    .to_vec(),
+            ),
+        ]);
+        let pull = |number: u64, sha: &str| Pull {
+            number,
+            title: String::new(),
+            author: String::new(),
+            draft: false,
+            state: "open".into(),
+            sha: sha.into(),
+            changes_binary: true,
+        };
+        let mut pulls = vec![
+            pull(1, &ci),
+            pull(2, &core),
+            pull(3, &unknown),
+            pull(4, "short"),
+        ];
+        mark_binary_changes(&base, &mut pulls);
+        let marks: Vec<bool> = pulls.iter().map(|p| p.changes_binary).collect();
+        assert_eq!(marks, [false, true, true, true]);
     }
 }

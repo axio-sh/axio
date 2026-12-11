@@ -53,7 +53,8 @@ fn cache() -> Result<PathBuf, String> {
 fn pick() -> Result<(), String> {
     let cache = cache()?;
     offer_keys(&cache)?;
-    let pulls = github::open_pulls(&github::api_base())?;
+    let mut pulls = github::open_pulls(&github::api_base())?;
+    github::mark_binary_changes(&github::api_base(), &mut pulls);
     let state = state::load(&cache);
     let release = paths::find_release(std::env::var_os("PATH").unwrap_or_default(), &cache);
     let items = picker::items(&pulls, &state.builds, state.current.as_deref(), release);
@@ -77,12 +78,18 @@ fn pick() -> Result<(), String> {
             let built = compile::provide(&cache, &[Pin { number, sha }])?;
             finish(&cache, built)
         }
+        Action::Unchanged(number) => Err(picker::unchanged_line(number)),
         Action::Combine => {
             eprint!("Pull requests (173+175): ");
             let _ = io::stderr().flush();
             let spec = read_line()?;
             let open: Vec<u64> = pulls.iter().map(|pr| pr.number).collect();
-            let numbers = picker::combine_plan(&spec, &open)?;
+            let unchanged: Vec<u64> = pulls
+                .iter()
+                .filter(|pr| !pr.changes_binary)
+                .map(|pr| pr.number)
+                .collect();
+            let numbers = picker::combine_plan(&spec, &open, &unchanged)?;
             let pins: Vec<Pin> = numbers
                 .iter()
                 .map(|n| Pin {
