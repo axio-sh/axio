@@ -9,6 +9,25 @@ pub mod openai;
 pub mod opencode;
 pub mod responses;
 
+macro_rules! request_object {
+    ($($key:literal: $value:expr),+ $(,)?) => {
+        $crate::provider::build_request_object(&mut [$(
+            ($key, serde_json::Value::from($value)),
+        )+])
+    };
+}
+use request_object;
+
+// Share the map insertion code across request shapes and move owned values in.
+#[inline(never)]
+fn build_request_object(fields: &mut [(&str, serde_json::Value)]) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    for (key, value) in fields {
+        object.insert((*key).to_owned(), std::mem::take(value));
+    }
+    serde_json::Value::Object(object)
+}
+
 /// Ollama's hosted models, which speak the OpenAI-compatible API.
 pub const OLLAMA_CLOUD: &str = "ollama-cloud";
 
