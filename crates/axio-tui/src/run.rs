@@ -768,6 +768,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ) {
                 Input::Line(line) => {
                     save_history(&line);
+                    // A prompt the user sends, or Enter on an empty one, lets
+                    // follow-ups that Esc held run after it; a command does not.
+                    if !line.trim_start().starts_with(['/', '!']) {
+                        term.follow_ups.release();
+                    }
                     prompt = line;
                 }
                 Input::Exit => break,
@@ -786,11 +791,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             .split_once(' ')
             .map_or((input, ""), |(c, r)| (c, r.trim()))
         {
-            ("", _) => {
-                // Enter on an empty prompt runs follow-ups that Esc held.
-                term.follow_ups.release();
-                continue;
-            }
+            ("", _) => continue,
             ("/queue", "") => {
                 let rows = term.follow_ups.lines();
                 if rows.is_empty() {
@@ -982,7 +983,6 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     }
                     None => input.to_string(),
                 };
-                term.follow_ups.release();
                 term.begin_turn();
                 let notes = shell_notes
                     .drain(..)
