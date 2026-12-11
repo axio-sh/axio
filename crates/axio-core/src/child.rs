@@ -283,7 +283,7 @@ impl Lines<'_> {
 }
 
 impl FrontEnd for Lines<'_> {
-    fn local_tool(&self, name: &str, _: &Value) -> bool {
+    fn local_tool(&self, name: &str) -> bool {
         !self.remote.iter().any(|tool| tool == name)
     }
 

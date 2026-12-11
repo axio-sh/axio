@@ -328,7 +328,7 @@ struct Tally {
 }
 
 impl FrontEnd for Tally {
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    fn local_tool(&self, _: &str) -> bool {
         true
     }
 

@@ -236,6 +236,7 @@ struct ReadBatch {
     replies: std::vec::IntoIter<mpsc::Receiver<WorkerEvent>>,
     cancel: Arc<AtomicBool>,
     http: Option<ureq::Agent>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ReadBatch {
@@ -243,6 +244,17 @@ impl ReadBatch {
         self.cancel.store(true, Ordering::Relaxed);
         if let Some(http) = self.http.take() {
             http.shutdown();
+        }
+    }
+}
+
+impl Drop for ReadBatch {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            if !worker.is_finished() {
+                self.stop();
+            }
+            let _ = worker.join();
         }
     }
 }
@@ -1325,43 +1337,70 @@ impl Agent {
             let mut stopped = false;
             let mut hook_stop = None;
             let mut images = Vec::new();
-            // Resolve all questions before starting any call. PreToolUse
-            // runs here because it can rewrite input or decide permission.
-            let mut pre_stop: Option<String> = None;
-            let mut calls = calls
-                .into_iter()
-                .map(|mut call| {
-                    stopped = stopped || ui.interrupted();
-                    let prepared =
-                        self.prepare_tool(&mut call, &stop, pre_stop.as_deref(), stopped, ui);
-                    if let PreparedTool::Done {
-                        stop: Some(reason), ..
-                    } = &prepared
-                    {
-                        pre_stop = Some(reason.clone());
-                    }
-                    (call, prepared)
-                })
-                .collect::<Vec<_>>()
-                .into_iter();
-            // Agent calls start together after the other tools finish.
-            let mut pending = Vec::new();
-            while let Some((first, _)) = calls.as_slice().first() {
+            let mut calls = calls.into_iter();
+            let mut prepared = Vec::new().into_iter();
+            loop {
                 stopped = stopped || ui.interrupted();
+                if prepared.as_slice().is_empty() {
+                    let Some(first) = calls.as_slice().first() else {
+                        break;
+                    };
+                    // Only a consecutive run of local reads can be approved
+                    // up front. Anything else checks the state left by the
+                    // preceding call, including when a hook rewrites input.
+                    let count = if !stopped && hook_stop.is_none() && self.parallel_tool(first, ui)
+                    {
+                        calls
+                            .as_slice()
+                            .iter()
+                            .take_while(|c| self.parallel_tool(c, ui))
+                            .count()
+                    } else {
+                        1
+                    };
+                    let mut pre_stop = None;
+                    prepared = calls
+                        .by_ref()
+                        .take(count)
+                        .map(|mut call| {
+                            stopped = stopped || ui.interrupted();
+                            let ready = self.prepare_tool(
+                                &mut call,
+                                &stop,
+                                pre_stop.as_deref().or(hook_stop.as_deref()),
+                                stopped,
+                                ui,
+                            );
+                            if let PreparedTool::Done {
+                                stop: Some(reason), ..
+                            } = &ready
+                            {
+                                pre_stop = Some(reason.clone());
+                            }
+                            (call, ready)
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter();
+                    stopped = stopped || ui.interrupted();
+                }
                 let count = if stopped || hook_stop.is_some() {
                     0
                 } else {
-                    calls
+                    prepared
                         .as_slice()
                         .iter()
                         .take(MAX_PARALLEL_TOOLS)
-                        .take_while(|call| self.parallel_tool(call, ui))
+                        .take_while(|(call, ready)| {
+                            self.parallel_tool(call, ui)
+                                && matches!(ready, PreparedTool::Run { refusal: None, .. })
+                        })
                         .count()
                 };
-                let mut reads = (count > 1 || count == 1 && first.name == "WebFetch")
-                    .then(|| self.start_reads(&calls.as_slice()[..count]));
-                for (call, prepared) in calls.by_ref().take(count.max(1)) {
-                    let result = match prepared {
+                let mut reads = (count > 1
+                    || count == 1 && prepared.as_slice()[0].0.name == "WebFetch")
+                    .then(|| self.start_reads(&prepared.as_slice()[..count]));
+                for (call, ready) in prepared.by_ref().take(count.max(1)) {
+                    let mut result = match ready {
                         PreparedTool::Done { result, stop } => {
                             hook_stop = hook_stop.or(stop);
                             result
@@ -1394,22 +1433,11 @@ impl Agent {
                             } else if call.name == "Agent"
                                 && let Some(host) = &self.subagents
                             {
-                                match self.plan_agent(&call, refusal, context, host, ui) {
-                                    Ok((context, plan)) => {
-                                        pending.push((
-                                            results.len(),
-                                            call.id.clone(),
-                                            call.input.clone(),
-                                            context,
-                                            plan,
-                                        ));
-                                        Ok(String::new())
-                                    }
-                                    Err((result, end)) => {
-                                        hook_stop = end;
-                                        result
-                                    }
-                                }
+                                let (result, end, cancelled) =
+                                    self.run_agent(&call, refusal, context, host, ui);
+                                stopped |= cancelled;
+                                hook_stop = end;
+                                result
                             } else {
                                 let (result, end, cancelled) =
                                     self.run_tool(&call, refusal, context, reads.as_mut(), ui);
@@ -1428,55 +1456,24 @@ impl Agent {
                         && matches!(&result, Ok(output) if output.starts_with("[image"))
                     {
                         let path = call.input["file_path"].as_str().unwrap_or_default();
-                        match crate::context::image_block(&tools::resolve(&self.cwd, path)) {
+                        match crate::context::image_block_polled(
+                            &tools::resolve(&self.cwd, path),
+                            &mut || ui.interrupted(),
+                        ) {
                             Ok((block, _)) => images.push(block),
+                            Err(e) if e == tools::STOPPED => {
+                                stopped = true;
+                                if let Some(reads) = &mut reads {
+                                    reads.stop();
+                                }
+                                result = Err(e);
+                            }
                             Err(e) => images.push(Block::Text {
                                 text: format!("[{path}: {e}]"),
                             }),
                         }
                     }
                     results.push(tool_result(call.id, result));
-                }
-            }
-            if !pending.is_empty() {
-                let host = self.subagents.clone().expect("pending agents have a host");
-                // SubagentStart: context hooks return joins the brief.
-                for (_, id, _, _, plan) in pending.iter_mut() {
-                    let role = plan.role.clone();
-                    let o = self.hook(
-                        Hook::SubagentStart,
-                        Some(&role),
-                        json!({"agent_id": id, "agent_type": role}),
-                        ui,
-                    );
-                    for c in o.context {
-                        plan.spec
-                            .task
-                            .push_str(&format!("\n\n[Context from a SubagentStart hook:]\n{c}"));
-                    }
-                }
-                let plans: Vec<_> = pending.iter().map(|p| &p.4).collect();
-                let skip = |why: String| -> Vec<crate::subagent::Finished> {
-                    plans
-                        .iter()
-                        .map(|_| crate::subagent::Finished {
-                            result: Err(why.clone()),
-                            session: None,
-                            spend: Default::default(),
-                        })
-                        .collect()
-                };
-                let outs = match (&hook_stop, stopped) {
-                    (Some(reason), _) => skip(format!("not run: a hook ended the turn ({reason})")),
-                    (None, true) => skip(format!("not run: {}", tools::STOPPED)),
-                    (None, false) => host.run_all(&plans, self.mcp.clone(), ui),
-                };
-                for ((slot, id, input, context, plan), done) in pending.into_iter().zip(outs) {
-                    let out = self.subagent_stop(&host, &id, &plan, done, ui);
-                    stopped = stopped || matches!(&out, Err(e) if e.ends_with(tools::STOPPED));
-                    let (out, end) = self.post_tool(&id, "Agent", &input, out, context, ui);
-                    hook_stop = hook_stop.or(end);
-                    results[slot] = tool_result(id, out);
                 }
             }
             // Images a Read or an MCP tool returned follow the results.
@@ -1866,16 +1863,12 @@ impl Agent {
     /// Adjacent local reads, searches and fetches can overlap. File changes
     /// and shell calls are barriers, including aliases of the same path.
     /// Tools with other side effects or front-end I/O stay in call order.
-    fn parallel_tool(
-        &self,
-        (call, prepared): &(ToolCall, PreparedTool),
-        ui: &dyn FrontEnd,
-    ) -> bool {
-        matches!(prepared, PreparedTool::Run { refusal: None, .. })
-            && matches!(call.name.as_str(), "Read" | "Grep" | "Glob" | "WebFetch")
+    fn parallel_tool(&self, call: &ToolCall, ui: &dyn FrontEnd) -> bool {
+        matches!(call.name.as_str(), "Read" | "Grep" | "Glob" | "WebFetch")
             && self.scope.is_none()
+            && self.tools.iter().any(|tool| tool.name == call.name)
             && !self.mcp.owns(&call.name)
-            && ui.local_tool(&call.name, &call.input)
+            && ui.local_tool(&call.name)
     }
 
     fn start_reads(&self, batch: &[(ToolCall, PreparedTool)]) -> ReadBatch {
@@ -1891,17 +1884,12 @@ impl Agent {
         let cancel = Arc::new(AtomicBool::new(false));
         let http = (modules.web && batch.iter().any(|(call, _)| call.name == "WebFetch"))
             .then(|| provider::http(Some(Duration::from_secs(30))));
-        let batch = ReadBatch {
-            replies: replies.into_iter(),
-            cancel: cancel.clone(),
-            http: http.clone(),
-        };
-        // The turn can shut down the HTTP connections and stop waiting on
-        // disk I/O. The supervisor owns the workers' inputs until they exit.
-        std::thread::spawn(move || {
+        let worker_cancel = cancel.clone();
+        let worker_http = http.clone();
+        let worker = std::thread::spawn(move || {
             std::thread::scope(|workers| {
                 for (name, input, tx) in jobs {
-                    let (cwd, cancel, http) = (&cwd, &cancel, &http);
+                    let (cwd, cancel, http) = (&cwd, &worker_cancel, &worker_http);
                     workers.spawn(move || {
                         let mut stopped = |_: Option<&str>| cancel.load(Ordering::Relaxed);
                         if !stopped(None) {
@@ -1917,7 +1905,12 @@ impl Agent {
                 }
             });
         });
-        batch
+        ReadBatch {
+            replies: replies.into_iter(),
+            cancel,
+            http,
+            worker: Some(worker),
+        }
     }
 
     fn run_tool(
@@ -2012,7 +2005,41 @@ impl Agent {
         result
     }
 
-    /// Plans an approved Agent call. The child starts after the other tools.
+    fn run_agent(
+        &self,
+        call: &ToolCall,
+        refusal: Option<String>,
+        context: Vec<String>,
+        host: &crate::subagent::Host,
+        ui: &mut dyn FrontEnd,
+    ) -> (Result<String, String>, Option<String>, bool) {
+        let (context, mut plan) = match self.plan_agent(call, refusal, context, host, ui) {
+            Ok(plan) => plan,
+            Err((result, stop)) => return (result, stop, false),
+        };
+        let role = plan.role.clone();
+        let start = self.hook(
+            Hook::SubagentStart,
+            Some(&role),
+            json!({"agent_id": call.id, "agent_type": role}),
+            ui,
+        );
+        for context in start.context {
+            plan.spec.task.push_str(&format!(
+                "\n\n[Context from a SubagentStart hook:]\n{context}"
+            ));
+        }
+        let done = host
+            .run_all(&[&plan], self.mcp.clone(), ui)
+            .pop()
+            .expect("one result per plan");
+        let result = self.subagent_stop(host, &call.id, &plan, done, ui);
+        let stopped = matches!(&result, Err(e) if e.ends_with(tools::STOPPED));
+        let (result, end) = self.post_tool(&call.id, &call.name, &call.input, result, context, ui);
+        (result, end, stopped)
+    }
+
+    /// Plans an approved Agent call before starting its child.
     #[allow(clippy::type_complexity)]
     fn plan_agent(
         &self,
@@ -2129,7 +2156,7 @@ mod tests {
         choices: Vec<Option<usize>>,
     }
     impl FrontEnd for Log {
-        fn local_tool(&self, _: &str, _: &Value) -> bool {
+        fn local_tool(&self, _: &str) -> bool {
             true
         }
 
@@ -3053,7 +3080,7 @@ mod tests {
         });
         struct StopOnRequests(mpsc::Receiver<()>);
         impl FrontEnd for StopOnRequests {
-            fn local_tool(&self, _: &str, _: &Value) -> bool {
+            fn local_tool(&self, _: &str) -> bool {
                 true
             }
 
@@ -3107,7 +3134,55 @@ mod tests {
     }
 
     #[test]
-    fn permissions_come_first_and_file_changes_keep_their_order() {
+    fn pre_tool_hooks_observe_the_completed_write() {
+        let dir = std::env::temp_dir().join(format!("axio-tool-hook-order-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "before").unwrap();
+        let mut agent = agent(|req, _| {
+            if req.messages.len() != 1 {
+                return reply(Vec::new(), Stop::EndTurn, 1);
+            }
+            let mut calls = vec![Block::ToolCall {
+                id: "write".into(),
+                name: "Write".into(),
+                input: json!({"file_path": "note.txt", "content": "after"}),
+            }];
+            calls.extend(bash("shell", "cat note.txt"));
+            calls.push(Block::ToolCall {
+                id: "read".into(),
+                name: "Read".into(),
+                input: json!({"file_path": "note.txt"}),
+            });
+            reply(calls, Stop::ToolUse, 1)
+        });
+        agent.cwd = dir.clone();
+        let command = format!(
+            r#"if grep -qx after '{}'; then printf '%s\n' '{{"systemMessage":"hook saw after"}}'; else printf '%s\n' '{{"systemMessage":"hook saw before"}}'; fi"#,
+            sh(&dir.join("note.txt"))
+        );
+        with_hooks(&mut agent, hook("PreToolUse", "Bash|Read", &command));
+        let mut log = Log::default();
+        let turn = agent.prompt("update and read the note", &mut log);
+        std::fs::remove_dir_all(dir).unwrap();
+        turn.unwrap();
+        assert_eq!(
+            log.events
+                .iter()
+                .filter(|event| event.starts_with("hook saw"))
+                .collect::<Vec<_>>(),
+            ["hook saw after", "hook saw after"]
+        );
+        let Message::User { content } = &agent.messages[2] else {
+            panic!("expected tool results");
+        };
+        assert!(
+            matches!(&content[2], Block::ToolResult { id, output, is_error: false }
+            if id == "read" && output == "after\n")
+        );
+    }
+
+    #[test]
+    fn effectful_calls_are_approved_and_run_in_order() {
         let dir = std::env::temp_dir().join(format!("axio-tool-order-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let mut agent = agent(|req, _| {
@@ -3148,15 +3223,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         turn.unwrap();
         assert_eq!(written.unwrap(), "two");
-        for (event, question) in log.events.iter().zip([
-            "permission Write note.txt?",
-            "permission Run `cat note.txt`?",
-            "permission Edit ./note.txt?",
-        ]) {
-            assert!(event.starts_with(question), "{event}");
+        for (index, question) in [
+            (0, "permission Write note.txt?"),
+            (3, "permission Run `cat note.txt`?"),
+            (6, "permission Edit ./note.txt?"),
+        ] {
+            assert!(log.events[index].starts_with(question), "{:?}", log.events);
+        }
+        for index in [0, 3, 6].into_iter().rev() {
+            log.events.remove(index);
         }
         assert_eq!(
-            &log.events[3..],
+            log.events,
             [
                 "tool Write",
                 "ok true",
@@ -3378,15 +3456,15 @@ mod tests {
     }
 
     #[test]
-    fn queued_agent_calls_do_not_start_once_the_turn_ends() {
+    fn an_agent_call_does_not_start_after_a_hook_stops_the_turn() {
         let mut agent = agent(|req, _| {
             if req.messages.len() == 1 {
-                let mut calls = vec![Block::ToolCall {
+                let mut calls = bash("b", "true");
+                calls.push(Block::ToolCall {
                     id: "a".into(),
                     name: "Agent".into(),
                     input: json!({"description": "d", "prompt": "p", "subagent_type": "explore"}),
-                }];
-                calls.extend(bash("b", "true"));
+                });
                 return reply(calls, Stop::ToolUse, 1);
             }
             reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
@@ -3408,7 +3486,7 @@ mod tests {
             panic!("results")
         };
         assert!(
-            matches!(&content[0], Block::ToolResult { id, output, is_error: true } if id == "a" && output.contains("not run")),
+            matches!(&content[1], Block::ToolResult { id, output, is_error: true } if id == "a" && output.contains("not run")),
             "{content:?}"
         );
     }

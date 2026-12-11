@@ -5,7 +5,7 @@ pub use crate::process::kill;
 pub use crate::text::strip_ansi;
 pub use crate::tool_types::{Modules, STOPPED, ToolSpec, WEB_SEARCH};
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -137,7 +137,8 @@ fn run_polled(
         return Err(format!("tool input was not valid JSON: {raw}"));
     }
     match name {
-        "Read" | "Write" | "Edit" => run_files(name, input, cwd, &mut Disk),
+        "Read" => read_disk(cwd, input, &mut || poll(None)),
+        "Write" | "Edit" => run_files(name, input, cwd, &mut Disk),
         "Bash" => bash(cwd, input, poll),
         other => Err(format!("unknown tool: {other}")),
     }
@@ -195,45 +196,130 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing string argument: {key}"))
 }
 
+fn read_disk(cwd: &Path, input: &Value, stop: &mut dyn FnMut() -> bool) -> Result<String, String> {
+    if stop() {
+        return Err(STOPPED.into());
+    }
+    let path = resolve(cwd, str_arg(input, "file_path")?);
+    let file = crate::path::open_regular(&path)?;
+    if crate::context::image_type(&path).is_some() {
+        return image_result(&path, &file);
+    }
+    read_page(&mut BufReader::new(file), &path, input, stop)
+}
+
 fn read(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, String> {
     let path = resolve(cwd, str_arg(input, "file_path")?);
     if crate::context::image_type(&path).is_some() {
-        // The agent attaches the image itself after the tool results.
-        let kb = std::fs::metadata(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .len()
-            .div_ceil(1024);
-        return Ok(format!(
-            "[image, {kb} KB: shown to you after the tool results]"
-        ));
+        return image_result(&path, &crate::path::open_regular(&path)?);
     }
-    let bytes = files.read(&path)?;
-    if bytes[..bytes.len().min(8192)].contains(&0) {
+    read_page(
+        &mut Cursor::new(files.read(&path)?),
+        &path,
+        input,
+        &mut || false,
+    )
+}
+
+fn image_result(path: &Path, file: &std::fs::File) -> Result<String, String> {
+    // The agent attaches the image itself after the tool results.
+    let kb = file
+        .metadata()
+        .map_err(|err| format!("{}: {err}", path.display()))?
+        .len()
+        .div_ceil(1024);
+    Ok(format!(
+        "[image, {kb} KB: shown to you after the tool results]"
+    ))
+}
+
+fn read_page(
+    reader: &mut dyn BufRead,
+    path: &Path,
+    input: &Value,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<String, String> {
+    let poll = |stop: &mut dyn FnMut() -> bool| {
+        if stop() {
+            Err(STOPPED.to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let error = |err: std::io::Error| format!("{}: {err}", path.display());
+    poll(stop)?;
+    let first = reader.fill_buf().map_err(error)?;
+    if first[..first.len().min(8192)].contains(&0) {
         return Err(format!(
             "{} is a binary file; inspect it with a command such as file or xxd",
             path.display()
         ));
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let offset = input["offset"].as_u64().unwrap_or(1).max(1) as usize;
-    let limit = input["limit"].as_u64().map(|n| n as usize);
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.is_empty() {
+    if first.is_empty() {
         return Ok(String::new());
     }
-    if offset > lines.len() {
+
+    // Skip earlier lines without storing them, even if one is very long.
+    let offset = input["offset"].as_u64().unwrap_or(1).max(1);
+    let mut line = 1;
+    let mut unterminated = false;
+    while line < offset {
+        poll(stop)?;
+        let chunk = reader.fill_buf().map_err(error)?;
+        if chunk.is_empty() {
+            let total = line - 1 + u64::from(unterminated);
+            return Err(format!("offset {offset} is past the end ({total} lines)"));
+        }
+        let mut used = chunk.len();
+        for (index, byte) in chunk.iter().enumerate() {
+            if *byte == b'\n' {
+                line += 1;
+                if line == offset {
+                    used = index + 1;
+                    break;
+                }
+            }
+        }
+        unterminated = chunk[used - 1] != b'\n';
+        reader.consume(used);
+    }
+
+    // One byte beyond the output budget distinguishes a full page from EOF.
+    // The BufReader can look ahead by one buffer, regardless of file size.
+    let mut bytes = Vec::new();
+    while bytes.len() <= MAX_BYTES {
+        poll(stop)?;
+        let chunk = reader.fill_buf().map_err(error)?;
+        if chunk.is_empty() {
+            break;
+        }
+        let used = chunk.len().min(MAX_BYTES + 1 - bytes.len());
+        bytes.extend_from_slice(&chunk[..used]);
+        reader.consume(used);
+    }
+    if bytes.is_empty() {
         return Err(format!(
             "offset {offset} is past the end ({} lines)",
-            lines.len()
+            offset - 1
         ));
     }
-    let end = limit
-        .map(|l| (offset - 1 + l).min(lines.len()))
-        .unwrap_or(lines.len());
+    let truncated = bytes.len() > MAX_BYTES;
+    if truncated {
+        let complete = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |end| end + 1);
+        bytes.truncate(complete);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let limit = input["limit"]
+        .as_u64()
+        .unwrap_or(u64::MAX)
+        .min(MAX_LINES as u64) as usize;
     let mut out = String::new();
     let mut shown = 0;
-    for line in &lines[offset - 1..end] {
-        if shown == MAX_LINES || out.len() + line.len() + 1 > MAX_BYTES {
+    for line in text.lines().take(limit) {
+        if out.len() + line.len() + 1 > MAX_BYTES {
             break;
         }
         out.push_str(line);
@@ -241,12 +327,23 @@ fn read(cwd: &Path, input: &Value, files: &mut dyn Files) -> Result<String, Stri
         shown += 1;
     }
     let last = offset - 1 + shown;
-    if last < lines.len() {
-        out.push_str(&format!(
-            "\n[showing lines {offset}-{last} of {}; continue with offset {}]",
-            lines.len(),
-            last + 1
-        ));
+    if truncated || shown < text.lines().count() as u64 {
+        if shown == 0 && limit > 0 {
+            let next = offset.saturating_add(1);
+            out.push_str(&format!(
+                "[line {offset} exceeds the 50 KB limit; continue with offset {next}]"
+            ));
+        } else {
+            let suffix = if truncated {
+                String::new()
+            } else {
+                format!(" of {}", offset - 1 + text.lines().count() as u64)
+            };
+            let next = last + 1;
+            out.push_str(&format!(
+                "\n[showing lines {offset}-{last}{suffix}; continue with offset {next}]"
+            ));
+        }
     }
     Ok(out)
 }
@@ -499,6 +596,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_refuses_a_fifo_without_waiting_for_input() {
+        let dir = std::env::temp_dir().join(format!("axio-read-fifo-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("note.txt");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let (send, result) = std::sync::mpsc::channel();
+        let worker_dir = dir.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(run(
+                "Read",
+                &json!({"file_path": "note.txt"}),
+                &worker_dir,
+                &mut || false,
+            ));
+        });
+        let result = result.recv_timeout(Duration::from_secs(2));
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
+        let error = result.expect("Read waited for FIFO input").unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn read_pages_a_large_file_without_counting_the_rest() {
+        use std::io::Seek;
+        let dir = tmp();
+        let path = dir.join("large.txt");
+        let input = json!({"file_path": "large.txt"});
+        let content = "line\n".repeat(MAX_LINES + 20_000);
+        std::fs::write(&path, &content).unwrap();
+        let result = run("Read", &input, &dir, &mut || false);
+        let mut polls = 0;
+        let cancelled = run("Read", &input, &dir, &mut || {
+            polls += 1;
+            polls == 4
+        });
+        let mut reader = BufReader::new(std::fs::File::open(&path).unwrap());
+        let streamed = read_page(&mut reader, &path, &input, &mut || false);
+        let consumed = reader.get_mut().stream_position().unwrap() as usize;
+        drop(reader);
+        std::fs::remove_dir_all(dir).unwrap();
+        let result = result.unwrap();
+        assert_eq!(result, streamed.unwrap());
+        assert_eq!(cancelled.unwrap_err(), STOPPED);
+        assert!(
+            consumed <= MAX_BYTES + 8193 && consumed < content.len(),
+            "{consumed} bytes"
+        );
+        assert!(result.starts_with(&"line\n".repeat(MAX_LINES)));
+        assert!(
+            result.ends_with("[showing lines 1-2000; continue with offset 2001]"),
+            "{}",
+            result.lines().last().unwrap()
+        );
     }
 
     #[test]

@@ -146,7 +146,7 @@ fn clean(s: &str) -> String {
 /// The read-only window does not run turns yet; the speed kit streams a
 /// recorded reply through here, and the next slice sends prompts.
 impl FrontEnd for Transcript {
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    fn local_tool(&self, _: &str) -> bool {
         true
     }
 

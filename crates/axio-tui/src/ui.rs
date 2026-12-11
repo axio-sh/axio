@@ -568,7 +568,7 @@ impl Term {
 }
 
 impl FrontEnd for Term {
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    fn local_tool(&self, _: &str) -> bool {
         true
     }
 

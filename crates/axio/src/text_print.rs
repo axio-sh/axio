@@ -76,7 +76,7 @@ fn plain(_: Style, line: &str) -> String {
 }
 
 impl FrontEnd for Plain<'_> {
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    fn local_tool(&self, _: &str) -> bool {
         true
     }
 

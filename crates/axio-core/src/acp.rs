@@ -1284,12 +1284,8 @@ impl FrontEnd for Turn<'_> {
         true
     }
 
-    fn local_tool(&self, name: &str, input: &Value) -> bool {
-        !(name == "Read"
-            && self.files.read
-            && input["file_path"]
-                .as_str()
-                .is_some_and(|path| crate::context::image_type(Path::new(path)).is_none()))
+    fn local_tool(&self, name: &str) -> bool {
+        name != "Read" || !self.files.read
     }
 
     /// Read, Write and Edit go through the client when it offers files, so
@@ -1473,7 +1469,7 @@ fn header_cwd(path: &Path) -> Option<String> {
 struct Quiet;
 
 impl FrontEnd for Quiet {
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    fn local_tool(&self, _: &str) -> bool {
         true
     }
 

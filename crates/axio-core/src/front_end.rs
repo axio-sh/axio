@@ -49,8 +49,8 @@ pub trait FrontEnd {
         None
     }
 
-    /// Whether this call can bypass `remote_tool` and run on a tool thread.
-    fn local_tool(&self, _: &str, _: &Value) -> bool {
+    /// Whether this tool always runs locally, including after a hook rewrites its input.
+    fn local_tool(&self, _: &str) -> bool {
         false
     }
 }
