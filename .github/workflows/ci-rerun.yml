@@ -3,7 +3,8 @@ name: ci-rerun
 # Hosted macOS arm64 runners run short: GitHub cancels a job that waited 15
 # minutes for one, before its first step, and main's ci run goes red with
 # nothing wrong in the commit. This reruns the failed jobs once, and only when
-# scripts/ci-unacquired.py (main's copy) finds that every failed job is such a
+# .github/scripts/ci-unacquired.py (main's
+# copy; workflow-guard holds any change to it for review) finds that every failed job is such a
 # macOS job. A second failure stays red for a maintainer.
 #
 # workflow_run runs this file as it is on main, never a pull request's copy.
@@ -37,7 +38,7 @@ jobs:
           # The token has no contents permission, so main's copy comes from
           # the public raw file at main's head, pinned by commit.
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/ci-unacquired.py" \
-            "https://raw.githubusercontent.com/$REPO/$MAIN/scripts/ci-unacquired.py"
+            "https://raw.githubusercontent.com/$REPO/$MAIN/.github/scripts/ci-unacquired.py"
           # Anything else failed, or the jobs cannot be read: ci stays red.
           if ! python3 -I "$RUNNER_TEMP/ci-unacquired.py" "$REPO" "$RUN"; then
             echo "not rerun: run $RUN did not fail only for want of a macOS runner"

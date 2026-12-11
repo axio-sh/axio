@@ -240,22 +240,23 @@ jobs:
             esac
           done
           # macOS may be skipped only when changes said so in as many words.
-          unacquired=false
+          missed=false
           for r in $MACOS_RESULTS; do
             case $CODE/$MACOS/$r in
               */*/success|false/*/skipped|true/false/skipped) ;;
-              */*/cancelled) unacquired=true ;;
-              *) exit 1 ;;
+              *) missed=true ;;
             esac
           done
-          # On a pull request, a macOS job GitHub cancelled before it ever got
-          # a runner does not hold the merge; CONTRIBUTING says what stands in
-          # for it. Main, the nightly run and a run by hand run every job.
-          if [ "$unacquired" = true ]; then
+          # On a pull request, a macOS job GitHub never gave a runner does not
+          # hold the merge; CONTRIBUTING says what stands in for it. GitHub
+          # reports such a job here as "abandoned", so any other macOS result
+          # goes to the classifier, which reads the jobs themselves. Main, the
+          # nightly run and a run by hand run every job.
+          if [ "$missed" = true ]; then
             [ "$EVENT" = pull_request ] || exit 1
-            if [ ! -f base/scripts/ci-unacquired.py ]; then
-              echo "the base branch has no scripts/ci-unacquired.py"
+            if [ ! -f base/.github/scripts/ci-unacquired.py ]; then
+              echo "the base branch has no .github/scripts/ci-unacquired.py"
               exit 1
             fi
-            python3 -I base/scripts/ci-unacquired.py "$REPO" "$RUN"
+            python3 -I base/.github/scripts/ci-unacquired.py "$REPO" "$RUN"
           fi

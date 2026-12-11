@@ -61,8 +61,8 @@ GitHub's hosted macOS runners run short: a macOS job that waits 15 minutes
 for one is cancelled before its first step, with the annotation "The job
 was not acquired by Runner of type hosted even after multiple attempts". On
 a pull request, `gate` passes over such a job, and only such a job
-([`scripts/ci-unacquired.py`](scripts/ci-unacquired.py), the base branch's
-copy, decides), so the merge does not wait on GitHub's capacity. The macOS
+([`.github/scripts/ci-unacquired.py`](.github/scripts/ci-unacquired.py),
+the base branch's copy, decides), so the merge does not wait on GitHub's capacity. The macOS
 checks still have to have run somewhere before it merges:
 
 - a maintainer's pull request merged this way needs `umbral/check` recorded

@@ -2,7 +2,7 @@
 a runner. Hosted macOS arm64 runners run short; after 15 minutes in the queue
 GitHub cancels the job before its first step and annotates it.
 
-    python3 -I scripts/ci-unacquired.py OWNER/REPO RUN_ID
+    python3 -I .github/scripts/ci-unacquired.py OWNER/REPO RUN_ID
 
 Exits 0, naming the jobs, when every failed, cancelled or timed-out job of the
 run's latest attempt (the gate aside: it fails because of them) is a macOS job
@@ -37,6 +37,10 @@ def main():
     jobs = api(f"repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100")
     if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
         raise SystemExit("the jobs answer has no job list")
+    # One page holds them all today; a job on a page not read could be a real
+    # failure.
+    if jobs.get("total_count") != len(jobs["jobs"]):
+        raise SystemExit(f"read {len(jobs['jobs'])} of {jobs.get('total_count')} jobs")
     excused = []
     for job in jobs["jobs"]:
         if not isinstance(job, dict):

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fixtures for scripts/ci-unacquired.py: which failed runs GitHub never gave
+# Fixtures for .github/scripts/ci-unacquired.py: which failed runs GitHub never gave
 # a runner. A stand-in `gh` serves the API answers from files.
 set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
@@ -32,10 +32,15 @@ case_() {
   n=$((n + 1))
   export FIXTURE="$tmp/f$n"
 }
-jobs() { mkdir -p "$FIXTURE"; printf '{"total_count":0,"jobs":[%s]}' "$1" > "$FIXTURE/jobs.json"; }
+jobs() {
+  mkdir -p "$FIXTURE"
+  count=$(printf '[%s]' "$1" | python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)))')
+  printf '{"total_count":%s,"jobs":[%s]}' "${total:-$count}" "$1" > "$FIXTURE/jobs.json"
+  total=
+}
 annotations() { mkdir -p "$FIXTURE"; printf '[%s]' "$2" > "$FIXTURE/$1.json"; }
 check() {
-  if out=$(PATH="$tmp/bin:$PATH" python3 -I "$root/scripts/ci-unacquired.py" o/r 7 2>&1); then
+  if out=$(PATH="$tmp/bin:$PATH" python3 -I "$root/.github/scripts/ci-unacquired.py" o/r 7 2>&1); then
     got=excused
   else
     got=not-excused
@@ -108,6 +113,12 @@ check
 
 case_ not-excused "nothing failed, so nothing to excuse"
 jobs "$(ok 1 'check (ubuntu-latest)' ubuntu-latest),$(ok 2 'terminal (macos-latest)' macos-latest)"
+check
+
+case_ not-excused "more jobs than the page holds"
+total=101
+jobs "$(job 2 'terminal (macos-latest)' cancelled '[]' macos-latest)"
+annotations 2 "$not_acquired"
 check
 
 case_ not-excused "the annotations cannot be read"
