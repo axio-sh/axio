@@ -360,6 +360,14 @@ fn golden_acp_turns() {
             next = first + marker.len();
         }
     }
+    // The model list reaches the ACP server from a background thread, so its
+    // config_option_update can land anywhere in the stream, or after it ends.
+    // Its contents are axio's own option list; only its timing varies.
+    let stdout: String = stdout
+        .lines()
+        .filter(|l| !l.contains(r#""sessionUpdate":"config_option_update""#))
+        .map(|l| format!("{l}\n"))
+        .collect();
     compare("acp.jsonl", &stdout);
 }
 

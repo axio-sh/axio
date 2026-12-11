@@ -133,6 +133,14 @@ fn normalize_json(text: &str, home: &Path, work: &Path) -> String {
         }
         text = text.replace(&escaped, marker);
     }
+    // Some Windows runners' Git Bash warns that it has no /tmp before running
+    // the command; that line comes from the runner image, not from axio.
+    if cfg!(windows) {
+        text = text.replace(
+            "bash.exe: warning: could not find /tmp, please create!\\n",
+            "",
+        );
+    }
     let date_field = "\\nDate: ";
     let mut start = 0;
     while let Some(offset) = text[start..].find(date_field) {
