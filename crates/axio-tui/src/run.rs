@@ -209,6 +209,12 @@ fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
     parts.join(" · ")
 }
 
+/// One line when a turn ends or is stopped: time, output tokens, files written.
+pub fn turn_summary(stopped: bool, secs: f64, tokens_out: u64, files: usize) -> String {
+    let _ = (stopped, secs, tokens_out, files);
+    String::new()
+}
+
 /// What the session has cost, or how this model is paid for before any
 /// call has been priced.
 fn cost_label(agent: &Agent) -> String {
@@ -961,6 +967,22 @@ mod tests {
         assert_eq!(program_title(Some("")), "axio");
         assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
         assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
+
+    #[test]
+    fn a_finished_turn_summarises_time_tokens_and_files() {
+        assert_eq!(
+            turn_summary(false, 3.2, 840, 2),
+            format!("3.2s · {} out · 2 files", ui::tokens(840))
+        );
+        assert_eq!(
+            turn_summary(true, 1.0, 0, 0),
+            format!("stopped · 1.0s · {} out", ui::tokens(0))
+        );
+        assert_eq!(
+            turn_summary(false, 0.4, 12, 1),
+            format!("0.4s · {} out · 1 file", ui::tokens(12))
+        );
     }
 
     #[test]
