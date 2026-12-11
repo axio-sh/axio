@@ -1098,7 +1098,7 @@ fn paint_block(block: &mut [DiffLine]) {
         for index in removed.into_iter().chain(added) {
             let len = block[index].text.len();
             if len > 0 {
-                block[index].highlight = vec![0..len];
+                block[index].highlight = span_covering(len);
             }
         }
         return;
@@ -1143,11 +1143,17 @@ fn word_diff(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) 
 }
 
 fn whole(text: &str) -> Vec<Range<usize>> {
-    if text.is_empty() {
-        Vec::new()
-    } else {
-        vec![0..text.len()]
+    span_covering(text.len())
+}
+
+/// One highlight covering `0..len`. Built by push so it is a vec of ranges,
+/// not the integers in the range.
+fn span_covering(len: usize) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    if len > 0 {
+        spans.push(0..len);
     }
+    spans
 }
 
 fn word_spans(text: &str) -> Vec<(u64, usize, usize)> {
@@ -1171,7 +1177,7 @@ fn word_spans(text: &str) -> Vec<(u64, usize, usize)> {
             index += ch.len_utf8();
         }
         let mut hash = Fnv::new();
-        hash.bytes(text[start..index].as_bytes());
+        hash.bytes(&text.as_bytes()[start..index]);
         out.push((hash.finish(), start, index));
     }
     out
@@ -1180,11 +1186,11 @@ fn word_spans(text: &str) -> Vec<(u64, usize, usize)> {
 fn merge_ranges(ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for range in ranges {
-        if let Some(prev) = out.last_mut() {
-            if range.start <= prev.end {
-                prev.end = prev.end.max(range.end);
-                continue;
-            }
+        if let Some(prev) = out.last_mut()
+            && range.start <= prev.end
+        {
+            prev.end = prev.end.max(range.end);
+            continue;
         }
         out.push(range);
     }

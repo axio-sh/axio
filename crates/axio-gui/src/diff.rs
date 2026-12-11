@@ -44,7 +44,7 @@ fn tabular() -> FontFeatures {
     FEATURES.clone()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopKind {
     Hunk(usize),
     Collapse(usize),
@@ -163,13 +163,12 @@ impl DiffView {
             self.active = 0;
             return;
         }
-        if keep_place {
-            if let Some(kind) = previous {
-                if let Some(index) = self.stops.iter().position(|stop| stop.kind == kind) {
-                    self.active = index;
-                    return;
-                }
-            }
+        if keep_place
+            && let Some(kind) = previous
+            && let Some(index) = self.stops.iter().position(|stop| stop.kind == kind)
+        {
+            self.active = index;
+            return;
         }
         self.active = first_hunk(&self.stops);
     }
