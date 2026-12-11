@@ -1034,10 +1034,18 @@ pub fn project_rules(home: &Path, root: &Path) -> Vec<Rule> {
 
 pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), String> {
     let path = home.join("permissions.json");
-    let mut doc: Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({"projects": {}}));
+    // A file that is there but doesn't read is someone's saved rules with a
+    // typo in them: writing over it would lose every rule, so say so instead.
+    let mut doc: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "{} does not parse ({e}); fix it and the rule will be saved",
+                path.display()
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({"projects": {}}),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     if !doc["projects"].is_object() {
         doc["projects"] = serde_json::json!({});
     }
@@ -1773,5 +1781,24 @@ mod tests {
         save_project_rule(&home, root, &rule("Bash(cargo test:*)")).unwrap();
         assert_eq!(project_rules(&home, root), [rule("Bash(cargo test:*)")]);
         assert!(project_rules(&home, Path::new("/other")).is_empty());
+    }
+
+    #[test]
+    fn a_permissions_file_that_does_not_parse_is_never_overwritten() {
+        let home = std::env::temp_dir().join(format!("axio-perm-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // Saved rules, then a typo made by hand.
+        let broken = "{\"projects\": {\"/work/app\": [\"Bash(cargo test:*)\"]},}\n";
+        std::fs::write(home.join("permissions.json"), broken).unwrap();
+        let err =
+            save_project_rule(&home, Path::new("/work/app"), &rule("Bash(ls:*)")).unwrap_err();
+        assert!(err.contains("permissions.json"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(home.join("permissions.json")).unwrap(),
+            broken,
+            "the file is left exactly as it was"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
