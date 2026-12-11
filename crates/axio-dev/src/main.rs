@@ -165,11 +165,24 @@ fn finish(cache: &Path, built: axio_dev::state::Build) -> Result<(), String> {
 fn status() -> Result<(), String> {
     let cache = cache()?;
     let state = state::load(&cache);
-    println!("{}", status_text(&state, &cache));
+    let extra = match state.source.as_ref() {
+        Some(source) if source.label == "main" => {
+            let recorded = state.current.as_ref().and_then(|id| {
+                state
+                    .builds
+                    .iter()
+                    .find(|build| &build.id == id)
+                    .and_then(|build| build.commit.clone())
+            });
+            check::main_status(&github::api_base(), source, recorded.as_deref())
+        }
+        _ => Vec::new(),
+    };
+    println!("{}", status_text(&state, &cache, &extra));
     Ok(())
 }
 
-fn status_text(state: &State, cache: &Path) -> String {
+fn status_text(state: &State, cache: &Path, extra: &[String]) -> String {
     let mut lines = Vec::new();
     match &state.source {
         None => lines.push("source  none".into()),
@@ -209,6 +222,7 @@ fn status_text(state: &State, cache: &Path) -> String {
     if let Some(checked) = state.checked {
         lines.push(format!("checked {}", check::age(checked, check::now())));
     }
+    lines.extend(extra.iter().cloned());
     lines.push(format!("home    {}", paths::dev_home(cache).display()));
     lines.join("\n")
 }
@@ -243,6 +257,12 @@ fn update() -> Result<(), String> {
             let built = compile::provide(&cache, &[])?;
             finish(&cache, built)?;
         }
+        Notice::Local { .. } => {
+            // provide prints the ahead, behind, or diverged line, then builds.
+            let built = compile::provide(&cache, &[])?;
+            finish(&cache, built)?;
+        }
+        Notice::Unchecked { line } => println!("{line}"),
     }
     state::edit(&cache, |state| {
         state.checked = Some(check::now());
@@ -548,7 +568,7 @@ mod tests {
             merged: true,
             sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".into(),
         });
-        let text = status_text(&state, Path::new("/tmp/axio-dev-cache"));
+        let text = status_text(&state, Path::new("/tmp/axio-dev-cache"), &[]);
         assert!(text.contains("source  #173"), "{text}");
         assert!(
             !text.lines().any(|line| line.starts_with("source  main")),
@@ -559,6 +579,39 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(sha), "{text}");
+    }
+
+    #[test]
+    fn status_shows_the_running_commit_and_that_main_moved_past_it() {
+        let state = State {
+            source: Some(Source {
+                label: "main".into(),
+                sha: "0.13.2-dev.22".into(),
+                pulls: vec![],
+                dev_version: Some("0.13.2-dev.22".into()),
+            }),
+            ..State::default()
+        };
+        let extra = vec![
+            "commit  7b6081f".into(),
+            "main    5 commits ahead (abc1234)".into(),
+        ];
+        let text = status_text(&state, Path::new("/tmp/axio-dev-cache"), &extra);
+        assert!(text.contains("source  main"), "{text}");
+        assert!(text.contains("sha     0.13.2-dev.22"), "{text}");
+        assert!(text.contains("release 0.13.2-dev.22"), "{text}");
+        assert!(text.contains("commit  7b6081f"), "{text}");
+        assert!(text.contains("main    5 commits ahead (abc1234)"), "{text}");
+        let unchecked = status_text(
+            &state,
+            Path::new("/tmp/axio-dev-cache"),
+            &["main    could not be checked".into()],
+        );
+        assert!(unchecked.contains("could not be checked"), "{unchecked}");
+        assert!(
+            !unchecked.contains("up to date"),
+            "status claimed main was up to date: {unchecked}"
+        );
     }
 
     #[test]
