@@ -15,8 +15,45 @@ use std::time::{Duration, Instant};
 /// Branch name from `.git/HEAD`, including a worktree `gitdir:` file.
 /// No subprocess: a dirty mark would mean reading the index and the
 /// worktree, so the header shows the branch only.
-pub fn git_branch(_start: &std::path::Path) -> Option<String> {
-    None
+pub fn git_branch(start: &std::path::Path) -> Option<String> {
+    let mut dir = start.to_path_buf();
+    loop {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            return branch_from_gitdir(&git);
+        }
+        if git.is_file() {
+            let text = std::fs::read_to_string(&git).ok()?;
+            let rest = text.trim().strip_prefix("gitdir:")?.trim();
+            let rel = std::path::Path::new(rest);
+            let gitdir = if rel.is_absolute() {
+                rel.to_path_buf()
+            } else {
+                git.parent()?.join(rel)
+            };
+            return branch_from_gitdir(&gitdir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn branch_from_gitdir(git: &std::path::Path) -> Option<String> {
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        return (!name.is_empty()).then(|| name.to_string());
+    }
+    if let Some(rest) = head.strip_prefix("ref: ") {
+        return rest
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    let short: String = head.chars().take(7).collect();
+    (!short.is_empty()).then_some(short)
 }
 
 fn program_title(dev: Option<&str>) -> &'static str {
@@ -659,9 +696,12 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         "{} {}",
         term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
         term.dim(&format!(
-            "{} · {} · {}",
+            "{} · {}{} · {}",
             model_line(&agent),
             profile.name,
+            git_branch(&cwd)
+                .map(|name| format!(" · {name}"))
+                .unwrap_or_default(),
             ui::short_path(
                 &cwd.display().to_string(),
                 std::path::Path::new("/nonexistent")
