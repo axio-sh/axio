@@ -36,6 +36,7 @@ impl SetupHost for Console {
                 "axio: MCP server failed to start: {}",
                 axio_core::text::clean(why)
             ),
+            Notice::McpPending(line) => eprintln!("axio: {line}"),
             Notice::SkippedRole(why) => eprintln!("axio: skipped role file {why}"),
             Notice::ImportLater => {
                 eprintln!("asking again next time; `axio import` reviews this any time")

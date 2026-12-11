@@ -329,6 +329,15 @@ pub(crate) fn parse_stream<R: BufRead>(
             }
             "content_block_start" => {
                 let cb = &ev["content_block"];
+                if blocks.len() <= index {
+                    blocks.resize_with(index + 1, || None);
+                }
+                // A string or array is not a block. Storing it and then
+                // appending a delta indexes that value, which aborts.
+                if !cb.is_object() {
+                    blocks[index] = None;
+                    return Ok(true);
+                }
                 let b = match cb["type"].as_str().unwrap_or("") {
                     "text" => Building::Text {
                         text: cb["text"].as_str().unwrap_or("").to_string(),
@@ -359,9 +368,6 @@ pub(crate) fn parse_stream<R: BufRead>(
                         Building::Opaque(cb.clone())
                     }
                 };
-                if blocks.len() <= index {
-                    blocks.resize_with(index + 1, || None);
-                }
                 blocks[index] = Some(b);
             }
             "content_block_delta" => {
@@ -563,6 +569,26 @@ data: {"type":"message_stop"}
                 input: json!({"command":"ls"})
             }
         );
+    }
+
+    #[test]
+    fn a_content_block_that_is_not_an_object_does_not_abort_the_stream() {
+        // A block that is a string used to abort in serde_json while a
+        // thinking delta was appended: `cannot access key "thinking" in
+        // JSON string`. The rest of the reply is still the model's text.
+        let stream = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":\"nope\"}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let reply =
+            super::super::with_request(false, |r| parse_stream(stream.as_bytes(), r, &mut |_| {}))
+                .expect("a block that is not an object is skipped");
+        assert_eq!(reply.stop, Stop::EndTurn);
+        assert_eq!(reply.content, vec![Block::Text { text: "Hi".into() }]);
     }
 
     #[test]
