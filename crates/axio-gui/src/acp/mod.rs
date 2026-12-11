@@ -504,6 +504,7 @@ impl Client {
     }
 
     fn send(&mut self, message: &Value) -> Result<(), Error> {
+        self.time_left()?;
         let result = self.wire.as_mut().ok_or(Error::Closed)?.send(message);
         if matches!(result, Err(Error::Backpressure | Error::LineTooLong)) {
             return result;

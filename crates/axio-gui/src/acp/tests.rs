@@ -915,3 +915,35 @@ fn deferred_terminal_wait_keeps_cancel_and_other_terminal_requests_live() {
         }
     ));
 }
+
+#[test]
+fn an_expired_prompt_cannot_grant_deferred_permission_before_the_next_poll() {
+    let workspace = Workspace::new();
+    let (agent, reader, writer) = ScriptedAgent::pipes();
+    let clock = ManualClock::new();
+    let mut client = Client::connect(
+        reader,
+        writer,
+        RecordingHandlers::default(),
+        clock.clone(),
+        TIMEOUT,
+    )
+    .unwrap();
+    agent.initialize(&mut client, json!({}));
+    agent.new_session(&mut client, &workspace.cwd(), "s");
+    let prompt = agent.prompt(&mut client, "s");
+    agent.request(
+        json!("permission"),
+        "session/request_permission",
+        permission(),
+    );
+    let Event::PermissionRequested(request) = event(&mut client) else {
+        panic!("expected permission request");
+    };
+    clock.advance(TIMEOUT);
+    assert!(matches!(
+        client.resolve_permission(request.id(), PermissionDecision::Select("yes".into())),
+        Err(Error::Timeout(id)) if id == prompt
+    ));
+    assert!(agent.from_client.try_recv().is_err());
+}
