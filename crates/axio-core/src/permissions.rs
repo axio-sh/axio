@@ -1068,10 +1068,7 @@ pub fn save_project_rule(home: &Path, root: &Path, rule: &Rule) -> Result<(), St
     if !doc["projects"].is_object() {
         doc["projects"] = serde_json::json!({});
     }
-    let list = doc["projects"][key]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let list = doc["projects"][key].as_array().cloned().unwrap_or_default();
     let text = rule.to_string();
     if !list.iter().any(|v| v.as_str() == Some(&text)) {
         let mut list = list;
@@ -1835,7 +1832,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let saved = save_project_rule(&home, one, &rule("Bash(cargo test:*)"));
-        assert!(saved.is_err(), "a rule for a path that can't be keyed exactly is refused");
+        assert!(
+            saved.is_err(),
+            "a rule for a path that can't be keyed exactly is refused"
+        );
         assert!(project_rules(&home, other).is_empty());
         // A file that already holds the lossy key is not read for either path.
         std::fs::write(
