@@ -103,6 +103,9 @@ mod tests {
 
     fn init(dir: &Path) {
         git::ok(dir, &["init", "-b", "main"]).unwrap();
+        // Windows runners set core.autocrlf, which would rewrite the
+        // checked-out files these tests compare byte for byte.
+        git::ok(dir, &["config", "core.autocrlf", "false"]).unwrap();
     }
 
     #[test]
