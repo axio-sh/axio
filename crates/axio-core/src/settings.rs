@@ -463,10 +463,10 @@ pub fn update_object(
     file: &Path,
     change: &mut dyn FnMut(&mut Object) -> Result<(), String>,
 ) -> Result<(), String> {
-    locked_replace(file, |target| {
+    locked_replace(file, &mut |target| {
         let mut doc = read_doc(target)?.unwrap_or_default();
         change(&mut doc)?;
-        Ok(serde_json::Value::Object(doc))
+        Ok(Value::Object(doc))
     })
 }
 
@@ -477,13 +477,14 @@ pub fn update_object(
 /// a reader sees the old file or the new one and a failed write leaves the
 /// old one whole. A link is followed to the file it names; anything there
 /// but a regular file is refused.
-pub fn replace(file: &Path, value: serde_json::Value) -> Result<(), String> {
-    locked_replace(file, |_| Ok(value))
+pub fn replace(file: &Path, value: Value) -> Result<(), String> {
+    let mut value = Some(value);
+    locked_replace(file, &mut |_| Ok(value.take().unwrap_or_default()))
 }
 
 fn locked_replace(
     file: &Path,
-    make: impl FnOnce(&Path) -> Result<serde_json::Value, String>,
+    make: &mut dyn FnMut(&Path) -> Result<Value, String>,
 ) -> Result<(), String> {
     let target = match std::fs::symlink_metadata(file) {
         Ok(m) if m.file_type().is_symlink() => {

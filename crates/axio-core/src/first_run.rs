@@ -146,8 +146,9 @@ pub fn pieces(file: &Path) -> Value {
 /// whole-file replace as settings. A file that is there but is not a JSON
 /// object is left alone.
 pub fn save_piece(file: &Path, key: &str, value: Value) -> Result<(), String> {
-    crate::settings::update_object(file, |doc| {
-        doc.insert(key.into(), value);
+    let mut value = Some(value);
+    crate::settings::update_object(file, &mut |doc| {
+        doc.insert(key.into(), value.take().unwrap_or_default());
         Ok(())
     })
 }
