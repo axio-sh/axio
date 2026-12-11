@@ -492,7 +492,13 @@ fn sign_resume(pid: u32, time: u64, fields: &str, token: &str) -> String {
     sequence
 }
 
-fn resume_fields(exe: &Path, cwd: &Path, session: &Path, profile: &str) -> Option<String> {
+fn resume_fields(
+    exe: &Path,
+    cwd: &Path,
+    session: &Path,
+    profile: &str,
+    flags: &[Option<&str>],
+) -> Option<String> {
     use axio_core::crypto::base64;
     if !exe.is_absolute() || !cwd.is_absolute() {
         return None;
@@ -504,7 +510,10 @@ fn resume_fields(exe: &Path, cwd: &Path, session: &Path, profile: &str) -> Optio
         session.to_str()?,
         "--profile",
         profile,
-    ] {
+    ]
+    .into_iter()
+    .chain(flags.iter().copied().flatten())
+    {
         if arg.chars().any(char::is_control) {
             return None;
         }
@@ -565,10 +574,16 @@ impl RawMode {
         Some(RawMode { reports, token })
     }
 
-    pub fn resume(&self, session: Option<&Path>, cwd: &Path, profile: &str) {
+    pub fn resume(
+        &self,
+        session: Option<&Path>,
+        cwd: &Path,
+        profile: &str,
+        flags: &[Option<&str>],
+    ) {
         if let Some(token) = &self.token {
             let fields = session.and_then(|session| {
-                resume_fields(&std::env::current_exe().ok()?, cwd, session, profile)
+                resume_fields(&std::env::current_exe().ok()?, cwd, session, profile, flags)
             });
             report_resume(token, fields.as_deref().unwrap_or("clear=1"));
         }

@@ -636,12 +636,19 @@ fn run(#[cfg(feature = "tui")] resume_token: Option<String>) -> Result<ExitCode,
     let mut prompt = args.prompt.join(" ");
     #[cfg(feature = "tui")]
     if interactive {
+        let resume_flags = [
+            Some("--permission-mode"),
+            Some(prepared.agent.permissions().mode.name()),
+            args.no_project_config.then_some("--no-project-config"),
+            args.no_import.then_some("--no-import"),
+        ];
         axio_tui::interactive(axio_tui::Launch {
             home,
             cwd,
             prompt,
             prepared,
             resume_token,
+            resume_flags,
         })?;
         return Ok(ExitCode::SUCCESS);
     }

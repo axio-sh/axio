@@ -36,6 +36,8 @@ pub struct Launch {
     pub prompt: String,
     pub prepared: Prepared,
     pub resume_token: Option<String>,
+    /// Keep the launch restrictions when the terminal resumes a saved session.
+    pub resume_flags: [Option<&'static str>; 4],
 }
 
 /// A session at the terminal until the user leaves it. The terminal is in

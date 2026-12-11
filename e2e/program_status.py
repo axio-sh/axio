@@ -51,7 +51,8 @@ def capture(port, terminal="xterm", tty=True, token=True, turns=False):
     if token:
         env["OSC7577_TOKEN"] = TOKEN
     master, slave = pty.openpty()
-    with subprocess.Popen([BIN, "--no-project-config"], cwd=HOME, env=env, stdin=slave,
+    command = [BIN, "--no-project-config", "--no-import", "--permission-mode", "plan"]
+    with subprocess.Popen(command, cwd=HOME, env=env, stdin=slave,
                           stdout=slave if tty else subprocess.PIPE,
                           stderr=subprocess.STDOUT) as child:
         os.close(slave)
@@ -120,6 +121,7 @@ def reports(output, pid):
         argv = [base64.b64decode(item).decode() for item in argv.split(b",")]
         if (argv[0] != str(BIN) or argv[1] != "--session"
                 or not Path(argv[2]).is_file() or argv[3] != "--profile"
+                or argv[5:] != ["--permission-mode", "plan", "--no-project-config", "--no-import"]
                 or base64.b64decode(cwd.split(b":")[0]).decode() != str(HOME)):
             return False
         paths.append(argv[2])

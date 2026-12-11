@@ -630,6 +630,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         mut prompt,
         prepared,
         resume_token,
+        resume_flags,
     } = launch;
     let workspace::Prepared {
         mut agent,
@@ -655,6 +656,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             agent.session.as_ref().map(|s| s.path.as_path()),
             &cwd,
             &profile.name,
+            &resume_flags,
         );
     };
     report_resume(&agent);
