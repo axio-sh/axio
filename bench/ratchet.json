@@ -48,7 +48,7 @@
     },
     "overhead.worker.tokens": {
       "unit": "tokens",
-      "held": 625,
+      "held": 386,
       "slack": 0,
       "source": "cargo test",
       "what": "system prompt and tool list of a turn, axio work with Read, Edit and Grep, empty project"
