@@ -366,7 +366,7 @@ impl Editor {
         match key {
             Key::Up => self.menu_selected = self.menu_selected.saturating_sub(1),
             Key::Down => self.menu_selected = (self.menu_selected + 1).min(menu.len() - 1),
-            Key::Ctrl('i') => self.set(&format!("/{name} ")),
+            Key::Ctrl('i') | Key::Tab => self.set(&format!("/{name} ")),
             Key::Esc => self.menu_closed = true,
             Key::Enter => {
                 self.set(&format!("/{name}"));
@@ -431,7 +431,7 @@ impl Editor {
                     return Outcome::Submit("/rewind".into());
                 }
             }
-            Key::Ctrl('i') => self.complete(),
+            Key::Ctrl('i') | Key::Tab => self.complete(),
             Key::Ctrl('o') if self.buf.is_empty() => return Outcome::Submit("/output".into()),
             Key::BackTab => return Outcome::CycleMode,
             Key::Char(c) => self.insert(&c.to_string()),
@@ -650,7 +650,9 @@ impl Layout {
     /// Escape codes that redraw this layout over one drawn with its cursor on
     /// `previous_cursor_row`.
     pub fn redraw(&self, previous_cursor_row: usize) -> String {
-        let mut s = String::from("\r");
+        // DEC 2026: the terminal holds this update and paints it at once.
+        // Terminals that do not know the mode ignore it.
+        let mut s = String::from("\x1b[?2026h\r");
         if previous_cursor_row > 0 {
             s.push_str(&format!("\x1b[{previous_cursor_row}A"));
         }
@@ -664,6 +666,7 @@ impl Layout {
         if self.cursor_col > 0 {
             s.push_str(&format!("\x1b[{}C", self.cursor_col));
         }
+        s.push_str("\x1b[?2026l");
         s
     }
 }
@@ -671,6 +674,15 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redraw_is_one_synchronized_frame() {
+        let frame = Editor::default().layout(40).redraw(0);
+        assert!(
+            frame.starts_with("\u{1b}[?2026h") && frame.ends_with("\u{1b}[?2026l"),
+            "a redraw must be one synchronized update, got {frame:?}"
+        );
+    }
 
     #[test]
     fn wide_characters_take_two_columns() {
