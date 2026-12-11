@@ -346,6 +346,21 @@ fn registered_client(register: &str, status: u16, body: &str) -> Result<Value, S
         .ok_or_else(|| "the client registration gave no client_id".into())
 }
 
+/// Opens `url` in the user's browser without printing anything. Each front
+/// end says first, in its own way, that a browser is opening.
+pub fn open_url(url: &str) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 /// Signs in to the server at `url` through the browser, which `open` shows
 /// the sign-in page in, and stores the token.
 pub fn login(url: &str, open: &dyn Fn(&str)) -> Result<(), String> {

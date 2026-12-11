@@ -94,20 +94,33 @@ ax-dev --update   # build the current head of the chosen source
 ax-dev --help
 ```
 
-Latest main is the newest `-dev` prerelease when one is published for this
-platform (a prerelease whose tag contains `-dev`, never GitHub's "latest").
-ax-dev checks that file against the release's `SHA256SUMS` before it runs
-it. One pull request is its Actions artifact from `pr-build.yml`, and only
-when `gh` is installed and signed in; otherwise, and for several pull
-requests combined, ax-dev builds locally. Picking a pull request approves
-that exact commit. On launch, at most once an hour, ax-dev checks whether
-the chosen source moved. Main may update in the background (the checksummed
-`-dev` prerelease, or a local build when none is published). A pull request
-with new commits only prints a notice, for example `ax-dev: #173 has new
+Latest main is the newest `-dev` prerelease when that build's commit is
+still main's head (a prerelease whose tag contains `-dev`, never GitHub's
+"latest"). ax-dev checks that file against the release's `SHA256SUMS`
+before it runs it. When main has moved past that commit, ax-dev says so and
+builds main's head locally. One pull request is its Actions artifact from
+`pr-build.yml`, and only when `gh` is installed and signed in; otherwise,
+and for several pull requests combined, ax-dev builds locally. Picking a
+pull request approves that exact commit. On launch, at most once an hour,
+ax-dev checks whether the chosen source moved. Main may update in the
+background (the checksummed `-dev` prerelease when it is still main's head,
+or a local build when main has moved past it or none is published). A pull
+request with new commits only prints a notice, for example `ax-dev: #173 has new
 commits (abc1234); run ax-dev --update to build them`. `--update` is what
 builds that new commit. A pull request that merged or closed falls back to
 main once a main build is installed; until then the pull request build keeps
 running, and `--status` says so. Offline, the current build runs.
+
+A local build reports the version `scripts/dev-version.sh` gives its commit,
+the same as a downloaded dev build: for main, the next patch version after the
+last release, `-dev` and the commits since it, such as `0.13.2-dev.32+28e98fe`;
+for one pull request, `<version>-pr.<number>+<sha>`. Several pull requests
+combined use the main form for their merged commit. ax-dev keeps the binary
+of the last three builds, so `--pick` can switch back to an earlier one, and
+the source tree of the running build and of the build before it, its
+rollback. A tree is a whole cargo target folder (about 100 MB); every other
+tree, including one left by a build that failed, is removed once a build is
+installed.
 
 The first run can copy API keys from the release: `apiKey` and `baseUrl`
 only. Refresh tokens, access tokens, and ChatGPT and MCP sign-ins are not

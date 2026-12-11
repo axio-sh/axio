@@ -1,5 +1,6 @@
-//! Get a dev binary: a checked download when one exists, otherwise
-//! `cargo build --release --locked -p axio` in this cache's clone.
+//! Get a dev binary: a checked download when the dev prerelease is still
+//! main's head, otherwise `cargo build --release --locked -p axio` in this
+//! cache's clone.
 //! The binary is always named `axio`, so axio does not read it as an
 //! `axio-<profile>` command.
 //!
@@ -63,6 +64,16 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
         Method::Build => Ok(None),
         Method::DownloadRelease => {
             let release = listed.ok_or("no dev release")?;
+            let choice = check::main_choice(
+                &github::api_base(),
+                &release.version,
+                release.commit.as_deref(),
+                timeout,
+            );
+            if let Some((sha, line)) = local_main(&choice) {
+                eprintln!("{line}");
+                return build_pinned_main(cache, &sha).map(Some);
+            }
             let name = asset.unwrap_or("");
             let id = release_id(&release.version)?;
             paths::managed(cache, "bin", &id)?;
@@ -76,7 +87,7 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
                     pulls: vec![],
                     dev_version: Some(release.version),
                     run_id: None,
-                    commit: None,
+                    commit: release.commit.clone(),
                     digest: Some(digest),
                 })),
                 Err(e) if download::stops(&e) => Err(e),
@@ -148,6 +159,16 @@ fn obtain(cache: &Path, pulls: &[Pin]) -> Result<Option<Build>, String> {
     }
 }
 
+/// The full SHA to compile, and the sentence that says why, when main has
+/// moved past the dev prerelease. A matching release, or a check that could
+/// not reach main, still downloads.
+fn local_main(choice: &check::MainChoice) -> Option<(String, String)> {
+    match choice {
+        check::MainChoice::Local { sha, line } => Some((sha.clone(), line.clone())),
+        check::MainChoice::Release | check::MainChoice::Unchecked { .. } => None,
+    }
+}
+
 fn github_release(base: &str, asset: &str, timeout: Duration) -> Option<download::DevRelease> {
     let list = crate::github::releases(base, timeout).ok()?;
     download::select_dev_release(&list, asset)
@@ -210,14 +231,25 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         let sha = commit_id(&git::ok(&tree, &["rev-parse", "HEAD"])?)?;
         (sha, pins, tree)
     };
-    let id = commit_id(&sha)?;
+    finish_build(cache, &repo, &sha, &label, pins, tree)
+}
+
+fn finish_build(
+    cache: &Path,
+    repo: &Path,
+    sha: &str,
+    label: &str,
+    pins: Vec<Pin>,
+    tree: PathBuf,
+) -> Result<Build, String> {
+    let id = commit_id(sha)?;
     paths::managed(cache, "bin", &id)?;
     let dest = paths::binary(cache, &id);
     let digest = match reusable_digest(cache, &dest, &id)? {
         Some(digest) => digest,
         None => {
             remove_installed(&dest)?;
-            cargo(&tree, &sha, &label)?;
+            cargo(repo, &tree, sha, label)?;
             let from = tree
                 .join("target")
                 .join("release")
@@ -227,8 +259,8 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
     };
     Ok(Build {
         id,
-        sha,
-        label,
+        sha: sha.to_string(),
+        label: label.to_string(),
         built: check::format_utc(check::now()),
         pulls: pins,
         dev_version: None,
@@ -236,6 +268,16 @@ fn build_local(cache: &Path, pulls: &[Pin]) -> Result<Build, String> {
         commit: None,
         digest: Some(digest),
     })
+}
+
+/// Compile one already-chosen commit of main. The cache key is that full SHA.
+fn build_pinned_main(cache: &Path, sha: &str) -> Result<Build, String> {
+    ensure_tool("git")?;
+    ensure_tool("cargo")?;
+    let repo = ensure_repo(cache)?;
+    let sha = fetch_pinned(&repo, sha)?;
+    let tree = stage(cache, &repo, &sha)?;
+    finish_build(cache, &repo, &sha, "main", Vec::new(), tree)
 }
 
 /// A file already on disk is reused only when state recorded its digest and
@@ -471,6 +513,33 @@ pub fn fetch_exact(repo: &Path, number: u64, sha: &str) -> Result<String, String
     Ok(want)
 }
 
+/// The commit `sha` from the trusted axio URL, not whatever main points at
+/// after the fetch. A short id is refused.
+fn fetch_pinned(repo: &Path, sha: &str) -> Result<String, String> {
+    let want =
+        github::full_sha(sha).ok_or_else(|| "refusing to cache a short commit id".to_string())?;
+    prepare_for_fetch(repo)?;
+    let _ = run_fetch(repo, &want);
+    let got = match git::ok(
+        repo,
+        &["rev-parse", "--verify", &format!("{want}^{{commit}}")],
+    ) {
+        Ok(got) => got,
+        Err(err) => {
+            return Err(format!(
+                "refusing to build {want}; that commit is not available ({err})"
+            ));
+        }
+    };
+    let got = github::full_sha(&got).ok_or_else(|| format!("git did not resolve {want}"))?;
+    if got != want {
+        return Err(format!(
+            "refusing to build {got}; the approved commit is {want}"
+        ));
+    }
+    Ok(want)
+}
+
 fn stage(cache: &Path, repo: &Path, sha: &str) -> Result<PathBuf, String> {
     let id = commit_id(sha)?;
     let tree = paths::managed(cache, "trees", &id)?;
@@ -488,11 +557,30 @@ fn stage(cache: &Path, repo: &Path, sha: &str) -> Result<PathBuf, String> {
     Ok(tree)
 }
 
-/// The `AXIO_DEV` stamp for a local build, in the same form CI gives dev
-/// releases and pull requests, so `axio --version` reads the same whichever
-/// way the build was made. The version is the tree's own, not ax-dev's.
-fn dev_stamp(cargo_toml: &str, sha: &str, label: &str) -> String {
-    let version = cargo_toml
+/// The `AXIO_DEV` stamp for a local build: the string
+/// `scripts/dev-version.sh` prints for the same commit, so `axio --version`
+/// reads the same whichever way the build was made. One pull request takes
+/// the script's `--pr` form with the tree's own version. Any other build,
+/// including several pull requests combined, takes the main form for its
+/// commit: the next patch version after the last release tag, `-dev` and
+/// the commits since that tag, then the short sha. When that cannot be
+/// computed, one line says why and the stamp is the tree's version with
+/// `-dev+<sha>`, as before.
+fn dev_stamp(repo: &Path, cargo_toml: &str, sha: &str, label: &str) -> String {
+    let version = tree_version(cargo_toml);
+    match dev_version(repo, &version, sha, label) {
+        Ok(stamp) => stamp,
+        Err(why) => {
+            let stamp = format!("{version}-dev+{}", short_sha(sha));
+            eprintln!("ax-dev: {why}; stamping it {stamp}");
+            stamp
+        }
+    }
+}
+
+/// The workspace version of the tree's `Cargo.toml`, or `0.0.0` without one.
+fn tree_version(cargo_toml: &str) -> String {
+    cargo_toml
         .split("[workspace.package]")
         .nth(1)
         .and_then(|section| {
@@ -502,18 +590,75 @@ fn dev_stamp(cargo_toml: &str, sha: &str, label: &str) -> String {
                 Some(value.trim_matches('"').to_string())
             })
         })
-        .unwrap_or_else(|| "0.0.0".into());
-    let short = short_sha(sha);
-    match label
-        .strip_prefix('#')
-        .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
-    {
-        Some(number) => format!("{version}-pr.{number}+{short}"),
-        None => format!("{version}-dev+{short}"),
-    }
+        .unwrap_or_else(|| "0.0.0".into())
 }
 
-fn cargo(tree: &Path, sha: &str, label: &str) -> Result<(), String> {
+fn pr_number(label: &str) -> Option<u64> {
+    label
+        .strip_prefix('#')
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|n| n.parse().ok())
+}
+
+/// The stamp, or why it cannot follow the script: no release tag is in the
+/// clone, or the clone is shallow and so lacks the history the count needs.
+fn dev_version(repo: &Path, version: &str, sha: &str, label: &str) -> Result<String, String> {
+    let short = short_sha(sha);
+    if let Some(number) = pr_number(label) {
+        let base = version.split('+').next().unwrap_or(version);
+        return Ok(format!("{base}-pr.{number}+{short}"));
+    }
+    if git::ok(repo, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|answer| answer == "true")
+    {
+        return Err("the cached clone is shallow and has no release history".into());
+    }
+    let last = git::ok(
+        repo,
+        &[
+            "describe",
+            "--first-parent",
+            "--tags",
+            "--abbrev=0",
+            "--match",
+            "v[0-9]*.[0-9]*.[0-9]*",
+            "--exclude",
+            "v*[!0-9.]*",
+            sha,
+        ],
+    )
+    .map_err(|_| "no release tag v<major>.<minor>.<patch> is in the cached clone".to_string())?;
+    // At a release, Cargo.toml still has the released version; the
+    // development version is the next patch.
+    let mut base = version.to_string();
+    if git::ok(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/tags/v{version}"),
+        ],
+    )
+    .is_ok()
+    {
+        base = next_patch(version)?;
+    }
+    let count = git::ok(repo, &["rev-list", "--count", &format!("{last}..{sha}")])?;
+    Ok(format!("{base}-dev.{count}+{short}"))
+}
+
+fn next_patch(version: &str) -> Result<String, String> {
+    let base = version.split(['-', '+']).next().unwrap_or(version);
+    let (minor, patch) = base
+        .rsplit_once('.')
+        .ok_or_else(|| format!("Cargo.toml version {version} is not semantic"))?;
+    let patch: u64 = patch
+        .parse()
+        .map_err(|_| format!("Cargo.toml version {version} is not semantic"))?;
+    Ok(format!("{minor}.{}", patch + 1))
+}
+
+fn cargo(repo: &Path, tree: &Path, sha: &str, label: &str) -> Result<(), String> {
     let built = check::format_utc(check::now());
     eprintln!("ax-dev: building {label} at {}", short_sha(sha));
     let manifest = std::fs::read_to_string(tree.join("Cargo.toml")).unwrap_or_default();
@@ -521,7 +666,7 @@ fn cargo(tree: &Path, sha: &str, label: &str) -> Result<(), String> {
         .current_dir(tree)
         .args(["build", "--release", "--locked", "-p", "axio"])
         .env("CARGO_TARGET_DIR", tree.join("target"))
-        .env("AXIO_DEV", dev_stamp(&manifest, sha, label))
+        .env("AXIO_DEV", dev_stamp(repo, &manifest, sha, label))
         .env("AXIO_DEV_FROM", label)
         .env("AXIO_DEV_BUILT", &built)
         .status()
@@ -540,8 +685,19 @@ fn copy_binary(from: &Path, to: &Path) -> Result<String, String> {
 /// the cache is an error, and nothing outside the cache is removed.
 /// The link check runs again immediately before each delete.
 pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
-    let tree = paths::managed(cache, "trees", id)?;
+    remove_tree(cache, id)?;
     let bin = paths::managed(cache, "bin", id)?;
+    if std::fs::symlink_metadata(&bin).is_ok() {
+        paths::recheck(cache, &bin)?;
+        remove_dir(&bin)?;
+    }
+    Ok(())
+}
+
+/// Removes one build's tree: `git worktree remove --force`, then whatever
+/// is left, each step behind the link checks of `paths`.
+fn remove_tree(cache: &Path, id: &str) -> Result<(), String> {
+    let tree = paths::managed(cache, "trees", id)?;
     if std::fs::symlink_metadata(&tree).is_ok() {
         paths::recheck(cache, &tree)?;
         let shown = tree.display().to_string();
@@ -552,10 +708,6 @@ pub fn discard(cache: &Path, id: &str) -> Result<(), String> {
         paths::recheck(cache, &tree)?;
         remove_dir(&tree)?;
     }
-    if std::fs::symlink_metadata(&bin).is_ok() {
-        paths::recheck(cache, &bin)?;
-        remove_dir(&bin)?;
-    }
     Ok(())
 }
 
@@ -565,6 +717,56 @@ fn remove_dir(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// The builds whose trees are kept: the one that runs, the two newest in
+/// state (normally the running one and the one before it, the rollback),
+/// and a pending build's.
+fn kept_trees(state: &State) -> Vec<String> {
+    state
+        .current
+        .iter()
+        .chain(state.builds.iter().take(2).map(|b| &b.id))
+        .chain(state.pending.iter().map(|b| &b.id))
+        .cloned()
+        .collect()
+}
+
+/// After a build is installed, removes every tree in the cache but those of
+/// [`kept_trees`]. A tree holds a full cargo target folder and a binary does
+/// not, so `state::remember` keeps three binaries and only two trees stay.
+/// A tree no build in state owns, such as one left by a build that failed,
+/// is removed too. A rebuild in progress holds the worker lock and may be
+/// staging a tree that is not in state yet, so nothing is removed then; the
+/// sweep takes that lock itself so no rebuild starts inside it. Returns the
+/// ids removed.
+pub fn sweep_trees(cache: &Path) -> Result<Vec<String>, String> {
+    if !claim_worker(cache)? {
+        return Ok(Vec::new());
+    }
+    let _held = WorkerGuard {
+        cache: cache.to_path_buf(),
+        release: true,
+    };
+    let keep = kept_trees(&state::load(cache));
+    let trees = paths::absolute_dir(cache.to_path_buf()).join("trees");
+    let entries = match std::fs::read_dir(&trees) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", trees.display())),
+    };
+    let mut removed = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", trees.display()))?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        // Something that is not a build id is not a build tree; it stays.
+        if !paths::valid_id(&id) || keep.contains(&id) {
+            continue;
+        }
+        remove_tree(cache, &id)?;
+        removed.push(id);
+    }
+    Ok(removed)
 }
 
 /// Records `built` as the running build. The caller clears a fallback and
@@ -836,20 +1038,9 @@ pub fn worker() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_local_build_is_stamped_with_the_tree_version_and_its_source() {
-        let toml = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.13.1\"\nedition = \"2024\"\n";
-        let sha = "abc1234def5678abc1234def5678abc1234def56";
-        assert_eq!(super::dev_stamp(toml, sha, "main"), "0.13.1-dev+abc1234");
-        assert_eq!(super::dev_stamp(toml, sha, "#173"), "0.13.1-pr.173+abc1234");
-        assert_eq!(
-            super::dev_stamp(toml, sha, "#173+#175"),
-            "0.13.1-dev+abc1234"
-        );
-        assert_eq!(super::dev_stamp("", sha, "main"), "0.0.0-dev+abc1234");
-    }
-
     use super::*;
+
+    const TOML: &str = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.13.1\"\nedition = \"2024\"\n";
 
     struct Temp(PathBuf);
     impl Drop for Temp {
@@ -923,6 +1114,135 @@ mod tests {
         );
     }
 
+    /// A cache with a clone and one tree per commit, as `stage` leaves them.
+    fn planted(name: &str, commits: usize) -> (Temp, PathBuf, PathBuf, Vec<String>) {
+        let root = temp(name);
+        let cache = root.0.join("cache");
+        let repo = cache.join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        let mut shas = Vec::new();
+        for i in 0..commits {
+            std::fs::write(repo.join(format!("f{i}")), b"x").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "c"]);
+            shas.push(rev(&repo));
+        }
+        for sha in &shas {
+            stage(&cache, &repo, sha).unwrap();
+            let bin = paths::binary(&cache, sha);
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(&bin, b"axio").unwrap();
+        }
+        (root, cache, repo, shas)
+    }
+
+    fn saved(cache: &Path, current: Option<&str>, builds: &[&str], pending: Option<&str>) {
+        state::edit(cache, |state| {
+            let build = |id: &str| state::Build {
+                id: id.into(),
+                sha: id.into(),
+                label: "main".into(),
+                built: "t".into(),
+                pulls: vec![],
+                dev_version: None,
+                run_id: None,
+                commit: None,
+                digest: None,
+            };
+            state.current = current.map(build).map(|b| b.id);
+            state.builds = builds.iter().map(|id| build(id)).collect();
+            state.pending = pending.map(build);
+        })
+        .unwrap();
+    }
+
+    fn worktrees(repo: &Path) -> String {
+        git::ok(repo, &["worktree", "list", "--porcelain"]).unwrap()
+    }
+
+    #[test]
+    fn only_the_running_previous_and_pending_trees_are_kept() {
+        let (_root, cache, repo, s) = planted("sweep", 4);
+        // Three binaries are kept, as `state::remember` does; the current
+        // build is the newest, and a fourth build is pending.
+        saved(&cache, Some(&s[0]), &[&s[0], &s[1], &s[2]], Some(&s[3]));
+        std::fs::write(cache.join("trees").join(".DS_Store"), b"").unwrap();
+        let removed = sweep_trees(&cache).unwrap();
+        assert_eq!(removed, [s[2].clone()]);
+        for kept in [&s[0], &s[1], &s[3]] {
+            assert!(
+                cache.join("trees").join(kept).is_dir(),
+                "{kept} was removed"
+            );
+        }
+        assert!(!cache.join("trees").join(&s[2]).exists());
+        assert!(
+            !worktrees(&repo).contains(&s[2]),
+            "the removed tree is still a registered worktree"
+        );
+        for id in &s {
+            assert!(
+                paths::binary(&cache, id).is_file(),
+                "bin {} was removed",
+                id
+            );
+        }
+        assert!(
+            cache.join("trees").join(".DS_Store").is_file(),
+            "a file that is not a build tree was touched"
+        );
+
+        // A tree no build in state owns, left by a build that failed,
+        // goes as well.
+        std::fs::write(repo.join("f9"), b"x").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "c"]);
+        let orphan = rev(&repo);
+        stage(&cache, &repo, &orphan).unwrap();
+        let removed = sweep_trees(&cache).unwrap();
+        assert_eq!(removed, [orphan.as_str()]);
+        assert!(!cache.join("trees").join(&orphan).exists());
+        assert!(sweep_trees(&cache).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rebuild_in_progress_keeps_every_tree() {
+        let (_root, cache, _repo, s) = planted("sweep-running", 3);
+        saved(&cache, Some(&s[0]), &[&s[0], &s[1], &s[2]], None);
+        assert!(claim_worker(&cache).unwrap());
+        assert!(sweep_trees(&cache).unwrap().is_empty());
+        assert!(cache.join("trees").join(&s[2]).is_dir());
+        assert!(
+            claim_worker(&cache).is_ok_and(|claimed| !claimed),
+            "a rebuild could start during the sweep's check"
+        );
+        release_worker(&cache);
+        assert_eq!(sweep_trees(&cache).unwrap(), [s[2].clone()]);
+        assert!(!cache.join("trees").join(&s[2]).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweeping_refuses_a_symlinked_tree_and_keeps_its_target() {
+        let (root, cache, _repo, s) = planted("sweep-link", 3);
+        saved(&cache, Some(&s[0]), &[&s[0], &s[1]], None);
+        let outside = root.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret"), b"keep").unwrap();
+        let tree = cache.join("trees").join(&s[2]);
+        git::ok(
+            _repo.as_path(),
+            &["worktree", "remove", "--force", &tree.display().to_string()],
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, &tree).unwrap();
+        let err = sweep_trees(&cache).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(outside.join("secret").is_file());
+    }
+
     #[test]
     fn a_commit_is_cached_by_its_full_sha() {
         let full = "0123456789abcdef0123456789abcdef01234567";
@@ -958,10 +1278,228 @@ mod tests {
         assert_ne!(fetch_exact(&repo, 173, &first).unwrap(), second);
         assert!(fetch_exact(&repo, 173, "abc1234").is_err());
         assert!(fetch_exact(&repo, 173, &"b".repeat(40)).is_err());
+        assert_eq!(fetch_pinned(&repo, &first).unwrap(), first);
+        assert_ne!(fetch_pinned(&repo, &first).unwrap(), second);
+        assert!(fetch_pinned(&repo, "abc1234").is_err());
+        assert!(fetch_pinned(&repo, &"c".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn a_main_that_moved_is_compiled_instead_of_downloaded() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            local_main(&check::MainChoice::Local {
+                sha: sha.into(),
+                line: "ax-dev: main is 5 commits ahead".into(),
+            })
+            .as_ref()
+            .map(|(sha, _)| sha.as_str()),
+            Some(sha)
+        );
+        assert!(local_main(&check::MainChoice::Release).is_none());
+        assert!(
+            local_main(&check::MainChoice::Unchecked {
+                line: "ax-dev: could not check".into(),
+            })
+            .is_none()
+        );
+    }
+
+    /// A repository shaped like axio's: release tags, commits after them,
+    /// a dev prerelease tag that is not a release, and a pull request branch.
+    /// Every commit carries `TOML` as `Cargo.toml`.
+    ///
+    /// ```text
+    /// A──B──C──D──E (main)
+    ///    ^v0.13.0  ^v0.13.1, v0.13.1-dev.9    \--F (pr)
+    /// ```
+    fn released(name: &str) -> (Temp, PathBuf, PathBuf, [String; 6]) {
+        let root = temp(name);
+        let repo = root.0.join("cache").join("src");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("Cargo.toml"), TOML).unwrap();
+        let mut shas = Vec::new();
+        for name in ["A", "B", "C", "D", "E"] {
+            std::fs::write(repo.join(name), name.as_bytes()).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", name]);
+            match name {
+                "B" => git(&repo, &["tag", "-a", "-m", "v0.13.0", "v0.13.0"]),
+                "C" => {
+                    git(&repo, &["tag", "-a", "-m", "v0.13.1", "v0.13.1"]);
+                    git(&repo, &["tag", "-a", "-m", "x", "v0.13.1-dev.9"]);
+                }
+                _ => {}
+            }
+            shas.push(rev(&repo));
+        }
+        git(&repo, &["checkout", "-q", "-b", "pr"]);
+        std::fs::write(repo.join("F"), b"F").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "F"]);
+        shas.push(rev(&repo));
+        git(&repo, &["checkout", "-q", "main"]);
+        let s: [String; 6] = std::array::from_fn(|i| shas[i].clone());
+        let cache = root.0.join("cache");
+        (root, repo, cache, s)
+    }
+
+    fn sha7(sha: &str) -> String {
+        sha[..7].to_string()
+    }
+
+    #[test]
+    fn a_local_main_build_is_stamped_like_the_dev_release_script() {
+        let (_root, repo, _cache, s) = released("stamp");
+        // v0.13.1 is the last release; D and E follow it, and the version
+        // that was 0.13.1 at the release is the next patch.
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[4], "main"),
+            format!("0.13.2-dev.2+{}", sha7(&s[4]))
+        );
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[3], "main"),
+            format!("0.13.2-dev.1+{}", sha7(&s[3]))
+        );
+        // A version already bumped on main is not bumped again.
+        assert_eq!(
+            dev_stamp(&repo, &TOML.replace("0.13.1", "0.13.2"), &s[4], "main"),
+            format!("0.13.2-dev.2+{}", sha7(&s[4]))
+        );
+        // Without the release tag, v0.13.0 is the last release and the
+        // dev prerelease tag does not count as one: three commits follow it.
+        git(&repo, &["tag", "-d", "v0.13.1"]);
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[4], "main"),
+            format!("0.13.1-dev.3+{}", sha7(&s[4]))
+        );
+    }
+
+    #[test]
+    fn a_single_pull_request_is_stamped_in_the_scripts_pr_form() {
+        let (_root, repo, _cache, s) = released("stamp-pr");
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[5], "#173"),
+            format!("0.13.1-pr.173+{}", sha7(&s[5]))
+        );
+        // Only build metadata is dropped from the version, as in the script.
+        let build = TOML.replace("0.13.1", "0.14.0-beta+2");
+        assert_eq!(
+            dev_stamp(&repo, &build, &s[5], "#173"),
+            format!("0.14.0-beta-pr.173+{}", sha7(&s[5]))
+        );
+        assert_eq!(
+            dev_stamp(
+                &repo,
+                "",
+                "abc1234def5678abc1234def5678abc1234def56",
+                "#173"
+            ),
+            "0.0.0-pr.173+abc1234"
+        );
+    }
+
+    #[test]
+    fn a_combined_build_is_stamped_with_the_main_form_of_its_merge_commit() {
+        let (root, repo, cache, s) = released("stamp-combine");
+        let tree = stage(&cache, &repo, &s[4]).unwrap();
+        merge::merge_each(&tree, &[(173, s[5].as_str())]).unwrap();
+        let merged = commit_id(&git::ok(&tree, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        // First-parent from the merge commit follows main to v0.13.1; the
+        // count adds the pull request's commit and the merge itself.
+        assert_eq!(
+            dev_stamp(&repo, TOML, &merged, "#173+#175"),
+            format!("0.13.2-dev.4+{}", sha7(&merged))
+        );
+        let _ = git::run(
+            &repo,
+            &["worktree", "remove", "--force", &tree.display().to_string()],
+        );
+        drop(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stamp_is_the_string_the_script_prints_for_the_same_commit() {
+        let (_root, repo, cache, s) = released("stamp-script");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev-version.sh");
+        let script = script.canonicalize().unwrap();
+        let run = |args: &[&str], dir: &Path| {
+            let out = Command::new("sh")
+                .arg(&script)
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[4], "main"),
+            run(&[], &repo),
+            "main"
+        );
+        let pr_tree = stage(&cache, &repo, &s[5]).unwrap();
+        assert_eq!(
+            dev_stamp(&repo, TOML, &s[5], "#173"),
+            run(&["--pr", "173"], &pr_tree),
+            "a pull request"
+        );
+        let main_tree = stage(&cache, &repo, &s[4]).unwrap();
+        merge::merge_each(&main_tree, &[(173, s[5].as_str())]).unwrap();
+        let merged = commit_id(&git::ok(&main_tree, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        assert_eq!(
+            dev_stamp(&repo, TOML, &merged, "#173+#175"),
+            run(&[], &main_tree),
+            "a combined build"
+        );
+    }
+
+    #[test]
+    fn a_shallow_or_untagged_clone_falls_back_to_the_tree_version() {
+        let (root, repo, _cache, _s) = released("stamp-fallback");
+        let shallow = root.0.join("shallow");
+        let url = repo.display().to_string();
+        git(
+            &root.0,
+            &["clone", "-q", "--depth", "1", "--no-local", &url, "shallow"],
+        );
+        let head = rev(&shallow);
+        let err = dev_version(&shallow, TOML, &head, "main").unwrap_err();
+        assert!(err.contains("shallow"), "{err}");
+        assert_eq!(
+            dev_stamp(&shallow, TOML, &head, "main"),
+            format!("0.13.1-dev+{}", sha7(&head))
+        );
+
+        let untagged = root.0.join("untagged");
+        std::fs::create_dir_all(&untagged).unwrap();
+        git(&untagged, &["init", "-q", "-b", "main"]);
+        std::fs::write(untagged.join("A"), b"A").unwrap();
+        git(&untagged, &["add", "-A"]);
+        git(&untagged, &["commit", "-q", "-m", "A"]);
+        // Two version components, or a prerelease, are not a release tag.
+        git(&untagged, &["tag", "-a", "-m", "x", "v0.13"]);
+        git(&untagged, &["tag", "-a", "-m", "x", "v0.13.1-dev.3"]);
+        let head = rev(&untagged);
+        let err = dev_version(&untagged, TOML, &head, "main").unwrap_err();
+        assert!(err.contains("release tag"), "{err}");
+        assert_eq!(
+            dev_stamp(&untagged, TOML, &head, "main"),
+            format!("0.13.1-dev+{}", sha7(&head))
+        );
     }
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
+            .arg("-c")
+            .arg("tag.gpgsign=false")
             .arg("-C")
             .arg(dir)
             .args(args)

@@ -34,7 +34,7 @@ impl SetupHost for Console {
             Notice::SkippedMcp(why) => eprintln!("axio: skipped MCP server: {why}"),
             Notice::McpFailed(why) => eprintln!(
                 "axio: MCP server failed to start: {}",
-                crate::term::clean(why)
+                axio_core::text::clean(why)
             ),
             Notice::SkippedRole(why) => eprintln!("axio: skipped role file {why}"),
             Notice::ImportLater => {

@@ -86,12 +86,14 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 
 - `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, startup, the ACP and JSON protocols, the built-in modules, the providers, the credential store, MCP, and the roles and skills
 - `crates/axio-dev/`: the `ax-dev` binary, which builds and runs a dev copy of axio. It is not a default member, so a release build of `axio` does not include it
-- `crates/axio/src/main.rs`: arguments, terminal output, interactive loop, and the stdin and stdout `axio acp` and `-p` run on
+- `crates/axio/src/main.rs`, `crates/axio/src/stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
-- `crates/axio/src/term.rs`, `crates/axio/src/editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
-- `crates/axio/src/ui.rs`, `crates/axio/src/markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
-- `crates/axio/src/menu.rs`: pickers, the model browser (providers and their models) and the effort slider
-- `crates/axio/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
+- `crates/axio-tui/`: the terminal front end. The binary calls `interactive`, or `text` for `-p` and piped turns; the rest is private
+- `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
+- `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through `stty`, the prompt editor and its slash-command menu
+- `crates/axio-tui/src/ui.rs`, `markdown.rs`: drawing turns, tool calls and the recap; markdown in the terminal
+- `crates/axio-tui/src/menu.rs`, `panels.rs`: pickers, the model browser and the effort slider; the panels' rows
+- `crates/axio-tui/src/interactive.rs`: `/model`, `/login`, `/logout`, `/effort` and `/resume`
 - `crates/axio-core/src/import.rs`, `crates/axio-core/src/toml_lite.rs`: offers from other harnesses, and the TOML subset they need
 - `crates/axio/src/plugin_cli.rs`, `crates/axio-core/src/plugin_cli.rs`: `axio plugin install | list | update | remove`; the plugin management itself is in core
 - `crates/axio-core/src/profile.rs`, `crates/axio-core/src/plugins.rs`: profiles and plugin folders
@@ -99,7 +101,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 - `crates/axio-core/src/web.rs`: the built-in module that fetches a page
 - `crates/axio-core/src/skills.rs`: skills, slash commands and the small frontmatter reader
 - `crates/axio-core/src/auth.rs`: the `auth.json` store (keys, tokens, the lock); `crates/axio/src/auth.rs` is `axio auth`, which reads secrets from the terminal
-- `crates/axio-core/src/oauth.rs`, `crates/axio-core/src/crypto.rs`: MCP sign-in, and the SHA-256/base64url/random it needs (`crates/axio/src/oauth.rs` opens the browser)
+- `crates/axio-core/src/oauth.rs`, `crates/axio-core/src/crypto.rs`: MCP sign-in, opening the browser, and the SHA-256/base64url/random it needs; each front end says it is opening
 - `crates/axio-core/src/chatgpt.rs`: Sign in with ChatGPT (agent sign-in, token refresh under a lock, model list)
 - `crates/axio-core/src/mcp.rs`: MCP stdio client (tests run the test binary as a stub server)
 - `crates/axio-core/src/hooks.rs`: hook loading, matching, running and merging replies

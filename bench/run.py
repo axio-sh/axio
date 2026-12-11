@@ -44,7 +44,7 @@ EDITS = {
     "core-leaf": "crates/axio-core/src/toml_lite.rs",
     # The turn loop: most of core and the binary call into it.
     "core-central": "crates/axio-core/src/agent.rs",
-    "tui": "crates/axio/src/ui.rs",
+    "tui": "crates/axio-tui/src/ui.rs",
 }
 INCREMENTAL = {
     "debug": ["cargo", "build", "--locked"],
