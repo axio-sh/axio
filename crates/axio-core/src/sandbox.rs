@@ -234,7 +234,7 @@ pub fn bash_program() -> PathBuf {
 pub fn bash(script: &str, cwd: &Path) -> Result<Command, String> {
     crate::permissions::check_dispatch_bash(script, cwd)?;
     Ok(match active() {
-        Some(s) => s.dispatch_command(&crate::context::home().join("dispatch"), script),
+        Some(s) => s.dispatch_command(&crate::context::home().join("dispatch"), script)?,
         None => {
             let mut c = Command::new(bash_program());
             c.args(["-c", script]);
@@ -244,31 +244,54 @@ pub fn bash(script: &str, cwd: &Path) -> Result<Command, String> {
 }
 
 impl Sandbox {
-    fn dispatch_command(&self, dispatch: &Path, script: &str) -> Command {
-        let absolute = std::path::absolute(dispatch).unwrap_or_else(|_| dispatch.to_path_buf());
-        let target = if cfg!(target_os = "linux") && !absolute.is_dir() {
-            // A bind mount needs a source. Until setup creates the store,
-            // the nearest existing directory must prevent its creation.
-            absolute
-                .ancestors()
-                .find(|dir| dir.is_dir())
-                .unwrap_or(&absolute)
-        } else {
-            &absolute
+    fn dispatch_command(&self, dispatch: &Path, script: &str) -> Result<Command, String> {
+        #[cfg(target_os = "linux")]
+        let protected = prepare_dispatch_mount(dispatch).map_err(|err| {
+            format!(
+                "cannot protect dispatch directory {}: {err}",
+                dispatch.display()
+            )
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let protected = {
+            let absolute = std::path::absolute(dispatch).unwrap_or_else(|_| dispatch.to_path_buf());
+            resolve(&absolute).unwrap_or(absolute)
         };
-        let protected = resolve(target).unwrap_or_else(|| target.to_path_buf());
-        if self
-            .writable
-            .iter()
-            .any(|dir| starts_with_path(&protected, dir) || starts_with_path(dir, &protected))
+
+        if cfg!(target_os = "linux")
+            || self
+                .writable
+                .iter()
+                .any(|dir| starts_with_path(&protected, dir) || starts_with_path(dir, &protected))
         {
             let mut sandbox = self.clone();
             sandbox.protected.push(protected);
-            sandbox.command(script)
+            Ok(sandbox.command(script))
         } else {
-            self.command(script)
+            Ok(self.command(script))
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_dispatch_mount(dispatch: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let dispatch = std::path::absolute(dispatch)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dispatch)?;
+
+    // Resolve the parent without following a dispatch symlink into an
+    // ancestor. Only the store directory is a valid mount target.
+    let invalid = || std::io::Error::other("expected a real dispatch directory");
+    let parent = dispatch.parent().ok_or_else(invalid)?.canonicalize()?;
+    let path = parent.join(dispatch.file_name().ok_or_else(invalid)?);
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(invalid());
+    }
+    Ok(path)
 }
 
 pub(crate) fn dispatch_protected(path: &Path) -> bool {
@@ -337,6 +360,21 @@ mod tests {
         real(&d)
     }
 
+    #[cfg(target_os = "linux")]
+    fn readonly_overrides(command: &Command) -> Vec<PathBuf> {
+        let args: Vec<_> = command.get_args().collect();
+        // The first mount is the sandbox's base filesystem. Only later
+        // read-only mounts can override the writable project bind.
+        args.windows(3)
+            .filter(|args| args[0] == "--ro-bind")
+            .skip(1)
+            .map(|args| {
+                assert_eq!(args[1], args[2]);
+                PathBuf::from(args[2])
+            })
+            .collect()
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn full_sandbox_protects_dispatch_before_the_directory_exists() {
@@ -344,23 +382,81 @@ mod tests {
         let home = project.join("agent");
         std::fs::create_dir(&home).unwrap();
         let dispatch = home.join("dispatch");
-        let command = Sandbox::for_project(&project, true).dispatch_command(&dispatch, "true");
-        let args: Vec<_> = command.get_args().collect();
-        let protected = if cfg!(target_os = "macos") {
+        let command = Sandbox::for_project(&project, true)
+            .dispatch_command(&dispatch, "true")
+            .unwrap();
+        #[cfg(target_os = "macos")]
+        {
             let rule = format!("(deny file-write* (subpath \"{}\"))", dispatch.display());
-            args.iter().any(|arg| arg.to_string_lossy().contains(&rule))
-        } else {
-            args.windows(3).any(|args| {
-                args == [
-                    std::ffi::OsStr::new("--ro-bind"),
-                    home.as_os_str(),
-                    home.as_os_str(),
-                ]
-            })
-        };
-        assert!(!dispatch.exists());
+            assert!(
+                command
+                    .get_args()
+                    .any(|arg| arg.to_string_lossy().contains(&rule))
+            );
+            assert!(!dispatch.exists());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(
+                readonly_overrides(&command).as_slice(),
+                std::slice::from_ref(&dispatch)
+            );
+            let mode = std::fs::metadata(&dispatch).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
         std::fs::remove_dir_all(project).unwrap();
-        assert!(protected);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dispatch_setup_leaves_a_writable_agent_home_inside_the_project() {
+        let project = project("dispatch-writable-home");
+        let home = project.join("agent");
+        let dispatch = home.join("dispatch");
+        let command = Sandbox::for_project(&project, true)
+            .dispatch_command(&dispatch, "true")
+            .unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.windows(3).any(|args| {
+            args[0] == "--bind" && args[1] == project.as_os_str() && args[2] == project.as_os_str()
+        }));
+        assert_eq!(
+            readonly_overrides(&command).as_slice(),
+            std::slice::from_ref(&dispatch)
+        );
+        assert!(home.is_dir());
+        assert!(dispatch.is_dir());
+        std::fs::remove_dir_all(project).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dispatch_setup_refuses_bash_when_the_directory_cannot_be_created() {
+        let project = project("dispatch-setup-error");
+        let home = project.join("agent");
+        std::fs::write(&home, b"not a directory").unwrap();
+        let result =
+            Sandbox::for_project(&project, true).dispatch_command(&home.join("dispatch"), "true");
+        std::fs::remove_dir_all(project).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.contains("dispatch"), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dispatch_setup_refuses_a_symlink_to_an_ancestor() {
+        let project = project("dispatch-symlink");
+        let dispatch = project.join("dispatch");
+        std::os::unix::fs::symlink(&project, &dispatch).unwrap();
+        let result = Sandbox::for_project(&project, true).dispatch_command(&dispatch, "true");
+        std::fs::remove_dir_all(project).unwrap();
+        assert!(
+            result
+                .unwrap_err()
+                .contains("expected a real dispatch directory")
+        );
     }
 
     #[cfg(any(target_os = "macos", windows))]

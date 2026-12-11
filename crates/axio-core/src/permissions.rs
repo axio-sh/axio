@@ -1018,11 +1018,15 @@ impl Permissions {
 pub(crate) const DISPATCH_DENIED: &str = "Axio dispatch state is protected from tool writes";
 
 pub(crate) fn check_dispatch_bash(command: &str, cwd: &Path) -> Result<(), &'static str> {
+    let user = ["USER", "LOGNAME", "USERNAME"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
     check_dispatch_bash_paths(
         command,
         cwd,
         &crate::context::home().join("dispatch"),
         crate::context::user_home().as_deref(),
+        user.as_deref(),
     )
 }
 
@@ -1031,6 +1035,7 @@ fn check_dispatch_bash_paths(
     cwd: &Path,
     dispatch: &Path,
     home: Option<&Path>,
+    user: Option<&str>,
 ) -> Result<(), &'static str> {
     let mut denied = false;
     // Use the same literal words and redirections as the Bash deny checker.
@@ -1039,10 +1044,18 @@ fn check_dispatch_bash_paths(
         if denied || word.text.is_empty() {
             return;
         }
-        // The scanner represents both $HOME and its braced form as $HOME.
-        let home_tail = word
+        let tilde = word
             .text
-            .strip_prefix("~/")
+            .strip_prefix('~')
+            .and_then(|text| text.split_once('/'));
+        if tilde.is_some_and(|(name, _)| !name.is_empty() && Some(name) == user) {
+            // Bash may get a named home from the account database rather than HOME.
+            denied = true;
+            return;
+        }
+        // The scanner represents both $HOME and its braced form as $HOME.
+        let home_tail = tilde
+            .map(|(_, tail)| tail)
             .or_else(|| word.text.strip_prefix("$HOME/"));
         let candidate = if let Some(tail) = home_tail {
             home.map(|dir| dir.join(tail.trim_start_matches('/')))
@@ -1145,13 +1158,44 @@ mod tests {
                 format!("printf x > {word}"),
                 format!("cp fixture.txt {word}"),
                 format!("tee {word}"),
+                format!("mv backup {word}"),
+                format!("ln -f fixture.txt {word}"),
             ] {
                 assert!(
-                    check_dispatch_bash_paths(&command, Path::new("."), &protected, Some(&home))
-                        .is_err(),
+                    check_dispatch_bash_paths(
+                        &command,
+                        Path::new("."),
+                        &protected,
+                        Some(&home),
+                        None
+                    )
+                    .is_err(),
                     "{command}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn dispatch_bash_checks_named_tilde_paths() {
+        let home = std::env::temp_dir().join("axio-dispatch-named-home-fixture");
+        let protected = home.join(".axio/agent/dispatch");
+        for command in [
+            "mv backup ~fixture-user/.axio/agent/dispatch/jobs.json",
+            "ln -f fixture.txt ~fixture-user/.axio/agent/dispatch/jobs.json",
+            "tee ~current-user/elsewhere",
+        ] {
+            assert!(
+                check_dispatch_bash_paths(
+                    command,
+                    Path::new("."),
+                    &protected,
+                    Some(&home),
+                    Some("current-user")
+                )
+                .is_err(),
+                "{command}"
+            );
         }
     }
 
