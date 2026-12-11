@@ -15,6 +15,7 @@ const OVERLAP: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     ApiKey,
+    /// Compact JWTs and encrypted JWE tokens.
     Jwt,
     Authorization,
     Assignment,
@@ -45,6 +46,8 @@ pub struct Match {
 /// Return nonoverlapping matches in source order. Decode one layer of JSON
 /// escapes and ignore invisible format characters for matching. The ranges
 /// still refer to the original text, including escapes and wraps inside them.
+/// Assignment syntax is inferred from nearby text, so a bare assignment that
+/// resembles a configuration field can still match in a code sample.
 ///
 /// Each 4 MiB window owns the candidates that start there and can look up
 /// to 64 KiB outside it. Exceptionally long non-PEM candidates crossing

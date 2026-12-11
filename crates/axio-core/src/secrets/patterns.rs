@@ -47,16 +47,23 @@ pub(super) fn credential_at(view: &View<'_>, at: usize) -> Option<(Range<usize>,
     if let Some(end) = jwt(rest) {
         return Some((at..at + end, Kind::Jwt));
     }
+    dotted_key(rest).map(|end| (at..at + end, Kind::ApiKey))
+}
+
+fn dotted_key(bytes: &[u8]) -> Option<usize> {
     let end = 65;
-    if let Some(key) = rest.get(..end)
-        && key[32] == b'.'
+    let key = bytes.get(..end)?;
+    (key[32] == b'.'
         && key[..32].iter().all(u8::is_ascii_hexdigit)
         && key[33..].iter().all(u8::is_ascii_hexdigit)
-        && !rest.get(end).is_some_and(|&b| word_byte(b))
-    {
-        return Some((at..at + end, Kind::ApiKey));
-    }
-    None
+        && !bytes.get(end).is_some_and(|&b| word_byte(b)))
+    .then_some(end)
+}
+
+fn shaped_secret(bytes: &[u8]) -> Option<usize> {
+    provider(bytes)
+        .or_else(|| jwt(bytes))
+        .or_else(|| dotted_key(bytes))
 }
 
 fn word_byte(byte: u8) -> bool {
@@ -73,11 +80,10 @@ fn horizontal(bytes: &[u8]) -> usize {
 
 fn after_break(bytes: &[u8]) -> Option<usize> {
     let before = horizontal(bytes);
-    let width = match &bytes[before..] {
-        [b'\r', b'\n', ..] => 2,
-        [b'\n' | b'\r', ..] => 1,
-        _ => return None,
-    };
+    let width = line_break(&bytes[before..]);
+    if width == 0 {
+        return None;
+    }
     let at = before + width;
     Some(at + horizontal(&bytes[at..]))
 }
@@ -197,33 +203,49 @@ fn jwt(bytes: &[u8]) -> Option<usize> {
     if !(8..=1024).contains(&header_end) {
         return None;
     }
-    let body = dot(bytes, header_end)?;
-    let body_start = body + after_break(&bytes[body..]).unwrap_or_default();
+    dot(bytes, header_end)?;
     let header: serde_json::Value =
         serde_json::from_slice(&decode64(&bytes[..header_end], true)?).ok()?;
     let alg = header.get("alg")?.as_str()?;
     if alg.is_empty() {
         return None;
     }
-    let (body_len, body_count) = wrapped_run(&bytes[body_start..], word_byte);
-    if body_count < 2 || body_count % 4 == 1 {
-        return None;
-    }
-    let signature = dot(bytes, body_start + body_len)?;
-    let signature_start = if alg == "none" {
-        signature
+
+    let mut end = header_end;
+    if header
+        .get("enc")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|enc| !enc.is_empty())
+    {
+        // Encrypted key, IV, ciphertext, tag. Direct modes omit the key.
+        let direct = matches!(alg, "dir" | "ECDH-ES");
+        for allow_empty in [direct, false, true, false] {
+            end = compact_part(bytes, end, allow_empty)?;
+        }
     } else {
-        signature + after_break(&bytes[signature..]).unwrap_or_default()
-    };
-    let (signature_len, signature_count) = wrapped_run(&bytes[signature_start..], word_byte);
-    if signature_count % 4 == 1 || signature_count == 0 && alg != "none" {
-        return None;
+        end = compact_part(bytes, end, false)?;
+        end = compact_part(bytes, end, alg == "none")?;
     }
-    let end = signature_start + signature_len;
-    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(|&b| word_byte(b)) {
+    if bytes.get(end) == Some(&b'.')
+        && bytes
+            .get(end + 1)
+            .is_some_and(|&b| word_byte(b) || b == b'.')
+    {
         return None;
     }
     Some(end)
+}
+
+fn compact_part(bytes: &[u8], end: usize, allow_empty: bool) -> Option<usize> {
+    let mut start = dot(bytes, end)?;
+    if !allow_empty {
+        start += after_break(&bytes[start..]).unwrap_or_default();
+    }
+    if allow_empty && !bytes.get(start).is_some_and(|&b| word_byte(b)) {
+        return Some(start);
+    }
+    let (width, count) = wrapped_run(&bytes[start..], word_byte);
+    (count % 4 != 1 && (count != 0 || allow_empty)).then_some(start + width)
 }
 
 fn decode64(bytes: &[u8], url: bool) -> Option<Vec<u8>> {
@@ -270,43 +292,81 @@ fn assignment(view: &View<'_>, start: usize) -> Option<(Range<usize>, Kind)> {
     }
     let mut at = start + width;
     let key = &bytes[start..at];
-    if start > 0
+    let name_start = if start > 0
         && matches!(bytes[start - 1], b'"' | b'\'')
         && bytes.get(at) == Some(&bytes[start - 1])
     {
         at += 1;
-    }
-    at += horizontal(&bytes[at..]);
-    let colon = match bytes.get(at) {
-        Some(b':') => true,
-        Some(b'=') => false,
-        _ => return None,
+        start - 1
+    } else {
+        start
     };
-    at += 1;
     at += horizontal(&bytes[at..]);
-    if key.eq_ignore_ascii_case(b"authorization") {
+
+    let colon = bytes.get(at) == Some(&b':');
+    if matches!(bytes.get(at), Some(b':' | b'=')) && key.eq_ignore_ascii_case(b"authorization") {
+        at += 1;
+        at += if colon {
+            header_gap(&bytes[at..])?
+        } else {
+            horizontal(&bytes[at..])
+        };
         return authorization(&bytes[at..])
             .map(|(range, kind)| (at + range.start..at + range.end, kind));
     }
     if !assignment_key(key) {
         return None;
     }
-    let name_start = if start > 0 && matches!(bytes[start - 1], b'"' | b'\'') {
-        start - 1
+
+    let prefix = &bytes[..name_start];
+    let mut yaml = None;
+    let mut typed = false;
+    if bytes[at..].starts_with(b":=") {
+        at += 2;
+    } else if colon {
+        at += 1;
+        at += horizontal(&bytes[at..]);
+        yaml = yaml_indent(prefix);
+        if yaml.is_none() {
+            if name_start == start
+                && let Some(width) = type_assignment(&bytes[at..])
+            {
+                at += width;
+                typed = true;
+            } else if !matches!(bytes.get(at), Some(b'"' | b'\'' | b'`')) || declaration(prefix) {
+                return None;
+            }
+        }
+    } else if bytes.get(at) == Some(&b'=') {
+        at += 1;
     } else {
-        start
-    };
-    let yaml = colon && yaml_field(&bytes[..name_start]);
+        return None;
+    }
+    at += horizontal(&bytes[at..]);
+    if typed {
+        at += after_break(&bytes[at..]).unwrap_or_default();
+    }
+
+    if let Some(indent) = yaml
+        && matches!(bytes.get(at), Some(b'|' | b'>'))
+    {
+        let range = yaml_block(&bytes[at..], indent)?;
+        return Some((at + range.start..at + range.end, Kind::Assignment));
+    }
     let (mut range, quoted) = match bytes.get(at)? {
-        &quote @ (b'\'' | b'"' | b'`') => (quoted_value(view, at, quote), true),
+        &quote @ (b'\'' | b'"' | b'`') => (quoted_value(view, at, quote, yaml), true),
         _ => {
-            let end = unquoted_value(&view.text[at..], yaml);
+            let end = unquoted_value(&view.text[at..], yaml.is_some());
             (at..at + end, false)
         }
     };
-    let candidate = &bytes[range.start..];
-    if let Some(end) = provider(candidate).or_else(|| jwt(candidate)) {
+    if let Some(end) = shaped_secret(&bytes[range.start..]) {
         range.end = range.end.max(range.start + end);
+    } else if !quoted
+        && yaml.is_none()
+        && (typed || !config_field(prefix) || expression_tail(&bytes[range.end..]))
+    {
+        return None;
     }
     let value = &bytes[range.clone()];
     if value.is_empty()
@@ -318,60 +378,106 @@ fn assignment(view: &View<'_>, start: usize) -> Option<(Range<usize>, Kind)> {
     {
         return None;
     }
-    if !quoted && colon && !yaml && value.iter().all(u8::is_ascii_alphabetic) {
-        let tail = &bytes[range.end..];
-        let gap = horizontal(tail);
-        if gap > 0 && tail.get(gap).is_some_and(u8::is_ascii_alphabetic) {
-            return None;
-        }
-    }
     Some((range, Kind::Assignment))
 }
 
+/// Look for an initializer on the type's line. An annotation can contain
+/// nested generic arguments and their own equals signs.
+fn type_assignment(bytes: &[u8]) -> Option<usize> {
+    const MAX_TYPE: usize = 512;
+    let mut depth = 0usize;
+    let mut quote = false;
+    let mut escaped = false;
+    for (at, &b) in bytes.iter().take(MAX_TYPE).enumerate() {
+        if matches!(b, b'\r' | b'\n') {
+            break;
+        }
+        if quote {
+            if b == b'"' && !escaped {
+                quote = false;
+            }
+            escaped = b == b'\\' && !escaped;
+            continue;
+        }
+        match b {
+            b';' | b'#' => break,
+            b'/' if bytes.get(at + 1) == Some(&b'/') => break,
+            b'"' => quote = true,
+            b'<' | b'[' | b'(' | b'{' => depth += 1,
+            b'>' | b']' | b')' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => break,
+            b':' if depth == 0 && bytes.get(at + 1) == Some(&b'=') => return Some(at + 2),
+            b'=' if depth == 0 => match bytes.get(at + 1) {
+                Some(b'>') => {}
+                Some(b'=') => break,
+                _ => return Some(at + 1),
+            },
+            _ => {}
+        }
+    }
+    None
+}
+
+fn declaration(prefix: &[u8]) -> bool {
+    let word = prefix
+        .iter()
+        .rev()
+        .skip_while(|&&b| matches!(b, b' ' | b'\t'))
+        .take_while(|&&b| word_byte(b));
+    [
+        b"let".as_slice(),
+        b"const",
+        b"var",
+        b"static",
+        b"mut",
+        b"final",
+    ]
+    .iter()
+    .any(|candidate| word.clone().eq(candidate.iter().rev()))
+}
+
 fn assignment_key(key: &[u8]) -> bool {
-    const NAMES: &[&[u8]] = &[
-        b"password",
+    let mut words = [b"".as_slice(); 3];
+    let mut start = 0;
+    for at in 0..=key.len() {
+        let separator = at == key.len() || matches!(key[at], b'_' | b'-');
+        let case_boundary = !separator
+            && at > start
+            && key[at].is_ascii_uppercase()
+            && (key[at - 1].is_ascii_lowercase()
+                || key[at - 1].is_ascii_digit()
+                || key.get(at + 1).is_some_and(u8::is_ascii_lowercase));
+        if separator || case_boundary {
+            if start < at {
+                words.rotate_left(1);
+                words[2] = &key[start..at];
+            }
+            start = at + usize::from(separator);
+        }
+    }
+    let [third, previous, last] = words;
+    [
+        b"password".as_slice(),
         b"passwd",
         b"pwd",
         b"secret",
         b"token",
-        b"api_key",
-        b"api-key",
         b"apikey",
-        b"access_key",
-        b"private_key",
-        b"access_key_id",
-        b"client_secret",
-    ];
-    const SUFFIXES: &[&[u8]] = &[
-        b"_password",
-        b"_passwd",
-        b"_secret",
-        b"_token",
-        b"_api_key",
-        b"_apikey",
-        b"_access_key",
-        b"_access_key_id",
-        b"_private_key",
-    ];
-    const CAMEL: &[&[u8]] = &[
-        b"Password",
-        b"Secret",
-        b"Token",
-        b"ApiKey",
-        b"PrivateKey",
-        b"AccessKey",
-    ];
-    NAMES.iter().any(|name| key.eq_ignore_ascii_case(name))
-        || SUFFIXES.iter().any(|suffix| {
-            key.len() > suffix.len() && key[key.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        })
-        || CAMEL.iter().any(|suffix| key.ends_with(suffix))
+    ]
+    .iter()
+    .any(|name| last.eq_ignore_ascii_case(name))
+        || last.eq_ignore_ascii_case(b"key")
+            && [b"api".as_slice(), b"access", b"private"]
+                .iter()
+                .any(|name| previous.eq_ignore_ascii_case(name))
+        || last.eq_ignore_ascii_case(b"id")
+            && previous.eq_ignore_ascii_case(b"key")
+            && third.eq_ignore_ascii_case(b"access")
 }
 
-fn quoted_value(view: &View<'_>, open: usize, quote: u8) -> Range<usize> {
+fn quoted_value(view: &View<'_>, open: usize, quote: u8, yaml: Option<usize>) -> Range<usize> {
     let bytes = view.text.as_bytes();
-    let count = if quote != b'`' && bytes[open..].starts_with(&[quote; 3]) {
+    let count = if yaml.is_none() && quote != b'`' && bytes[open..].starts_with(&[quote; 3]) {
         3
     } else {
         1
@@ -381,7 +487,18 @@ fn quoted_value(view: &View<'_>, open: usize, quote: u8) -> Range<usize> {
     let mut at = start;
     while at < bytes.len() {
         if count == 1 && matches!(bytes[at], b'\r' | b'\n') && !view.escaped(at) {
-            break;
+            let Some(indent) = yaml else { break };
+            let next = at + line_break(&bytes[at..]);
+            let width = horizontal(&bytes[next..]);
+            if width <= indent && !matches!(bytes.get(next + width), Some(b'\r' | b'\n')) {
+                break;
+            }
+            at = next + width;
+            continue;
+        }
+        if yaml.is_some() && quote == b'\'' && bytes[at..].starts_with(b"''") {
+            at += 2;
+            continue;
         }
         if bytes[at..].starts_with(&[quote; 3][..count])
             && (quote != b'"' || view.escaped(at) == escaped_open)
@@ -399,17 +516,90 @@ fn quoted_value(view: &View<'_>, open: usize, quote: u8) -> Range<usize> {
     start..at
 }
 
-fn yaml_field(mut before: &[u8]) -> bool {
-    while let [rest @ .., b' ' | b'\t'] = before {
-        before = rest;
+fn line_break(bytes: &[u8]) -> usize {
+    match bytes {
+        [b'\r', b'\n', ..] => 2,
+        [b'\n' | b'\r', ..] => 1,
+        _ => 0,
     }
-    if let [rest @ .., b'-'] = before {
-        before = rest;
-        while let [rest @ .., b' ' | b'\t'] = before {
-            before = rest;
+}
+
+fn yaml_indent(prefix: &[u8]) -> Option<usize> {
+    let spaces = prefix
+        .iter()
+        .rev()
+        .take_while(|&&b| matches!(b, b' ' | b'\t'))
+        .count();
+    let mut before = &prefix[..prefix.len() - spaces];
+    if let [rest @ .., b'-'] = before
+        && spaces != 0
+    {
+        let leading = rest
+            .iter()
+            .rev()
+            .take_while(|&&b| matches!(b, b' ' | b'\t'))
+            .count();
+        before = &rest[..rest.len() - leading];
+    }
+    (before.is_empty() || matches!(before.last(), Some(b'\n' | b'\r')))
+        .then_some(prefix.len() - before.len())
+}
+
+fn yaml_block(bytes: &[u8], parent: usize) -> Option<Range<usize>> {
+    let mut at = 1;
+    let mut indent = None;
+    let mut chomping = false;
+    while let Some(&b) = bytes.get(at) {
+        match b {
+            b'1'..=b'9' if indent.is_none() => indent = Some(parent + usize::from(b - b'0')),
+            b'+' | b'-' if !chomping => chomping = true,
+            _ => break,
         }
+        at += 1;
     }
-    before.is_empty() || matches!(before.last(), Some(b'\n' | b'\r'))
+    at += horizontal(&bytes[at..]);
+    if bytes.get(at) == Some(&b'#') {
+        at += run(&bytes[at..], |b| !matches!(b, b'\n' | b'\r'));
+    }
+    let width = line_break(&bytes[at..]);
+    if width == 0 {
+        return None;
+    }
+    at += width;
+    let mut start = None;
+    let mut end = at;
+    while at < bytes.len() {
+        let line = &bytes[at..];
+        let width = run(line, |b| !matches!(b, b'\n' | b'\r'));
+        let padding = horizontal(&line[..width]);
+        if padding < width {
+            let required = *indent.get_or_insert(padding);
+            if padding <= parent || padding < required {
+                break;
+            }
+            start.get_or_insert(at + padding);
+            end = at + width;
+        }
+        at += width + line_break(&line[width..]);
+    }
+    Some(start?..end)
+}
+
+fn config_field(prefix: &[u8]) -> bool {
+    let spaces = prefix
+        .iter()
+        .rev()
+        .take_while(|&&b| matches!(b, b' ' | b'\t'))
+        .count();
+    yaml_indent(prefix).is_some()
+        || spaces != 0
+            && prefix[..prefix.len() - spaces]
+                .strip_suffix(b"export")
+                .is_some_and(|before| yaml_indent(before).is_some())
+}
+
+fn expression_tail(bytes: &[u8]) -> bool {
+    matches!(bytes.get(horizontal(bytes)), Some(b'(' | b';'))
 }
 
 fn unquoted_value(text: &str, yaml: bool) -> usize {
@@ -420,13 +610,11 @@ fn unquoted_value(text: &str, yaml: bool) -> usize {
     let end = text
         .char_indices()
         .find_map(|(at, ch)| {
-            let stop = matches!(
-                ch,
-                ',' | ';' | ']' | '}' | ')' | '"' | '\'' | '`' | '\r' | '\n'
-            ) || if yaml {
-                ch == '#' && previous.is_whitespace()
+            let stop = if yaml {
+                matches!(ch, '\r' | '\n') || ch == '#' && previous.is_whitespace()
             } else {
                 ch.is_whitespace()
+                    || matches!(ch, ',' | ';' | ']' | '}' | '(' | ')' | '"' | '\'' | '`')
             };
             previous = ch;
             stop.then_some(at)
@@ -435,11 +623,27 @@ fn unquoted_value(text: &str, yaml: bool) -> usize {
     text[..end].trim_end().len()
 }
 
+/// One optional continuation line with required leading whitespace.
+fn header_gap(bytes: &[u8]) -> Option<usize> {
+    const MAX_GAP: usize = 128;
+    let sample = &bytes[..bytes.len().min(MAX_GAP + 1)];
+    let before = horizontal(sample);
+    let gap = if let Some(gap) = after_break(sample) {
+        if !matches!(sample[gap - 1], b' ' | b'\t') {
+            return None;
+        }
+        gap
+    } else {
+        before
+    };
+    (gap <= MAX_GAP).then_some(gap)
+}
+
 fn authorization(bytes: &[u8]) -> Option<(Range<usize>, Kind)> {
     let open = usize::from(matches!(bytes.first(), Some(b'"' | b'\'' | b'`')));
     let split = open + run(&bytes[open..], |b| b.is_ascii_alphabetic());
     let scheme = &bytes[open..split];
-    let gap = horizontal(&bytes[split..]);
+    let gap = header_gap(&bytes[split..])?;
     if gap == 0 {
         return None;
     }
@@ -512,11 +716,21 @@ fn url_userinfo(bytes: &[u8]) -> Option<Range<usize>> {
             )
     });
     let at = authority[..width].iter().rposition(|&b| b == b'@')?;
-    (at > 0
-        && authority
-            .get(at + 1)
-            .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'['))
-    .then_some(start..start + at)
+    if !authority
+        .get(at + 1)
+        .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'[')
+    {
+        return None;
+    }
+    let userinfo = &authority[..at];
+    let password = userinfo
+        .iter()
+        .position(|&b| b == b':')
+        .is_some_and(|colon| colon + 1 < at)
+        || userinfo
+            .windows(4)
+            .any(|part| part[..3].eq_ignore_ascii_case(b"%3A"));
+    (password || shaped_secret(userinfo) == Some(at)).then_some(start..start + at)
 }
 
 pub(super) fn pem_marker<'a>(bytes: &'a [u8], prefix: &[u8]) -> Option<(&'a [u8], usize)> {

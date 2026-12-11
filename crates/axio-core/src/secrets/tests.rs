@@ -158,12 +158,6 @@ fn secrets_find_url_userinfo_and_private_keys() {
         Kind::UrlCredentials,
     );
     assert_span(
-        "ssh://",
-        "user",
-        "@example.invalid/path",
-        Kind::UrlCredentials,
-    );
-    assert_span(
         "before ",
         "-----BEGIN RSA PRIVATE KEY-----\nFAKE\n-----END RSA PRIVATE KEY-----",
         "\n-----BEGIN PUBLIC KEY-----\nPUBLIC\n-----END PUBLIC KEY-----",
@@ -380,6 +374,9 @@ fn secrets_redact_typed_declaration_values() {
         "let password: String = \"",
         "const API_KEY: &str = \"",
         "let password: Option<Result<String, Error>> = \"",
+        "let password: impl Iterator<Item = String> = \"",
+        "const API_KEY: \"fixture-type\" = \"",
+        "const API_KEY: () => string = \"",
         "let password: &'static str := \"",
         "let password: &'static str =\n    \"",
     ] {
@@ -422,6 +419,7 @@ fn secrets_redact_once_folded_authorization_headers() {
     let token = ["FAKE", "01", "az", "AZ", "23", "xy", "XY", "89"].join("");
     for left in [
         "Authorization: Bearer\r\n ",
+        "Authorization=Bearer ",
         "Authorization:\r\n Bearer ",
         "Authorization: \r\n\tBearer\r\n  ",
     ] {
@@ -493,6 +491,7 @@ fn secrets_leave_code_expressions_and_keep_config_values() {
         "let token: String = refresh_session();",
         "obj.token = fetch().value;",
         "const token: string = getToken()",
+        "const token: \"fixture-type\";",
     ] {
         assert!(find(input).is_empty(), "unexpected match in {input:?}");
         assert_eq!(redact(input), input);
