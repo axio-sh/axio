@@ -15,8 +15,8 @@ su u -s /bin/bash -c 'PATH=/usr/local/cargo/bin:$PATH RUSTUP_HOME=/usr/local/rus
 cd /home/u/axio
 uname -m
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
+cargo test --workspace --exclude axio-gui --locked
 cargo build --release --locked
 python3 e2e/golden_tui.py target/release/axio
 sh e2e/all.sh target/release/axio

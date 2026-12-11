@@ -1,0 +1,433 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-11T18:52:29+00:00",
+  "source": "https://github.com/axio-sh/axio/actions/runs/48849990577 (gui speed kit, pull request #231)",
+  "commit": {
+    "sha": "4515a6dfa1d386d89a4817a58d6a5cd5d399767a",
+    "note": "pull request head; CI measured its merge with main"
+  },
+  "machine": {
+    "runner": "GitHub ubuntu-latest",
+    "image": "ubuntu-26.04 20261129.15.1",
+    "display": "Xvfb 960x720x24, Mesa software renderer",
+    "rustc": "1.100.0",
+    "profile": "release, LTO off, 16 codegen units"
+  },
+  "rounds": 3,
+  "note": "Base and head were the same binary (main had no app yet), so base against head is the runner's noise. The budgets in bench/gui-budgets.json were set from this run.",
+  "medians": {
+    "diff.idle_cpu_pct": 0.333,
+    "diff.idle_frames": 0,
+    "diff.peak_rss_mib": 159.898,
+    "diff.rows": 4,
+    "diff.rss_mib": 159.898,
+    "diff.scroll_frame_p50_ms": 2.661,
+    "diff.scroll_frame_p95_ms": 2.911,
+    "diff.scroll_frames": 241,
+    "diff.shown_ms": 198.62,
+    "diff.window_ms": 150.6,
+    "long.idle_cpu_pct": 0.333,
+    "long.idle_frames": 0,
+    "long.peak_rss_mib": 191.867,
+    "long.rows": 10000,
+    "long.rss_mib": 191.234,
+    "long.scroll_frame_p50_ms": 4.795,
+    "long.scroll_frame_p95_ms": 5.416,
+    "long.scroll_frames": 241,
+    "long.shown_ms": 296.417,
+    "long.window_ms": 152.41,
+    "small.idle_cpu_pct": 0.333,
+    "small.idle_frames": 0,
+    "small.peak_rss_mib": 162.996,
+    "small.rows": 8,
+    "small.rss_mib": 162.34,
+    "small.shown_ms": 203.999,
+    "small.window_ms": 155.989,
+    "stream.idle_cpu_pct": 0.333,
+    "stream.idle_frames": 0,
+    "stream.peak_rss_mib": 170.402,
+    "stream.rows": 8,
+    "stream.rss_mib": 167.734,
+    "stream.shown_ms": 198.615,
+    "stream.stream_frame_p50_ms": 9.804,
+    "stream.stream_frame_p95_ms": 12.142,
+    "stream.stream_frames": 295,
+    "stream.window_ms": 150.541
+  },
+  "runs": {
+    "head": {
+      "small.window_ms": [
+        155.98866699997416,
+        160.14141100004053,
+        155.61493799998516
+      ],
+      "small.shown_ms": [
+        203.99906299996928,
+        224.16157999998632,
+        203.62392200001977
+      ],
+      "small.rss_mib": [
+        162.7890625,
+        162.33984375,
+        162.18359375
+      ],
+      "small.peak_rss_mib": [
+        162.7890625,
+        163.16796875,
+        162.99609375
+      ],
+      "small.idle_cpu_pct": [
+        0.3333021769124424,
+        0.3332938691172828,
+        0.3333019497328652
+      ],
+      "small.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "small.rows": [
+        8,
+        8,
+        8
+      ],
+      "long.window_ms": [
+        141.50238300010187,
+        154.0615839999191,
+        152.41003199992065
+      ],
+      "long.shown_ms": [
+        285.5098130000897,
+        298.07405999997627,
+        296.4171159999296
+      ],
+      "long.rss_mib": [
+        191.19921875,
+        191.3515625,
+        191.234375
+      ],
+      "long.peak_rss_mib": [
+        191.42578125,
+        191.98046875,
+        191.8671875
+      ],
+      "long.idle_cpu_pct": [
+        0.3333085963914374,
+        0.3333006095461809,
+        0.6666006478717084
+      ],
+      "long.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "long.scroll_frame_p50_ms": [
+        4.797821,
+        4.795298,
+        4.784287
+      ],
+      "long.scroll_frame_p95_ms": [
+        5.415663,
+        5.441231,
+        5.374428
+      ],
+      "long.scroll_frames": [
+        241,
+        241,
+        241
+      ],
+      "long.rows": [
+        10000,
+        10000,
+        10000
+      ],
+      "diff.window_ms": [
+        149.54535999993368,
+        158.70696899992254,
+        150.59995699994033
+      ],
+      "diff.shown_ms": [
+        197.58136600000853,
+        206.7491999999902,
+        198.62046299999747
+      ],
+      "diff.rss_mib": [
+        159.63671875,
+        159.8984375,
+        160.07421875
+      ],
+      "diff.peak_rss_mib": [
+        159.63671875,
+        159.8984375,
+        160.07421875
+      ],
+      "diff.idle_cpu_pct": [
+        0.33329853085624245,
+        0.6666016101269109,
+        0.333304096342405
+      ],
+      "diff.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "diff.scroll_frame_p50_ms": [
+        2.604501,
+        2.720321,
+        2.660513
+      ],
+      "diff.scroll_frame_p95_ms": [
+        2.849795,
+        3.800109,
+        2.91065
+      ],
+      "diff.scroll_frames": [
+        241,
+        241,
+        241
+      ],
+      "diff.rows": [
+        4,
+        4,
+        4
+      ],
+      "stream.window_ms": [
+        150.54080900006284,
+        148.8449189999983,
+        150.69828200000757
+      ],
+      "stream.shown_ms": [
+        198.6154759999863,
+        196.8358230000149,
+        198.70921000006092
+      ],
+      "stream.rss_mib": [
+        168.89453125,
+        167.47265625,
+        167.734375
+      ],
+      "stream.peak_rss_mib": [
+        169.8125,
+        170.40234375,
+        171.0234375
+      ],
+      "stream.idle_cpu_pct": [
+        0.33329962940819835,
+        0.33330395869999363,
+        0.33330387949169726
+      ],
+      "stream.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "stream.stream_frame_p50_ms": [
+        10.473929,
+        9.557512,
+        9.804447
+      ],
+      "stream.stream_frame_p95_ms": [
+        12.431552,
+        12.130809,
+        12.141987
+      ],
+      "stream.stream_frames": [
+        295,
+        295,
+        295
+      ],
+      "stream.rows": [
+        8,
+        8,
+        8
+      ]
+    },
+    "base": {
+      "small.window_ms": [
+        154.04240400005165,
+        151.87090500000977,
+        153.54647599997406
+      ],
+      "small.shown_ms": [
+        202.050419000102,
+        199.86411100001078,
+        201.5521199999739
+      ],
+      "small.rss_mib": [
+        162.71875,
+        162.484375,
+        162.5390625
+      ],
+      "small.peak_rss_mib": [
+        163.47265625,
+        163.25390625,
+        163.48828125
+      ],
+      "small.idle_cpu_pct": [
+        0.3333008488326923,
+        0.6665996482934197,
+        0.33329665692481575
+      ],
+      "small.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "small.rows": [
+        8,
+        8,
+        8
+      ],
+      "long.window_ms": [
+        150.7786820000092,
+        140.29437800002142,
+        152.79451999992943
+      ],
+      "long.shown_ms": [
+        294.7712229999979,
+        300.30535900004907,
+        296.7906320000111
+      ],
+      "long.rss_mib": [
+        191.26171875,
+        191.51171875,
+        191.0703125
+      ],
+      "long.peak_rss_mib": [
+        192.0234375,
+        191.5625,
+        191.75390625
+      ],
+      "long.idle_cpu_pct": [
+        0.6666051523431905,
+        0.3333043125268409,
+        0.3332987117074514
+      ],
+      "long.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "long.scroll_frame_p50_ms": [
+        4.75674,
+        4.843598,
+        4.795375
+      ],
+      "long.scroll_frame_p95_ms": [
+        5.433386,
+        5.404805,
+        5.458046
+      ],
+      "long.scroll_frames": [
+        241,
+        241,
+        241
+      ],
+      "long.rows": [
+        10000,
+        10000,
+        10000
+      ],
+      "diff.window_ms": [
+        153.52780199998506,
+        152.70643799999561,
+        148.14935699996568
+      ],
+      "diff.shown_ms": [
+        201.5547940000033,
+        200.72689500000251,
+        196.21005800001967
+      ],
+      "diff.rss_mib": [
+        159.25390625,
+        160.078125,
+        160.37109375
+      ],
+      "diff.peak_rss_mib": [
+        159.25390625,
+        160.078125,
+        160.37109375
+      ],
+      "diff.idle_cpu_pct": [
+        0.33330927973586116,
+        0.33330126741829375,
+        0.33330695319900616
+      ],
+      "diff.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "diff.scroll_frame_p50_ms": [
+        2.601533,
+        2.576439,
+        2.593338
+      ],
+      "diff.scroll_frame_p95_ms": [
+        2.861057,
+        2.901643,
+        2.889581
+      ],
+      "diff.scroll_frames": [
+        241,
+        241,
+        241
+      ],
+      "diff.rows": [
+        4,
+        4,
+        4
+      ],
+      "stream.window_ms": [
+        166.17893500006176,
+        151.1437599999681,
+        148.1614309999486
+      ],
+      "stream.shown_ms": [
+        214.16809000004378,
+        199.1508950000025,
+        196.19415099998605
+      ],
+      "stream.rss_mib": [
+        169.5390625,
+        168.9765625,
+        167.796875
+      ],
+      "stream.peak_rss_mib": [
+        169.84765625,
+        168.9765625,
+        169.68359375
+      ],
+      "stream.idle_cpu_pct": [
+        0.3332961649227033,
+        0.3333008178388082,
+        0.33329948854792985
+      ],
+      "stream.idle_frames": [
+        0,
+        0,
+        0
+      ],
+      "stream.stream_frame_p50_ms": [
+        10.313991,
+        9.620485,
+        9.932948
+      ],
+      "stream.stream_frame_p95_ms": [
+        12.076349,
+        12.230654,
+        12.226567
+      ],
+      "stream.stream_frames": [
+        295,
+        295,
+        295
+      ],
+      "stream.rows": [
+        8,
+        8,
+        8
+      ]
+    }
+  }
+}

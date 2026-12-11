@@ -648,7 +648,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     // that sets statusLine keeps the spinner it has today.
     term.live_speed = status_line.after_turn.is_none();
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
