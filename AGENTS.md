@@ -87,7 +87,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 ## Layout
 
 - `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, startup, the ACP and JSON protocols, the built-in modules, the providers, the credential store, MCP, and the roles and skills
-- `crates/axio-dev/`: the `axd` binary, which builds and runs a dev copy of axio and, on `--update`, rebuilds itself when main changed it (`build.rs` records its commit). It is not a default member, so a release build of `axio` does not include it
+- `crates/axio-dev/`: the `axd` binary, which builds and runs a dev copy of axio and updates itself on `--update`. Not a default member, so release builds leave it out
 - `crates/axio/src/main.rs`, `crates/axio/src/stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
 - `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
