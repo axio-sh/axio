@@ -260,3 +260,90 @@ fn assert_no(cause: Unanswered) {
         }
     );
 }
+
+#[test]
+fn reports_the_numeric_protocol_version_separately_from_jsonrpc() {
+    for version in [0, 2, u32::MAX] {
+        let line =
+            format!(r#"{{"jsonrpc":"2.0","protocolVersion":{version},"id":1,"result":{{}}}}"#);
+        assert!(matches!(decode(line.as_bytes()), Err(FrameError::Version(n)) if n == version));
+    }
+    assert!(matches!(
+        decode(br#"{"jsonrpc":"1.0"}"#),
+        Err(FrameError::Json(_))
+    ));
+    assert!(matches!(
+        decode(br#"{"jsonrpc":"1.0","protocolVersion":2,"id":1,"result":{}}"#),
+        Err(FrameError::Json(_))
+    ));
+}
+
+#[test]
+fn permission_question_requires_a_title_and_cancels_without_no() {
+    let mut question = permission_question();
+    question
+        .options
+        .retain(|option| option.kind != "reject_once");
+    assert_eq!(
+        question.unanswered(Unanswered::Withdrawn).outcome,
+        PermissionOutcome::Cancelled
+    );
+
+    let mut payload = serde_json::to_value(question).unwrap();
+    payload["toolCall"].as_object_mut().unwrap().remove("title");
+    assert!(serde_json::from_value::<Question>(payload).is_err());
+}
+
+#[test]
+fn axio_fields_are_nested_and_question_ids_include_the_epoch() {
+    use axio_protocol::method;
+    let frames: Vec<_> = include_str!("../fixtures/sessions.jsonl")
+        .lines()
+        .map(|line| decode(line.as_bytes()).unwrap())
+        .collect();
+    let reset = frames
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::Response { result, .. } if result["resumed"] == false => Some(result),
+            _ => None,
+        })
+        .unwrap();
+    let state = &reset["_meta"]["axio"]["state"];
+    let pending = &state["_meta"]["axio"]["pending"];
+    assert_eq!(state["_meta"]["axio"]["project"], "app");
+    assert_eq!(
+        pending["questionId"],
+        format!("{}-q19", reset["epoch"].as_str().unwrap())
+    );
+    assert!(pending["_meta"]["axio"]["askedAt"].is_string());
+    assert_eq!(pending["_meta"]["axio"]["inputTruncated"], false);
+    assert!(reset.get("state").is_none());
+
+    let status = frames
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::Notification {
+                method: name,
+                params,
+                ..
+            } if name == method::UPDATE && params["update"]["sessionUpdate"] == "_axio/status" => {
+                Some(params)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(status["seq"].is_number());
+    assert_eq!(status["update"]["_meta"]["axio"]["state"], "thinking");
+
+    let hello = include_str!("../fixtures/initialize.jsonl")
+        .lines()
+        .nth(1)
+        .unwrap();
+    let Frame::Response { result, .. } = decode(hello.as_bytes()).unwrap() else {
+        panic!("expected hello")
+    };
+    for key in ["host", "device", "limits"] {
+        assert!(result["_meta"]["axio"][key].is_object(), "{key}");
+        assert!(result.get(key).is_none(), "{key}");
+    }
+}

@@ -123,65 +123,70 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
-impl<'de> Deserialize<'de> for Frame {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            jsonrpc: String,
-            protocol_version: u32,
-            #[serde(default, deserialize_with = "present")]
-            id: Option<Value>,
-            #[serde(default, deserialize_with = "present")]
-            method: Option<Value>,
-            #[serde(default, deserialize_with = "present")]
-            params: Option<Value>,
-            #[serde(default, deserialize_with = "present")]
-            result: Option<Value>,
-            #[serde(default, deserialize_with = "present")]
-            error: Option<Value>,
-            #[serde(flatten)]
-            extra: Extras,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        if wire.jsonrpc != "2.0" || wire.protocol_version != VERSION {
-            return Err(D::Error::custom("unsupported envelope version"));
-        }
-        let extra = wire.extra;
-        let id = wire.id.as_ref().and_then(Value::as_u64);
-        match (wire.method, wire.params, wire.result, wire.error) {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wire {
+    jsonrpc: String,
+    protocol_version: u32,
+    #[serde(default, deserialize_with = "present")]
+    id: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    method: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    params: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    result: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    error: Option<Value>,
+    #[serde(flatten)]
+    extra: Extras,
+}
+impl Wire {
+    fn into_frame<E: serde::de::Error>(self) -> Result<Frame, E> {
+        let extra = self.extra;
+        let id = self.id.as_ref().and_then(Value::as_u64);
+        match (self.method, self.params, self.result, self.error) {
             (Some(Value::String(method)), Some(params @ Value::Object(_)), None, None)
                 if !method.is_empty() =>
             {
                 if let Some(id) = id {
-                    Ok(Self::Request {
+                    Ok(Frame::Request {
                         id,
                         method,
                         params,
                         extra,
                     })
-                } else if wire.id.is_none() {
-                    Ok(Self::Notification {
+                } else if self.id.is_none() {
+                    Ok(Frame::Notification {
                         method,
                         params,
                         extra,
                     })
                 } else {
-                    Err(D::Error::custom("invalid request id"))
+                    Err(E::custom("invalid request id"))
                 }
             }
-            (None, None, Some(result), None) if id.is_some() => Ok(Self::Response {
+            (None, None, Some(result), None) if id.is_some() => Ok(Frame::Response {
                 id: id.unwrap(),
                 result,
                 extra,
             }),
-            (None, None, None, Some(error)) if id.is_some() || wire.id == Some(Value::Null) => {
-                let error = serde_json::from_value(error).map_err(D::Error::custom)?;
-                Ok(Self::Error { id, error, extra })
+            (None, None, None, Some(error)) if id.is_some() || self.id == Some(Value::Null) => {
+                let error = serde_json::from_value(error).map_err(E::custom)?;
+                Ok(Frame::Error { id, error, extra })
             }
-            _ => Err(D::Error::custom("invalid JSON-RPC envelope")),
+            _ => Err(E::custom("invalid JSON-RPC envelope")),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Frame {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.jsonrpc != "2.0" || wire.protocol_version != VERSION {
+            return Err(D::Error::custom("unsupported envelope version"));
+        }
+        wire.into_frame()
     }
 }
 
@@ -248,6 +253,7 @@ pub enum FrameError {
     Io(io::Error),
     Json(serde_json::Error),
     TooLarge,
+    Version(u32),
 }
 
 impl fmt::Display for FrameError {
@@ -255,6 +261,7 @@ impl fmt::Display for FrameError {
         match self {
             Self::Io(error) => error.fmt(f),
             Self::Json(error) => error.fmt(f),
+            Self::Version(version) => write!(f, "unsupported protocol version {version}"),
             Self::TooLarge => write!(f, "frame exceeds {MAX_FRAME} bytes"),
         }
     }
@@ -265,7 +272,7 @@ impl std::error::Error for FrameError {
         match self {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
-            Self::TooLarge => None,
+            Self::TooLarge | Self::Version(_) => None,
         }
     }
 }
@@ -313,7 +320,16 @@ pub fn decode(line: &[u8]) -> Result<Frame, FrameError> {
     if line.len() > MAX_FRAME {
         return Err(FrameError::TooLarge);
     }
-    serde_json::from_slice(line).map_err(FrameError::Json)
+    let wire: Wire = serde_json::from_slice(line).map_err(FrameError::Json)?;
+    if wire.jsonrpc != "2.0" {
+        return Err(FrameError::Json(serde_json::Error::custom(
+            "expected JSON-RPC 2.0",
+        )));
+    }
+    if wire.protocol_version != VERSION {
+        return Err(FrameError::Version(wire.protocol_version));
+    }
+    wire.into_frame().map_err(FrameError::Json)
 }
 
 pub fn encode(writer: &mut impl Write, frame: &Frame) -> Result<(), FrameError> {

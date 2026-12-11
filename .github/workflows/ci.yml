@@ -97,9 +97,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      # The GUI and mobile crates have their own workflows and runners.
-      - run: cargo clippy --workspace --exclude axio-gui --exclude axio-protocol --exclude axio-remote --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --exclude axio-gui --exclude axio-protocol --exclude axio-remote --locked
+      # The GUI has its own workflow. Keep the future mobile FFI crate out
+      # of these shared jobs when it joins the workspace.
+      - run: cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --exclude axio-gui --locked
       # The PowerShell installer, against a release served from a local folder.
       - if: runner.os == 'Windows'
         shell: bash

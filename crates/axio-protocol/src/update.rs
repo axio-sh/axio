@@ -104,11 +104,17 @@ pub struct TurnStart {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    pub state: String,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<StatusMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(flatten)]
     pub extra: Extras,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatusMeta {
+    pub state: String,
 }
 
 /// ACP's tool call and partial tool call update share these fields.
@@ -172,13 +178,46 @@ pub struct Notice {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
+    /// Unique for the lifetime of the host identity, including restarts and epochs.
+    /// Include a fresh epoch in every question ID, or use 64 random bits in hex.
     pub question_id: String,
+    #[serde(
+        serialize_with = "serialize_permission_tool",
+        deserialize_with = "deserialize_permission_tool"
+    )]
     pub tool_call: ToolCall,
     pub options: Vec<PermissionOption>,
-    pub input_truncated: bool,
-    pub asked_at: String,
+    #[serde(rename = "_meta")]
+    pub meta: AxioMeta<QuestionMeta>,
     #[serde(flatten)]
     pub extra: Extras,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionMeta {
+    pub input_truncated: bool,
+    pub asked_at: String,
+}
+
+fn serialize_permission_tool<S: Serializer>(
+    tool: &ToolCall,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if tool.title.is_none() {
+        return Err(S::Error::custom("permission tool call requires a title"));
+    }
+    tool.serialize(serializer)
+}
+
+fn deserialize_permission_tool<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ToolCall, D::Error> {
+    let tool = ToolCall::deserialize(deserializer)?;
+    if tool.title.is_none() {
+        return Err(D::Error::missing_field("title"));
+    }
+    Ok(tool)
 }
 
 impl Question {
@@ -190,12 +229,13 @@ impl Question {
 
     pub fn can_select(&self, option_id: &str) -> bool {
         self.options.iter().any(|option| {
-            option.option_id == option_id && (!self.input_truncated || option.kind == "reject_once")
+            option.option_id == option_id
+                && (!self.meta.axio.input_truncated || option.kind == "reject_once")
         })
     }
 
-    /// Closing a question always declines the tool. A cancelled outcome is
-    /// the fail-closed fallback if the offered choices lack a one-time No.
+    /// Describe how an unanswered question closed at the observer. The
+    /// caller decides whether to send a separate answer to the host.
     pub fn unanswered(&self, cause: Unanswered) -> PermissionResolved {
         let outcome = self
             .reject_option()
@@ -212,7 +252,7 @@ impl Question {
                 name: "Axio".into(),
                 extra: Extras::new(),
             },
-            cause: Some(cause),
+            meta: Some(AxioMeta::new(ResolutionMeta { cause })),
             extra: Extras::new(),
         }
     }
@@ -262,10 +302,15 @@ pub struct PermissionResolved {
     pub question_id: String,
     pub outcome: PermissionOutcome,
     pub by: Source,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cause: Option<Unanswered>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<AxioMeta<ResolutionMeta>>,
     #[serde(flatten)]
     pub extra: Extras,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResolutionMeta {
+    pub cause: Unanswered,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
