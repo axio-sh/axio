@@ -2,10 +2,10 @@
 //! its look from the [`Theme`]; screens put them together and style nothing
 //! themselves.
 
-use crate::theme::Theme;
+use crate::{markdown, theme::Theme};
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    App, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Role, SharedString,
+    Stateful, StyledText, Window, div, prelude::*, px, relative,
 };
 
 /// What a piece of text is for.
@@ -25,6 +25,10 @@ pub enum Tone {
 
 /// Text in one of the theme's tones. It wraps to its container.
 pub fn text(theme: &Theme, tone: Tone, content: impl Into<SharedString>) -> Div {
+    text_container(theme, tone).child(content.into())
+}
+
+fn text_container(theme: &Theme, tone: Tone) -> Div {
     let (font, size, color, weight) = match tone {
         Tone::Body => (&theme.font.sans, theme.font.body, theme.colors.text, None),
         Tone::Title => (
@@ -43,7 +47,6 @@ pub fn text(theme: &Theme, tone: Tone, content: impl Into<SharedString>) -> Div 
         .line_height(relative(theme.font.line))
         .text_color(color)
         .when_some(weight, |el, w| el.font_weight(w))
-        .child(content.into())
 }
 
 /// A button with a text label, which is also its name for screen readers.
@@ -55,11 +58,13 @@ pub fn button(
 ) -> Stateful<Div> {
     let label = label.into();
     let hover = theme.colors.hover;
+    let accent = theme.colors.accent;
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
         .flex_shrink_0()
+        .min_h(theme.space.control)
         .px(theme.space.md)
         .py(theme.space.xs)
         .rounded(theme.space.radius)
@@ -67,6 +72,9 @@ pub fn button(
         .border_color(theme.colors.border)
         .bg(theme.colors.raised)
         .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(hover))
+        .tab_index(0)
+        .focus(move |style| style.border_color(accent))
         .cursor_pointer()
         .font_family(theme.font.sans.clone())
         .text_size(theme.font.small)
@@ -106,4 +114,171 @@ pub fn panel(theme: &Theme) -> Div {
         .border_1()
         .border_color(theme.colors.border)
         .bg(theme.colors.surface)
+}
+
+pub(crate) fn composer(theme: &Theme, draft: impl IntoElement, actions: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .px(theme.space.xl)
+        .pb(theme.space.lg)
+        .child(
+            panel(theme)
+                .w_full()
+                .max_w(theme.space.composer_width)
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .bg(theme.colors.surface.opacity(0.94))
+                .rounded(theme.space.composer_radius)
+                .child(draft)
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .items_center()
+                        .min_h(theme.space.xl)
+                        .child(actions),
+                ),
+        )
+}
+
+pub(crate) fn dialog_backdrop(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(theme.space.xl)
+        .bg(theme.colors.background.opacity(0.78))
+}
+
+pub(crate) fn dialog(theme: &Theme) -> Stateful<Div> {
+    panel(theme)
+        .id("tool-permission")
+        .role(Role::AlertDialog)
+        .tab_group()
+        .w_full()
+        .max_w(theme.space.dialog_width)
+        .max_h(relative(0.9))
+        .overflow_y_scroll()
+        .p(theme.space.lg)
+        .gap(theme.space.md)
+        .flex()
+        .flex_col()
+        .shadow_lg()
+}
+
+pub(crate) fn working_line(theme: &Theme, label: String) -> Div {
+    list_row(
+        theme,
+        "",
+        div()
+            .id("turn-status")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .child(
+                div()
+                    .size(theme.space.xs)
+                    .rounded_full()
+                    .bg(theme.colors.accent),
+            )
+            .child(text(theme, Tone::Muted, label)),
+    )
+}
+
+pub(crate) fn send_button(
+    theme: &Theme,
+    ready: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let accent = theme.colors.accent;
+    div()
+        .id("send")
+        .role(Role::Button)
+        .aria_label("Send")
+        .tab_index(0)
+        .size(theme.space.send_size)
+        .rounded_full()
+        .border_1()
+        .border_color(theme.colors.text.opacity(0.))
+        .focus(move |style| style.border_color(accent))
+        .bg(theme.colors.text.opacity(if ready { 1. } else { 0.30 }))
+        .text_color(theme.colors.background)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(ready, |button| {
+            button
+                .cursor_pointer()
+                .aria_keyshortcuts("Enter")
+                .on_click(on_click)
+        })
+        .when(!ready, |button| button.aria_description("Nothing to send"))
+        .child("↑")
+}
+
+pub(crate) fn assistant_markdown(theme: &Theme, content: &str) -> Div {
+    div().flex().flex_col().gap(theme.space.sm).children(
+        markdown::blocks(content)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, block)| match block {
+                markdown::Block::Code(code) => panel(theme).bg(theme.colors.raised).child(text(
+                    theme,
+                    Tone::Code,
+                    code.trim_end_matches('\n').to_owned(),
+                )),
+                markdown::Block::Heading(level, value) => div().child(
+                    prose(theme, Tone::Title, value)
+                        .id(("heading", ix))
+                        .role(Role::Heading)
+                        .aria_level(level)
+                        .aria_label(value.to_owned()),
+                ),
+                markdown::Block::Paragraph(value) => prose(theme, Tone::Body, value),
+                markdown::Block::Quote(value) => prose(theme, Tone::Muted, value)
+                    .pl(theme.space.md)
+                    .border_l_1()
+                    .border_color(theme.colors.border),
+                markdown::Block::List(marker, value) => div()
+                    .flex()
+                    .gap(theme.space.sm)
+                    .child(text(theme, Tone::Muted, marker.to_owned()).flex_shrink_0())
+                    .child(prose(theme, Tone::Body, value).min_w(px(0.))),
+            }),
+    )
+}
+
+fn prose(theme: &Theme, tone: Tone, source: &str) -> Div {
+    let mut value = String::with_capacity(source.len());
+    let mut highlights = Vec::new();
+    let mut fonts = Vec::new();
+    for (part, style) in markdown::spans(source) {
+        let from = value.len();
+        value.push_str(part);
+        let range = from..value.len();
+        let mut highlight = HighlightStyle::default();
+        match style {
+            markdown::Style::Plain => continue,
+            markdown::Style::Strong => highlight.font_weight = Some(FontWeight::SEMIBOLD),
+            markdown::Style::Emphasis => highlight.font_style = Some(FontStyle::Italic),
+            markdown::Style::Link => highlight.color = Some(theme.colors.accent),
+            markdown::Style::Code => {
+                highlight.background_color = Some(theme.colors.raised);
+                fonts.push((range.clone(), theme.font.mono.clone()));
+            }
+        }
+        highlights.push((range, highlight));
+    }
+    let mut text = StyledText::new(value).with_highlights(highlights);
+    if !fonts.is_empty() {
+        text = text.with_font_family_overrides(fonts);
+    }
+    text_container(theme, tone).child(text)
 }
