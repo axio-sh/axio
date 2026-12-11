@@ -1,5 +1,6 @@
 //! `axd` runs a dev build of axio. Its own flags are `--pick`, `--status`,
-//! `--update` and `--help`; anything else is passed to the dev build.
+//! `--update` and `--help`, and `--allow-fork` after `--pick` or
+//! `--update`; anything else is passed to the dev build.
 //!
 //! A pull request is pinned to the commit that was picked. The hourly check
 //! only notices a newer head. Main may update in the background.
@@ -10,7 +11,7 @@ use axio_dev::download;
 use axio_dev::github;
 use axio_dev::keys;
 use axio_dev::paths;
-use axio_dev::picker::{self, Action};
+use axio_dev::picker::{self, Action, Pull};
 use axio_dev::self_update::{self, Outcome};
 use axio_dev::state::{self, Pin, Source, State};
 use std::io::{self, IsTerminal, Write};
@@ -31,14 +32,24 @@ fn run() -> Result<(), String> {
             println!("{}", axio_dev::usage());
             Ok(())
         }
-        Some("--pick") if args.len() == 1 => pick(),
+        Some("--pick") => pick(allow_fork(&args)?),
         Some("--status") if args.len() == 1 => status(),
-        Some("--update") if args.len() == 1 => update(),
+        Some("--update") => update(allow_fork(&args)?),
         Some("--axd-rebuild") if args.len() == 1 => compile::worker(),
-        Some("--pick" | "--status" | "--update" | "--help" | "-h" | "--axd-rebuild") => {
+        Some("--status" | "--help" | "-h" | "--axd-rebuild") => {
             Err(format!("{} takes no arguments", args[0]))
         }
+        Some("--allow-fork") => Err("--allow-fork goes after --pick or --update".into()),
         _ => launch(&args),
+    }
+}
+
+/// Whether `--pick` or `--update` was given `--allow-fork`, its only option.
+fn allow_fork(args: &[String]) -> Result<bool, String> {
+    match &args[1..] {
+        [] => Ok(false),
+        [flag] if flag == "--allow-fork" => Ok(true),
+        _ => Err(format!("{} takes no arguments but --allow-fork", args[0])),
     }
 }
 
@@ -50,30 +61,32 @@ fn cache() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn pick() -> Result<(), String> {
+fn pick(allow_fork: bool) -> Result<(), String> {
     let cache = cache()?;
     offer_keys(&cache)?;
     let mut pulls = github::open_pulls(&github::api_base())?;
     github::mark_binary_changes(&github::api_base(), &mut pulls);
     let state = state::load(&cache);
     let release = paths::find_release(std::env::var_os("PATH").unwrap_or_default(), &cache);
-    let items = picker::items(&pulls, &state.builds, state.current.as_deref(), release);
+    let items = picker::items(
+        &pulls,
+        &state.builds,
+        state.current.as_deref(),
+        release,
+        allow_fork,
+    );
     print!("{}", picker::render(&items));
+    if let Some(line) = picker::hidden_forks_line(&pulls, allow_fork) {
+        println!("{line}");
+    }
     let _ = io::stdout().flush();
     eprint!("Choice: ");
     let _ = io::stderr().flush();
     let line = read_line()?;
     let action = picker::choose(&items, &line)?.action.clone();
     match action {
-        Action::Main => build(&cache, &[]),
-        Action::Pull(number) => {
-            let sha = pulls
-                .iter()
-                .find(|pr| pr.number == number)
-                .map(|pr| pr.sha.clone())
-                .unwrap_or_default();
-            build(&cache, &[Pin { number, sha }])
-        }
+        Action::Main => build(&cache, &[], false),
+        Action::Pull(number) => build_pulls(&cache, &open_pins(&pulls, &[number])?, allow_fork),
         Action::Unchanged(number) => Err(picker::unchanged_line(number)),
         Action::Combine => {
             eprint!("Pull requests (173+175): ");
@@ -86,18 +99,7 @@ fn pick() -> Result<(), String> {
                 .map(|pr| pr.number)
                 .collect();
             let numbers = picker::combine_plan(&spec, &open, &unchanged)?;
-            let pins: Vec<Pin> = numbers
-                .iter()
-                .map(|n| Pin {
-                    number: *n,
-                    sha: pulls
-                        .iter()
-                        .find(|pr| pr.number == *n)
-                        .map(|pr| pr.sha.clone())
-                        .unwrap_or_default(),
-                })
-                .collect();
-            build(&cache, &pins)
+            build_pulls(&cache, &open_pins(&pulls, &numbers)?, allow_fork)
         }
         Action::Previous(id) => {
             let missing = state::edit(&cache, |state| {
@@ -149,11 +151,36 @@ fn pick() -> Result<(), String> {
     }
 }
 
+/// The pins for `numbers`, each with the commit and head repository GitHub
+/// listed for it.
+fn open_pins(pulls: &[Pull], numbers: &[u64]) -> Result<Vec<Pin>, String> {
+    numbers
+        .iter()
+        .map(|n| {
+            pulls
+                .iter()
+                .find(|pr| pr.number == *n)
+                .map(Pull::pin)
+                .ok_or_else(|| format!("#{n} is not an open pull request"))
+        })
+        .collect()
+}
+
+/// [`build`] for pull requests: a fork is refused unless `allow_fork`, and
+/// with it axd warns before compiling the fork's code here.
+fn build_pulls(cache: &Path, pins: &[Pin], allow_fork: bool) -> Result<(), String> {
+    if let Some(warning) = picker::fork_policy(pins, allow_fork)? {
+        eprintln!("axd: {warning}");
+    }
+    build(cache, pins, allow_fork)
+}
+
 /// Builds or downloads `pulls`, installs it and removes what it replaced,
 /// all under one hold of the build lock.
-fn build(cache: &Path, pulls: &[Pin]) -> Result<(), String> {
-    let built =
-        compile::build_and_install(cache, |lock| compile::provide_locked(cache, pulls, lock))?;
+fn build(cache: &Path, pulls: &[Pin], allow_fork: bool) -> Result<(), String> {
+    let built = compile::build_and_install(cache, |lock| {
+        compile::provide_locked(cache, pulls, allow_fork, lock)
+    })?;
     println!(
         "axd: ready {} at {}; next launch uses it",
         built.label,
@@ -227,7 +254,7 @@ fn status_text(state: &State, cache: &Path, extra: &[String]) -> String {
     lines.join("\n")
 }
 
-fn update() -> Result<(), String> {
+fn update(allow_fork: bool) -> Result<(), String> {
     let cache = cache()?;
     update_self(&cache);
     let state = state::load(&cache);
@@ -245,14 +272,14 @@ fn update() -> Result<(), String> {
             source.label,
             check::short_sha(&source.sha)
         ),
-        Notice::Ahead { pulls, .. } => build(&cache, &pulls)?,
-        Notice::Rebuild { .. } => build(&cache, &[])?,
+        Notice::Ahead { pulls, .. } => build_pulls(&cache, &pulls, allow_fork)?,
+        Notice::Rebuild { .. } => build(&cache, &[], false)?,
         Notice::Fallback { number, merged, .. } => {
             println!("{}", check::fallback_line(number, merged));
-            build(&cache, &[])?;
+            build(&cache, &[], false)?;
         }
         // provide prints the ahead, behind, or diverged line, then builds.
-        Notice::Local { .. } => build(&cache, &[])?,
+        Notice::Local { .. } => build(&cache, &[], false)?,
         Notice::Unchecked { line } => println!("{line}"),
     }
     state::edit(&cache, |state| {
@@ -561,6 +588,15 @@ mod tests {
     use axio_dev::state::{Build, Fallback};
 
     #[test]
+    fn allow_fork_goes_only_after_pick_or_update() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(allow_fork(&args(&["--pick"])), Ok(false));
+        assert_eq!(allow_fork(&args(&["--update", "--allow-fork"])), Ok(true));
+        assert!(allow_fork(&args(&["--pick", "--allow-fork", "x"])).is_err());
+        assert!(allow_fork(&args(&["--pick", "x"])).is_err());
+    }
+
+    #[test]
     fn the_binary_is_axd() {
         assert_eq!(env!("CARGO_BIN_NAME"), "axd");
     }
@@ -575,6 +611,7 @@ mod tests {
                 pulls: vec![Pin {
                     number: 173,
                     sha: sha.into(),
+                    head_repo: None,
                 }],
                 dev_version: None,
             }),
@@ -665,6 +702,7 @@ mod tests {
                 pulls: vec![Pin {
                     number: 173,
                     sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                    head_repo: None,
                 }],
                 dev_version: None,
             }),

@@ -416,9 +416,13 @@ pub fn notice_pulls(source: &Source, remote: &[PullStatus]) -> Notice {
     let mut pulls = source.pulls.clone();
     let mut moved = None;
     for pin in &mut pulls {
-        if let Some(found) = remote.iter().find(|r| r.number == pin.number)
-            && !same_commit(&pin.sha, &found.sha)
-        {
+        let Some(found) = remote.iter().find(|r| r.number == pin.number) else {
+            continue;
+        };
+        // What GitHub says now decides whether this is a fork, not the
+        // state file, which may predate recording it.
+        pin.head_repo = found.head_repo.clone();
+        if !same_commit(&pin.sha, &found.sha) {
             if moved.is_none() {
                 moved = Some(found.sha.clone());
             }
@@ -500,6 +504,7 @@ mod tests {
             vec![Pin {
                 number: 173,
                 sha: "1111111aaaaaaaa".into(),
+                head_repo: None,
             }],
         );
         let notice = notice_pulls(
@@ -507,6 +512,7 @@ mod tests {
             &[PullStatus {
                 number: 173,
                 sha: "abc1234ffff".into(),
+                head_repo: Some(github::REPO.into()),
                 merged: false,
                 state: "open".into(),
             }],
@@ -544,6 +550,50 @@ mod tests {
     }
 
     #[test]
+    fn an_update_takes_the_head_repository_github_reports_now() {
+        // Written before head repositories were recorded, then a deleted fork.
+        let chosen = source(
+            "#173+#180",
+            "1111111aaaaaaaa",
+            vec![
+                Pin {
+                    number: 173,
+                    sha: "1111111aaaaaaaa".into(),
+                    head_repo: None,
+                },
+                Pin {
+                    number: 180,
+                    sha: "2222222bbbbbbbb".into(),
+                    head_repo: Some("someone/axio".into()),
+                },
+            ],
+        );
+        let remote = [
+            PullStatus {
+                number: 173,
+                sha: "abc1234ffff".into(),
+                head_repo: Some(github::REPO.into()),
+                merged: false,
+                state: "open".into(),
+            },
+            PullStatus {
+                number: 180,
+                sha: "2222222bbbbbbbb".into(),
+                head_repo: None,
+                merged: false,
+                state: "open".into(),
+            },
+        ];
+        let Notice::Ahead { pulls, .. } = notice_pulls(&chosen, &remote) else {
+            panic!("expected new commits");
+        };
+        assert_eq!(pulls[0].head_repo.as_deref(), Some(github::REPO));
+        assert!(!pulls[0].is_fork());
+        assert_eq!(pulls[1].head_repo, None);
+        assert!(pulls[1].is_fork());
+    }
+
+    #[test]
     fn a_merged_pull_falls_back_to_main() {
         let chosen = source(
             "#173",
@@ -551,6 +601,7 @@ mod tests {
             vec![Pin {
                 number: 173,
                 sha: "abc1234ffff".into(),
+                head_repo: None,
             }],
         );
         let notice = notice_pulls(
@@ -558,6 +609,7 @@ mod tests {
             &[PullStatus {
                 number: 173,
                 sha: "abc1234ffff".into(),
+                head_repo: Some(github::REPO.into()),
                 merged: true,
                 state: "closed".into(),
             }],
@@ -604,6 +656,7 @@ mod tests {
             vec![Pin {
                 number: 173,
                 sha: "abc1234ffff".into(),
+                head_repo: None,
             }],
         );
         match inspect(&base, &pr).unwrap() {

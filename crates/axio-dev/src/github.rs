@@ -10,6 +10,22 @@ use std::time::Duration;
 
 const MAX_BYTES: u64 = 256 << 20;
 
+/// The repository axd builds. A pull request whose head is anywhere else is a fork.
+pub const REPO: &str = "axio-sh/axio";
+
+/// Whether a pull request with this head repository is a fork. A missing
+/// head repository, as GitHub gives for a deleted fork, is one too.
+pub fn is_fork(head_repo: Option<&str>) -> bool {
+    !head_repo.is_some_and(|repo| repo.eq_ignore_ascii_case(REPO))
+}
+
+/// `head.repo.full_name` of a pull request; `None` when `head.repo` is null.
+fn head_repo(pull: &Value) -> Option<String> {
+    pull["head"]["repo"]["full_name"]
+        .as_str()
+        .map(str::to_string)
+}
+
 pub fn api_base() -> String {
     "https://api.github.com".into()
 }
@@ -167,6 +183,7 @@ pub fn commit_sha(base: &str, rev: &str, timeout: Duration) -> Result<String, St
 pub struct PullStatus {
     pub number: u64,
     pub sha: String,
+    pub head_repo: Option<String>,
     pub merged: bool,
     pub state: String,
 }
@@ -192,6 +209,7 @@ pub fn pull_status(base: &str, number: u64, timeout: Duration) -> Result<PullSta
     Ok(PullStatus {
         number: value["number"].as_u64().unwrap_or(number),
         sha: value["head"]["sha"].as_str().unwrap_or("").to_string(),
+        head_repo: head_repo(&value),
         merged: value["merged"].as_bool().unwrap_or(false),
         state: value["state"].as_str().unwrap_or("").to_string(),
     })
@@ -269,6 +287,7 @@ fn parse_pulls(value: &Value) -> Result<Vec<Pull>, String> {
             draft: item["draft"].as_bool().unwrap_or(false),
             state: item["state"].as_str().unwrap_or("open").to_string(),
             sha: item["head"]["sha"].as_str().unwrap_or("").to_string(),
+            head_repo: head_repo(item),
             changes_binary: true,
         });
     }
@@ -339,6 +358,17 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn repository_names_match_without_regard_to_case() {
+        // GitHub repository paths are case-insensitive, so a recased name is
+        // the same repository, not a fork.
+        assert!(!is_fork(Some("axio-sh/Axio")));
+        assert!(!is_fork(Some("AXIO-SH/AXIO")));
+        assert!(is_fork(Some("axio-sh/axio-fork")));
+        assert!(is_fork(Some("someone/axio")));
+        assert!(is_fork(None));
+    }
     use super::*;
 
     /// Prints `api_base()` when run as the child of the test below.
@@ -367,6 +397,49 @@ mod tests {
             text.contains("API=https://api.github.com\n"),
             "the API origin followed the environment: {text}"
         );
+    }
+
+    #[test]
+    fn a_pull_records_its_head_repository_and_one_from_elsewhere_is_a_fork() {
+        let list = serde_json::json!([
+            {"number": 173, "head": {"sha": "a", "repo": {"full_name": "axio-sh/axio"}}},
+            {"number": 180, "head": {"sha": "b", "repo": {"full_name": "someone/axio"}}},
+        ]);
+        let pulls = parse_pulls(&list).unwrap();
+        assert_eq!(pulls[0].head_repo.as_deref(), Some("axio-sh/axio"));
+        assert!(!pulls[0].pin().is_fork());
+        assert_eq!(pulls[1].head_repo.as_deref(), Some("someone/axio"));
+        assert!(pulls[1].pin().is_fork());
+        // The branch name is not what decides.
+        assert!(is_fork(Some("someone/axio-sh")));
+        assert!(!is_fork(Some(REPO)));
+    }
+
+    #[test]
+    fn a_null_head_repository_counts_as_a_fork() {
+        let list = serde_json::json!([
+            {"number": 181, "head": {"sha": "c", "ref": "main", "repo": null}},
+        ]);
+        let pulls = parse_pulls(&list).unwrap();
+        assert_eq!(pulls[0].head_repo, None);
+        assert!(pulls[0].pin().is_fork());
+        let refused = picker::fork_policy(&[pulls[0].pin()], false).unwrap_err();
+        assert!(
+            refused.starts_with("#181 comes from a fork (deleted repository)"),
+            "{refused}"
+        );
+        let base = fake::serve(vec![(
+            "/pulls/181".into(),
+            br#"{"number":181,"state":"open","head":{"sha":"c","repo":null}}"#.to_vec(),
+        )]);
+        let status = pull_status(&base, 181, Duration::from_secs(5)).unwrap();
+        assert_eq!(status.head_repo, None);
+        let base = fake::serve(vec![(
+            "/pulls/173".into(),
+            br#"{"number":173,"state":"open","head":{"sha":"a","repo":{"full_name":"axio-sh/axio"}}}"#.to_vec(),
+        )]);
+        let status = pull_status(&base, 173, Duration::from_secs(5)).unwrap();
+        assert_eq!(status.head_repo.as_deref(), Some(REPO));
     }
 
     #[test]
@@ -410,6 +483,7 @@ mod tests {
             draft: false,
             state: "open".into(),
             sha: sha.into(),
+            head_repo: Some(REPO.into()),
             changes_binary: true,
         };
         let mut pulls = vec![
@@ -464,6 +538,7 @@ mod tests {
                 draft: false,
                 state: "open".into(),
                 sha: sha.clone(),
+                head_repo: Some(REPO.into()),
                 changes_binary: true,
             })
             .collect();
