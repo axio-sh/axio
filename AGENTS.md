@@ -99,6 +99,7 @@ disposable container. See `e2e/README.md`.
 - `crates/axio-core/src/hooks.rs`: hook loading, matching, running and merging replies
 - `crates/axio-core/src/settings.rs`: settings files and project trust
 - `crates/axio-core/src/compact.rs`: compaction to recent user requests plus a summary
+- `crates/axio-core/src/front_end.rs`: blocking turn events, permission questions, cancellation and steering shared by the front ends
 - `crates/axio/src/agent.rs`: the turn loop (model, tools, repeat), tool lists and the turn limit
 - `crates/axio/src/acp.rs`: `axio acp`, the Agent Client Protocol on stdin and stdout
 - `crates/axio/src/print.rs`: `axio -p --output-format json|stream-json`, a turn as JSON on stdout
