@@ -51,7 +51,7 @@ echo "consistency: $formula is $formula_version and points at axio-sh/axio"
 #    requests) make them, `axio update` downloads them, the installers and
 #    the formula point at them.
 builds=.github/workflows/build-binaries.yml
-targets=$(sed -n 's/.*target: \([A-Za-z0-9_.-]*\).*/\1/p' "$builds" | sort -u)
+targets=$(sed -n 's/.*"target": "\([A-Za-z0-9_.-]*\)".*/\1/p' "$builds" | sort -u)
 [ -n "$targets" ] || fail "$builds has no build targets"
 # The naming rule the builds follow: axio-<target>, .exe on
 # Windows.
@@ -86,6 +86,12 @@ formula_assets=$(sed -n 's/.*url "\$url\/\(axio-[A-Za-z0-9_.-]*\)".*/\1/p' scrip
 sha_targets=$(sed -n 's/.*sha \([a-z0-9_-]*\)).*/\1/p' scripts/formula.sh | sort -u)
 [ "$sha_targets" = "$sh_targets" ] ||
   fail "scripts/formula.sh reads the sums of [$sha_targets], scripts/get.sh installs [$sh_targets]"
+# Releases and dev releases build every target: only pull request builds
+# may pass build-binaries.yml a shorter list.
+for caller in .github/workflows/release.yml .github/workflows/dev-release.yml; do
+  ! grep -Eq '^ *targets:' "$caller" ||
+    fail "$caller overrides the targets of $builds"
+done
 echo "consistency: the release assets are $(echo "$assets" | tr '\n' ' ')"
 
 # 4. The repository was renamed; the old name is only allowed in the
