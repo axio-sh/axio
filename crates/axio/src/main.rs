@@ -5,6 +5,8 @@ mod oauth;
 mod plugin_cli;
 mod setup;
 mod stdin;
+#[cfg(not(feature = "tui"))]
+mod text_print;
 mod update;
 
 // The core crate holds the harness; the binary keeps its old paths.
@@ -19,7 +21,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "axio: a minimal coding agent
+const USAGE_HEAD: &str = "axio: a minimal coding agent
 
 Usage: axio [options] [prompt...]
        axio plugin install|list|update|remove ...
@@ -52,14 +54,19 @@ Options:
                         ~/.axio/agent/profiles/ (env AXIO_PROFILE)
       --trust           Trust this project's configuration for this run
       --permission-mode <mode>  default, acceptEdits, plan or bypassPermissions
-                        (env AXIO_PERMISSION_MODE; Shift+Tab cycles it)
+                        (env AXIO_PERMISSION_MODE";
+
+const USAGE_OPTIONS_END: &str = ")
       --dangerously-skip-permissions  Never ask (bypassPermissions)
       --no-project-config  Ignore this project's .axio/ and .mcp.json
       --no-import       Skip hooks, plugins and servers from other harnesses
   -h, --help            Show this help
   -V, --version         Show the version
 
-Interactive: Enter sends, Alt-Enter or a trailing \\ adds a line, Tab
+";
+
+const INTERACTIVE_HELP: &str =
+    "Interactive: Enter sends, Alt-Enter or a trailing \\ adds a line, Tab
 completes a /command or an @path, Up/Down walk history, Ctrl-R searches it,
 Esc or Ctrl-C stops a running turn, Enter during one sends what you typed to
 the model at its next step, Ctrl-D exits. @path attaches a file.
@@ -67,11 +74,34 @@ Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, 
 /model <model>, /effort <level>, /ultra, /fast, /permissions, /settings, /mcp, /skills, /agents,
 /hooks, /plugins, /session, /help, /quit, plus your own
 
-Credentials come from the environment (ANTHROPIC_API_KEY or
+";
+
+const USAGE_CREDENTIALS: &str = "Credentials come from the environment (ANTHROPIC_API_KEY or
 ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_CLOUD_API_KEY,
 OPENCODE_GO_API_KEY or OPENCODE_API_KEY, <NAME>_BASE_URL and <NAME>_API_KEY
 for other providers) or from ~/.axio/agent/auth.json, which
 `axio auth set <provider>` writes.";
+
+const MISSING_TUI: &str = "built without the terminal UI (TUI); use -p or pipe a prompt";
+
+fn usage() -> String {
+    let (permission_hint, mode) = if cfg!(feature = "tui") {
+        ("; Shift+Tab cycles it", INTERACTIVE_HELP)
+    } else {
+        (
+            "",
+            "This build comes without the terminal UI. Use -p or pipe a prompt.\n\n",
+        )
+    };
+    [
+        USAGE_HEAD,
+        permission_hint,
+        USAGE_OPTIONS_END,
+        mode,
+        USAGE_CREDENTIALS,
+    ]
+    .concat()
+}
 
 #[derive(Default)]
 struct Args {
@@ -154,7 +184,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         let mut value = |flag: &str| it.next().ok_or(format!("{flag} needs a value"));
         match arg.as_str() {
             "-h" | "--help" => {
-                println!("{USAGE}");
+                println!("{}", usage());
                 return Ok(None);
             }
             "-V" | "--version" => {
@@ -503,6 +533,10 @@ fn run() -> Result<ExitCode, String> {
         };
         args
     };
+    let interactive = !args.print && io::stdin().is_terminal();
+    if !cfg!(feature = "tui") && interactive {
+        return Err(MISSING_TUI.into());
+    }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let home = context::home();
     oauth::set_home(&home);
@@ -511,8 +545,11 @@ fn run() -> Result<ExitCode, String> {
     let _ = private::dir(&home);
     private::set_logs(home.join("logs"));
     // For the sign-in diagnostic log: how this axio was started.
-    authlog::set_launch(if args.print { "cli" } else { "tui" });
-    let interactive = !args.print && io::stdin().is_terminal();
+    authlog::set_launch(if args.print || !cfg!(feature = "tui") {
+        "cli"
+    } else {
+        "tui"
+    });
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
     }
@@ -530,57 +567,62 @@ fn run() -> Result<ExitCode, String> {
     };
 
     let mut prompt = args.prompt.join(" ");
-    if args.print || !io::stdin().is_terminal() {
-        // With a prompt argument, stdin is extra input (`git diff | axio -p
-        // "review"`); wait a little for it rather than forever.
-        let has_input = prompt.is_empty() || stdin::input_within(Duration::from_secs(3));
-        if !has_input {
-            eprintln!("axio: nothing arrived on stdin within 3s; going on without it");
-        }
-        if has_input && (prompt.is_empty() || !io::stdin().is_terminal()) {
-            let mut piped = String::new();
-            io::stdin()
-                .read_to_string(&mut piped)
-                .map_err(|e| e.to_string())?;
-            prompt = [prompt, piped].join("\n").trim().to_string();
-        }
-        if prompt.is_empty() {
-            return Err("no prompt".into());
-        }
-        let library = &prepared.library;
-        let expand = |prompt: String| match skills::command(library, &prompt) {
-            Some(Ok(expanded)) => Ok(expanded),
-            Some(Err(e)) => Err(e),
-            None => Ok(prompt),
-        };
-        let agent = &mut prepared.agent;
-        if args.format != print::Format::Text {
-            let prompt = expand(prompt)?;
-            let out = &mut io::stdout().lock();
-            let ok = print::run(
-                agent,
-                prepared.source,
-                &prompt,
-                args.format,
-                out,
-                &mut |text| eprintln!("axio: {text}"),
-            );
-            background::stop_all();
-            return Ok(if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            });
-        }
-        axio_tui::text(agent, prepared.source, &cwd, || expand(prompt))?;
+    #[cfg(feature = "tui")]
+    if interactive {
+        axio_tui::interactive(axio_tui::Launch {
+            home,
+            cwd,
+            prompt,
+            prepared,
+        })?;
         return Ok(ExitCode::SUCCESS);
     }
-    axio_tui::interactive(axio_tui::Launch {
-        home,
-        cwd,
-        prompt,
-        prepared,
-    })?;
+
+    // With a prompt argument, stdin is extra input (`git diff | axio -p
+    // "review"`); wait a little for it rather than forever.
+    let has_input = prompt.is_empty() || stdin::input_within(Duration::from_secs(3));
+    if !has_input {
+        eprintln!("axio: nothing arrived on stdin within 3s; going on without it");
+    }
+    if has_input && (prompt.is_empty() || !io::stdin().is_terminal()) {
+        let mut piped = String::new();
+        io::stdin()
+            .read_to_string(&mut piped)
+            .map_err(|e| e.to_string())?;
+        prompt = [prompt, piped].join("\n").trim().to_string();
+    }
+    if prompt.is_empty() {
+        return Err("no prompt".into());
+    }
+    let library = &prepared.library;
+    let expand = || match skills::command(library, &prompt) {
+        Some(Ok(expanded)) => Ok(expanded),
+        Some(Err(e)) => Err(e),
+        None => Ok(prompt),
+    };
+    let agent = &mut prepared.agent;
+    if args.format != print::Format::Text {
+        let prompt = expand()?;
+        let out = &mut io::stdout().lock();
+        let ok = print::run(
+            agent,
+            prepared.source,
+            &prompt,
+            args.format,
+            out,
+            &mut |text| eprintln!("axio: {text}"),
+        );
+        background::stop_all();
+        return Ok(if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+    #[cfg(feature = "tui")]
+    axio_tui::text(agent, prepared.source, &cwd, expand)?;
+    #[cfg(not(feature = "tui"))]
+    text_print::run(agent, prepared.source, expand)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -641,15 +683,16 @@ mod tests {
 
     #[test]
     fn the_help_names_each_builtin_providers_key() {
-        assert!(USAGE.contains("openrouter/<vendor>/<id>"));
+        let usage = usage();
+        assert!(usage.contains("openrouter/<vendor>/<id>"));
         for key in [
             "OLLAMA_CLOUD_API_KEY",
             "OPENCODE_GO_API_KEY",
             "OPENCODE_API_KEY",
         ] {
-            assert!(USAGE.contains(key), "the help does not name {key}");
+            assert!(usage.contains(key), "the help does not name {key}");
         }
         // A local Ollama's key is not Ollama Cloud's.
-        assert!(!USAGE.contains("OLLAMA_API_KEY"));
+        assert!(!usage.contains("OLLAMA_API_KEY"));
     }
 }

@@ -8,44 +8,82 @@ case $1 in /*) B=$1 ;; *) B=$(pwd)/$1 ;; esac
 D=$(cd "$(dirname "$0")" && pwd)
 P=$(cd "$D/.." && pwd)/examples/plugins
 # Resolved, because axio's working directory is (macOS: /var is /private/var).
-T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/axio-e2e.XXXXXX")" && pwd -P)
+T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/axio-e2e.XXXXXX")" && pwd -P) || exit 1
+trap 'rm -rf "$T"' EXIT
 OUT=$T/results.txt
-h() { mktemp -d "$T/h.XXXXXX"; }
+CASE=$T/case.txt
+cases=0
+
+check() {
+  seconds=$1 name=$2
+  shift 2
+  cases=$((cases + 1))
+  if timeout "$seconds" python3 "$D/$name.py" "$B" "$(mktemp -d "$T/h.XXXXXX")" "$@" > "$CASE" 2>&1; then
+    case $name in
+      progress) sed -i.bak '/fast toggled/d; /\/model shows both/d' "$CASE" ;;
+      fkey) sed -i.bak '/F5/!d' "$CASE" ;;
+      modules_check)
+        if grep -Fq "minimal tools: ['Read', 'Write', 'Edit', 'Bash']" "$CASE"; then
+          echo "PASS modules"
+        else
+          echo "FAIL modules"
+        fi
+        return
+        ;;
+    esac
+    grep -E '^(PASS|FAIL)' "$CASE"
+    if ! grep -q '^PASS' "$CASE"; then
+      echo "FAIL $name reported no passing checks"
+      cat "$CASE" >&2
+    fi
+  else
+    echo "FAIL $name exited with status $?"
+    cat "$CASE" >&2
+  fi
+}
+
 # The checks are about features; e2e/permissions.py turns asking back on.
 export AXIO_PERMISSION_MODE=bypassPermissions
 {
-  timeout 90 python3 "$D/pty_check.py" "$B" "$(h)"
-  timeout 120 python3 "$D/ask_check.py" "$B" "$(h)" "$P"
-  timeout 60 python3 "$D/progress.py" "$B" "$(h)" | grep -v 'fast toggled\|/model shows both'
-  timeout 60 python3 "$D/firstrun.py" "$B" "$(h)"
-  timeout 30 python3 "$D/tab.py" "$B" "$(h)"
-  timeout 40 python3 "$D/pickers.py" "$B" "$(h)"
-  timeout 60 python3 "$D/r4.py" "$B" "$(h)"
-  timeout 120 python3 "$D/modules_check.py" "$B" "$(h)" | grep -q "minimal tools: \['Read', 'Write', 'Edit', 'Bash'\]" && echo "PASS modules" || echo "FAIL modules"
-  timeout 60 python3 "$D/retry.py" "$B" "$(h)"
-  timeout 60 python3 "$D/liveout.py" "$B" "$(h)"
-  timeout 60 python3 "$D/undo.py" "$B" "$(h)"
-  timeout 60 python3 "$D/resume.py" "$B" "$(h)"
-  timeout 60 python3 "$D/resize.py" "$B" "$(h)"
-  timeout 60 python3 "$D/mention.py" "$B" "$(h)"
-  timeout 60 python3 "$D/escapes.py" "$B" "$(h)"
-  timeout 60 python3 "$D/compact.py" "$B" "$(h)"
-  timeout 60 python3 "$D/pick.py" "$B" "$(h)"
-  timeout 60 python3 "$D/output.py" "$B" "$(h)"
-  timeout 60 python3 "$D/shell.py" "$B" "$(h)"
-  timeout 60 python3 "$D/steer.py" "$B" "$(h)"
-  timeout 60 python3 "$D/steer_color.py" "$B" "$(h)"
-  timeout 60 python3 "$D/fkey.py" "$B" "$(h)" | grep F5
-  timeout 60 python3 "$D/stdin_wait.py" "$B" "$(h)"
-  timeout 60 python3 "$D/hook_banner.py" "$B" "$(h)"
-  timeout 90 python3 "$D/agents_tui.py" "$B" "$(h)"
-  timeout 60 python3 "$D/fast_mode.py" "$B" "$(h)"
-  timeout 90 python3 "$D/panels.py" "$B" "$(h)"
-  timeout 60 python3 "$D/status_line.py" "$B" "$(h)"
-  timeout 60 python3 "$D/settings_context.py" "$B" "$(h)"
-  timeout 60 python3 "$D/rewind_history.py" "$B" "$(h)"
-  timeout 90 python3 "$D/permissions.py" "$B" "$(h)"
-  timeout 60 python3 "$D/acp.py" "$B" "$(h)"
-  timeout 60 python3 "$D/get.py" "$B" "$(h)"
-} 2>&1 | grep -E '^(PASS|FAIL)' > "$OUT"
-grep FAIL "$OUT"; echo "$(grep -c PASS "$OUT") passed, $(grep -c FAIL "$OUT") failed"
+  check 90 pty_check
+  check 120 ask_check "$P"
+  check 60 progress
+  check 60 firstrun
+  check 30 tab
+  check 40 pickers
+  check 60 r4
+  check 120 modules_check
+  check 60 retry
+  check 60 liveout
+  check 60 undo
+  check 60 resume
+  check 60 resize
+  check 60 mention
+  check 60 escapes
+  check 60 compact
+  check 60 pick
+  check 60 output
+  check 60 shell
+  check 60 steer
+  check 60 steer_color
+  check 60 fkey
+  check 60 stdin_wait
+  check 60 hook_banner
+  check 90 agents_tui
+  check 60 fast_mode
+  check 90 panels
+  check 60 status_line
+  check 60 settings_context
+  check 60 rewind_history
+  check 90 permissions
+  check 60 acp
+  check 60 get
+} > "$OUT"
+awk -v cases="$cases" '
+  /^PASS/ { passed++ }
+  /^FAIL/ { failed++; print }
+  END {
+    printf "%d passed, %d failed across %d scripts\n", passed, failed, cases
+    exit (!passed || failed)
+  }
+' "$OUT"

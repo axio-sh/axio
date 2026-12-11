@@ -207,6 +207,19 @@ such as an unknown option, is still a message on stderr.
 Actions workflow built on this: it installs axio, reviews a pull request's
 diff and posts the answer as a comment.
 
+### Build without the terminal UI
+
+```sh
+cargo build --release --locked --no-default-features
+target/release/axio -p "explain src/"
+```
+
+Use `-p` or pipe a prompt for plain-text answers. JSON output, ACP,
+sub-agents and command-line prompts such as `axio auth set`, `axio import`
+and `-p -r` are available in this build. A plain `cargo build --release
+--locked` includes the terminal UI. `axio update` installs the published
+release, which includes the terminal UI.
+
 ## Profiles and modules
 
 A profile picks built-in modules, which plugins load, and defaults.

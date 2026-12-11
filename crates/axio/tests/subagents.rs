@@ -209,7 +209,13 @@ fn two_agent_calls_run_at_once_and_answer_the_main_agent() {
         results[0].contains("[sub-agent transcript: "),
         "{results:?}"
     );
+    #[cfg(feature = "tui")]
     assert!(stderr.contains("✓ explore · look A"), "{stderr}");
+    #[cfg(not(feature = "tui"))]
+    assert!(
+        stderr.contains("axio: explore · look A: 0 tool calls"),
+        "{stderr}"
+    );
 }
 
 fn minimal_check(_: &Value) -> Reply {

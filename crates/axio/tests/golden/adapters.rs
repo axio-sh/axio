@@ -211,8 +211,7 @@ impl Drop for Process {
     }
 }
 
-#[test]
-fn golden_print_adapters() {
+fn print_trace() -> String {
     let mut trace = String::new();
     for (format, failure) in [
         ("text", false),
@@ -257,7 +256,26 @@ fn golden_print_adapters() {
         )
         .unwrap();
     }
-    compare("print.txt", &trace);
+    trace
+}
+
+#[test]
+#[cfg(feature = "tui")]
+fn golden_print_adapters() {
+    compare("print.txt", &print_trace());
+}
+
+#[test]
+#[cfg(not(feature = "tui"))]
+fn golden_cli_only_print_adapters() {
+    let trace = print_trace();
+    let json = trace.find("\njson (").unwrap() + 1;
+    let (text, protocols) = trace.split_at(json);
+    compare("print-cli-text.txt", text);
+
+    let legacy = include_str!("print.txt").replace("\r\n", "\n");
+    let json = legacy.find("\njson (").unwrap() + 1;
+    assert_eq!(protocols, &legacy[json..]);
 }
 
 fn rpc(id: u64, method: &str, params: Value) -> Value {
