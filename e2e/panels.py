@@ -58,7 +58,10 @@ pump(2)
 help_ = step([b'/help\r'])
 menu = step([b'/mc'], 0.5); step([b'\x15'], 0.3)  # Ctrl-U clears the line
 mcp_list = step([b'/mcp\r'], 1)
-mcp_tools = step([b'\r'], 1)
+mcp_tools = step([b'\r', b'\r'], 1)
+mcp_disable = step([b'/mcp\r', b'\r', b'\x1b[B', b'\r'])
+mcp_disabled = step([b'/mcp\r'])
+mcp_enable = step([b'\r', b'\r'])
 skills = step([b'/skills\r'], 1)
 ran = step([b'\r'], 2)
 agents = step([b'/agents\r'], 1)
@@ -72,6 +75,9 @@ checks = [
     ('the slash menu offers /mcp', '/mcp' in menu and 'MCP servers' in menu),
     ('/mcp shows each server and its tools', 'notes' in mcp_list and '1 tool · stdio' in mcp_list),
     ('choosing a server lists its tools', 'mcp__notes__jot' in mcp_tools and 'Writes a note down' in mcp_tools),
+    ('/mcp disables a server in this session', 'disabled for this session' in mcp_disable and 'disabled · stdio' in mcp_disabled),
+    ('/mcp can re-enable the server', 'enabled for this session' in mcp_enable),
+    ('/mcp keeps the saved server enabled', 'disabled' not in json.load(open(os.path.join(HOME, 'mcp.json')))['mcpServers']['notes']),
     ('/skills lists runnable ones first', '/deploy' in skills and 'skill · Ship the current branch' in skills and 'pdf' in skills),
     ('Enter on a runnable skill runs it', any('Use the deploy skill' in a for a in asked)),
     ('/agents lists roles', 'explore' in agents and 'review' in agents),
