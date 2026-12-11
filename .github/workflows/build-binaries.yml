@@ -14,6 +14,10 @@ on:
       retention-days:
         type: number
         default: 0
+      # False builds without uploading, for pull requests from forks.
+      upload:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -54,12 +58,14 @@ jobs:
       - run: cargo build --release --locked --target "$TARGET"
         shell: bash
       - name: Name the binary for the release
+        if: inputs.upload
         shell: bash
         run: |
           mkdir dist
           ext=""; case "$TARGET" in *windows*) ext=.exe;; esac
           cp "target/$TARGET/release/axio$ext" "dist/axio-$TARGET$ext"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: axio-${{ matrix.target }}
           path: dist/*
