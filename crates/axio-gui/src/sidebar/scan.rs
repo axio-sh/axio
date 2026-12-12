@@ -1,68 +1,28 @@
-//! Reading the saved sessions under the axio home for the side bar, on the
-//! background executor, with bounded work and memory per session.
-//!
-//! TODO(#255): `session::recent` replays each transcript in full and keeps
-//! the whole first prompt, so this reads the sessions itself: it lists the
-//! sessions folders, and of each session reads at most [`READ_CAP`] bytes,
-//! stopping at the first prompt. Once #255 lands, switch to
-//! `session::folders`, `Summary.cwd` and the early-stopping `recent`, and
-//! drop the reader here.
+//! Session folders and thread titles for the side bar. Core owns discovery,
+//! paging and the bounded transcript reader.
 
 use super::model::{Folder, TITLE_CAP, Thread};
-use serde_json::Value;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use axio_core::session;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-/// The most of a session read to find where it ran and its first prompt.
-pub const READ_CAP: u64 = 64 * 1024;
-/// Sessions read per folder at first; "Show older" reads this many more.
+/// Sessions read per folder at first. “Show older” reads this many more.
 pub const PAGE: usize = 500;
 
-/// The sessions folders, one per folder sessions ran in. No sessions folder
-/// yet is no sessions; a folder that cannot be listed is an error. Links are
-/// not followed.
 pub fn folders(home: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = home.join("sessions");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    };
-    Ok(entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect())
+    session::try_folders(home).map_err(|e| format!("{}: {e}", home.join("sessions").display()))
 }
 
-/// The newest `limit` sessions in `dir` that have anything said in them,
-/// newest first. Only regular files are read; links are skipped.
 pub fn folder(dir: &Path, limit: usize) -> Result<Folder, String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|e| {
-            // Neither the entry's type nor its metadata follows a link.
-            let meta = e.metadata().ok()?;
-            if !meta.file_type().is_file() {
-                return None;
-            }
-            Some((meta.modified().ok()?, e.path()))
+    let (rows, older) = session::recent_page(dir, limit, partial_title)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let threads = rows
+        .into_iter()
+        .map(|row| {
+            let cwd = row.cwd.map(PathBuf::from).filter(|p| p.has_root());
+            let label = title(row.title.as_deref().unwrap_or(&row.first_prompt));
+            Thread::new(row.path, cwd, label, row.modified)
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut threads = Vec::new();
-    let mut older = 0;
-    for (ix, (_, path)) in files.iter().enumerate() {
-        if threads.len() == limit {
-            older = files.len() - ix;
-            break;
-        }
-        threads.extend(thread(path));
-    }
     Ok(Folder {
         dir: dir.to_path_buf(),
         threads,
@@ -70,111 +30,11 @@ pub fn folder(dir: &Path, limit: usize) -> Result<Folder, String> {
     })
 }
 
-/// A session as the side bar lists it, from one open handle; `None` for
-/// anything that is not a regular file or has nothing said in it.
-fn thread(path: &Path) -> Option<Thread> {
-    let listed = std::fs::symlink_metadata(path).ok()?;
-    if !listed.file_type().is_file() {
+fn partial_title(line: &[u8]) -> Option<String> {
+    if contains(line, br#""role":"assistant""#) || !contains(line, br#""message""#) {
         return None;
     }
-    let file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || !same_file(&listed, &meta) {
-        return None; // swapped for something else since it was listed
-    }
-    let summary = summary(file)?;
-    Some(Thread::new(
-        path.to_path_buf(),
-        summary.cwd,
-        summary.title,
-        meta.modified().ok()?,
-    ))
-}
-
-#[cfg(unix)]
-fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
-    true
-}
-
-/// What the first [`READ_CAP`] bytes of a session say.
-#[derive(Debug, PartialEq)]
-struct Summary {
-    /// Where it ran, when its first line says so plainly: a rooted path.
-    cwd: Option<PathBuf>,
-    /// The first line of the first prompt, at most [`TITLE_CAP`] bytes.
-    title: String,
-}
-
-/// Reads up to the first prompt: the header's `cwd`, then messages until a
-/// user's text that is not context the harness added (those start with
-/// `[`). `None` when nothing was said.
-fn summary(file: impl Read) -> Option<Summary> {
-    let mut reader = BufReader::new(file.take(READ_CAP));
-    let (mut cwd, mut said, mut first) = (None, false, true);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).ok()? == 0 {
-            break;
-        }
-        let whole = line.ends_with(b"\n") || reader.get_ref().limit() > 0;
-        let header = std::mem::take(&mut first);
-        if !whole {
-            // The cap cut this line: a message too long to parse. Its texts
-            // can still be read from the part that is here.
-            if contains(&line, br#""role":"assistant""#) {
-                said = true;
-            } else if contains(&line, br#""message""#) {
-                return Some(Summary {
-                    cwd,
-                    title: texts_in_part(&line).unwrap_or_default(),
-                });
-            }
-            break;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-            continue; // torn by a crash
-        };
-        match v["type"].as_str() {
-            Some("session") if header => {
-                cwd = v["cwd"]
-                    .as_str()
-                    .map(PathBuf::from)
-                    // Rooted, not relative; a drive is not required, as
-                    // Windows would for `is_absolute`.
-                    .filter(|p| p.has_root());
-            }
-            Some("message") => {
-                said = true;
-                if v["message"]["role"] != "user" {
-                    continue;
-                }
-                let text = v["message"]["content"].as_array().and_then(|blocks| {
-                    blocks.iter().find_map(|b| {
-                        let text = b["text"].as_str().filter(|_| b["type"] == "text")?;
-                        (!text.starts_with('[')).then_some(text)
-                    })
-                });
-                if let Some(text) = text {
-                    return Some(Summary {
-                        cwd,
-                        title: title(text),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    said.then_some(Summary {
-        cwd,
-        title: String::new(),
-    })
+    texts_in_part(line)
 }
 
 /// A prompt's first line, trimmed and cut to [`TITLE_CAP`] bytes.
@@ -274,10 +134,30 @@ mod tests {
     use crate::sidebar::fixtures::Home;
     use std::time::{Duration, Instant};
 
+    fn summary(bytes: &[u8]) -> Option<Thread> {
+        let home = Home::new(&format!("scan-summary-{:?}", std::thread::current().id()));
+        let dir = home.0.join("sessions/test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("test.jsonl"), bytes).unwrap();
+        folder(&dir, 1).unwrap().threads.pop()
+    }
+
     const MIN: Duration = Duration::from_secs(60);
 
     fn dir(home: &Home, cwd: &str) -> PathBuf {
         axio_core::session::dir_for(&home.0, Path::new(cwd))
+    }
+
+    #[test]
+    fn a_saved_session_name_takes_precedence_over_the_first_prompt() {
+        let home = Home::new("scan-name");
+        let path = home.session("/w/app", "1", &["First prompt"], MIN);
+        axio_core::session::Session::open(path)
+            .unwrap()
+            .set_title("Saved name")
+            .unwrap();
+        let got = folder(&dir(&home, "/w/app"), PAGE).unwrap();
+        assert_eq!(got.threads[0].title, "Saved name");
     }
 
     #[test]

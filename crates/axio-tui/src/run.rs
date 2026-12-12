@@ -236,7 +236,13 @@ fn footer(agent: &Agent, items: &[&str]) -> String {
 
 /// The line after a turn, with the chosen items; those not measured this
 /// turn are left out.
-fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
+fn turn_line(
+    term: &ui::Term,
+    agent: &Agent,
+    items: &[&str],
+    stopped: bool,
+    files: usize,
+) -> String {
     let t = &term.turn;
     let speed = agent.turn_speed();
     let parts: Vec<String> = items
@@ -258,6 +264,11 @@ fn turn_line(term: &ui::Term, agent: &Agent, items: &[&str]) -> String {
             "time" => Some(format!("{:.1}s", term.turn_started.elapsed().as_secs_f64())),
             "speed" => speed.rate().map(|r| format!("{r:.0} tok/s")),
             "first" => speed.first_token().map(|f| format!("first token {f:.1}s")),
+            "files" if files > 0 => {
+                let s = if files == 1 { "" } else { "s" };
+                Some(format!("{files} file{s}"))
+            }
+            "stopped" if stopped => Some("stopped".into()),
             _ => None,
         })
         .collect();
@@ -499,9 +510,22 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 30] = [
+const BUILTINS: [(&str, &str, &str, &str); 33] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
+    ("name", "<title>", "name this session", "Session"),
+    (
+        "sessions",
+        "[text]",
+        "list sessions, or search names and first prompts",
+        "Session",
+    ),
+    (
+        "fork",
+        "",
+        "copy this session so far and continue in the copy",
+        "Session",
+    ),
     ("compact", "", "summarize the conversation now", "Session"),
     (
         "undo",
@@ -801,6 +825,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ("/logout", p) => interactive::logout(&mut term, &mut models, p),
             ("/effort", "") => interactive::pick_effort(&mut agent, &mut term),
             ("/resume", _) => interactive::resume(&mut agent, &mut term, &sessions),
+            ("/name", title) => interactive::name(&mut agent, &term, title),
+            ("/sessions", query) => interactive::sessions(&term, &sessions, query),
+            ("/fork", _) => interactive::fork(&mut agent, &term, &home, &cwd),
             ("/new" | "/clear", _) => {
                 shell_notes.clear();
                 agent.messages.clear();
@@ -972,21 +999,25 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 let notes = shell_notes
                     .drain(..)
                     .map(|text| message::Block::Text { text });
-                match agent.prompt_with(&text, notes.collect(), &mut term) {
-                    Ok(()) => {}
+                let stopped = match agent.prompt_with(&text, notes.collect(), &mut term) {
+                    Ok(()) => false,
                     Err(e) if e == agent::ABORTED => {
                         term.event(Event::Notice("stopped"));
+                        true
                     }
                     Err(e) => {
                         term.event(Event::Notice(""));
                         let e = term::clean(&e);
                         eprintln!("{}", term.paint("\x1b[31m", &format!("axio: {e}")));
+                        false
                     }
-                }
+                };
                 let line = turn_line(
                     &term,
                     &agent,
                     &panels::shown(&status_line.after_turn, &panels::AFTER_TURN),
+                    stopped,
+                    agent.changed_file_count(),
                 );
                 if !line.is_empty() {
                     eprintln!("{}", term.dim(&line));
@@ -1019,6 +1050,27 @@ mod tests {
         assert_eq!(program_title(Some("")), "axio");
         assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
         assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
+
+    #[test]
+    fn a_finished_turn_summarises_time_tokens_and_files() {
+        let tmp = std::env::temp_dir();
+        let a = Agent::new(
+            Model::parse("anthropic/claude-opus-5-5"),
+            tmp.clone(),
+            String::new(),
+        );
+        let term = ui::Term::new(&tmp, false, false);
+        assert_eq!(turn_line(&term, &a, &["files"], false, 2), "2 files");
+        assert_eq!(turn_line(&term, &a, &["files"], false, 1), "1 file");
+        assert_eq!(turn_line(&term, &a, &["files"], false, 0), "");
+        assert_eq!(turn_line(&term, &a, &["stopped"], true, 0), "stopped");
+        assert_eq!(turn_line(&term, &a, &["stopped"], false, 3), "");
+        assert_eq!(
+            turn_line(&term, &a, &["output"], true, 2),
+            "0 out",
+            "a chosen list is not given files or stopped"
+        );
     }
 
     #[test]
@@ -1115,14 +1167,14 @@ mod tests {
         a.set_mode(permissions::Mode::Default);
         assert_eq!(footer(&a, &[]), "", "no items, no line");
         let term = ui::Term::new(&tmp, false, false);
-        let line = turn_line(&term, &a, &["output", "time"]);
+        let line = turn_line(&term, &a, &["output", "time"], false, 0);
         assert!(
             line.starts_with("0 out · ") && line.ends_with('s'),
             "{line}"
         );
         assert!(!line.contains("context"));
         assert_eq!(
-            turn_line(&term, &a, &["speed", "first"]),
+            turn_line(&term, &a, &["speed", "first"], false, 0),
             "",
             "nothing measured yet"
         );
