@@ -416,13 +416,15 @@ pub const UNDER_PROMPT: [(&str, &str); 3] = [
 ];
 
 /// What the line after each turn can show, in order.
-pub const AFTER_TURN: [(&str, &str); 6] = [
+pub const AFTER_TURN: [(&str, &str); 8] = [
     ("context", "context used of the window"),
     ("output", "output tokens this turn"),
     ("cache", "share of the prompt read from cache"),
     ("time", "how long the turn took"),
     ("speed", "output tokens a second"),
     ("first", "wait for the first token"),
+    ("files", "files this turn wrote or edited"),
+    ("stopped", "shown when the turn was stopped"),
 ];
 
 /// The items switched on, in display order: all of them unless the
@@ -678,6 +680,19 @@ mod tests {
         assert_eq!(value("Sub-agent nesting"), "0 (default)");
         assert_eq!(value("Compaction model"), "main model (default)");
         assert!(rows.iter().all(|r| !r.about.is_empty()));
+    }
+
+    #[test]
+    fn files_and_stopped_are_on_the_default_line_only() {
+        let names = shown(&None, &AFTER_TURN);
+        assert!(names.contains(&"files"), "{names:?}");
+        assert!(names.contains(&"stopped"), "{names:?}");
+        let custom = Some(vec!["context".into(), "output".into(), "time".into()]);
+        assert_eq!(
+            shown(&custom, &AFTER_TURN),
+            ["context", "output", "time"],
+            "a set statusLine is not given files or stopped"
+        );
     }
 
     #[test]
