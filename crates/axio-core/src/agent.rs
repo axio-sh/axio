@@ -362,13 +362,7 @@ impl Agent {
     /// servers that have connected so far.
     fn sync_held(&mut self) {
         let specs = self.mcp.specs.clone();
-        if self.held.len() == specs.len()
-            && self
-                .held
-                .iter()
-                .zip(&specs)
-                .all(|(a, b)| a.name == b.name && a.description == b.description)
-        {
+        if self.held == specs {
             return;
         }
         const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
@@ -753,6 +747,11 @@ impl Agent {
     /// before (`None`: the turn created them).
     pub fn changed_files(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         self.changed.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// How many files the latest turn wrote or edited, without copying them.
+    pub fn changed_file_count(&self) -> usize {
+        self.changed.lock().map(|c| c.len()).unwrap_or(0)
     }
 
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
@@ -1199,6 +1198,9 @@ impl Agent {
             // Servers that are still connecting are joined here, once, up to
             // the cap. Later rounds only take what has finished since.
             self.settle_mcp(ui, true);
+            if rounds == 0 && Arc::get_mut(&mut self.mcp).is_some_and(Mcp::refresh) {
+                self.sync_held();
+            }
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -1556,6 +1558,17 @@ impl Agent {
             }
         }
         paths
+    }
+
+    /// Drops /undo and /rewind file state. A fork is a new session, so it
+    /// must not put the parent's files back.
+    pub fn detach_edits(&mut self) {
+        if let Ok(mut changed) = self.changed.lock() {
+            changed.clear();
+        }
+        if let Ok(mut log) = self.file_log.lock() {
+            log.clear();
+        }
     }
 
     pub fn undo(&mut self) -> Result<Vec<(PathBuf, bool)>, String> {
@@ -2584,6 +2597,25 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_drops_the_parent_undo_and_rewind_log() {
+        let mut agent = Agent::new(
+            crate::provider::Model::parse("stub/test"),
+            PathBuf::from("/w"),
+            String::new(),
+        );
+        let path = PathBuf::from("/tmp/edited.txt");
+        agent
+            .changed
+            .lock()
+            .unwrap()
+            .push((path.clone(), Some(b"old".to_vec())));
+        agent.file_log.lock().unwrap().push((0, path, None));
+        agent.detach_edits();
+        assert!(agent.changed.lock().unwrap().is_empty());
+        assert!(agent.files_changed_since(0).is_empty());
+    }
+
+    #[test]
     fn undo_restores_edited_files_and_removes_created_ones() {
         let dir = std::env::temp_dir().join(format!("axio-undo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3170,6 +3202,59 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_list_changes_between_user_turns() {
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"stub": {
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
+                "env": {"AXIO_MCP_STUB": "1"}
+            }}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let old = "mcp__stub__echo";
+        let new = "mcp__stub__new";
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let mut agent = agent(move |req, _| {
+            let requests = requests.fetch_add(1, Ordering::Relaxed) + 1;
+            match requests {
+                1 | 2 => {
+                    assert!(req.system.contains(old));
+                    assert!(!req.system.contains(new));
+                    if requests == 2 {
+                        assert_eq!(results(req), ["changed"]);
+                    }
+                }
+                _ => {
+                    assert!(!req.system.contains(old), "{}", req.system);
+                    assert!(req.system.contains("mcp__stub__new: 1"), "{}", req.system);
+                    assert!(!offered(req).iter().any(|name| name == old));
+                }
+            }
+            if requests == 1 {
+                reply(
+                    vec![Block::ToolCall {
+                        id: "change".into(),
+                        name: old.into(),
+                        input: json!({"change": true}),
+                    }],
+                    Stop::ToolUse,
+                    1,
+                )
+            } else {
+                reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+            }
+        });
+        let mcp = Mcp::start(&config, &agent.cwd);
+        agent.set_tools(Modules::default(), mcp);
+        let mut ui = Log::default();
+        agent.prompt("change", &mut ui).unwrap();
+        agent.prompt("next", &mut ui).unwrap();
+        agent.prompt("again", &mut ui).unwrap();
+    }
+
+    #[test]
     fn large_mcp_tools_wait_until_the_model_loads_them() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
@@ -3482,11 +3567,20 @@ mod tests {
 
     #[test]
     fn output_speed_is_measured_from_the_first_token() {
-        let mut agent = agent(|_, on| {
+        use std::time::Instant;
+
+        // Sleep may overshoot under load. Bound the two intervals by the
+        // actual callback times, independently of the agent's clock readings.
+        let (tx, rx) = mpsc::channel();
+        let mut agent = agent(move |_, on| {
+            let entered = Instant::now();
             std::thread::sleep(Duration::from_millis(150));
+            let before = Instant::now();
             on(Delta::Text("he"));
+            let after = Instant::now();
             std::thread::sleep(Duration::from_millis(300));
             on(Delta::Text("llo"));
+            tx.send((entered, before, after, Instant::now())).unwrap();
             Ok(Reply {
                 content: vec![Block::Text {
                     text: "hello".into(),
@@ -3498,18 +3592,19 @@ mod tests {
                 },
             })
         });
+        let start = Instant::now();
         agent.prompt("go", &mut Log::default()).unwrap();
+        let end = Instant::now();
+        let (entered, before, after, last) = rx.try_recv().unwrap();
         let turn = agent.turn_speed();
+        assert_eq!(turn.tokens, 150);
         let rate = turn.rate().expect("enough tokens and time to measure");
-        assert!(
-            (350.0..=650.0).contains(&rate),
-            "about 150 tokens in 0.3s, got {rate}"
-        );
+        let slowest = 150.0 / (end - before).as_secs_f64();
+        let fastest = 150.0 / (last - after).as_secs_f64();
+        assert!((slowest..=fastest).contains(&rate), "{rate} tok/s");
         let first = turn.first_token().unwrap();
-        assert!(
-            (0.1..=0.4).contains(&first),
-            "about 0.15s to the first token, got {first}"
-        );
+        let wait = (before - entered).as_secs_f64()..=(after - start).as_secs_f64();
+        assert!(wait.contains(&first), "first token after {first}s");
         assert!(turn.label().unwrap().contains("tok/s"));
         assert_eq!(agent.session_speed().calls, 1);
         // A tiny reply is too short to time.
