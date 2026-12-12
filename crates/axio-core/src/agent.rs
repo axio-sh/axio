@@ -1560,6 +1560,17 @@ impl Agent {
         paths
     }
 
+    /// Drops /undo and /rewind file state. A fork is a new session, so it
+    /// must not put the parent's files back.
+    pub fn detach_edits(&mut self) {
+        if let Ok(mut changed) = self.changed.lock() {
+            changed.clear();
+        }
+        if let Ok(mut log) = self.file_log.lock() {
+            log.clear();
+        }
+    }
+
     pub fn undo(&mut self) -> Result<Vec<(PathBuf, bool)>, String> {
         let changed = std::mem::take(&mut *self.changed.lock().map_err(|e| e.to_string())?);
         if changed.is_empty() {
@@ -2583,6 +2594,25 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "b1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fork_drops_the_parent_undo_and_rewind_log() {
+        let mut agent = Agent::new(
+            crate::provider::Model::parse("stub/test"),
+            PathBuf::from("/w"),
+            String::new(),
+        );
+        let path = PathBuf::from("/tmp/edited.txt");
+        agent
+            .changed
+            .lock()
+            .unwrap()
+            .push((path.clone(), Some(b"old".to_vec())));
+        agent.file_log.lock().unwrap().push((0, path, None));
+        agent.detach_edits();
+        assert!(agent.changed.lock().unwrap().is_empty());
+        assert!(agent.files_changed_since(0).is_empty());
     }
 
     #[test]
