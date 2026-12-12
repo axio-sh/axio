@@ -1,5 +1,6 @@
 mod auth;
 mod child;
+mod doctor;
 mod export;
 mod oauth;
 mod plugin_cli;
@@ -30,6 +31,7 @@ Usage: axio [options] [prompt...]
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio update [--check]   (install the latest release)
+       axio doctor   (check this installation and its configuration)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
@@ -439,6 +441,7 @@ fn command_help(command: &str) -> Option<&'static str> {
             "Usage: axio acp [--profile <name>] [--trust]\n\nServes the Agent Client Protocol on stdin and stdout."
         }
         "update" => update::USAGE,
+        "doctor" => doctor::USAGE,
         "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
         #[cfg(feature = "gui")]
         "gui" => axio_gui::USAGE,
@@ -472,6 +475,10 @@ fn run() -> Result<ExitCode, String> {
     {
         println!("{help}");
         return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "doctor") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        return doctor::main(&all[1..], &context::home(), &cwd);
     }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
