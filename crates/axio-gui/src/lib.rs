@@ -29,6 +29,9 @@ pub mod text_field;
 pub mod bench;
 pub mod components;
 pub mod theme;
+
+pub mod sidebar;
+
 pub mod tools;
 
 // Not wired to a screen yet.
