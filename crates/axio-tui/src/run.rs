@@ -285,6 +285,7 @@ fn history_path() -> std::path::PathBuf {
 #[derive(Default)]
 struct LateHost {
     painted: bool,
+    notices: Vec<String>,
 }
 
 fn clear_prompt() {
@@ -302,8 +303,7 @@ impl LateHost {
 
 impl workspace::SetupHost for LateHost {
     fn notice(&mut self, notice: workspace::Notice<'_>) {
-        self.clear();
-        eprintln!("{}", workspace::notice_line(notice));
+        self.notices.push(workspace::notice_line(notice));
     }
 
     fn trust_project(
@@ -370,6 +370,7 @@ fn read_prompt(
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
     mut painted: bool,
+    mut initial_key: Option<term::Key>,
 ) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
     if painted && !boot.is_empty() {
@@ -387,7 +388,9 @@ fn read_prompt(
     }
     let mut last_interrupt: Option<Instant> = None;
     loop {
-        let key = if watch {
+        let key = if let Some(key) = initial_key.take() {
+            key
+        } else if watch {
             match keys.next_for(Duration::from_millis(200)) {
                 None => return Input::Exit,
                 Some(None) => {
@@ -764,17 +767,48 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         let _ = io::stdout().flush();
         late.painted = true;
     }
-    if let Err(error) = prepared.finish(&mut late) {
-        late.clear();
-        return Err(error);
-    }
-    if prepared
-        .agent
-        .hooks
-        .has(axio_core::hooks::Event::SessionStart)
+    let mut initial_key = None;
+    let finished = if late.painted {
+        std::thread::scope(|scope| {
+            let loading = scope.spawn(|| prepared.finish(&mut late));
+            let keys = term.keys.as_mut().expect("keys");
+            // Echo typing while startup reads files. Keep the first editing
+            // command or submission for the regular prompt loop.
+            while !loading.is_finished() {
+                match keys.next_for(Duration::from_millis(10)) {
+                    Some(Some(key @ (term::Key::Char(_) | term::Key::Paste(_)))) => {
+                        let width = term::width();
+                        let previous = editor.layout(width).cursor_row;
+                        editor.handle(key);
+                        print!("{}", editor.layout(width).redraw(previous));
+                        let _ = io::stdout().flush();
+                    }
+                    Some(Some(key)) => {
+                        initial_key = Some(key);
+                        break;
+                    }
+                    Some(None) => {}
+                    None => break,
+                }
+            }
+            loading.join().expect("workspace startup")
+        })
+    } else {
+        prepared.finish(&mut late)
+    };
+    if finished.is_err()
+        || !late.notices.is_empty()
+        || prepared
+            .agent
+            .hooks
+            .has(axio_core::hooks::Event::SessionStart)
     {
         late.clear();
     }
+    for notice in late.notices.drain(..) {
+        eprintln!("{notice}");
+    }
+    finished?;
     let source = prepared.source;
     prepared.agent.start(source, &mut term)?;
     editor.commands = command_list(&prepared.library);
@@ -811,7 +845,14 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 footer(agent, &items)
             };
             let painted = std::mem::take(&mut late.painted);
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, painted) {
+            match read_prompt(
+                &mut editor,
+                keys,
+                &mut cycle,
+                &mut agent,
+                painted,
+                initial_key.take(),
+            ) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
