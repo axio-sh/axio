@@ -81,7 +81,7 @@ pub struct TextField {
     /// not been handled yet. Some systems commit, redraw, and only then
     /// match the key that ended the composition (Enter, say), which by
     /// then would reach the view around the field.
-    committed: bool,
+    committed: Option<[Subscription; 3]>,
     label: SharedString,
     placeholder: SharedString,
     max_chars: usize,
@@ -109,18 +109,15 @@ impl TextField {
         // Runs after each key has been handled, so the latch covers
         // exactly the key that follows a commit.
         let keys = cx.observe_keystrokes(|field, _, _, cx| {
-            if field.committed {
-                field.committed = false;
-                cx.notify();
-            }
+            field.clear_commit(cx);
         });
         TextField {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             selection: 0..0,
             reversed: false,
             marked: None,
-            committed: false,
+            committed: None,
             label: label.into(),
             placeholder: placeholder.into(),
             max_chars: MAX_CHARS,
@@ -152,7 +149,13 @@ impl TextField {
     /// has not been handled yet. Views around the field leave that key
     /// alone.
     pub fn just_committed(&self) -> bool {
-        self.committed
+        self.committed.is_some()
+    }
+
+    fn clear_commit(&mut self, cx: &mut Context<Self>) {
+        if self.committed.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The selection in bytes, and whether the caret is at its start.
@@ -295,13 +298,13 @@ impl TextField {
 
     fn commit(&mut self, _: &CommitComposition, window: &mut Window, cx: &mut Context<TextField>) {
         self.marked = None;
-        self.committed = false;
+        self.committed = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
 
     fn cancel(&mut self, _: &CancelComposition, window: &mut Window, cx: &mut Context<TextField>) {
-        self.committed = false;
+        self.committed = None;
         if let Some(marked) = self.marked.take() {
             let at = self.replace(marked, "", cx).start;
             self.selection = at..at;
@@ -474,7 +477,7 @@ impl EntityInputHandler for TextField {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A key's own control character, as some systems send for Enter
@@ -492,7 +495,17 @@ impl EntityInputHandler for TextField {
         self.selection = end..end;
         self.reversed = false;
         if committing {
-            self.committed = true;
+            // A later visit to this field starts a new key sequence.
+            self.committed = Some([
+                cx.on_blur(&self.focus, window, |field, _, cx| field.clear_commit(cx)),
+                // GPUI omits the previous focus path for an inactive window.
+                cx.on_focus_lost(window, |field, _, cx| field.clear_commit(cx)),
+                cx.observe_window_activation(window, |field, window, cx| {
+                    if !window.is_window_active() {
+                        field.clear_commit(cx);
+                    }
+                }),
+            ]);
         }
         cx.notify();
     }
@@ -559,7 +572,7 @@ impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let mut context = keys::key_context(Some("TextField"), cx);
-        if self.marked.is_some() || self.committed {
+        if self.marked.is_some() || self.just_committed() {
             context.add("composing");
         }
         div()
@@ -1016,6 +1029,46 @@ mod tests {
             f.replace_and_mark_text_in_range(None, "漢", None, w, cx)
         });
         assert_eq!(state(&field, cx).0, "か漢ん");
+    }
+
+    fn finish_composition(field: &Entity<TextField>, cx: &mut VisualTestContext) {
+        ime(field, cx, |f, w, cx| {
+            f.replace_and_mark_text_in_range(None, "かん", None, w, cx);
+            f.replace_text_in_range(None, "漢", w, cx);
+        });
+        assert!(field.read_with(&*cx, |f, _| f.just_committed()));
+    }
+
+    #[gpui::test]
+    fn losing_focus_ends_the_commit_latch(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, MAX_CHARS);
+        finish_composition(&field, cx);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(!field.read_with(&*cx, |f, _| f.just_committed()));
+        assert_eq!(state(&field, cx).0, "漢");
+    }
+
+    #[gpui::test]
+    fn deactivating_the_window_ends_the_commit_latch(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, MAX_CHARS);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        finish_composition(&field, cx);
+        cx.deactivate_window();
+        assert!(!field.read_with(&*cx, |f, _| f.just_committed()));
+        assert_eq!(state(&field, cx).0, "漢");
+    }
+
+    #[gpui::test]
+    fn the_field_is_a_keyboard_tab_stop(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, MAX_CHARS);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        let focus = field.read_with(&*cx, |f, cx| f.focus_handle(cx));
+        assert!(cx.update(|window, _| focus.is_focused(window)));
     }
 
     #[gpui::test]
