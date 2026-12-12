@@ -75,10 +75,24 @@ impl Drop for Guard {
     }
 }
 
+fn ready(fd: libc::c_int, events: libc::c_short) -> io::Result<()> {
+    // An inherited descriptor may already be nonblocking. Wait without
+    // changing its shared flags. The caller handles EINTR from either call.
+    let mut poll = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // poll receives exactly one live pollfd and retains no pointer.
+    if unsafe { libc::poll(&mut poll, 1, -1) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn transfer(
-    fd: libc::c_int,
-    events: libc::c_short,
     mut call: impl FnMut() -> libc::ssize_t,
+    mut wait: impl FnMut() -> io::Result<()>,
 ) -> io::Result<usize> {
     loop {
         let n = call();
@@ -89,25 +103,16 @@ fn transfer(
         if error.kind() != io::ErrorKind::WouldBlock {
             return Err(error);
         }
-        // An inherited descriptor may already be nonblocking. Wait without
-        // changing its shared flags. The caller handles EINTR from either call.
-        let mut poll = libc::pollfd {
-            fd,
-            events,
-            revents: 0,
-        };
-        // poll receives exactly one live pollfd and retains no pointer.
-        if unsafe { libc::poll(&mut poll, 1, -1) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        wait()?;
     }
 }
 
 pub(super) fn read(bytes: &mut [u8]) -> io::Result<usize> {
     // Each synchronous call has exclusive access to the entire destination.
-    transfer(libc::STDIN_FILENO, libc::POLLIN, || unsafe {
-        libc::read(libc::STDIN_FILENO, bytes.as_mut_ptr().cast(), bytes.len())
-    })
+    transfer(
+        || unsafe { libc::read(libc::STDIN_FILENO, bytes.as_mut_ptr().cast(), bytes.len()) },
+        || ready(libc::STDIN_FILENO, libc::POLLIN),
+    )
 }
 
 pub(super) fn write(stderr: bool, bytes: &[u8]) -> io::Result<usize> {
@@ -117,7 +122,37 @@ pub(super) fn write(stderr: bool, bytes: &[u8]) -> io::Result<usize> {
         libc::STDOUT_FILENO
     };
     // The slice outlives each write, including a blocked or interrupted one.
-    transfer(fd, libc::POLLOUT, || unsafe {
-        libc::write(fd, bytes.as_ptr().cast(), bytes.len())
-    })
+    transfer(
+        || unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) },
+        || ready(fd, libc::POLLOUT),
+    )
+}
+
+#[test]
+fn cancellation_at_readiness_leaves_the_next_byte_unread() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    let (mut reader, mut peer) = UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let fd = reader.as_raw_fd();
+    let (turn, cancel) = axio_core::turn();
+    let token = turn.stop_token();
+    // Model a wake that arrived just after poll returned, missing the wait.
+    let _admitted = token.register(|| {}).unwrap();
+    let mut byte = [0u8];
+    let result = transfer(
+        || unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) },
+        || {
+            peer.write_all(b"x")?;
+            ready(fd, libc::POLLIN)?;
+            cancel.request();
+            Ok(())
+        },
+    );
+    assert!(token.register(|| {}).is_err());
+    assert!(result.is_err(), "retried after cancellation: {result:?}");
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"x");
 }
