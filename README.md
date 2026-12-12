@@ -430,13 +430,14 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 
 ## Settings and trust
 
+Set `"hyperlinks": false` to turn off clickable links. Axio enables them
+when stdout is a terminal. Replies link only to web pages. Tool output can
+also link to non-executable text, source and image files inside the project.
+HTML, SVG, scripts and installers are excluded.
+
 `~/.axio/agent/settings.json` holds `model`, `effort` and `profile`, and
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
-compaction summaries; it defaults to the main model. `"hyperlinks": false`
-turns off clickable links in the terminal; they are on unless stdout is
-not a terminal. Links in replies open only on the web; file paths in tool
-output are clickable only for plain, non-executable files inside the project
-of a text, source or image type (not HTML, SVG, scripts or installers).
+compaction summaries; it defaults to the main model.
 
 Fast mode runs the same model up to 2.5x faster at a higher price, on the
 models that have it: Claude Opus 5.5 ($8 / $40 per million tokens), Fable 5.2

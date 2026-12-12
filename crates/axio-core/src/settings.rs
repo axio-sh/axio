@@ -11,6 +11,9 @@ pub struct Settings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub profile: Option<String>,
+    /// Clickable terminal links (OSC 8). Unset means on; `false` turns them
+    /// off. They are also off when stdout is not a terminal.
+    pub hyperlinks: Option<bool>,
     pub import_from_other_harnesses: Option<String>,
     /// Lets sandboxed commands reach the network.
     pub sandbox_network: Option<bool>,
@@ -18,9 +21,6 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
-    /// Clickable terminal links (OSC 8). Unset means on; `false` turns them
-    /// off. They are also off when stdout is not a terminal.
-    pub hyperlinks: Option<bool>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -118,13 +118,13 @@ impl Settings {
             model: over.model.or(self.model),
             effort: over.effort.or(self.effort),
             profile: over.profile.or(self.profile),
+            hyperlinks: over.hyperlinks.or(self.hyperlinks),
             import_from_other_harnesses: over
                 .import_from_other_harnesses
                 .or(self.import_from_other_harnesses),
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
-            hyperlinks: over.hyperlinks.or(self.hyperlinks),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions

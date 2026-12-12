@@ -14,6 +14,8 @@ const DIM: &str = "\x1b[2m";
 pub struct Markdown {
     /// Text of the current line not yet printed.
     pending: String,
+    /// OSC 8 around links. The visible characters stay the same.
+    pub links: bool,
     /// Set once the current line's prefix is printed: what closes it.
     open: Option<&'static str>,
     in_code: bool,
@@ -24,8 +26,6 @@ pub struct Markdown {
     /// Terminal columns, so a table too wide for them prints as written.
     pub width: usize,
     pub color: bool,
-    /// OSC 8 around links. The visible characters stay the same.
-    pub links: bool,
 }
 
 impl Markdown {
@@ -87,9 +87,10 @@ impl Markdown {
             return String::new();
         }
         let mut out = self.end_table();
+        let inline_in = |text: &str, base: &str| inline_with_links(text, base, self.links);
         out += &match self.open.take() {
             Some(close) if self.in_code => format!("{rest}{close}"),
-            Some(close) => format!("{}{close}", inline_in(rest, base(close), self.links)),
+            Some(close) => format!("{}{close}", inline_in(rest, base(close))),
             None => self.line(rest),
         };
         out.push('\n');
@@ -117,7 +118,7 @@ impl Markdown {
         let links = self.links;
         let raw = || {
             rows.iter()
-                .map(|r| format!("{}\n", inline_in(r, "", links)))
+                .map(|r| format!("{}\n", inline_with_links(r, "", links)))
                 .collect::<String>()
         };
         if rows.len() < 2 || !is_rule(&rows[1]) {
@@ -131,7 +132,12 @@ impl Markdown {
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != 1)
-            .map(|(_, r)| cells(r).iter().map(|c| inline_in(c, "", links)).collect())
+            .map(|(_, r)| {
+                cells(r)
+                    .iter()
+                    .map(|c| inline_with_links(c, "", links))
+                    .collect()
+            })
             .collect();
         let columns = body.iter().map(Vec::len).max().unwrap_or(0);
         let visible = |s: &str| crate::term::text_width(&crate::tools::strip_ansi(s));
@@ -213,7 +219,11 @@ impl Markdown {
             .find(|&i| balanced(&self.pending[..i]));
         if let Some(end) = safe {
             let done: String = self.pending.drain(..end).collect();
-            out.push_str(&inline_in(&done, base(self.open.unwrap_or("")), self.links));
+            out.push_str(&inline_with_links(
+                &done,
+                base(self.open.unwrap_or("")),
+                self.links,
+            ));
         }
         out
     }
@@ -238,7 +248,7 @@ impl Markdown {
         let (prefix, skip, close) = block(trimmed);
         format!(
             "{indent}{prefix}{}{close}",
-            inline_in(&trimmed[skip..], base(close), self.links)
+            inline_with_links(&trimmed[skip..], base(close), self.links)
         )
     }
 }
@@ -529,13 +539,13 @@ fn file_uri(path: &std::path::Path) -> Option<String> {
 
 #[cfg(test)]
 fn inline(s: &str) -> String {
-    inline_in(s, "", true)
+    inline_with_links(s, "", true)
 }
 
 /// `inline` inside text already styled with `base`, such as a bold
 /// heading: closing an inner span turns `base` back on. `links` wraps a
 /// markdown link in OSC 8 without changing its visible characters.
-fn inline_in(s: &str, base: &str, links: bool) -> String {
+fn inline_with_links(s: &str, base: &str, links: bool) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -560,7 +570,7 @@ fn inline_in(s: &str, base: &str, links: bool) -> String {
             let inner: String = chars[i + 2..end].iter().collect();
             out.push_str(&format!(
                 "{BOLD}{}{NO_BOLD}{base}",
-                inline_in(&inner, &format!("{BOLD}{base}"), links)
+                inline_with_links(&inner, &format!("{BOLD}{base}"), links)
             ));
             i = end + 2;
             continue;
@@ -588,7 +598,7 @@ fn inline_in(s: &str, base: &str, links: bool) -> String {
             } else {
                 format!(
                     "{}{DIM} ({url}){NO_BOLD}{base}",
-                    inline_in(&text, base, links)
+                    inline_with_links(&text, base, links)
                 )
             };
             // Model output: only web links, and the target is always printed.
@@ -758,13 +768,13 @@ mod tests {
     /// become clickable: a `file:` target from the model stays plain text.
     #[test]
     fn model_links_show_their_target_and_skip_files() {
-        let out = inline_in("[docs](https://evil.example/x)", "", true);
+        let out = inline_with_links("[docs](https://evil.example/x)", "", true);
         let plain = out.replace("\u{1b}]8;;https://evil.example/x\u{1b}\\", "");
         assert!(
             plain.contains("https://evil.example/x"),
             "the target is visible: {out:?}"
         );
-        let file = inline_in("[notes](file:///tmp/run.command)", "", true);
+        let file = inline_with_links("[notes](file:///tmp/run.command)", "", true);
         assert!(
             !file.contains("\u{1b}]8;;"),
             "no clickable file: link from the model: {file:?}"
