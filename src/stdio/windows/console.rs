@@ -82,8 +82,25 @@ impl Reader {
 }
 
 pub(super) fn write(handle: RawHandle, bytes: &[u8]) -> io::Result<usize> {
+    write_with(bytes, |units| write_units(handle, units))
+}
+
+fn write_with(
+    bytes: &[u8],
+    mut send: impl FnMut(&[u16]) -> io::Result<usize>,
+) -> io::Result<usize> {
     let text = str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let units: Vec<_> = text.encode_utf16().collect();
+    let count = send(&units)?;
+    if count == units.len() {
+        return Ok(bytes.len());
+    }
+    String::from_utf16(&units[..count])
+        .map(|prefix| prefix.len())
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn write_units(handle: RawHandle, units: &[u16]) -> io::Result<usize> {
     let mut count = 0;
     let ok = unsafe {
         WriteConsoleW(
@@ -97,12 +114,24 @@ pub(super) fn write(handle: RawHandle, bytes: &[u8]) -> io::Result<usize> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    if count as usize == units.len() {
-        return Ok(bytes.len());
+    Ok(count as usize)
+}
+
+#[test]
+fn short_console_write_finishes_split_surrogate_without_replay() {
+    let mut remaining = "🚀X".as_bytes();
+    let mut delivered = Vec::new();
+    while !remaining.is_empty() {
+        let written = write_with(remaining, |units| {
+            let count = if delivered.is_empty() { 1 } else { units.len() };
+            delivered.extend_from_slice(&units[..count]);
+            Ok(count)
+        })
+        .unwrap();
+        assert!(written > 0);
+        remaining = &remaining[written..];
     }
-    String::from_utf16(&units[..count as usize])
-        .map(|prefix| prefix.len())
-        .map_err(|_| io::ErrorKind::InvalidData.into())
+    assert_eq!(delivered, [0xd83d, 0xde80, 0x58]);
 }
 
 #[test]
