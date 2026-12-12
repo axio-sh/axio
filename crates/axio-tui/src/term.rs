@@ -1,10 +1,10 @@
 //! Terminal input without a terminal library: termios switches modes, a thread
 //! reads raw bytes, and `parse` turns them into keys.
 
-use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
+use axio_core::{front_end::InputWake, settings::Notify};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 #[cfg(not(any(
     all(
         target_os = "linux",
@@ -35,6 +35,7 @@ use std::process::{Command, Stdio};
     windows
 )))]
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,6 +66,7 @@ pub enum Key {
     Tab,
     /// Shift+Tab.
     BackTab,
+    Focus(bool),
     /// A sequence axio has no use for, such as an F-key.
     Other,
 }
@@ -164,7 +166,9 @@ fn csi(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
         ("200", b'~') => paste(next),
         ("", b'Z') => Key::BackTab,
         (params, b'u') => kitty_key(params),
-        // F-keys, Shift-Tab, focus events and the like: never a stop.
+        ("", b'I') => Key::Focus(true),
+        ("", b'O') => Key::Focus(false),
+        // F-keys and the like: never a stop.
         _ => Key::Other,
     }
 }
@@ -239,6 +243,7 @@ fn paste(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
 pub struct Keys {
     rx: Receiver<Vec<u8>>,
     pending: VecDeque<u8>,
+    focused: bool,
     wake: Arc<Mutex<Option<InputWake>>>,
     /// Keys typed during a turn, replayed into the next prompt.
     typed_ahead: VecDeque<Key>,
@@ -271,6 +276,7 @@ impl Keys {
         Keys {
             rx,
             pending: VecDeque::new(),
+            focused: true,
             wake,
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
@@ -298,6 +304,28 @@ impl Keys {
         self.pending.pop_front()
     }
 
+    fn read_key(&mut self, wait: Duration) -> Option<Key> {
+        let key = parse(&mut |w| self.byte(w), wait)?;
+        if let Key::Focus(focused) = key {
+            self.focused = focused;
+            return Some(Key::Other);
+        }
+        Some(key)
+    }
+
+    /// Apply focus events already queued by the reader before sending a notice.
+    /// Save other input for the prompt or dialog that will receive it.
+    pub fn unfocused(&mut self) -> bool {
+        while self.refill(Some(Duration::ZERO)).is_some() {
+            if let Some(key) = self.read_key(ESC_WAIT)
+                && key != Key::Other
+            {
+                self.typed_ahead.push_back(key);
+            }
+        }
+        !self.focused
+    }
+
     /// The next key, or `Some(None)` if none arrives within `wait`. `None`
     /// means stdin closed.
     pub fn next_for(&mut self, wait: Duration) -> Option<Option<Key>> {
@@ -311,7 +339,7 @@ impl Keys {
                 Err(RecvTimeoutError::Disconnected) => return None,
             }
         }
-        Some(parse(&mut |w| self.byte(w), ESC_WAIT))
+        Some(self.read_key(ESC_WAIT))
     }
 
     /// Blocks for the next key, typed-ahead keys first; `None` when stdin closed.
@@ -319,7 +347,7 @@ impl Keys {
         if let Some(k) = self.typed_ahead.pop_front() {
             return Some(k);
         }
-        parse(&mut |w| self.byte(w), ESC_WAIT)
+        self.read_key(ESC_WAIT)
     }
 
     /// The next key if one arrives within `wait`.
@@ -328,7 +356,7 @@ impl Keys {
             return Some(k);
         }
         self.refill(Some(wait))?;
-        parse(&mut |w| self.byte(w), ESC_WAIT)
+        self.read_key(ESC_WAIT)
     }
 
     /// During a turn: whether Esc or Ctrl-C was pressed. Other keys are kept
@@ -338,7 +366,7 @@ impl Keys {
         // covered by the PTY suite. CSI, SS3 and paste still wait for their tails.
         let esc_wait = if cfg!(unix) { Duration::ZERO } else { ESC_WAIT };
         while self.refill(Some(Duration::ZERO)).is_some() {
-            match parse(&mut |w| self.byte(w), esc_wait) {
+            match self.read_key(esc_wait) {
                 Some(Key::Esc | Key::Ctrl('c')) => {
                     self.typed_ahead.clear();
                     return true;
@@ -461,7 +489,63 @@ impl RawMode {
     }
 }
 
+static FOCUS_REPORTING: AtomicBool = AtomicBool::new(false);
+
+fn can_report_focus(tty: bool, term: Option<&std::ffi::OsStr>) -> bool {
+    tty && term != Some(std::ffi::OsStr::new("dumb"))
+}
+
+#[inline(never)]
+pub fn enable_focus_reporting() {
+    if !FOCUS_REPORTING.load(Ordering::Relaxed)
+        && can_report_focus(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("TERM").as_deref(),
+        )
+    {
+        FOCUS_REPORTING.store(true, Ordering::Relaxed);
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(b"\x1b[?1004h");
+        let _ = out.flush();
+    }
+}
+
+pub enum Notification {
+    Done,
+    Permission,
+    Question,
+}
+
+fn notification(mode: Notify, event: Notification) -> &'static [u8] {
+    match (mode, event) {
+        (Notify::Off, _) => b"",
+        (Notify::Bell, _) => b"\x07",
+        (Notify::Osc, Notification::Done) => b"\x1b]777;notify;Axio;Turn finished\x1b\\",
+        (Notify::Osc, Notification::Permission) => {
+            b"\x1b]777;notify;Axio;Waiting for permission\x1b\\"
+        }
+        (Notify::Osc, Notification::Question) => {
+            b"\x1b]777;notify;Axio;Waiting for an answer\x1b\\"
+        }
+    }
+}
+
+#[inline(never)]
+pub fn notify(keys: Option<&mut Keys>, mode: Notify, event: Notification) {
+    if mode != Notify::Off
+        && FOCUS_REPORTING.load(Ordering::Relaxed)
+        && keys.is_some_and(Keys::unfocused)
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(notification(mode, event));
+        let _ = out.flush();
+    }
+}
+
 fn restore() {
+    if FOCUS_REPORTING.swap(false, Ordering::Relaxed) {
+        let _ = std::io::stdout().write_all(b"\x1b[?1004l");
+    }
     // Pop the kitty keyboard flags pushed in `enter`. Terminals that never
     // saw the push ignore the pop.
     print!("\x1b[?2004l\x1b[<u");
@@ -904,6 +988,42 @@ pub(crate) fn raw_mode_round_trip(fd: i32) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn notification_bytes_and_terminal_gate() {
+        assert_eq!(notification(Notify::Off, Notification::Done), b"");
+        assert_eq!(notification(Notify::Bell, Notification::Done), b"\x07");
+        assert_eq!(
+            notification(Notify::Osc, Notification::Done),
+            b"\x1b]777;notify;Axio;Turn finished\x1b\\"
+        );
+        assert_eq!(
+            notification(Notify::Osc, Notification::Permission),
+            b"\x1b]777;notify;Axio;Waiting for permission\x1b\\"
+        );
+        assert_eq!(
+            notification(Notify::Osc, Notification::Question),
+            b"\x1b]777;notify;Axio;Waiting for an answer\x1b\\"
+        );
+        assert!(can_report_focus(true, None));
+        assert!(!can_report_focus(false, None));
+        assert!(!can_report_focus(true, Some(std::ffi::OsStr::new("dumb"))));
+    }
+
+    #[test]
+    fn focus_reports_update_state_without_eating_text() {
+        let (tx, mut keys) = input();
+        assert!(!keys.unfocused());
+        tx.send(b"\x1b".to_vec()).unwrap();
+        tx.send(b"[Oa".to_vec()).unwrap();
+        assert!(keys.unfocused());
+        assert_eq!(keys.next(), Some(Key::Char('a')));
+        tx.send(b"\x1b[Ib".to_vec()).unwrap();
+        assert!(!keys.stop_requested());
+        assert!(!keys.unfocused());
+        assert_eq!(keys.next(), Some(Key::Other));
+        assert_eq!(keys.next(), Some(Key::Char('b')));
+    }
+
     fn keys(input: &[u8]) -> Vec<Key> {
         let mut bytes: VecDeque<u8> = input.iter().copied().collect();
         let mut out = Vec::new();
@@ -951,6 +1071,7 @@ mod tests {
         let keys = Keys {
             rx,
             pending: VecDeque::new(),
+            focused: true,
             wake: Arc::default(),
             typed_ahead: VecDeque::new(),
             steered: Vec::new(),
@@ -983,7 +1104,13 @@ mod tests {
         assert_eq!(keys(b"\x1b"), [Key::Esc]);
         assert_eq!(
             keys(b"\x1b[Z\x1b[15~\x1bd\x1b[I\x1bOP"),
-            [Key::BackTab, Key::Other, Key::Other, Key::Other, Key::Other],
+            [
+                Key::BackTab,
+                Key::Other,
+                Key::Other,
+                Key::Focus(true),
+                Key::Other
+            ],
             "Shift-Tab, F5, Alt-d, focus-in and F1 are not Esc"
         );
     }
