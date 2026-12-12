@@ -47,10 +47,9 @@ fn assert_private(path: &Path) {
     // icacls writes the file name followed by its DACL in UTF-16LE SDDL.
     let raw = std::fs::read(&dacl_file).unwrap();
     std::fs::remove_file(&dacl_file).unwrap();
-    let wide: Vec<_> = raw
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
+    let (pairs, remainder) = raw.as_chunks::<2>();
+    assert!(remainder.is_empty(), "incomplete UTF-16 code unit");
+    let wide: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let text = String::from_utf16(&wide).unwrap();
     let dacl = text
         .lines()
