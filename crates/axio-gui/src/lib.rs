@@ -18,6 +18,7 @@
 pub mod bench;
 pub mod components;
 pub mod theme;
+pub mod tools;
 pub mod transcript;
 mod usage;
 mod window;
