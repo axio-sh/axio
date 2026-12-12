@@ -21,10 +21,11 @@ pub use model::{
 };
 
 use crate::components::{self, Tone};
+use crate::text_field::{TextField, TextFieldEvent, placeholder_color};
 use crate::theme::Theme;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyBinding, KeyDownEvent, ListAlignment, ListOffset, ListState, Pixels, Role, SharedString,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, KeyBinding, ListAlignment, ListOffset, ListState, Pixels, Role, SharedString,
     Subscription, Task, Window, actions, div, list, prelude::*, px, relative,
 };
 use std::collections::{HashMap, VecDeque};
@@ -120,7 +121,9 @@ pub struct Sidebar {
     /// The rows of each list item: a heading, or a project and its threads.
     items: Vec<Range<usize>>,
     list_focus: FocusHandle,
+    search: Entity<TextField>,
     search_focus: FocusHandle,
+    _search_events: Subscription,
     /// When the next age changes on screen, and the wait for it.
     tick: Option<(Instant, Task<()>)>,
     _reading: Option<Task<()>>,
@@ -141,6 +144,25 @@ impl Sidebar {
         // Ages wait while the window is in the background, and catch up as
         // it comes forward.
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let search = cx.new(|cx| {
+            TextField::new("Search threads", "Search threads", cx).with_search_shortcut(
+                if cfg!(target_os = "macos") {
+                    "Command+Shift+K"
+                } else {
+                    "Control+Shift+K"
+                },
+            )
+        });
+        let search_focus = search.read(cx).focus_handle(cx);
+        let search_events = cx.subscribe(&search, |view, field, event, cx| match event {
+            TextFieldEvent::Changed => {
+                view.model.set_query(field.read(cx).text());
+                view.items = items(view.model.rows());
+                view.list.reset(view.items.len());
+                view.list.scroll_to(ListOffset::default());
+                cx.notify();
+            }
+        });
         let mut sidebar = Sidebar {
             home,
             model: Model::default(),
@@ -150,7 +172,9 @@ impl Sidebar {
             list: ListState::new(0, ListAlignment::Top, px(300.)),
             items: Vec::new(),
             list_focus: cx.focus_handle().tab_stop(true),
-            search_focus: cx.focus_handle().tab_stop(true),
+            search,
+            search_focus,
+            _search_events: search_events,
             tick: None,
             _reading: None,
             _activation: activation,
@@ -386,37 +410,10 @@ impl Sidebar {
         if self.model.query().is_empty() {
             window.focus(&self.list_focus, cx);
         } else {
-            self.model.set_query("");
+            self.search
+                .update(cx, |field, cx| field.set_text("", window, cx));
         }
         self.moved(cx);
-    }
-
-    /// Typing in the search field: characters and Backspace.
-    ///
-    /// TODO(#266): switch to the shared single-line input (GPUI's
-    /// `EntityInputHandler`, with selection, paste and input methods) once
-    /// it lands, and test that Enter commits an active composition before
-    /// it can open a result.
-    fn type_in_search(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keys = &event.keystroke;
-        let mut query = self.model.query().to_string();
-        if keys.key == "backspace" {
-            query.pop();
-        } else if let Some(typed) = keys.key_char.as_deref()
-            && !keys.modifiers.platform
-            && !keys.modifiers.control
-            && !typed.chars().any(char::is_control)
-        {
-            query.push_str(typed);
-        } else {
-            return;
-        }
-        cx.stop_propagation();
-        self.model.set_query(&query);
-        self.items = items(self.model.rows());
-        self.list.reset(self.items.len());
-        self.list.scroll_to(ListOffset::default());
-        cx.notify();
     }
 
     fn click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,40 +453,11 @@ impl Sidebar {
         let theme = Theme::get(cx);
         let accent = theme.colors.accent;
         let focused = self.search_focus.is_focused(window);
-        let query = self.model.query().to_string();
-        let caret = focused.then(|| {
-            div()
-                .flex_shrink_0()
-                .w(px(1.))
-                .h(theme.font.body)
-                .bg(theme.colors.text)
-        });
-        let placeholder = div()
-            .font_family(theme.font.sans.clone())
-            .text_size(theme.font.body)
-            .text_color(placeholder_color(theme, focused))
-            .child("Search threads");
-        let line = div().min_w(px(0.)).flex().flex_row().items_center();
-        let line = if query.is_empty() {
-            line.children(caret).child(placeholder)
-        } else {
-            line.child(components::text(theme, Tone::Body, query.clone()).truncate())
-                .children(caret)
-        };
         div()
             .id("sidebar-search")
             .key_context("SidebarSearch")
-            .track_focus(&self.search_focus)
-            .role(Role::SearchInput)
-            .aria_label("Search threads")
-            .aria_value(query)
-            .aria_placeholder("Search threads")
-            .aria_keyshortcuts(if cfg!(target_os = "macos") {
-                "Command+Shift+K"
-            } else {
-                "Control+Shift+K"
-            })
-            .on_key_down(cx.listener(Self::type_in_search))
+            .font_family(theme.font.sans.clone())
+            .text_size(theme.font.body)
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                 window.focus(&view.search_focus, cx);
                 cx.notify();
@@ -505,9 +473,11 @@ impl Sidebar {
             .border_1()
             .border_color(theme.colors.border)
             .when(focused, |el| el.bg(theme.colors.hover))
-            .focus_visible(|s| s.border(RING).border_color(accent))
+            .when(focused && window.last_input_was_keyboard(), |s| {
+                s.border(RING).border_color(accent)
+            })
             .cursor_text()
-            .child(line)
+            .child(self.search.clone())
             .into_any_element()
     }
 
@@ -899,16 +869,6 @@ fn note(empty: bool, filtering: bool, status: &Status, query: &str) -> Option<St
     })
 }
 
-/// The search field's placeholder: muted at rest, and the body colour on
-/// the focused field's layer, where muted is too faint in the light theme.
-fn placeholder_color(theme: &Theme, focused: bool) -> Hsla {
-    if focused {
-        theme.colors.text
-    } else {
-        theme.colors.muted
-    }
-}
-
 /// Quiet text in a row (ages, counts): muted, but the body colour on the
 /// selected row's layer, for the same reason.
 fn quiet_color(theme: &Theme, selected: bool) -> Hsla {
@@ -989,6 +949,7 @@ mod tests {
     async fn open(home: &Home, cx: &mut TestAppContext) -> (Open, VisualTestContext) {
         cx.update(|cx| {
             cx.set_global(Theme::new(Mode::Light));
+            crate::keys::init(None, cx);
             bind_keys(cx);
         });
         let path = home.0.clone();
@@ -1182,6 +1143,72 @@ mod tests {
         assert_eq!(focused(&open, &mut cx), (true, false), "and round again");
         cx.update(|window, cx| window.focus_prev(cx));
         assert_eq!(focused(&open, &mut cx), (false, true));
+    }
+
+    #[gpui::test]
+    async fn enter_commits_search_composition_before_opening_a_thread(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let home = home("search-compose");
+        let (open, mut cx) = open(&home, cx).await;
+        focus(&open, &mut cx, true);
+        let field = open.view.read_with(&cx, |view, _| view.search.clone());
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "speed", None, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(open.opened.borrow().is_empty());
+        assert!(!field.read_with(&cx, |field, _| field.is_composing()));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            *open.opened.borrow(),
+            [home.0.join("sessions/--w-lib-/l1.jsonl")]
+        );
+    }
+
+    #[gpui::test]
+    async fn enter_just_after_an_ime_commit_stays_in_search(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let home = home("search-commit");
+        let (open, mut cx) = open(&home, cx).await;
+        focus(&open, &mut cx, true);
+        let field = open.view.read_with(&cx, |view, _| view.search.clone());
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "speed", None, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "speed", window, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(open.opened.borrow().is_empty());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            *open.opened.borrow(),
+            [home.0.join("sessions/--w-lib-/l1.jsonl")]
+        );
+    }
+
+    #[gpui::test]
+    async fn search_replaces_the_selected_text(cx: &mut TestAppContext) {
+        let home = home("search-select");
+        let (open, mut cx) = open(&home, cx).await;
+        focus(&open, &mut cx, true);
+        cx.simulate_input("parser");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("speed");
+        assert_eq!(
+            open.view
+                .read_with(&cx, |v, _| v.model().query().to_string()),
+            "speed"
+        );
     }
 
     #[gpui::test]
