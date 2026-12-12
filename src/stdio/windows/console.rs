@@ -1,0 +1,115 @@
+use std::io;
+use std::os::windows::io::{AsRawHandle, RawHandle};
+use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
+use windows_sys::Win32::System::Console::{
+    CONSOLE_READCONSOLE_CONTROL, GetConsoleMode, ReadConsoleW, WriteConsoleW,
+};
+
+pub(super) fn console(handle: RawHandle) -> bool {
+    let mut mode = 0;
+    unsafe { GetConsoleMode(handle, &mut mode) != 0 }
+}
+
+#[derive(Default)]
+pub(in crate::stdio) struct Reader {
+    high: Option<u16>,
+}
+
+impl Reader {
+    pub(in crate::stdio) fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let handle = io::stdin().as_raw_handle();
+        if !console(handle) {
+            return super::read(bytes);
+        }
+        // Preserve the console's line editing and Ctrl+Z convention. Return to
+        // the stop check on every aborted call, including success with no data.
+        const SUB: u16 = 26;
+        let control = CONSOLE_READCONSOLE_CONTROL {
+            nLength: size_of::<CONSOLE_READCONSOLE_CONTROL>() as u32,
+            dwCtrlWakeupMask: 1 << SUB,
+            ..Default::default()
+        };
+        let mut units = [0u16; 1024];
+        let limit = units.len().min(bytes.len() / 3);
+        if limit < 2 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut count = 0;
+        let start = usize::from(self.high.is_some());
+        unsafe {
+            SetLastError(0);
+            if ReadConsoleW(
+                handle,
+                units.as_mut_ptr().cast(),
+                (limit - start) as u32,
+                &mut count,
+                &control,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if count == 0 && GetLastError() == ERROR_OPERATION_ABORTED {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+        }
+        let input = &units[..count as usize];
+        let text = input.strip_suffix(&[SUB]).unwrap_or(input);
+        self.decode(text, bytes)
+    }
+
+    fn decode(&mut self, input: &[u16], bytes: &mut [u8]) -> io::Result<usize> {
+        let previous = self.high.take();
+        let body = match input {
+            [body @ .., high @ 0xd800..=0xdbff] => {
+                self.high = Some(*high);
+                body
+            }
+            _ => input,
+        };
+        let mut size = 0;
+        let units = previous.into_iter().chain(body.iter().copied());
+        for decoded in char::decode_utf16(units) {
+            let ch = decoded.map_err(|_| io::ErrorKind::InvalidData)?;
+            size += ch.encode_utf8(&mut bytes[size..]).len();
+        }
+        if size == 0 && self.high.is_some() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(size)
+    }
+}
+
+pub(super) fn write(handle: RawHandle, bytes: &[u8]) -> io::Result<usize> {
+    let text = str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    let units: Vec<_> = text.encode_utf16().collect();
+    let mut count = 0;
+    let ok = unsafe {
+        WriteConsoleW(
+            handle,
+            units.as_ptr(),
+            units.len() as u32,
+            &mut count,
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if count as usize == units.len() {
+        return Ok(bytes.len());
+    }
+    String::from_utf16(&units[..count as usize])
+        .map(|prefix| prefix.len())
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+#[test]
+fn split_surrogate_never_becomes_eof() {
+    let mut reader = Reader::default();
+    let mut buf = [0; 8];
+    let error = reader.decode(&[0xd83d], &mut buf).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    let n = reader.decode(&[0xde80, 10], &mut buf).unwrap();
+    assert_eq!(&buf[..n], "🚀\n".as_bytes());
+    assert!(reader.decode(&[0xdc00], &mut buf).is_err());
+}

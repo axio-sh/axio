@@ -30,7 +30,7 @@ pub(crate) fn enter(phase: Phase) {
     if let Some((expected, sender)) = TRIGGER.get()
         && *expected == phase
     {
-        sender.send(()).unwrap();
+        let _ = sender.send(()); // A native interruption may retry the read.
         if let Some(first) = PRE_ENTRY.get() {
             // Deliberately let the first wake miss the syscall.
             let deadline = Instant::now() + WATCHDOG;

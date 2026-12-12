@@ -71,6 +71,8 @@ fn transfer(token: &StopToken, call: impl FnOnce() -> io::Result<usize>) -> io::
 
 struct Input<'a> {
     token: &'a StopToken,
+    #[cfg(all(windows, test))]
+    console: windows::Reader,
     #[cfg(test)]
     received: usize,
 }
@@ -78,6 +80,8 @@ struct Input<'a> {
 pub(crate) fn input(token: &StopToken) -> impl io::BufRead + '_ {
     io::BufReader::new(Input {
         token,
+        #[cfg(all(windows, test))]
+        console: windows::Reader::default(),
         #[cfg(test)]
         received: 0,
     })
@@ -88,6 +92,9 @@ impl Read for Input<'_> {
         transfer(self.token, || {
             #[cfg(test)]
             crate::interrupt::enter(crate::interrupt::Phase::Input(self.received));
+            #[cfg(all(windows, test))]
+            let count = self.console.read(bytes)?;
+            #[cfg(not(all(windows, test)))]
             let count = native::read(bytes)?;
             #[cfg(test)]
             {
