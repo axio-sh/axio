@@ -41,7 +41,7 @@ final class ThreadListModelTests: XCTestCase {
         let (store, demo) = makeStore()
         let thread = ThreadModel(store: store, session: loginThread)
         thread.appear()
-        try store.answer(loginThread, question: "q-19", option: "0")
+        try store.answer(loginThread, question: loginQuestion, option: "0")
         demo.drain()
         let model = ThreadListModel(store: store)
         XCTAssertFalse(model.sections.contains { $0.title == "Needs you" })
@@ -68,7 +68,7 @@ final class ThreadModelTests: XCTestCase {
         XCTAssertTrue(model.running)
         XCTAssertNil(model.status, "an open question replaces the working line")
         let q = try XCTUnwrap(model.question)
-        XCTAssertEqual(q.id, "q-19")
+        XCTAssertEqual(q.id, loginQuestion)
         XCTAssertEqual(q.tool, "Bash")
         XCTAssertEqual(q.command, "npm test -- login --repeat 20")
         XCTAssertEqual(q.cwd, "~/code/app")
@@ -124,7 +124,7 @@ final class ThreadModelTests: XCTestCase {
         let (store, demo) = makeStore()
         let model = ThreadModel(store: store, session: loginThread)
         model.appear()
-        try store.answer(loginThread, question: "q-19", option: "0")
+        try store.answer(loginThread, question: loginQuestion, option: "0")
         demo.drain()
         XCTAssertNil(model.question)
         XCTAssertFalse(model.running)
@@ -142,7 +142,7 @@ final class ThreadModelTests: XCTestCase {
         let (store, demo) = makeStore()
         let model = ThreadModel(store: store, session: loginThread)
         model.appear()
-        try store.answer(loginThread, question: "q-19", option: "3")
+        try store.answer(loginThread, question: loginQuestion, option: "3")
         demo.drain()
         XCTAssertNil(model.question)
         XCTAssertTrue(model.view?.assistantText.contains("I won't run it.") ?? false)
@@ -162,7 +162,7 @@ final class ThreadModelTests: XCTestCase {
         XCTAssertFalse(model.running)
         XCTAssertNil(model.question)
         XCTAssertEqual(model.view?.items.last, .notice(text: "Stopped"))
-        XCTAssertEqual(store.resolutions[loginThread]?.question, "q-19")
+        XCTAssertEqual(store.resolutions[loginThread]?.question, loginQuestion)
     }
 
     func testSendingWhileRunningAddsToTheTurn() {
@@ -223,11 +223,32 @@ final class ThreadModelTests: XCTestCase {
         let asking = ThreadModel(store: store, session: loginThread)
         asking.appear()
         asking.review()
-        XCTAssertEqual(asking.reviewing?.id, "q-19")
+        XCTAssertEqual(asking.reviewing?.id, loginQuestion)
     }
 
     func testModelNamesAreShort() {
         XCTAssertEqual(ThreadModel.shortModel("anthropic/claude-sonnet-5-5"), "sonnet")
         XCTAssertEqual(ThreadModel.shortModel("openai/gpt-6"), "gpt-6")
+    }
+}
+
+/// The demo is labelled, and a build without it has no computers at all.
+@MainActor
+final class DemoGateTests: XCTestCase {
+    func testTheDemoStoreSaysItIsTheDemo() {
+        let (store, _) = makeStore()
+        XCTAssertTrue(store.isDemo)
+    }
+
+    func testWithoutTheDemoThereIsNoComputer() throws {
+        let store = RemoteStore { _ in NoRemote() }
+        XCTAssertFalse(store.isDemo)
+        XCTAssertTrue(store.computers.isEmpty, "the app opens on add-a-computer")
+        XCTAssertNil(store.selected)
+        XCTAssertTrue(store.rows.isEmpty)
+        XCTAssertTrue(store.projects().isEmpty)
+        let pair = PairModel(store: store)
+        pair.pair()
+        XCTAssertEqual(pair.error, PairModel.unavailable)
     }
 }

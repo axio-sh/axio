@@ -2,10 +2,10 @@ import Foundation
 
 // The Swift side of the UniFFI boundary in the mobile design, §1.6. The
 // generated `Remote` from `crates/axio-remote-ffi` will conform to this
-// protocol; until it lands, `DemoRemote` does. Names follow what UniFFI
-// generates from the Rust (snake_case methods become camelCase, records
-// become structs, enums keep their variants), so swapping one for the
-// other is a change of constructor only.
+// protocol; until it lands, `DemoRemote` does in Debug builds. Names follow
+// what UniFFI generates from the Rust (snake_case methods become camelCase,
+// records become structs, enums keep their variants). The swap is more than
+// a constructor: see "What comes next" in the README.
 
 /// Called on a core thread, never the main thread's guarantee. The store
 /// hops to the main actor itself.
@@ -76,6 +76,10 @@ enum RemoteError: Error, Sendable, Equatable {
     case unknownQuestion
     case notFound
     case notAvailable(reason: String)
+    /// The option is not one the phone may pick for this question: a cut
+    /// request allows only "No", and a kind or scope the phone does not
+    /// know is never picked from here.
+    case notSelectable
 }
 
 struct Computer: Sendable, Equatable, Identifiable {
@@ -174,6 +178,8 @@ enum OptionKind: Sendable, Equatable {
     case allowAlways
     case rejectOnce
     case rejectAlways
+    /// A kind this build does not know: shown, never selectable.
+    case unknown(String)
 }
 
 /// How far an option reaches, from the core's own list (§2.6).
@@ -182,6 +188,8 @@ enum OptionScope: Sendable, Equatable {
     case project
     case session
     case mode
+    /// A scope this build does not know: shown, never selectable.
+    case unknown(String)
 }
 
 struct QOption: Sendable, Equatable, Identifiable {
@@ -203,6 +211,16 @@ struct Question: Sendable, Equatable, Identifiable {
     var options: [QOption]
     var inputTruncated: Bool
     var askedAt: Date
+
+    /// The Rust `Question::can_select` rule, plus one of the phone's own:
+    /// a cut request allows only `reject_once`, and an option of a kind or
+    /// scope this build does not know is never picked.
+    func canSelect(_ optionId: String) -> Bool {
+        guard let o = options.first(where: { $0.id == optionId }) else { return false }
+        if case .unknown = o.kind { return false }
+        if case .unknown = o.scope { return false }
+        return !inputTruncated || o.kind == .rejectOnce
+    }
 }
 
 struct Project: Sendable, Equatable, Identifiable {

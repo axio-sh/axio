@@ -89,15 +89,16 @@ struct PermissionSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(Color(token: Tokens.text))
+                .disabled(!model.selectable(option))
                 .overlay {
-                    if model.armed == option.id {
+                    if model.isArmed(option) {
                         Capsule().strokeBorder(Color(token: Tokens.warning), lineWidth: 2)
                     }
                 }
                 .accessibilityIdentifier("option-\(option.id)")
-                .accessibilityHint(PermissionModel.needsConfirm(option) ? "Asks you to tap again to confirm" : "")
+                .accessibilityHint(hint(option))
             }
-            if model.question.inputTruncated {
+            if model.question.inputTruncated || model.options.contains(where: { !model.selectable($0) }) {
                 Button { dismiss() } label: {
                     Text("Answer on the computer")
                         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
@@ -121,5 +122,10 @@ struct PermissionSheet: View {
         Text("Options that keep allowing ask you to tap twice. Swiping this away leaves the question open.")
             .font(TypeToken.label)
             .foregroundStyle(Color(token: Tokens.muted))
+    }
+
+    private func hint(_ o: QOption) -> String {
+        if !model.selectable(o) { return "Not available on the phone. Answer it on the computer." }
+        return PermissionModel.needsConfirm(o) ? "Asks you to tap again to confirm" : ""
     }
 }

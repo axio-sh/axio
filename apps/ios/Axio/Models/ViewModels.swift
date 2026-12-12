@@ -166,9 +166,13 @@ final class PermissionModel {
     let store: RemoteStore
     let session: String
     let question: Question
+    /// What this sheet reviewed, fixed when it opened. A tap answers only
+    /// while the thread still asks exactly this.
+    let key: ReviewKey
     /// An "always" or "session" option tapped once, waiting for its
-    /// second tap (mobile design §3.5).
+    /// second tap (mobile design §3.5), and the attachment it was armed in.
     private(set) var armed: String?
+    private var armedIn = -1
     private(set) var answered = false
     var error: String?
 
@@ -176,6 +180,8 @@ final class PermissionModel {
         self.store = store
         self.session = session
         self.question = question
+        key = ReviewKey(computer: store.selected ?? "", session: session, question: question.id,
+                        toolCall: question.toolCallId)
     }
 
     var heading: String {
@@ -183,11 +189,15 @@ final class PermissionModel {
         return project.isEmpty ? "Allow \(question.tool)?" : "Allow \(question.tool) in \(project)?"
     }
 
-    /// The phone never approves what it cannot show: a cut request offers
-    /// only the refusals and "Answer on the computer".
+    /// The core's options in its order. A cut request shows only what may
+    /// be picked for it (`reject_once`) and "Answer on the computer"; an
+    /// option of a kind or scope this build does not know is shown, and
+    /// cannot be picked.
     var options: [QOption] {
-        question.inputTruncated ? question.options.filter { $0.kind == .rejectOnce || $0.kind == .rejectAlways } : question.options
+        question.inputTruncated ? question.options.filter { question.canSelect($0.id) } : question.options
     }
+
+    func selectable(_ o: QOption) -> Bool { question.canSelect(o.id) }
 
     var truncatedNote: String? {
         question.inputTruncated ? "This request is too large to show here. Answer it on the computer, or say no." : nil
@@ -208,26 +218,48 @@ final class PermissionModel {
         o.kind == .allowAlways || o.scope == .project || o.scope == .session || o.scope == .mode
     }
 
-    func title(_ o: QOption) -> String { armed == o.id ? "Tap again: \(o.name)" : o.name }
+    /// Armed, and nothing reconnected or re-attached since.
+    func isArmed(_ o: QOption) -> Bool { armed == o.id && armedIn == store.attachment }
+
+    func title(_ o: QOption) -> String { isArmed(o) ? "Tap again: \(o.name)" : o.name }
 
     func asked(now: Date = Date()) -> String { "Asked \(Age.spoken(question.askedAt, now: now))" }
 
-    /// Returns true once the answer was sent.
+    /// Returns true once the answer was sent. Sends at most one answer.
     @discardableResult
     func tap(_ o: QOption) -> Bool {
-        if Self.needsConfirm(o), armed != o.id {
-            armed = o.id
+        guard !answered else { return false }
+        if let r = store.resolutions[session], r.question == key.question {
+            error = "Already answered on \(r.by)."
+            armed = nil
             return false
         }
+        guard store.stillAsks(key) else {
+            error = "This question changed. Close this and review it again."
+            armed = nil
+            return false
+        }
+        guard selectable(o) else {
+            error = "Answer this one on the computer."
+            return false
+        }
+        if Self.needsConfirm(o), !isArmed(o) {
+            armed = o.id
+            armedIn = store.attachment
+            return false
+        }
+        answered = true
         do {
-            try store.answer(session, question: question.id, option: o.id)
-            answered = true
+            try store.answer(session, question: key.question, option: o.id)
             return true
         } catch RemoteError.alreadyAnswered(let by) {
             error = "Already answered on \(by)."
+        } catch RemoteError.notSelectable {
+            error = "Answer this one on the computer."
         } catch {
             self.error = "This question is no longer open."
         }
+        answered = false
         armed = nil
         return false
     }

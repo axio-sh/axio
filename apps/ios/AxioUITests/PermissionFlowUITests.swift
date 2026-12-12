@@ -78,4 +78,34 @@ final class PermissionFlowUITests: XCTestCase {
         XCTAssertTrue(yes.waitForNonExistence(timeout: 5), "the sheet is gone")
         XCTAssertTrue(review.waitForExistence(timeout: 5), "and the question is still waiting")
     }
+
+    func testTheDemoIsLabelledWhereverAComputerIsShown() {
+        let app = launch()
+        let header = app.descendants(matching: .any)["computer-header"]
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        XCTAssertTrue(header.label.contains("demo data"), header.label)
+
+        app.buttons["computers"].tap()
+        let row = app.buttons["computer-studio-mac"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains("demo data"), row.label)
+    }
+
+    func testAToolCardShowsWhetherItOpens() {
+        let app = launch()
+        openLoginThread(app)
+
+        // The command waiting for an answer has no output yet: its header is
+        // text, not a button that does nothing.
+        let waiting = app.descendants(matching: .any)["tool-call_12"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["tool-call_12"].exists)
+
+        let search = app.buttons["tool-toolu_02"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Collapsed")
+        search.tap()
+        let open = expectation(for: NSPredicate(format: "value == %@", "Expanded"), evaluatedWith: search)
+        wait(for: [open], timeout: 5)
+    }
 }

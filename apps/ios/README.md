@@ -4,9 +4,18 @@ The phone app's SwiftUI shell (mobile design step 5). It is a remote for
 Axio sessions on your own computer: pair, see threads, read and answer,
 approve permissions, start a task.
 
-Today it runs only against demo data. `DemoRemote` replays the JSON-lines
-fixtures in `Axio/Fixtures/` (protocol v1 frames, mobile design §2). It
-opens no socket and reads nothing but its own bundle.
+Today it runs only against demo data, and only in a Debug build.
+`DemoRemote` replays the JSON-lines fixtures in `Axio/Fixtures/`: protocol
+v1 frames in the shapes `crates/axio-protocol` writes, read by the same
+decoders that `AxioTests/GoldenWireTests` hold to that crate's golden
+`fixtures/sessions.jsonl` (a copy is in `AxioTests/Golden/`). It opens no
+socket and reads nothing but its own bundle. Every screen that names a
+computer marks it "Demo".
+
+A Release build has no demo: the `DEMO` compilation condition is set for
+Debug only, and the Release configuration leaves `DemoRemote.swift` and the
+fixtures out of the app. With no core yet it runs `NoRemote`, so it opens
+on the empty add-a-computer screen.
 
 ## Build and test
 
@@ -20,8 +29,15 @@ DEST='platform=iOS Simulator,name=iPhone 18 Pro'
 xcodebuild -project Axio.xcodeproj -scheme Axio -sdk iphonesimulator \
   -destination "$DEST" CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project Axio.xcodeproj -scheme Axio -sdk iphonesimulator \
-  -destination "$DEST" CODE_SIGNING_ALLOWED=NO test
+  -destination "$DEST" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+# The Release build, without the demo:
+xcodebuild -project Axio.xcodeproj -scheme Axio -configuration Release \
+  -sdk iphonesimulator -destination "$DEST" CODE_SIGNING_ALLOWED=NO build
 ```
+
+When `crates/axio-protocol/fixtures/sessions.jsonl` changes, copy it to
+`AxioTests/Golden/sessions.jsonl`; `GoldenWireTests` fails until you do
+(and skips while the crate is not in the checkout).
 
 On the shared Mac, run these through the heavy lane
 (`cd ~/umbral && just heavy run --label "axio-app: ios …" -- …`).
@@ -34,6 +50,7 @@ On the shared Mac, run these through the heavy lane
   records, mirroring the UniFFI API in mobile design §1.6.
 - `Axio/Remote/DemoRemote.swift`, `Wire.swift`, `ThreadReducer.swift`: the
   demo stand-in and the bits of the protocol and reducer it needs.
+  `NoRemote` (in `RemoteStore.swift`) is what Release runs.
 - `Axio/Models/`: `RemoteStore` (the one `@Observable` store) and a small
   model per screen.
 - `Axio/Views/`: threads, thread, permission sheet, pair (with the
@@ -46,10 +63,17 @@ On the shared Mac, run these through the heavy lane
 ## What comes next
 
 - **The real core.** When `crates/axio-remote-ffi` lands, the generated
-  UniFFI `Remote` replaces `DemoRemote` behind the same `AxioRemote`
-  protocol: one constructor call in `AxioApp.swift` changes. `Wire.swift`
-  and `ThreadReducer.swift` go away with it; the Rust core owns the
-  protocol and the reducer.
+  UniFFI `Remote` takes the place of `DemoRemote` and `NoRemote`. That is
+  more than a constructor: the generated records replace the hand-written
+  ones in `AxioRemote.swift` (and their Swift names must match what the
+  views use, or the views change); the app gets a real build configuration
+  for it in `AxioApp.swift`; the device key comes from the Keychain;
+  `Wire.swift`, `ThreadReducer.swift`, `DemoRemote.swift` and the fixtures
+  go away, since the Rust core owns the protocol and the reducer; and the
+  tests that drive `DemoRemote` move onto the core's own fixtures. The
+  checks the phone makes today stay with the screen models: an answer goes
+  only to the question its sheet reviewed, once, and only with an option
+  the phone may pick.
 - **Pairing, keys, Face ID.** The pair screen is all there, but its button
   stays off ("Pairing arrives after the security review") until the
   pairing and TLS code passes the review. The device key in the Keychain,

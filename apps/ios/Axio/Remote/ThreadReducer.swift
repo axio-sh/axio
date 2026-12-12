@@ -5,8 +5,6 @@ import Foundation
 /// `axio-remote` reducer, which replaces it behind `AxioRemote`.
 struct ThreadReducer: Sendable {
     var view: ThreadView
-    /// The tool calls seen so far, for the details a question refers to.
-    private var calls: [String: JSON] = [:]
 
     init(view: ThreadView) { self.view = view }
 
@@ -39,7 +37,6 @@ struct ThreadReducer: Sendable {
             return nil
         case .toolCall(let j):
             let id = j["toolCallId"].string ?? ""
-            calls[id] = j
             let tool = ToolItem(
                 id: id,
                 kind: j["kind"].string ?? "other",
@@ -76,8 +73,9 @@ struct ThreadReducer: Sendable {
             return nil
         case .notice(let text):
             return append(.notice(text: text))
-        case .permissionRequest(let j):
-            view.pending = question(j)
+        case .permissionRequest(var q):
+            q.cwd = homeRelative(view.cwd)
+            view.pending = q
             return nil
         case .permissionResolved(let qid, _, _):
             if view.pending?.id == qid { view.pending = nil }
@@ -108,42 +106,6 @@ struct ThreadReducer: Sendable {
 
     private func toolIndex(_ id: String) -> Int? {
         view.items.lastIndex { if case .tool(let t) = $0 { t.id == id } else { false } }
-    }
-
-    /// Builds the question from the request and the tool call it names:
-    /// the request carries the options, the call carries what would run.
-    private func question(_ j: JSON) -> Question {
-        let callId = j["toolCallId"].string ?? ""
-        let call = calls[callId] ?? .null
-        let raw = call["rawInput"]
-        let title = j["title"].string ?? "Allow a tool"
-        return Question(
-            id: j["questionId"].string ?? "",
-            toolCallId: callId,
-            title: title,
-            tool: Self.toolName(title: title, kind: call["kind"].string),
-            command: raw["command"].string,
-            diff: Self.diff(in: call["content"]) ?? Self.diff(fromInput: raw),
-            cwd: homeRelative(view.cwd),
-            options: j["options"].array.map(Self.option),
-            inputTruncated: j["inputTruncated"].bool ?? false,
-            askedAt: wireDate(j["askedAt"]) ?? Date())
-    }
-
-    static func option(_ j: JSON) -> QOption {
-        let kind: OptionKind = switch j["kind"].string {
-        case "allow_always": .allowAlways
-        case "reject_once": .rejectOnce
-        case "reject_always": .rejectAlways
-        default: .allowOnce
-        }
-        let scope: OptionScope = switch j["_meta"]["axio"]["scope"].string {
-        case "project": .project
-        case "session": .session
-        case "mode": .mode
-        default: .once
-        }
-        return QOption(id: j["optionId"].string ?? "", name: j["name"].string ?? "", kind: kind, scope: scope)
     }
 
     /// "Allow Bash: npm test" → "Bash"; falls back to the ACP kind.

@@ -1,15 +1,19 @@
+#if DEMO
 import Foundation
 
 /// Replays the JSON-lines fixtures in `Fixtures/` behind `AxioRemote`, so
 /// the screens can be seen and tested with no Rust and no network. It
-/// opens no sockets and reads nothing but its own bundle.
+/// opens no sockets and reads nothing but its own bundle. It is built only
+/// in the Debug configuration (the `DEMO` condition); a Release build has
+/// neither this class nor the fixtures.
 ///
-/// Fixture lines are protocol v1 frames (mobile design §2) as a server
-/// would send them. Lines with a `_demo` key are not protocol: they script
-/// the replay. `wait` pauses a thread until its question is answered, and
-/// the `allow`, `reject` and `timeout` sections up to `end` say what
-/// follows each outcome (`timeout` is the question answered on another
-/// screen).
+/// Fixture lines are protocol v1 frames in the shapes `axio-protocol`
+/// writes, read by the decoders in `Wire.swift`, and so are the frames this
+/// class makes up for what the phone does. Lines with a `_demo` key are not
+/// protocol: they script the replay. `wait` pauses a thread until its
+/// question is answered, and the `allow`, `reject` and `timeout` sections up
+/// to `end` say what follows each outcome (`timeout` is the question
+/// answered on another screen).
 final class DemoRemote: AxioRemote, @unchecked Sendable {
     enum Pacing: Sendable {
         /// Nothing moves until a test calls `step()` or `drain()`.
@@ -44,11 +48,14 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
     private var seenKeys: [String: String] = [:]
     private var host = ""
     private var rows: [String: ThreadRow] = [:]
+    private var cwds: [String: String] = [:]
     private var projectList: [Project] = []
     private var threads: [String: ThreadReducer] = [:]
     private var players: [String: Player] = [:]
     private var resolved: [String: String] = [:]
     private var drafts: [String: String] = [:]
+    private var cursors: [String: (epoch: String, seq: UInt64)] = [:]
+    private var issued: [String: UInt64] = [:]
     private var outbox: [RemoteEvent] = []
     private var paused = false
     private var taskCount = 0
@@ -56,6 +63,9 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
     /// What the phone answered, in order, for tests to check that a
     /// dismissed sheet sent nothing.
     private(set) var answers: [(question: String, option: String)] = []
+    /// Frames that did not decode, with why: a fixture bug, or a test's
+    /// deliberately bad frame. Either way nothing changed.
+    private(set) var rejected: [String] = []
 
     init(storeDir: String = "", listener: RemoteListener, pacing: Pacing = .every(0.1),
          bundle: Bundle = Bundle(for: DemoRemote.self), now: Date = Date()) {
@@ -146,8 +156,8 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
             } else {
                 reducer.view.running = true
                 threads[session] = reducer
-                queueAfter(session, [user] + demoReply(session, title: rows[session]?.title ?? "",
-                                                        text: "Demo data: this message went nowhere. When the phone talks to a real `axio serve`, the reply streams here."))
+                queueAfter(session, [user] + demoReply(session,
+                    text: "Demo data: this message went nowhere. When the phone talks to a real `axio serve`, the reply streams here."))
             }
         }
         return id
@@ -155,22 +165,23 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
 
     func answer(computer: String, session: String, question: String, option: String) throws {
         try lock.withLock {
-            guard let reducer = threads[session] else { throw RemoteError.notFound }
-            guard let q = reducer.view.pending, q.id == question else {
-                if let by = resolved[question] { throw RemoteError.alreadyAnswered(by: by) }
-                throw RemoteError.unknownQuestion
-            }
+            guard computer == host, var reducer = threads[session] else { throw RemoteError.notFound }
+            if let by = resolved[question] { throw RemoteError.alreadyAnswered(by: by) }
+            guard let q = reducer.view.pending, q.id == question else { throw RemoteError.unknownQuestion }
             guard let opt = q.options.first(where: { $0.id == option }) else { throw RemoteError.unknownQuestion }
-            answers.append((question, option))
+            guard q.canSelect(option) else { throw RemoteError.notSelectable }
+            // The answer takes the question here, under the lock, before
+            // anything replays: a second answer finds it gone.
+            reducer.view.pending = nil
+            threads[session] = reducer
             resolved[question] = Self.device
+            answers.append((question, option))
             let allow = opt.kind == .allowOnce || opt.kind == .allowAlways
-            let resolution = update(session, ["sessionUpdate": "permission_resolved", "questionId": .string(question),
+            let resolution = update(session, ["sessionUpdate": "_axio/permission_resolved", "questionId": .string(question),
                                               "outcome": ["outcome": "selected", "optionId": .string(option)],
                                               "by": ["kind": "device", "name": .string(Self.device)]])
-            var branch: [JSON] = []
             if var p = players[session], !p.done, case .wait(let qid, _, let a, let r, _) = p.steps[p.pos], qid == question {
-                branch = allow ? a : r
-                p.steps.replaceSubrange(p.pos...p.pos, with: ([resolution] + branch).map(Step.frame))
+                p.steps.replaceSubrange(p.pos...p.pos, with: ([resolution] + (allow ? a : r)).map(Step.frame))
                 players[session] = p
             } else {
                 insertNow(session, [resolution])
@@ -180,15 +191,18 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
 
     func stop(computer: String, session: String) {
         lock.withLock {
-            guard let reducer = threads[session], reducer.view.running, reducer.view.elsewhere == nil else { return }
+            guard var reducer = threads[session], reducer.view.running, reducer.view.elsewhere == nil else { return }
             var frames: [JSON] = []
             if let q = reducer.view.pending {
+                reducer.view.pending = nil
+                threads[session] = reducer
                 resolved[q.id] = Self.device
-                frames.append(update(session, ["sessionUpdate": "permission_resolved", "questionId": .string(q.id),
+                frames.append(update(session, ["sessionUpdate": "_axio/permission_resolved", "questionId": .string(q.id),
                                                "outcome": ["outcome": "cancelled"],
-                                               "by": ["kind": "device", "name": .string(Self.device)]]))
+                                               "by": ["kind": "device", "name": .string(Self.device)],
+                                               "_meta": ["axio": ["cause": "withdrawn"]]]))
             }
-            frames.append(update(session, ["sessionUpdate": "turn_end", "turnId": "", "stopReason": "cancelled", "unsteered": []]))
+            frames.append(turnEnd(session, stop: "cancelled"))
             frames.append(changed(session, state: "idle", preview: "Stopped"))
             players[session] = Player(steps: frames.map(Step.frame))
         }
@@ -204,7 +218,8 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
             let session = "demo-\(taskCount)"
             let p = projectList.first { $0.id == project }
             let title = Self.titleFrom(text)
-            let cwd = (p?.path ?? "~").replacingOccurrences(of: "~", with: "/Users/me")
+            let cwd = (p?.path ?? "~").replacingOccurrences(of: "~", with: "/Users/dev")
+            cwds[session] = cwd
             rows[session] = ThreadRow(session: session, title: title, project: p?.name ?? "", state: .running,
                                       pending: 0, preview: "Starting", updatedAt: Date())
             var view = Self.emptyView(session)
@@ -213,9 +228,10 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
             view.cwd = cwd
             view.running = true
             threads[session] = ThreadReducer(view: view)
+            cursors[session] = (epoch: "0000000000000000", seq: 0)
             let user = update(session, ["sessionUpdate": "user_message_chunk", "content": ["type": "text", "text": .string(text)],
                                         "_meta": ["axio": ["from": ["kind": "device", "name": .string(Self.device)]]]])
-            players[session] = Player(steps: ([user] + demoReply(session, title: title,
+            players[session] = Player(steps: ([user] + demoReply(session,
                 text: "Demo data: nothing ran. When the phone talks to a real `axio serve`, this task starts on the computer with the project's own settings.")).map(Step.frame))
             outbox.append(.threadsChanged(computer: computer))
             return session
@@ -279,6 +295,20 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
         }
     }
 
+    /// Applies one frame now, as if the server had just sent it: how tests
+    /// feed the Rust golden frames through the same path as the replay.
+    func deliver(_ line: String) throws {
+        let frame = try JSON.parse(line)
+        let events = lock.withLock { apply(frame) }
+        for e in events { listener.onEvent(event: e) }
+    }
+
+    /// Where the session's event stream stands: its epoch and the highest
+    /// `seq` applied in it.
+    func cursor(_ session: String) -> (epoch: String, seq: UInt64)? {
+        lock.withLock { cursors[session] }
+    }
+
     private var hasWork: Bool {
         !outbox.isEmpty || players.values.contains { p in
             if p.done { return false }
@@ -297,8 +327,7 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
     private func date(_ j: JSON) -> Date { (wireDate(j) ?? Self.fixtureNow).addingTimeInterval(shift) }
 
     private func loadHello() {
-        if let text = fixture("computers", "json"),
-           let list = try? JSONDecoder().decode(JSON.self, from: Data(text.utf8)) {
+        if let text = fixture("computers", "json"), let list = try? JSON.parse(text) {
             for c in list.array {
                 let id = c["id"].string ?? ""
                 computerList.append(Computer(id: id, name: c["name"].string ?? "", address: c["address"].string ?? "",
@@ -308,58 +337,63 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
         }
         guard let text = fixture("hello", "jsonl"), let lines = try? jsonLines(text) else { return }
         for line in lines {
-            let r = line["result"]
-            if let id = r["host"]["id"].string { host = id }
-            for s in r["sessions"].array { row(from: s) }
-            for p in r["projects"].array {
-                projectList.append(Project(id: p["projectId"].string ?? "", name: p["name"].string ?? "",
-                                           path: p["path"].string ?? "", lastUsedAt: date(p["lastUsedAt"])))
+            do {
+                let r = try Frame(line).result
+                if let id = r["_meta"]["axio"]["host"]["id"].string { host = id }
+                for s in try r.optList("sessions") ?? [] { try row(from: s) }
+                for p in try r.optList("projects") ?? [] {
+                    projectList.append(Project(id: try p.str("projectId"), name: try p.str("name"),
+                                               path: try p.str("path"), lastUsedAt: date(try p.field("lastUsedAt"))))
+                }
+            } catch {
+                rejected.append("hello: \(error)")
             }
         }
     }
 
-    private func row(from s: JSON, at time: Date? = nil) {
-        let session = s["sessionId"].string ?? ""
-        let axio = s["_meta"]["axio"]
-        let old = rows[session]
-        let state: ThreadState = switch s["state"].string ?? axio["state"].string ?? "" {
-        case "running": .running
-        case "waiting": .waiting
-        case "elsewhere": .elsewhere(by: axio["elsewhere"].string ?? "terminal")
-        default: .idle
+    /// A list row, or a change to one. A live change happens now, whatever
+    /// time the fixture wrote.
+    private func row(from s: JSON, live: Bool = false) throws {
+        let r = try ThreadRow(wire: s, updatedAt: live ? Date() : date(s.field("updatedAt")))
+        if s["removed"].bool == true {
+            rows[r.session] = nil
+            return
         }
-        rows[session] = ThreadRow(
-            session: session,
-            title: s["title"].string ?? old?.title ?? "",
-            project: axio["project"].string ?? old?.project ?? "",
-            state: state,
-            pending: UInt32(s["pending"].int ?? axio["pending"].int ?? 0),
-            preview: axio["preview"].string ?? old?.preview ?? "",
-            updatedAt: time ?? date(s["updatedAt"]))
+        cwds[r.session] = try s.str("cwd")
+        var merged = r
+        if let old = rows[r.session] {
+            if merged.project.isEmpty { merged.project = old.project }
+            if merged.preview.isEmpty { merged.preview = old.preview }
+        }
+        rows[r.session] = merged
     }
 
-    /// Builds the view from the fixture's reset snapshot and queues the
-    /// live part.
+    /// Builds the view from the fixture's attach result and queues the live
+    /// part.
     private func attach(_ session: String) {
         guard let text = fixture("thread-\(session)", "jsonl"), let lines = try? jsonLines(text), let first = lines.first else {
             threads[session] = ThreadReducer(view: Self.emptyView(session))
             return
         }
-        let r = first["result"], st = r["state"]
-        let usage = st["usage"]
-        var reducer = ThreadReducer(view: ThreadView(
-            session: session, title: st["title"].string ?? "", project: st["project"].string ?? "",
-            cwd: st["cwd"].string ?? "", mode: st["mode"].string ?? "default", model: st["model"].string ?? "",
-            running: st["running"].bool ?? false, status: nil,
-            usage: usage.isNull ? nil : Usage(used: usage["used"].uint64 ?? 0, size: usage["size"].uint64 ?? 0),
-            items: [], pending: nil, hasOlder: r["olderCursor"].string != nil,
-            elsewhere: st["elsewhere"].string, draft: ""))
-        for u in r["updates"].array { reducer.apply(Update(u)) }
-        let running = st["running"].bool ?? false
-        reducer.view.running = running
-        if !st["pending"].isNull { reducer.apply(Update(st["pending"])) }
-        if var q = reducer.view.pending { q.askedAt = date(st["pending"]["askedAt"]); reducer.view.pending = q }
-        threads[session] = reducer
+        do {
+            let a = try Attach(Frame(first).result)
+            var view = a.view
+            view.pending = nil
+            var reducer = ThreadReducer(view: view)
+            for u in a.updates { reducer.apply(u) }
+            for e in a.events { reducer.apply(e.update) }
+            // The snapshot's own state wins over what its updates implied.
+            reducer.view.running = a.view.running
+            if var q = a.view.pending {
+                q.askedAt = q.askedAt.addingTimeInterval(shift)
+                reducer.view.pending = q
+            }
+            threads[session] = reducer
+            cursors[session] = (a.epoch, a.events.last?.seq ?? a.seq)
+        } catch {
+            rejected.append("attach \(session): \(error)")
+            threads[session] = ThreadReducer(view: Self.emptyView(session))
+        }
         players[session] = Player(steps: Self.steps(Array(lines.dropFirst())))
     }
 
@@ -385,48 +419,60 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
 
     // MARK: Applying frames
 
-    private func apply(_ frame: JSON) -> [RemoteEvent] {
-        let params = frame["params"]
-        switch frame["method"].string {
-        case "sessions/changed":
-            // A live change happens now, whatever time the fixture wrote.
-            row(from: params, at: Date())
-            return [.threadsChanged(computer: host)]
-        case "session/update":
-            let session = params["sessionId"].string ?? ""
-            guard var reducer = threads[session] else { return [] }
-            let u = Update(params["update"])
-            if case .toolCall(let j) = u, j["status"].string == "pending", var row = rows[session] {
-                row.preview = j["title"].string ?? row.preview
-                rows[session] = row
+    /// Decodes and applies one frame. A frame that does not decode changes
+    /// nothing and is noted in `rejected`.
+    private func apply(_ json: JSON) -> [RemoteEvent] {
+        do {
+            let frame = try Frame(json)
+            switch frame.method {
+            case "_axio/sessions/changed":
+                try row(from: frame.params, live: true)
+                return [.threadsChanged(computer: host)]
+            case "session/update":
+                return try apply(SessionUpdate(frame))
+            default:
+                return []
             }
-            let changedAt = reducer.apply(u) ?? reducer.view.items.count
-            threads[session] = reducer
-            var events: [RemoteEvent] = []
-            switch u {
-            case .permissionRequest:
-                if var q = reducer.view.pending {
-                    q.askedAt = Date()
-                    threads[session]?.view.pending = q
-                    events.append(.question(computer: host, session: session, question: q))
-                }
-            case .permissionResolved(let qid, _, let by):
-                resolved[qid] = by
-                events.append(.questionResolved(computer: host, session: session, question: qid, by: by))
-            case .turnEnd(let stop, _, let unsent):
-                events.append(.turnEnded(computer: host, session: session, stop: stop, unsent: unsent))
-            default: break
-            }
-            // What happened to the question first, then "re-read": the
-            // order a screen needs to say who answered before it closes.
-            events.append(.threadChanged(computer: host, session: session, fromItem: UInt32(changedAt)))
-            return events
-        default:
+        } catch {
+            rejected.append("\(error)")
             return []
         }
     }
 
-    // MARK: Helpers
+    private func apply(_ su: SessionUpdate) -> [RemoteEvent] {
+        let session = su.session
+        let old = cursors[session]
+        cursors[session] = (su.epoch, old?.epoch == su.epoch ? max(su.seq, old?.seq ?? 0) : su.seq)
+        guard var reducer = threads[session] else { return [] }
+        let u = su.update
+        if case .toolCall(let j) = u, j["status"].string == "pending", var row = rows[session] {
+            row.preview = j["title"].string ?? row.preview
+            rows[session] = row
+        }
+        let changedAt = reducer.apply(u) ?? reducer.view.items.count
+        threads[session] = reducer
+        var events: [RemoteEvent] = []
+        switch u {
+        case .permissionRequest:
+            if var q = reducer.view.pending {
+                q.askedAt = Date()
+                threads[session]?.view.pending = q
+                events.append(.question(computer: host, session: session, question: q))
+            }
+        case .permissionResolved(let qid, _, let by):
+            if resolved[qid] == nil { resolved[qid] = by }
+            events.append(.questionResolved(computer: host, session: session, question: qid, by: by))
+        case .turnEnd(let stop, _, let unsent):
+            events.append(.turnEnded(computer: host, session: session, stop: stop, unsent: unsent))
+        default: break
+        }
+        // What happened to the question first, then "re-read": the order a
+        // screen needs to say who answered before it closes.
+        events.append(.threadChanged(computer: host, session: session, fromItem: UInt32(changedAt)))
+        return events
+    }
+
+    // MARK: Frames the phone's actions cause
 
     private func insertNow(_ session: String, _ frames: [JSON]) {
         var p = players[session] ?? Player(steps: [])
@@ -440,26 +486,43 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
         players[session] = p
     }
 
+    private func nextSeq(_ session: String) -> UInt64 {
+        let n = max(issued[session] ?? 0, cursors[session]?.seq ?? 0) + 1
+        issued[session] = n
+        return n
+    }
+
     private func update(_ session: String, _ u: [String: JSON]) -> JSON {
-        ["jsonrpc": "2.0", "method": "session/update",
-         "params": ["sessionId": .string(session), "seq": 0, "update": .object(u)]]
+        ["jsonrpc": "2.0", "protocolVersion": 1, "method": "session/update",
+         "params": ["sessionId": .string(session), "update": .object(u)],
+         "epoch": .string(cursors[session]?.epoch ?? "0000000000000000"), "seq": .number(String(nextSeq(session)))]
+    }
+
+    private func turnEnd(_ session: String, stop: String) -> JSON {
+        update(session, ["sessionUpdate": "_axio/turn_end", "turnId": "demo", "stopReason": .string(stop), "unsteered": [],
+                         "usage": ["totalTokens": 0, "inputTokens": 0, "outputTokens": 0,
+                                   "cachedReadTokens": 0, "cachedWriteTokens": 0]])
     }
 
     private func changed(_ session: String, state: String, preview: String) -> JSON {
-        ["jsonrpc": "2.0", "method": "sessions/changed",
-         "params": ["sessionId": .string(session), "state": .string(state), "pending": 0,
-                    "updatedAt": .string(Date().addingTimeInterval(-shift).formatted(.iso8601)),
-                    "_meta": ["axio": ["preview": .string(preview)]]]]
+        let row = rows[session]
+        return ["jsonrpc": "2.0", "protocolVersion": 1, "method": "_axio/sessions/changed",
+                "params": ["sessionId": .string(session), "title": .string(row?.title ?? ""),
+                           "cwd": .string(cwds[session] ?? ""),
+                           "updatedAt": .string(Date().addingTimeInterval(-shift).formatted(.iso8601)),
+                           "_meta": ["axio": ["state": .string(state), "pending": 0,
+                                              "project": .string(row?.project ?? ""), "preview": .string(preview)]]]]
     }
 
-    private func demoReply(_ session: String, title: String, text: String) -> [JSON] {
+    private func demoReply(_ session: String, text: String) -> [JSON] {
         var frames = [changed(session, state: "running", preview: "Working")]
-        frames.append(update(session, ["sessionUpdate": "turn_start", "turnId": "demo"]))
+        frames.append(update(session, ["sessionUpdate": "_axio/turn_start", "turnId": "demo",
+                                       "from": ["kind": "device", "name": .string(Self.device)]]))
         for word in text.split(separator: " ", omittingEmptySubsequences: false) {
             frames.append(update(session, ["sessionUpdate": "agent_message_chunk",
                                            "content": ["type": "text", "text": .string(word + " ")]]))
         }
-        frames.append(update(session, ["sessionUpdate": "turn_end", "turnId": "demo", "stopReason": "end_turn", "unsteered": []]))
+        frames.append(turnEnd(session, stop: "end_turn"))
         frames.append(changed(session, state: "idle", preview: String(text.prefix(60))))
         return frames
     }
@@ -476,12 +539,4 @@ final class DemoRemote: AxioRemote, @unchecked Sendable {
                    status: nil, usage: nil, items: [], pending: nil, hasOlder: false, elsewhere: nil, draft: "")
     }
 }
-
-// Literals for building frames in code.
-extension JSON: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByDictionaryLiteral,
-                ExpressibleByArrayLiteral {
-    init(stringLiteral value: String) { self = .string(value) }
-    init(integerLiteral value: Int) { self = .number(Double(value)) }
-    init(dictionaryLiteral elements: (String, JSON)...) { self = .object(Dictionary(uniqueKeysWithValues: elements)) }
-    init(arrayLiteral elements: JSON...) { self = .array(elements) }
-}
+#endif

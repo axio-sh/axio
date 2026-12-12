@@ -100,7 +100,10 @@ struct ComputersView: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text(c.name).font(TypeToken.body).foregroundStyle(Color(token: Tokens.text))
+                                HStack(spacing: Space.sm) {
+                                    Text(c.name).font(TypeToken.body).foregroundStyle(Color(token: Tokens.text))
+                                    if store.isDemo { DemoBadge() }
+                                }
                                 Text(c.address).font(TypeToken.mono).foregroundStyle(Color(token: Tokens.muted))
                             }
                             Spacer()
@@ -145,6 +148,7 @@ struct IdentityChangedView: View {
                     .font(TypeToken.heading)
                     .foregroundStyle(Color(token: Tokens.warningText))
                     .accessibilityAddTraits(.isHeader)
+                if store.isDemo { DemoBadge() }
                 if case .identityChanged(let saved, let now)? = c?.state {
                     Grid(alignment: .leading, horizontalSpacing: Space.lg, verticalSpacing: Space.sm) {
                         GridRow {

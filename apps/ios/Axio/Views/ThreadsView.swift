@@ -45,12 +45,17 @@ struct ThreadsView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(model.computerName).font(TypeToken.title)
+                    HStack(spacing: Space.sm) {
+                        Text(model.computerName).font(TypeToken.title)
+                        if store.isDemo { DemoBadge() }
+                    }
                     ConnectionBadge(state: store.computer?.state, text: model.connection)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(model.computerName), \(model.connection)")
+                .accessibilityLabel([model.computerName, store.isDemo ? DemoBadge.spoken : nil, model.connection]
+                    .compactMap { $0 }.joined(separator: ", "))
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("computer-header")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { newTask = true } label: { Image(systemName: "plus") }
@@ -130,6 +135,23 @@ struct StateGlyph: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Says that the computer, and everything shown for it, is demo data.
+/// Shown next to every computer's name while the app runs on `DemoRemote`.
+struct DemoBadge: View {
+    static let spoken = "demo data"
+
+    var body: some View {
+        Text("Demo")
+            .font(TypeToken.labelStrong)
+            .foregroundStyle(Color(token: Tokens.warningText))
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xxs)
+            .background(Color(token: Tokens.warningBackground), in: Capsule())
+            .fixedSize()
+            .accessibilityLabel(Self.spoken)
     }
 }
 

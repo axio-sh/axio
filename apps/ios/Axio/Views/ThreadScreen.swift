@@ -225,26 +225,21 @@ struct ToolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Button { if expandable { open.toggle() } } label: {
-                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                    ToolStatusGlyph(status: tool.status)
-                    Text(Self.verb(tool.kind))
-                        .font(TypeToken.labelStrong)
-                        .foregroundStyle(Color(token: Tokens.textSecondary))
-                    Text(Self.target(tool))
-                        .font(TypeToken.mono)
-                        .foregroundStyle(Color(token: Tokens.text))
-                        .lineLimit(open ? nil : 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if expandable {
-                        Image(systemName: open ? "chevron.up" : "chevron.down")
-                            .font(.caption)
-                            .foregroundStyle(Color(token: Tokens.muted))
-                    }
-                }
-                .contentShape(Rectangle())
+            // Only a card with something to show is a button; one with no
+            // output is a plain header, not a control that does nothing.
+            if expandable {
+                Button { open.toggle() } label: { header.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(spoken)
+                    .accessibilityValue(open ? "Expanded" : "Collapsed")
+                    .accessibilityHint(open ? "Hides the output" : "Shows the output")
+                    .accessibilityIdentifier("tool-\(tool.id)")
+            } else {
+                header
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken)
+                    .accessibilityIdentifier("tool-\(tool.id)")
             }
-            .buttonStyle(.plain)
             if open {
                 if let diff = tool.diff { DiffView(diff: diff) }
                 if !tool.output.isEmpty {
@@ -260,10 +255,29 @@ struct ToolCard: View {
         }
         .padding(Space.md)
         .background(Color(token: Tokens.surface), in: RoundedRectangle(cornerRadius: Radius.md))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(Self.verb(tool.kind)) \(Self.target(tool)), \(ToolStatusGlyph.word(tool.status))")
-        .accessibilityHint(expandable ? (open ? "Hides the output" : "Shows the output") : "")
+        .accessibilityElement(children: .contain)
     }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            ToolStatusGlyph(status: tool.status)
+            Text(Self.verb(tool.kind))
+                .font(TypeToken.labelStrong)
+                .foregroundStyle(Color(token: Tokens.textSecondary))
+            Text(Self.target(tool))
+                .font(TypeToken.mono)
+                .foregroundStyle(Color(token: Tokens.text))
+                .lineLimit(open ? nil : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if expandable {
+                Image(systemName: open ? "chevron.up" : "chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(Color(token: Tokens.muted))
+            }
+        }
+    }
+
+    private var spoken: String { "\(Self.verb(tool.kind)) \(Self.target(tool)), \(ToolStatusGlyph.word(tool.status))" }
 
     private var expandable: Bool { !tool.output.isEmpty || tool.diff != nil }
 

@@ -18,7 +18,12 @@ struct NewTaskView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Computer", value: model.computerName)
+                    LabeledContent("Computer") {
+                        HStack(spacing: Space.sm) {
+                            Text(model.computerName)
+                            if model.store.isDemo { DemoBadge() }
+                        }
+                    }
                     NavigationLink {
                         ProjectPicker(projects: model.projects, selected: $m.project)
                     } label: {

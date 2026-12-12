@@ -28,7 +28,7 @@ final class PermissionModelTests: XCTestCase {
         let (_, demo, model) = try login()
         XCTAssertTrue(model.tap(model.options[0]))
         XCTAssertTrue(model.answered)
-        XCTAssertEqual(demo.answers.map(\.question), ["q-19"])
+        XCTAssertEqual(demo.answers.map(\.question), [loginQuestion])
     }
 
     func testOptionsThatKeepAllowingNeedASecondTap() throws {
@@ -55,7 +55,7 @@ final class PermissionModelTests: XCTestCase {
         model.dismissed()
         demo.drain()
         XCTAssertTrue(demo.answers.isEmpty)
-        XCTAssertEqual(store.views[loginThread]?.pending?.id, "q-19", "the question stays open")
+        XCTAssertEqual(store.views[loginThread]?.pending?.id, loginQuestion, "the question stays open")
         XCTAssertEqual(model.title(model.options[1]), model.options[1].name, "the half-confirmed tap is forgotten")
         XCTAssertFalse(model.closed)
     }
@@ -83,6 +83,141 @@ final class PermissionModelTests: XCTestCase {
         let model = PermissionModel(store: store, session: loginThread, question: q)
         XCTAssertEqual(model.options.map(\.name), ["No"])
         XCTAssertNotNil(model.truncatedNote)
+    }
+
+    // MARK: An answer goes only to the question reviewed
+
+    func testAnAnswerGoesOnlyToTheToolCallItReviewed() throws {
+        let (store, demo, open) = try login()
+        var other = open.question
+        other.toolCallId = "call_99"
+        let model = PermissionModel(store: store, session: loginThread, question: other)
+        XCTAssertFalse(model.tap(model.options[0]))
+        XCTAssertTrue(demo.answers.isEmpty, "the thread asks about call_12, not call_99")
+        XCTAssertEqual(model.error, "This question changed. Close this and review it again.")
+    }
+
+    func testAnAnswerGoesOnlyToTheComputerItReviewed() throws {
+        let (store, demo, model) = try login()
+        XCTAssertEqual(model.key.computer, studioMac)
+        store.selected = buildBox
+        XCTAssertFalse(model.tap(model.options[0]))
+        XCTAssertTrue(demo.answers.isEmpty)
+        store.selected = studioMac
+        XCTAssertTrue(model.tap(model.options[0]), "back on the computer it reviewed, it answers")
+        XCTAssertEqual(demo.answers.map(\.question), [loginQuestion])
+    }
+
+    func testTheCoreRefusesAnAnswerForAnotherComputer() throws {
+        let (_, demo, _) = try login()
+        XCTAssertThrowsError(try demo.answer(computer: buildBox, session: loginThread, question: loginQuestion, option: "0")) {
+            XCTAssertEqual($0 as? RemoteError, .notFound)
+        }
+        XCTAssertTrue(demo.answers.isEmpty)
+    }
+
+    func testAReconnectClearsTheArmedConfirmation() throws {
+        let (store, demo, model) = try login()
+        let always = model.options[1]
+        XCTAssertFalse(model.tap(always))
+        store.handle(.connection(computer: studioMac, state: .offline(retryInMs: 2000)))
+        store.handle(.connection(computer: studioMac, state: .online))
+        XCTAssertEqual(model.title(always), always.name, "the first tap no longer counts")
+        XCTAssertFalse(model.tap(always), "so this tap arms again")
+        XCTAssertTrue(demo.answers.isEmpty)
+        XCTAssertTrue(model.tap(always))
+        XCTAssertEqual(demo.answers.map(\.option), ["1"])
+    }
+
+    func testAttachingAgainClearsTheArmedConfirmation() throws {
+        let (store, demo, model) = try login()
+        let always = model.options[2]
+        XCTAssertFalse(model.tap(always))
+        store.open(loginThread)
+        XCTAssertFalse(model.tap(always))
+        XCTAssertTrue(demo.answers.isEmpty)
+    }
+
+    // MARK: At most one answer per question
+
+    func testTwoAnswersBeforeAnyStepSendOne() throws {
+        let (store, demo, _) = try login()
+        try store.answer(loginThread, question: loginQuestion, option: "0")
+        XCTAssertThrowsError(try store.answer(loginThread, question: loginQuestion, option: "3")) {
+            XCTAssertEqual($0 as? RemoteError, .alreadyAnswered(by: "iPhone"))
+        }
+        XCTAssertEqual(demo.answers.map(\.option), ["0"])
+        XCTAssertNil(demo.openThread(computer: studioMac, session: loginThread).pending, "taken at once")
+    }
+
+    func testAnswersRacingFromManyThreadsSendOne() throws {
+        let (_, demo, _) = try login()
+        Self.race(demo)
+        XCTAssertEqual(demo.answers.count, 1)
+    }
+
+    /// Off the main actor, so the answers really run at once.
+    nonisolated private static func race(_ demo: DemoRemote) {
+        DispatchQueue.concurrentPerform(iterations: 16) { i in
+            try? demo.answer(computer: studioMac, session: loginThread, question: loginQuestion, option: i % 2 == 0 ? "0" : "3")
+        }
+    }
+
+    func testARepeatTapSendsOneAnswer() throws {
+        let (_, demo, model) = try login()
+        XCTAssertTrue(model.tap(model.options[0]))
+        XCTAssertFalse(model.tap(model.options[0]))
+        XCTAssertFalse(model.tap(model.options[3]))
+        XCTAssertEqual(demo.answers.count, 1)
+    }
+
+    // MARK: What the phone may approve
+
+    private static let cutOptions = #"[{"optionId":"0","name":"Yes","kind":"allow_once","_meta":{"axio":{"scope":"once"}}},{"optionId":"1","name":"Yes, and don't ask again","kind":"allow_always","_meta":{"axio":{"scope":"project"}}},{"optionId":"2","name":"No","kind":"reject_once","_meta":{"axio":{"scope":"once"}}},{"optionId":"3","name":"No, and don't ask again","kind":"reject_always","_meta":{"axio":{"scope":"project"}}}]"#
+
+    private static let strangeOptions = #"[{"optionId":"0","name":"Yes","kind":"allow_once","_meta":{"axio":{"scope":"once"}}},{"optionId":"1","name":"Yes, from now on","kind":"allow_forever","_meta":{"axio":{"scope":"once"}}},{"optionId":"2","name":"Yes, everywhere","kind":"allow_always","_meta":{"axio":{"scope":"everywhere"}}},{"optionId":"3","name":"No","kind":"reject_once","_meta":{"axio":{"scope":"once"}}}]"#
+
+    private func ask(_ options: String, truncated: Bool, id: String) throws -> (RemoteStore, DemoRemote, PermissionModel) {
+        let (store, demo, _) = try login()
+        try demo.deliver(askFrame(question: id, truncated: truncated, options: options))
+        let q = try XCTUnwrap(store.views[loginThread]?.pending)
+        XCTAssertEqual(q.id, id)
+        return (store, demo, PermissionModel(store: store, session: loginThread, question: q))
+    }
+
+    func testACutRequestTakesOnlyRejectOnceAtTheCore() throws {
+        let (store, demo, _) = try ask(Self.cutOptions, truncated: true, id: "c41d0e9b7a2f5863")
+        for option in ["0", "1", "3"] {
+            XCTAssertThrowsError(try store.answer(loginThread, question: "c41d0e9b7a2f5863", option: option), option) {
+                XCTAssertEqual($0 as? RemoteError, .notSelectable)
+            }
+        }
+        XCTAssertTrue(demo.answers.isEmpty)
+        try store.answer(loginThread, question: "c41d0e9b7a2f5863", option: "2")
+        XCTAssertEqual(demo.answers.map(\.option), ["2"])
+    }
+
+    func testACutRequestOffersOnlyNoAndRefusesTheRest() throws {
+        let (_, demo, model) = try ask(Self.cutOptions, truncated: true, id: "c41d0e9b7a2f5863")
+        XCTAssertEqual(model.options.map(\.name), ["No"], "not even \"No, and don't ask again\"")
+        let all = model.question.options
+        for o in [all[0], all[1], all[1], all[3], all[3]] { XCTAssertFalse(model.tap(o), o.name) }
+        XCTAssertTrue(demo.answers.isEmpty)
+    }
+
+    func testAnUnknownKindOrScopeIsShownButNotSelectable() throws {
+        let (store, demo, model) = try ask(Self.strangeOptions, truncated: false, id: "9e57b1a04c3d2f68")
+        XCTAssertEqual(model.options.map(\.id), ["0", "1", "2", "3"], "every option is shown")
+        XCTAssertEqual(model.options.map(\.kind), [.allowOnce, .unknown("allow_forever"), .allowAlways, .rejectOnce])
+        XCTAssertEqual(model.options[2].scope, .unknown("everywhere"))
+        XCTAssertEqual(model.options.map(model.selectable), [true, false, false, true])
+        for o in [model.options[1], model.options[1], model.options[2], model.options[2]] { XCTAssertFalse(model.tap(o)) }
+        for option in ["1", "2"] {
+            XCTAssertThrowsError(try store.answer(loginThread, question: "9e57b1a04c3d2f68", option: option)) {
+                XCTAssertEqual($0 as? RemoteError, .notSelectable)
+            }
+        }
+        XCTAssertTrue(demo.answers.isEmpty)
     }
 
     func testHiddenCharactersAreShown() {

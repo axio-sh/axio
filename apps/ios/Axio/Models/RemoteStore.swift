@@ -17,9 +17,16 @@ final class RemoteStore {
     /// Messages that came too late for their turn, per session.
     private(set) var unsent: [String: [String]] = [:]
     var lastError: String?
+    /// Bumped on every connection change and every attach: a confirmation
+    /// armed before one of them no longer counts.
+    private(set) var attachment = 0
+    /// The remote replays demo data; every screen that names a computer
+    /// says so.
+    let isDemo: Bool
     @ObservationIgnored private var openSessions: Set<String> = []
 
-    init(make: (RemoteListener) -> any AxioRemote) {
+    init(demo: Bool = false, make: (RemoteListener) -> any AxioRemote) {
+        isDemo = demo
         let listener = StoreListener()
         remote = make(listener)
         listener.store = self
@@ -34,6 +41,7 @@ final class RemoteStore {
     func handle(_ event: RemoteEvent) {
         switch event {
         case .connection(let id, let state):
+            attachment += 1
             if let i = computers.firstIndex(where: { $0.id == id }) { computers[i].state = state }
             if state == .online, id == selected { refreshRows() }
         case .threadsChanged(let id):
@@ -74,7 +82,16 @@ final class RemoteStore {
     func open(_ session: String) {
         guard let c = selected else { return }
         openSessions.insert(session)
+        attachment += 1
         views[session] = remote.openThread(computer: c, session: session)
+    }
+
+    /// Whether the question a sheet reviewed is still the one open on the
+    /// thread this phone shows: same computer, session, question and tool
+    /// call.
+    func stillAsks(_ key: ReviewKey) -> Bool {
+        guard selected == key.computer, let q = views[key.session]?.pending else { return false }
+        return q.id == key.question && q.toolCallId == key.toolCall
     }
 
     func close(_ session: String, draft: String) {
@@ -156,4 +173,38 @@ final class StoreListener: RemoteListener, @unchecked Sendable {
             }
         }
     }
+}
+
+/// What a permission sheet reviewed, so an answer goes only to that.
+struct ReviewKey: Equatable, Sendable {
+    var computer: String
+    var session: String
+    var question: String
+    var toolCall: String
+}
+
+/// What a Release build runs until the UniFFI core lands: no computers, so
+/// the app opens on its empty, add-a-computer screen.
+final class NoRemote: AxioRemote, Sendable {
+    func computers() -> [Computer] { [] }
+    func connect(computer: String, deviceKey: Data) {}
+    func pause() {}
+    func resume() {}
+    func pair(offer: PairOffer, deviceName: String, deviceKey: Data) throws -> Computer {
+        throw RemoteError.notAvailable(reason: "Pairing arrives after the security review.")
+    }
+    func forget(computer: String) {}
+    func threads(computer: String) -> [ThreadRow] { [] }
+    func openThread(computer: String, session: String) -> ThreadView {
+        ThreadView(session: session, title: "", project: "", cwd: "", mode: "", model: "", running: false, status: nil,
+                   usage: nil, items: [], pending: nil, hasOlder: false, elsewhere: nil, draft: "")
+    }
+    func closeThread(computer: String, session: String) {}
+    func older(computer: String, session: String) {}
+    func send(computer: String, session: String, text: String, input: InputKind) -> String { "" }
+    func answer(computer: String, session: String, question: String, option: String) throws { throw RemoteError.notFound }
+    func stop(computer: String, session: String) {}
+    func projects(computer: String) -> [Project] { [] }
+    func newTask(computer: String, project: String, text: String, input: InputKind) -> String { "" }
+    func setDraft(computer: String, session: String, text: String) {}
 }
