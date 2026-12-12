@@ -5,7 +5,7 @@
 //! stream from its own address.
 
 use super::anthropic::parse_input;
-use super::{Delta, Reply, Request, Stop, Usage, post_stream, request_object};
+use super::{Delta, Reply, Request, Stop, Usage, post_stream, request_object, tool_arguments};
 use crate::message::{Block, Message};
 use crate::sse;
 use serde_json::Value;
@@ -165,10 +165,7 @@ fn push_message(out: &mut Vec<Value>, m: &Message) {
                         "type": "function",
                         "function": request_object! {
                             "name": name.as_str(),
-                            "arguments": match input {
-                                Value::String(raw) => raw.clone(),
-                                other => other.to_string(),
-                            },
+                            "arguments": tool_arguments(input),
                         },
                     }),
                     _ => None,

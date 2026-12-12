@@ -28,6 +28,16 @@ fn build_request_object(fields: &mut [(&str, serde_json::Value)]) -> serde_json:
     serde_json::Value::Object(object)
 }
 
+fn tool_arguments(input: &serde_json::Value) -> String {
+    match input {
+        serde_json::Value::String(raw) => raw.clone(),
+        #[cfg(feature = "ordered-json")]
+        other => crate::sorted_json(other).to_string(),
+        #[cfg(not(feature = "ordered-json"))]
+        other => other.to_string(),
+    }
+}
+
 /// Ollama's hosted models, which speak the OpenAI-compatible API.
 pub const OLLAMA_CLOUD: &str = "ollama-cloud";
 
@@ -350,6 +360,8 @@ pub(crate) fn post_stream(
     for (k, v) in headers {
         req = req.header(*k, v);
     }
+    #[cfg(feature = "ordered-json")]
+    let body = &crate::sorted_json(body);
     let resp = req
         .send_json(body)
         .map_err(|e| format!("request to {url} failed: {e}"))?;
@@ -568,6 +580,14 @@ fn with<T>(model: Model, cancelled: bool, f: impl FnOnce(&Request) -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_arguments_sort_objects_and_keep_raw_strings() {
+        let raw = r#"{"z":{"b":0,"a":1},"a":"x"}"#;
+        let object = serde_json::from_str(raw).unwrap();
+        assert_eq!(tool_arguments(&object), r#"{"a":"x","z":{"a":1,"b":0}}"#);
+        assert_eq!(tool_arguments(&serde_json::Value::from(raw)), raw);
+    }
 
     #[test]
     fn credentials_never_follow_a_redirect() {

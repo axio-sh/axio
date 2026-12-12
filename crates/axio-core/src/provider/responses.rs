@@ -3,7 +3,9 @@
 //! model keeps its reasoning across tool calls without OpenAI storing it.
 
 use super::anthropic::parse_input;
-use super::{Delta, ErrorDetails, Reply, Request, Stop, Usage, post_stream, request_object};
+use super::{
+    Delta, ErrorDetails, Reply, Request, Stop, Usage, post_stream, request_object, tool_arguments,
+};
 use crate::message::{Block, Message};
 use crate::sse;
 use serde_json::Value;
@@ -98,10 +100,7 @@ fn push_input(out: &mut Vec<Value>, m: &Message, provider: &str) {
                     }),
                     Block::ToolCall { id, name, input } => out.push(request_object! {
                         "type": "function_call", "call_id": id.as_str(), "name": name.as_str(),
-                        "arguments": match input {
-                            Value::String(raw) => raw.clone(),
-                            other => other.to_string(),
-                        },
+                        "arguments": tool_arguments(input),
                     }),
                     Block::Opaque { provider: p, value } if p == provider => {
                         out.push(value.clone())
