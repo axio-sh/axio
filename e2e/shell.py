@@ -1,6 +1,6 @@
 """`!command` runs in the shell without the model; its output goes with the next message."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 bodies = []
@@ -29,7 +29,7 @@ pump(1)
 term.send(b'!'); pump(0.4)
 ok('! shows the shell hint', 'shell mode' in out.decode(errors='replace'))
 term.send(b"printf 'one\\ntwo\\n'\r"); pump(1)
-s = out.decode(errors='replace')
+s = displayed(out).decode(errors='replace')
 ok('! prints the output', 'one\r\ntwo' in s)
 ok('! never asks the model', bodies == [] and 'thinking' not in s)
 term.send(b'!\r'); pump(0.5)

@@ -1,6 +1,6 @@
 """/output prints the whole result the tool header summarized."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 n = [0]
@@ -33,9 +33,9 @@ ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
 pump(1); term.send(b'/output\r'); pump(0.5)
 ok('/output before any tool', 'no tool has run yet' in out.decode(errors='replace'))
 term.send(b'count\r'); pump(2.5)
-before = out.decode(errors='replace')
+before = displayed(out).decode(errors='replace')
 ok('header shows only the tail', 'row-12' in before and 'row-1\r' not in before)
 mark = len(out); term.send(b'/output\r'); pump(0.8)
-s = out[mark:].decode(errors='replace')
+s = displayed(out[mark:]).decode(errors='replace')
 ok('/output shows every line', all(f'row-{i}\r' in s for i in range(1, 13)) and '── Bash seq 1 12' in s)
 term.send(b'\x04'); pump(0.5)

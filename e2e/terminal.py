@@ -1,5 +1,6 @@
 """The terminal byte stream shared by the interactive fixtures."""
 import os
+import re
 
 if os.name == 'nt':
     from conpty import Terminal
@@ -60,6 +61,16 @@ else:
                     os.waitpid(self.pid, 0)
             finally:
                 os.close(self.fd)
+
+
+def conpty_text(data):
+    """ConPTY repaints a trailing blank prompt cell with erase-to-end-of-line."""
+    data = data.replace('›\x1b[K'.encode(), '› '.encode())
+    return re.sub(rb'\x1b\[(?:K|\?(?:25|2026)[hl])', b'', data)
+
+
+def displayed(data):
+    return conpty_text(data) if os.name == 'nt' else data
 
 
 def launch(binary, args, env, cwd=None, columns=None, rows=30):

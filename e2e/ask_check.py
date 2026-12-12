@@ -1,6 +1,6 @@
 """The guard plugin's `ask` decision, answered in a pseudo-terminal."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import shutil
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 
@@ -46,14 +46,14 @@ def read_until(text, timeout=5.0):
     global out
     start, end = len(out), time.time() + timeout
     while time.time() < end:
-        if text.encode() in out[start:]:
+        if text.encode() in displayed(out[start:]):
             return True
         if term.ready(0.05):
             try:
                 out += term.read(4096)
             except OSError:
                 break
-    return text.encode() in out[start:]
+    return text.encode() in displayed(out[start:])
 
 
 ok = read_until('› ')

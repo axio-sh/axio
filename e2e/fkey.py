@@ -1,6 +1,6 @@
 """Enter during a turn: at a tool boundary the model gets it; otherwise it is the next prompt."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 seen, n = [], [0]
@@ -41,6 +41,11 @@ term.send(b'use printf\r'); pump(3)
 s = out.decode(errors='replace')
 ok('queued notice shown after the command output', 'queued: use printf' in s and s.find('done') < s.find('queued: use printf'))
 ok('model got it with the tool results', any('while you were working:]\\nuse printf' in m for m in seen))
-term.send(b'slow reply\r'); pump(0.4); term.send(b'\x1b[15~\x1b[Z'); pump(2.5); ok('F5 and Shift-Tab do not stop a turn', 'thinking about it' in out.decode(errors='replace') and 'stopped' not in out.decode(errors='replace')); term.send(b'and then?\r'); pump(1)
+mark = len(out)
+term.send(b'slow reply\r'); pump(0.4)
+term.send(b'\x1b[15~\x1b[Z'); pump(2.5)
+reply = displayed(out[mark:]).decode(errors='replace')
+ok('F5 and Shift-Tab do not stop a turn', 'thinking about it' in reply and 'stopped' not in out.decode(errors='replace'))
+term.send(b'and then?\r'); pump(1)
 ok('leftover became the next prompt', any(m.endswith('"and then?"}]}]') or '"and then?"' in m for m in seen[-1:]))
 term.send(b'\x04'); pump(0.5)

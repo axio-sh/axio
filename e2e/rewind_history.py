@@ -1,6 +1,6 @@
 """Rewind (Esc twice) with files, resending the rewound message, and /history."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 work = os.path.join(HOME, 'work'); os.makedirs(work, exist_ok=True)
@@ -52,13 +52,13 @@ def line(keys, requests, limit=30):
     term.send(keys)
     armed = None
     while time.time() < end:
-        prompts = out.count(PROMPT)
+        prompts = displayed(out).count(PROMPT)
         pump(0.1)
         if armed is None and len(answered) >= requests:
-            if out.count(PROMPT) > prompts:
+            if displayed(out).count(PROMPT) > prompts:
                 return
-            armed = out.count(PROMPT)
-        elif armed is not None and out.count(PROMPT) > armed:
+            armed = displayed(out).count(PROMPT)
+        elif armed is not None and displayed(out).count(PROMPT) > armed:
             return
 def step(keys, t=1.0, gap=0.3, until=None):
     start = len(out)
@@ -66,17 +66,17 @@ def step(keys, t=1.0, gap=0.3, until=None):
         term.send(k); pump(gap)
     end = time.time() + t
     while time.time() < end:
-        if until is not None and until.encode() in out[start:]:
+        if until is not None and until.encode() in displayed(out[start:]):
             break
         pump(0.1)
-    return out[start:].decode(errors='replace')
+    return displayed(out[start:]).decode(errors='replace')
 pump(2)
 line(b'make a file\r', 2)
 wrote = os.path.exists(note)
 line(b'second message\r', 3)
 # Adjacent raw Esc bytes can be consumed as one key. Wait for the
 # first key's editor redraw before sending the second.
-step([b'\x1b'], 3, gap=0, until='› ')
+step([b'\x1b'], 3, gap=0.1, until='› ')
 picker = step([b'\x1b'], 3, gap=0, until='Rewind to before')
 actions = step([b'\x1b[B', b'\r'], 1)
 rewound = step([b'\x1b[B', b'\r'], 1)

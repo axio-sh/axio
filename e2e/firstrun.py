@@ -1,7 +1,7 @@
 """First interactive run with no one signed in: every way to sign in is
 offered, a key is saved to auth.json, and leaving the list still gets a prompt."""
 import http.server, json, os, stat, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 
@@ -29,14 +29,14 @@ def run(home):
     def until(t, timeout=5):
         start = len(state['out']); end = time.time() + timeout
         while time.time() < end:
-            if t.encode() in state['out'][start:]: return True
+            if t.encode() in displayed(state['out'][start:]): return True
             if term.ready(0.05):
                 try: state['out'] += term.read(4096)
                 except OSError: break
-        return t.encode() in state['out'][start:]
-    def seen(t, timeout=5):
+        return t.encode() in displayed(state['out'][start:])
+    def seen(t, timeout=5, start=0):
         """Anywhere in what was printed so far, waiting for it if need be."""
-        return t.encode() in state['out'] or until(t, timeout)
+        return t.encode() in displayed(state['out'][start:]) or until(t, timeout)
     return term, state, until, seen
 
 # Signing in with a key.
@@ -47,6 +47,7 @@ ok('a subscription is one of them', b'ChatGPT subscription' in state['out'])
 term.send(b'\r')
 ok('asks for the key', until('API key for Anthropic'))
 term.send(b'sk-test-0000\r')
+sign_in = len(state['out'])
 ok('saved', until('saved anthropic'))
 ok('key not echoed', b'sk-test-0000' not in state['out'])
 p = os.path.join(HOME, 'auth.json')
@@ -55,7 +56,7 @@ if os.name == 'nt':
     print('SKIP auth.json mode 0600: Windows uses file DACLs')
 else:
     ok('auth.json is 0600', stat.S_IMODE(os.stat(p).st_mode) == 0o600)
-ok('offers that provider\'s models', until('claude-opus-5-5'))
+ok('offers that provider\'s models', seen('claude-opus-5-5', start=sign_in))
 term.send(b'\x1b'); time.sleep(0.3)
 ok('prompt shown', until('\xe2\x80\xba '.encode('latin1').decode('utf8')))
 term.send(b'/help\r')

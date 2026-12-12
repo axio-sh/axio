@@ -1,6 +1,6 @@
 """Two saved sessions; axio -r lists both newest first and continues the chosen one."""
 import http.server, json, os, sys, threading, time
-from terminal import launch
+from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 work = os.path.join(HOME, 'w'); os.makedirs(work)
@@ -26,11 +26,11 @@ def run(args, keys):
                 except OSError: return
     pump(1)
     for k in keys: term.send(k); pump(1.2)
-    return out.decode(errors='replace')
+    return displayed(out).decode(errors='replace')
 run([], [b'the older task\r', b'\x04'])
 time.sleep(1.1)
 run([], [b'the newer task\r', b'\x04'])
 s = run(['-r'], [b'2\r', b'\x04'])
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
-ok('lists newest first', s.find('the newer task') < s.find('the older task') and ' 1 ' in s and ' 2 ' in s)
+ok('lists newest first', 0 <= s.find('the newer task') < s.find('the older task') and ' 1 ' in s and ' 2 ' in s)
 ok('continues the chosen session', '› the older task' in s.split('Continue which?')[1])
