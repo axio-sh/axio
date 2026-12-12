@@ -510,9 +510,22 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 30] = [
+const BUILTINS: [(&str, &str, &str, &str); 33] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
+    ("name", "<title>", "name this session", "Session"),
+    (
+        "sessions",
+        "[text]",
+        "list sessions, or search names and first prompts",
+        "Session",
+    ),
+    (
+        "fork",
+        "",
+        "copy this session so far and continue in the copy",
+        "Session",
+    ),
     ("compact", "", "summarize the conversation now", "Session"),
     (
         "undo",
@@ -711,6 +724,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd, theme.as_deref());
+    // Live speed is part of the default status line only. A settings file
+    // that sets statusLine keeps the spinner it has today.
+    term.live_speed = status_line.after_turn.is_none();
 
     let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
@@ -813,6 +829,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             ("/logout", p) => interactive::logout(&mut term, &mut models, p),
             ("/effort", "") => interactive::pick_effort(&mut agent, &mut term),
             ("/resume", _) => interactive::resume(&mut agent, &mut term, &sessions),
+            ("/name", title) => interactive::name(&mut agent, &term, title),
+            ("/sessions", query) => interactive::sessions(&term, &sessions, query),
+            ("/fork", _) => interactive::fork(&mut agent, &term, &home, &cwd),
             ("/new" | "/clear", _) => {
                 shell_notes.clear();
                 agent.messages.clear();
@@ -916,6 +935,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 // Status line changes apply at once.
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
+                    term.live_speed = status_line.after_turn.is_none();
                     term.set_theme(c.theme.as_deref());
                 }
             }
