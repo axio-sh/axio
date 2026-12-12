@@ -18,6 +18,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+// These independent I/O tasks share the same thread launch code.
+#[inline(never)]
+fn spawn_mcp(job: Box<dyn FnOnce() + Send>) {
+    std::thread::spawn(job);
+}
+
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the first model request waits for servers that are still
@@ -232,7 +238,7 @@ impl StdioConn {
         let stdout = child.stdout.take().unwrap();
         let (reader_pending, reader_stdin, cwd) =
             (pending.clone(), stdin.clone(), cwd.to_path_buf());
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 // Servers sometimes log to stdout; anything that is not a
@@ -263,7 +269,7 @@ impl StdioConn {
                     let _ = tx.send(Err("the server exited".into()));
                 }
             }
-        });
+        }));
         Ok(StdioConn {
             child,
             stdin,
@@ -399,7 +405,7 @@ impl HttpConn {
             self.changed.clone(),
         );
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             let result = (|| {
                 let resp = http_post(&url, &url, &headers, &session, initialized, &msg)?;
                 let kind = resp
@@ -443,7 +449,7 @@ impl HttpConn {
                     .unwrap_or_else(|| Err("the server closed the stream without replying".into()))
             })();
             let _ = tx.send(result);
-        });
+        }));
         Ok((id, rx))
     }
 
@@ -547,7 +553,7 @@ impl SseConn {
             cfg.headers.clone(),
             cwd.to_path_buf(),
         );
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             let mut endpoint: Option<String> = None;
             let reader = BufReader::new(resp.into_body().into_reader());
             let session = Mutex::new(None);
@@ -586,7 +592,7 @@ impl SseConn {
                     let _ = tx.send(Err("the server closed its event stream".into()));
                 }
             }
-        });
+        }));
         let endpoint = endpoint_rx
             .recv_timeout(START_TIMEOUT)
             .map_err(|_| format!("{url} did not say where to send messages"))?;
@@ -635,13 +641,13 @@ impl SseConn {
                 self.pending.clone(),
                 self.initialized,
             );
-            std::thread::spawn(move || {
+            spawn_mcp(Box::new(move || {
                 if let Err(e) = http_post(&endpoint, &url, &headers, &session, initialized, &msg)
                     && let Some(tx) = pending.lock().ok().and_then(|mut p| p.remove(&id))
                 {
                     let _ = tx.send(Err(e));
                 }
-            });
+            }));
         } else if let Err(e) = self.post(&msg) {
             if let Ok(mut p) = self.pending.lock() {
                 p.remove(&id);
@@ -833,9 +839,17 @@ impl Server {
         Ok(tools)
     }
 
+    #[cold]
+    #[inline(never)]
     fn refresh(&mut self, deadline: Instant) -> Option<Vec<Value>> {
         let conn = self.conn.as_mut()?;
-        let mut list = if let Some(list) = self.relist.take() {
+        let pending = self.relist.take();
+        let deadline = if pending.is_some() {
+            Instant::now()
+        } else {
+            deadline
+        };
+        let mut list = if let Some(list) = pending {
             list
         } else {
             // One bit coalesces bursts. Even continuous notifications can
@@ -990,6 +1004,8 @@ fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>)
     mcp.servers.push(Mutex::new(server));
 }
 
+#[cold]
+#[inline(never)]
 fn install_tools(
     specs: &mut Vec<ToolSpec>,
     retired: &mut Vec<String>,
@@ -1053,7 +1069,7 @@ impl Connecting {
             let tx = tx.clone();
             let cwd = cwd.to_path_buf();
             let cfg = cfg.clone();
-            std::thread::spawn(move || {
+            spawn_mcp(Box::new(move || {
                 let name = cfg.name.clone();
                 let mut server = Server::new(cfg);
                 let started = match server.connect(&cwd) {
@@ -1061,7 +1077,7 @@ impl Connecting {
                     Err(e) => Started::Down { name, why: e },
                 };
                 let _ = tx.send(started);
-            });
+            }));
         }
         drop(tx);
         Connecting { rx, left }
