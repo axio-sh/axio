@@ -132,3 +132,5 @@ fn interrupt_after_first_fragment() {
         }
     });
 }
+
+mod performance;
