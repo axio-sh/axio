@@ -166,6 +166,20 @@ fn completions_offer_global_flags_after_a_valued_flag() {
     );
 }
 
+fn shell_command(name: &str) -> Command {
+    // Windows may resolve bash to a WSL launcher without a distribution.
+    #[cfg(windows)]
+    if name == "bash"
+        && let Some(root) = std::env::var_os("ProgramFiles")
+    {
+        let bash = PathBuf::from(root).join("Git/bin/bash.exe");
+        if bash.is_file() {
+            return Command::new(bash);
+        }
+    }
+    Command::new(name)
+}
+
 #[test]
 fn completion_scripts_are_valid_shell_syntax() {
     for (shell, script) in [
@@ -173,7 +187,7 @@ fn completion_scripts_are_valid_shell_syntax() {
         ("zsh", cli::completion(cli::Shell::Zsh).unwrap()),
         ("fish", cli::completion(cli::Shell::Fish).unwrap()),
     ] {
-        if Command::new(shell)
+        if shell_command(shell)
             .arg("-c")
             .arg("exit 0")
             .output()
@@ -181,13 +195,10 @@ fn completion_scripts_are_valid_shell_syntax() {
         {
             continue;
         }
-        let path = std::env::temp_dir().join(format!(
-            "axio-completion-{shell}-{}.check",
-            std::process::id()
-        ));
-        std::fs::write(&path, &script).unwrap();
-        let run = Command::new(shell).arg("-n").arg(&path).output().unwrap();
-        let _ = std::fs::remove_file(&path);
+        let run = shell_command(shell)
+            .args(["-n", "-c", &script])
+            .output()
+            .unwrap();
         assert!(
             run.status.success(),
             "{shell} -n failed: {}",
@@ -261,7 +272,7 @@ fn each_command_flag_is_accepted_by_its_parser() {
 }
 
 fn bash_completions(script: &str, words: &[&str]) -> Option<String> {
-    if Command::new("bash")
+    if shell_command("bash")
         .arg("-c")
         .arg("exit 0")
         .output()
@@ -269,15 +280,13 @@ fn bash_completions(script: &str, words: &[&str]) -> Option<String> {
     {
         return None;
     }
-    let path = std::env::temp_dir().join(format!("axio-bash-complete-{}", std::process::id()));
-    std::fs::write(&path, script).unwrap();
     let listed = words
         .iter()
         .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
         .collect::<Vec<_>>()
         .join(" ");
     let program = format!(
-        r#"source '{}'
+        r#"{script}
 COMP_WORDS=({listed})
 COMP_CWORD={}
 COMP_LINE="${{COMP_WORDS[*]}}"
@@ -285,15 +294,13 @@ COMP_POINT=${{#COMP_LINE}}
 _axio
 printf '%s\n' "${{COMPREPLY[@]}}"
 "#,
-        path.display(),
         words.len() - 1
     );
-    let run = Command::new("bash")
+    let run = shell_command("bash")
         .arg("-c")
         .arg(program)
         .output()
         .unwrap();
-    let _ = std::fs::remove_file(&path);
     let mut all = String::from_utf8_lossy(&run.stdout).into_owned();
     all.push_str(&String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "bash completion failed: {all}");
