@@ -497,6 +497,14 @@ fn sign_resume(pid: u32, time: u64, fields: &str, token: &str) -> String {
     sequence
 }
 
+#[inline(never)]
+fn resume_text(text: &str) -> Option<String> {
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(axio_core::crypto::base64(text.as_bytes()))
+}
+
 fn resume_fields(
     exe: &Path,
     cwd: &Path,
@@ -504,7 +512,6 @@ fn resume_fields(
     profile: &str,
     flags: &[Option<&str>],
 ) -> Option<String> {
-    use axio_core::crypto::base64;
     if !exe.is_absolute() || !cwd.is_absolute() {
         return None;
     }
@@ -519,20 +526,13 @@ fn resume_fields(
     .into_iter()
     .chain(flags.iter().copied().flatten())
     {
-        if arg.chars().any(char::is_control) {
-            return None;
-        }
         if fields.len() > "argv=".len() {
             fields.push(',');
         }
-        fields.push_str(&base64(arg.as_bytes()));
-    }
-    let cwd = cwd.to_str()?;
-    if cwd.chars().any(char::is_control) {
-        return None;
+        fields.push_str(&resume_text(arg)?);
     }
     fields.push_str(":cwd=");
-    fields.push_str(&base64(cwd.as_bytes()));
+    fields.push_str(&resume_text(cwd.to_str()?)?);
     Some(fields)
 }
 
