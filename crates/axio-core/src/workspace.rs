@@ -516,9 +516,8 @@ pub fn prepare(
     };
     let mut resumed = 0;
     if let Some(path) = resume {
-        agent.messages = session::load(&path)?;
+        agent.resume(path)?;
         resumed = agent.messages.len();
-        agent.session = Some(session::Session::open(path)?);
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
     }

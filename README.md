@@ -42,6 +42,38 @@ axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
 
+### Shell completions
+
+The completion scripts come from the same command and flag table as the CLI,
+including built-in model names and slash commands. Install one for your shell:
+
+```sh
+# bash (create the folder first when needed)
+mkdir -p ~/.local/share/bash-completion/completions
+axio completions bash > ~/.local/share/bash-completion/completions/axio
+
+# zsh: put ~/.zfunc in fpath and run compinit from ~/.zshrc
+mkdir -p ~/.zfunc
+axio completions zsh > ~/.zfunc/_axio
+# Add these before the first `compinit` in ~/.zshrc:
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+
+# fish
+mkdir -p ~/.config/fish/completions
+axio completions fish > ~/.config/fish/completions/axio.fish
+```
+
+```powershell
+# PowerShell: all new sessions (create $PROFILE first when needed)
+axio completions powershell >> $PROFILE
+# Or load it only in the current session:
+axio completions powershell | Out-String | Invoke-Expression
+```
+
+Restart the shell after installation. The scripts cover `axio`, `ax`,
+`axio-full` and `axio-min`.
+
 Release binaries for macOS, Linux and Windows are on the
 [releases page](https://github.com/axio-sh/axio/releases), each listed in
 `SHA256SUMS`. `axio update` downloads the one for your platform, checks its
@@ -227,6 +259,10 @@ read-only sub-agents are held to read-only by permission rules instead.
   directory unless `-s` names one, and `-o <file>` writes it to a file.
   A call's input and output are left out, because they hold whatever the
   tool saw, secrets included; `--full` adds them.
+  Each Write and Edit adds a `change` line: the file's SHA-256 before and
+  after, and what it held before the turn, up to 1 MiB a file and 32 MiB a
+  session (past that, only the hash), so `/undo` and `/rewind` work after
+  `-c`. Export leaves these lines out.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on
@@ -627,6 +663,7 @@ Commands:
   session; choosing one cuts the conversation back to just before it and
   puts it in the prompt to edit and send again. When files were written or
   edited since, it offers to put them back too (commands are not undone).
+  A file that changed since its turn is named and nothing is rewound.
   Resuming the session keeps the rewind.
 - `/history` picks any prompt you typed before, in any session, into the
   prompt to edit.
@@ -678,7 +715,10 @@ Commands:
   roles and shows one in full. `/hooks` lists hooks by event with their
   source, `/plugins` what each plugin provides, and `/status` the model,
   profile, project, session, context and servers at a glance.
-- `/new`, `/undo` (put back the files the last turn wrote or edited),
+- `/new`, `/undo [path]` (put back the files the last turn wrote or edited,
+  or one of them; a file changed or replaced since the turn is refused and
+  named; a file put back keeps its permissions but not its owner or
+  group),
   `/output` (the last tool call's full result), `/compact`, `/name`,
   `/sessions`, `/fork`, `/profile`, `/session`, `/help`, `/quit`, plus plugin
   commands and skills.
