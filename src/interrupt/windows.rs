@@ -54,7 +54,7 @@ pub(super) fn redirect(writer: &PipeWriter, stderr: bool) {
     assert_ne!(ok, 0, "{}", io::Error::last_os_error());
 }
 
-pub(super) fn monitor() -> impl FnOnce() + Send + 'static {
+pub(super) fn monitor(terminal: bool) -> impl FnOnce() + Send + 'static {
     let handle = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, GetCurrentThreadId()) };
     assert!(!handle.is_null(), "{}", io::Error::last_os_error());
     let issuer = unsafe { OwnedHandle::from_raw_handle(handle) };
@@ -65,6 +65,9 @@ pub(super) fn monitor() -> impl FnOnce() + Send + 'static {
             let ok = unsafe { GetThreadIOPendingFlag(issuer.as_raw_handle(), &mut pending) };
             assert_ne!(ok, 0, "{}", io::Error::last_os_error());
             if pending != 0 {
+                if terminal {
+                    eprintln!("pending");
+                }
                 super::generate_interrupt();
                 return;
             }

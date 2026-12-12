@@ -1,6 +1,7 @@
 use super::{Reap, WATCHDOG, isolated_command};
 use std::io::{self, Write};
 use std::process::{self, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,11 +18,27 @@ pub(crate) enum Phase {
 // Only the isolated child arms this rendezvous. stdin remains exclusively data.
 static TRIGGER: OnceLock<(Phase, mpsc::Sender<()>)> = OnceLock::new();
 
+static PRE_ENTRY: OnceLock<AtomicBool> = OnceLock::new();
+
+pub(crate) fn attempted() {
+    if let Some(first) = PRE_ENTRY.get() {
+        first.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) fn enter(phase: Phase) {
     if let Some((expected, sender)) = TRIGGER.get()
         && *expected == phase
     {
         sender.send(()).unwrap();
+        if let Some(first) = PRE_ENTRY.get() {
+            // Deliberately let the first wake miss the syscall.
+            let deadline = Instant::now() + WATCHDOG;
+            while !first.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+        }
     }
 }
 
@@ -82,8 +99,11 @@ fn interrupt(phase: Phase) {
 }
 
 fn child(case: &str) -> ! {
+    // Darwin records FWASWRITTEN on the first write. Prime stderr just as
+    // libtest primes stdout, then compare every flag across the operation.
+    eprintln!("begin");
     let phase = match case {
-        "empty" | "both" | "terminal" => Phase::Input(0),
+        "empty" | "both" | "terminal" | "early" => Phase::Input(0),
         "partial" => Phase::Input(3),
         "boundary" => Phase::Input(crate::MAX_PROMPT + 1),
         "stdout" | "nonblocking" => Phase::Output,
@@ -105,16 +125,23 @@ fn child(case: &str) -> ! {
     }
     #[cfg(unix)]
     let before = flags();
+    if case == "early" {
+        PRE_ENTRY.set(AtomicBool::new(false)).unwrap();
+    }
     let (sender, receiver) = mpsc::channel();
     TRIGGER.set((phase, sender)).unwrap();
     #[cfg(windows)]
-    let interrupt = super::windows::monitor();
+    let interrupt = super::windows::monitor(case == "terminal");
     let trigger = thread::spawn(move || {
         receiver.recv_timeout(WATCHDOG).unwrap();
         #[cfg(unix)]
         interrupt(phase);
         #[cfg(windows)]
-        interrupt();
+        if PRE_ENTRY.get().is_some() {
+            super::generate_interrupt();
+        } else {
+            interrupt();
+        }
     });
     let code = crate::run_demo();
     trigger.join().unwrap();
@@ -154,7 +181,12 @@ fn check(case: &str, input: &[u8], expected: i32) {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            assert!(Instant::now() < deadline, "watchdog reaped {case}");
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                let err = io::read_to_string(child.stderr.take().unwrap()).unwrap();
+                panic!("watchdog reaped {case} {err}");
+            }
             thread::sleep(Duration::from_millis(10));
         };
         drop(sent.join().unwrap());
@@ -162,12 +194,19 @@ fn check(case: &str, input: &[u8], expected: i32) {
         let err = io::read_to_string(child.stderr.take().unwrap()).unwrap();
         assert_eq!(status.code(), Some(expected), "{case} {status} {err}");
         assert!(!out.contains("bytes="));
-        if matches!(case, "stderr" | "both") {
-            assert!(err.is_empty());
+        if cfg!(windows) && case == "terminal" {
+            assert_eq!(err, "begin\npending\nInterrupted.\n");
+        } else if matches!(case, "stderr" | "both") {
+            assert_eq!(err, "begin\n");
         } else {
-            assert_eq!(err, "Interrupted.\n");
+            assert_eq!(err, "begin\nInterrupted.\n");
         }
     });
+}
+
+#[test]
+fn one_interrupt_before_syscall_entry_is_enough() {
+    check("early", b"", 130);
 }
 
 #[test]

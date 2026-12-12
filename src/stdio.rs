@@ -28,6 +28,8 @@ impl Operation {
         // after cancellation, serialized with disarm, until this call returns.
         while *active {
             self.target.interrupt();
+            #[cfg(test)]
+            crate::interrupt::attempted();
             active = self
                 .done
                 .wait_timeout(active, Duration::from_millis(1))
