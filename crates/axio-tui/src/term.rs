@@ -464,26 +464,31 @@ fn program_report(status: ProgramStatus) -> &'static str {
 }
 
 fn write_report(out: &mut impl Write, report: &str) {
-    let _ = write!(out, "\x1b[?2026h{report}\x1b[?2026l");
+    let _ = out.write_all(b"\x1b[?2026h");
+    let _ = out.write_all(report.as_bytes());
+    let _ = out.write_all(b"\x1b[?2026l");
     let _ = out.flush();
 }
 
+#[inline(never)]
 pub fn report_status(enabled: bool, status: ProgramStatus) {
     if enabled {
         write_report(&mut std::io::stdout().lock(), program_report(status));
     }
 }
 
+#[inline(never)]
 fn sign_resume(pid: u32, time: u64, fields: &str, token: &str) -> String {
     use axio_core::crypto::sha256;
     const HEX: &[u8] = b"0123456789abcdef";
-    let mut body = format!("pid={pid}:time={time}:{fields}");
-    let len = body.len();
-    body.push(':');
-    body.push_str(token);
-    let digest = sha256(body.as_bytes());
-    body.truncate(len);
-    let mut sequence = format!("\x1b]7577;{body}:mac=");
+    const PREFIX: &str = "\x1b]7577;";
+    let mut sequence = format!("{PREFIX}pid={pid}:time={time}:{fields}");
+    let len = sequence.len();
+    sequence.push(':');
+    sequence.push_str(token);
+    let digest = sha256(&sequence.as_bytes()[PREFIX.len()..]);
+    sequence.truncate(len);
+    sequence.push_str(":mac=");
     for byte in digest {
         sequence.push(HEX[(byte >> 4) as usize] as char);
         sequence.push(HEX[(byte & 15) as usize] as char);
@@ -574,6 +579,7 @@ impl RawMode {
         Some(RawMode { reports, token })
     }
 
+    #[inline(never)]
     pub fn resume(
         &self,
         session: Option<&Path>,
