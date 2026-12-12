@@ -27,7 +27,7 @@ const USAGE_HEAD: &str = "axio: a minimal coding agent
 Usage: axio [options] [prompt...]
        axio plugin install|list|update|remove ...
        axio import   (use hooks, plugins and MCP servers from other harnesses)
-       axio mcp list | login <name> | logout <name>
+       axio mcp add|remove|list|enable|disable|login|logout
        axio auth list | set <provider> [field] | remove <provider>
        axio profile [name]   (show or set the default profile)
        axio settings [get <key> | set <key> <value> | list | path]
@@ -235,6 +235,69 @@ fn parse_args() -> Result<Option<Args>, String> {
     Ok(Some(a))
 }
 
+const MCP_USAGE: &str =
+    "Usage: axio mcp add <name> [--env NAME]... [--project] -- <command> [args...]
+       axio mcp remove|enable|disable <name> [--project]
+       axio mcp list [--project]
+       axio mcp login|logout <name>";
+
+#[cold]
+fn mcp_config(action: &str, args: &[String]) -> Result<ExitCode, String> {
+    let mut args = args.iter().map(String::as_str);
+    let mut project = false;
+    let mut name = None;
+    use serde_json::{Map, Value};
+
+    let mut env = Map::new();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--project" => project = true,
+            "--env" if action == "add" => {
+                let key = args.next().ok_or(MCP_USAGE)?;
+                if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                    return Err("--env needs a variable name".into());
+                }
+                env.insert(key.into(), Value::String(format!("${{{key}}}")));
+            }
+            "--" if action == "add" => break,
+            arg if !arg.starts_with('-') && !arg.is_empty() && name.is_none() => name = Some(arg),
+            _ => return Err(MCP_USAGE.into()),
+        }
+    }
+    let home = context::home();
+    let path = if project {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        settings::project_root(&cwd).join(".mcp.json")
+    } else {
+        home.join("mcp.json")
+    };
+    if action == "list" && name.is_none() {
+        oauth::set_home(&home);
+        let mut config = mcp::Config::default();
+        config.add_file(&path, None)?;
+        mcp_command(&[], &config)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let name = name.ok_or(MCP_USAGE)?;
+    let edit = match action {
+        "add" => {
+            let command = args.next().filter(|s| !s.is_empty()).ok_or(MCP_USAGE)?;
+            let argv = args.map(|arg| Value::String(arg.into())).collect();
+            let mut entry = Map::new();
+            entry.insert("command".into(), Value::String(command.into()));
+            entry.insert("args".into(), Value::Array(argv));
+            entry.insert("env".into(), Value::Object(env));
+            mcp::ConfigEdit::Add(Value::Object(entry))
+        }
+        "remove" => mcp::ConfigEdit::Remove,
+        "enable" => mcp::ConfigEdit::Enabled(true),
+        "disable" => mcp::ConfigEdit::Enabled(false),
+        _ => return Err(MCP_USAGE.into()),
+    };
+    mcp::edit_config(&path, name, edit)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `axio mcp list | login <name> | logout <name>`.
 fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
     let find = |name: &str| {
@@ -259,14 +322,8 @@ fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
         ["list"] | [] => {
             for s in &servers.servers {
                 let how = match &s.url {
-                    Some(url) => format!(
-                        "{url}{}",
-                        if oauth::signed_in(url) {
-                            " (signed in)"
-                        } else {
-                            ""
-                        }
-                    ),
+                    Some(url) if oauth::signed_in(url) => format!("{} (signed in)", s.transport()),
+                    Some(_) => s.transport().into(),
                     None => [s.command.as_str()]
                         .into_iter()
                         .chain(s.args.iter().map(String::as_str))
@@ -274,6 +331,9 @@ fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
                         .join(" "),
                 };
                 println!("{}  {how}", s.name);
+            }
+            for server in &servers.disabled {
+                println!("{}  disabled", server.name);
             }
             for skipped in &servers.skipped {
                 println!("skipped: {skipped}");
@@ -295,7 +355,7 @@ fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: axio mcp list | login <name> | logout <name>".into()),
+        _ => Err(MCP_USAGE.into()),
     }
 }
 
@@ -514,7 +574,7 @@ fn command_help(command: &str) -> Option<&'static str> {
         "auth" => auth::USAGE,
         "plugin" => plugin_cli::USAGE,
         "agents" => "Usage: axio agents\n\nLists the sub-agent roles.",
-        "mcp" => "Usage: axio mcp list | login <name> | logout <name>",
+        "mcp" => MCP_USAGE,
         "sessions" => {
             "Usage: axio sessions [--search <text>]\n\nLists this directory's saved sessions. --search keeps those whose name or\nfirst prompt contains <text>."
         }
@@ -651,6 +711,13 @@ fn run() -> Result<ExitCode, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         sessions_main(&all[1..], &context::home(), &cwd)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let [command, action, rest @ ..] = all.as_slice()
+        && command == "mcp"
+        && (matches!(action.as_str(), "add" | "remove" | "enable" | "disable")
+            || (action == "list" && rest == ["--project"]))
+    {
+        return mcp_config(action, rest);
     }
     let mut args = if all.first().is_some_and(|a| a == "agents") {
         Args {
