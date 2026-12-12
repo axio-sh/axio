@@ -27,6 +27,13 @@ pub mod transcript;
 mod usage;
 mod window;
 
+// Window routing will consume these models.
+#[allow(dead_code)]
+mod layout;
+#[allow(dead_code)]
+mod links;
+mod thread_id;
+
 use axio_core::session;
 use std::path::Path;
 
