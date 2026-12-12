@@ -70,7 +70,11 @@ impl SetupHost for Console {
                 .chars()
                 .take(70)
                 .collect();
-            eprintln!("{:>2}  {age:>8}  {first}", i + 1);
+            eprint!("{:>2}  {age:>8}  {first}", i + 1);
+            if s.messages > 0 {
+                eprint!("  \x1b[2m({} messages)\x1b[0m", s.messages);
+            }
+            eprintln!();
         }
         let line = ask("Continue which? [1] ")?;
         let n = match line.trim() {

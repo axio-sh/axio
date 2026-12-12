@@ -617,7 +617,7 @@ pub fn prepare(
 
 /// This directory's recent sessions, and the one the host picks.
 fn pick_session(dir: &Path, host: &mut dyn SetupHost) -> Result<PathBuf, String> {
-    let recent = session::recent(dir, 10);
+    let recent = session::list_recent(dir, 10, true);
     if recent.is_empty() {
         return Err("no saved sessions in this directory".into());
     }

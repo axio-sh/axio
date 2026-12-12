@@ -393,6 +393,7 @@ pub struct Summary {
     /// The working directory from the session header.
     pub cwd: Option<String>,
     pub first_prompt: String,
+    /// Count in the preview. The numbered picker uses zero for a truncated file.
     pub messages: usize,
 }
 
@@ -436,10 +437,14 @@ pub fn plain(text: &str) -> String {
 
 /// The sessions in `dir`, most recently used first.
 pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
+    list_recent(dir, limit, false)
+}
+
+pub(crate) fn list_recent(dir: &Path, limit: usize, count: bool) -> Vec<Summary> {
     // Only the newest few are opened, however many sessions there are.
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path).map(|found| found.summary))
+        .filter_map(|path| preview(&path, count).map(|found| found.summary))
         .take(limit)
         .collect()
 }
@@ -453,7 +458,7 @@ pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
     }
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path))
+        .filter_map(|path| preview(&path, false))
         .filter(|found| {
             found
                 .summary
@@ -626,12 +631,14 @@ fn cap_summary(text: &str) -> String {
 
 /// Title, directory and first prompt from the start of the file. Metadata
 /// comes only from physical line 1, and only when that line is valid UTF-8.
-/// Reading stops at the first user prompt and never past [`LIST_BYTES`].
+/// Only the numbered picker needs counts. Search and other lists stop at
+/// the first prompt. No caller reads past [`LIST_BYTES`].
 /// `prompt` is the first user text before it is clipped for display.
-fn preview(path: &Path) -> Option<Found> {
+fn preview(path: &Path, count: bool) -> Option<Found> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     let oversized = meta.len() > LIST_BYTES as u64;
+    let count_full_file = count && !oversized;
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(LIST_BYTES as u64));
     let mut title = read_sidecar(path);
@@ -667,9 +674,13 @@ fn preview(path: &Path) -> Option<Found> {
             continue;
         }
         note_value(&v, &mut messages, &mut last_user);
-        if let Some(text) = user_text_of(&v) {
+        if prompt.is_empty()
+            && let Some(text) = user_text_of(&v)
+        {
             prompt = text;
-            break;
+            if !count_full_file {
+                break;
+            }
         }
     }
     if messages == 0 && title.is_none() && prompt.is_empty() && !oversized {
@@ -682,7 +693,7 @@ fn preview(path: &Path) -> Option<Found> {
             title,
             cwd,
             first_prompt: cap_summary(&prompt),
-            messages,
+            messages: if count && oversized { 0 } else { messages },
         },
         prompt,
     })
@@ -1262,6 +1273,10 @@ mod tests {
         let listed = recent(&dir, 10);
         assert_eq!(listed[0].first_prompt, "hello");
         assert_eq!(listed[0].cwd.as_deref(), Some("/w"));
+
+        let numbered = list_recent(&dir, 10, true);
+        assert_eq!(numbered[0].first_prompt, "hello");
+        assert_eq!(numbered[0].messages, 0, "a prefix is not a total");
 
         let late = dir.join("late.jsonl");
         let mut body = String::from("{\"type\":\"session\",\"version\":1,\"cwd\":\"/late\"}\n");
