@@ -6,7 +6,10 @@ import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 WIN = sys.platform == 'win32'
+install_env = dict(os.environ)
 if WIN:
+    # A Windows PowerShell grandchild can inherit PowerShell 7's module path.
+    install_env.pop('PSMODULEPATH', None)
     asset, exe, script = 'axio-x86_64-pc-windows-msvc.exe', 'axio.exe', 'get.ps1'
     shell = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']
 else:
@@ -23,11 +26,11 @@ handler = functools.partial(Quiet, directory=rel)
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 def run(dest, **more):
-    env = dict(os.environ, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest, **more)
+    env = dict(install_env, AXIO_DOWNLOAD_URL=f'http://127.0.0.1:{srv.server_port}', AXIO_INSTALL_DIR=dest, **more)
     return subprocess.run(shell + [os.path.join(ROOT, 'scripts', script)], env=env, capture_output=True, text=True, timeout=20)
 def uninstall(dest, *args, without=(), **more):
     # A dead address: uninstalling downloads nothing.
-    env = dict(os.environ, AXIO_DOWNLOAD_URL='http://127.0.0.1:1', AXIO_INSTALL_DIR=dest, AXIO_HOME=os.path.join(HOME, 'kept'), **more)
+    env = dict(install_env, AXIO_DOWNLOAD_URL='http://127.0.0.1:1', AXIO_INSTALL_DIR=dest, AXIO_HOME=os.path.join(HOME, 'kept'), **more)
     for name in without: env.pop(name, None)
     how = list(args) if args else ([] if WIN else ['--uninstall'])
     if WIN and not args: env['AXIO_UNINSTALL'] = '1'

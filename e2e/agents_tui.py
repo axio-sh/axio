@@ -66,12 +66,15 @@ def session(keys_after_spin):
     took = time.time() - t0
     until('› ', 4)
     if os.name == 'nt':
+        ps_env = dict(os.environ, AXIO_E2E_AGENT_EXE=os.path.normpath(BIN))
+        # Windows PowerShell must discover its own system modules.
+        ps_env.pop('PSMODULEPATH', None)
         result = subprocess.run(
             ['powershell', '-NoProfile', '-NonInteractive', '-Command',
              "Get-CimInstance Win32_Process -Filter \"Name = 'axio.exe'\" -ErrorAction Stop | "
              "Where-Object { $_.ExecutablePath -eq $env:AXIO_E2E_AGENT_EXE -and "
              "$_.CommandLine -like '* agent --attached*' } | Select-Object -ExpandProperty ProcessId"],
-            env=dict(os.environ, AXIO_E2E_AGENT_EXE=os.path.normpath(BIN)),
+            env=ps_env,
             capture_output=True, text=True, check=True, timeout=10,
         )
         kids = result.stdout.split()
