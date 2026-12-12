@@ -61,6 +61,8 @@ pub enum Key {
     Esc,
     Paste(String),
     Ctrl(char),
+    /// Tab, distinct from Ctrl+I when the terminal speaks the kitty protocol.
+    Tab,
     /// Shift+Tab.
     BackTab,
     /// A sequence axio has no use for, such as an F-key.
@@ -73,6 +75,16 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
     let b = next(None)?;
     Some(match b {
         0x1b => escape(next, esc_wait),
+        0x00..=0x1f | 0x7f => control(b),
+        _ => Key::Char(utf8(b, next)),
+    })
+}
+
+/// A control byte, the way a terminal without the kitty protocol sends
+/// Ctrl+letter. The kitty path maps Ctrl+letter here too, so the keys keep
+/// one meaning either way.
+fn control(b: u8) -> Key {
+    match b {
         b'\r' | b'\n' => Key::Enter,
         0x7f | 0x08 => Key::Backspace,
         0x02 => Key::Left,
@@ -81,9 +93,8 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
         0x0e => Key::Down,
         0x01 => Key::Home,
         0x05 => Key::End,
-        0x00..=0x1f => Key::Ctrl((b + b'a' - 1) as char),
-        _ => Key::Char(utf8(b, next)),
-    })
+        _ => Key::Ctrl((b + b'a' - 1) as char),
+    }
 }
 
 fn utf8(first: u8, next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> char {
@@ -152,9 +163,57 @@ fn csi(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
         ("3", b'~') => Key::Delete,
         ("200", b'~') => paste(next),
         ("", b'Z') => Key::BackTab,
+        (params, b'u') => kitty_key(params),
         // F-keys, Shift-Tab, focus events and the like: never a stop.
         _ => Key::Other,
     }
+}
+
+/// Kitty keyboard protocol, flags 1: `CSI <code> ; <mods> u`.
+/// `mods` is `1 + shift + 2*alt + 4*ctrl`. Unmodified Enter, Tab and
+/// Backspace stay legacy bytes, so only the ambiguous forms arrive here.
+fn kitty_key(params: &str) -> Key {
+    let mut parts = params.split(';');
+    let Some(code) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return Key::Other;
+    };
+    let Some((bits, release)) = kitty_mods(parts.next()) else {
+        return Key::Other;
+    };
+    if release {
+        return Key::Other;
+    }
+    let shift = bits & 1 != 0;
+    let alt = bits & 2 != 0;
+    let ctrl = bits & 4 != 0;
+    match (code, shift, alt, ctrl) {
+        (27, false, false, false) => Key::Esc,
+        (13, _, true, false) | (13, true, false, false) => Key::AltEnter,
+        (13, false, false, false) => Key::Enter,
+        (9, true, _, false) => Key::BackTab,
+        (9, false, false, false) => Key::Tab,
+        (127 | 8, _, true, false) => Key::AltBackspace,
+        (127 | 8, false, false, false) => Key::Backspace,
+        (98, false, true, false) => Key::WordLeft,
+        (102, false, true, false) => Key::WordRight,
+        (n @ 97..=122, false, false, true) => control((n - 96) as u8),
+        _ => Key::Other,
+    }
+}
+
+/// Modifier bits (the `1 + …` value, minus one) and whether this is a key
+/// release. A release is ignored so a key is not handled twice.
+fn kitty_mods(field: Option<&str>) -> Option<(u32, bool)> {
+    let Some(field) = field else {
+        return Some((0, false));
+    };
+    let mut sub = field.split(':');
+    let mods: u32 = match sub.next().unwrap_or("") {
+        "" => 1,
+        s => s.parse().ok()?,
+    };
+    let release = sub.next() == Some("3");
+    Some((mods.saturating_sub(1), release))
 }
 
 /// Bracketed paste: everything up to ESC [ 2 0 1 ~ is literal text.
@@ -383,7 +442,7 @@ impl RawMode {
             restore();
             previous(info);
         }));
-        print!("\x1b[?2004h");
+        print!("\x1b[?2004h\x1b[>1u");
         let _ = std::io::stdout().flush();
         Some(RawMode)
     }
@@ -396,14 +455,16 @@ impl RawMode {
             restore();
             previous(info);
         }));
-        print!("\x1b[?2004h");
+        print!("\x1b[?2004h\x1b[>1u");
         let _ = std::io::stdout().flush();
         Some(RawMode)
     }
 }
 
 fn restore() {
-    print!("\x1b[?2004l");
+    // Pop the kitty keyboard flags pushed in `enter`. Terminals that never
+    // saw the push ignore the pop.
+    print!("\x1b[?2004l\x1b[<u");
     let _ = std::io::stdout().flush();
     #[cfg(windows)]
     win::restore();
@@ -850,6 +911,39 @@ mod tests {
             out.push(k);
         }
         out
+    }
+
+    /// With the protocol on, Ctrl and Alt keys arrive as CSI u. They must
+    /// mean what the same keys mean on a terminal without it.
+    #[test]
+    fn kitty_ctrl_and_alt_keys_keep_their_legacy_meaning() {
+        for b in 0x01u8..=0x1a {
+            let letter = b + b'a' - 1;
+            let csi = format!("\x1b[{letter};5u");
+            assert_eq!(
+                keys(csi.as_bytes()),
+                keys(&[b]),
+                "Ctrl+{} under the kitty protocol",
+                letter as char
+            );
+        }
+        assert_eq!(keys(b"\x1b[13;3u"), keys(b"\x1b\r"), "Alt+Enter");
+    }
+
+    #[test]
+    fn kitty_keyboard_tells_shift_enter_tab_and_esc_apart() {
+        // A terminal that does not speak the protocol still sends a bare tab.
+        assert_eq!(keys(b"\t"), [Key::Ctrl('i')]);
+        // CSI u with flags 1: Shift+Enter is a newline, Tab is not Ctrl+I,
+        // and a lone Escape is not the start of a sequence.
+        assert_eq!(keys(b"\x1b[13;2u"), [Key::AltEnter]);
+        assert_eq!(keys(b"\x1b[9u"), [Key::Tab]);
+        assert_eq!(keys(b"\x1b[105;5u"), [Key::Ctrl('i')]);
+        assert_eq!(keys(b"\x1b[27u"), [Key::Esc]);
+        // ctrl and alt letters move to CSI u when the protocol is on.
+        assert_eq!(keys(b"\x1b[99;5u"), [Key::Ctrl('c')]);
+        assert_eq!(keys(b"\x1b[98;3u"), [Key::WordLeft]);
+        assert_eq!(keys(b"\x1b[102;3u"), [Key::WordRight]);
     }
 
     fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
