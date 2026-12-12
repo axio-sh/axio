@@ -91,20 +91,21 @@ fn ready(fd: libc::c_int, events: libc::c_short) -> io::Result<()> {
 }
 
 fn transfer(
-    mut call: impl FnMut() -> libc::ssize_t,
-    mut wait: impl FnMut() -> io::Result<()>,
+    call: impl FnOnce() -> libc::ssize_t,
+    wait: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<usize> {
-    loop {
-        let n = call();
-        if n >= 0 {
-            return Ok(n as usize);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock {
-            return Err(error);
-        }
-        wait()?;
+    let n = call();
+    if n >= 0 {
+        return Ok(n as usize);
     }
+    let error = io::Error::last_os_error();
+    if error.kind() != io::ErrorKind::WouldBlock {
+        return Err(error);
+    }
+    wait()?;
+    // Readiness can race with cancellation. Let read_until, write_all or
+    // the diagnostic loop retry through admission, just as for EINTR.
+    Err(io::ErrorKind::Interrupted.into())
 }
 
 pub(super) fn read(bytes: &mut [u8]) -> io::Result<usize> {
@@ -153,6 +154,7 @@ fn cancellation_at_readiness_leaves_the_next_byte_unread() {
     );
     assert!(token.register(|| {}).is_err());
     assert!(result.is_err(), "retried after cancellation: {result:?}");
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
     reader.read_exact(&mut byte).unwrap();
     assert_eq!(&byte, b"x");
 }

@@ -54,8 +54,9 @@ leave nothing to flush at shutdown.
   restart. Readiness alone can be lost to another reader or writer. A
   scoped guard restores the previous disposition and thread signal mask.
   An existing custom SIGURG handler prevents setup. An inherited
-  nonblocking descriptor waits in poll on EAGAIN. Descriptor flags and
-  terminal modes stay unchanged.
+  nonblocking descriptor waits in poll on EAGAIN. Readiness returns to
+  the cancellation or diagnostic deadline check before another syscall
+  can transfer bytes. Descriptor flags and terminal modes stay unchanged.
 - [Windows](../src/stdio/windows.rs) holds a real handle to the issuing
   thread and calls CancelSynchronousIo. Each console read returns to
   the stop check on an aborted operation. The CLI preserves console modes,

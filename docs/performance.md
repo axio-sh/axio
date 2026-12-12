@@ -135,8 +135,9 @@ queued for 1, 1 and 2 s and ran for 23, 17 and 53 s on attempt 1.
 A subsequent test change restored console handles and moved the
 Windows test rendezvous directly before the console read. The comparison
 above identifies the exact measured commit. The later Windows console
-fix changes release code. The pipe timings did not exercise console
-output. A new dispatch compares the reviewed head against `e58f5b0`.
+and Unix nonblocking retry fixes change release code. The pipe timings
+did not exercise console output or a nonblocking readiness race.
+A new dispatch compares the reviewed head against `e58f5b0`.
 
 ### Focused follow-ups
 
@@ -170,7 +171,7 @@ median / nearest-rank p95 in ms and the count of complete diagnostics.
 All 180 children returned 130 without a suffix and confirmed provider
 cleanup. No samples were excluded. The shorter budget saved a paired
 median of 95.20 ms on a full pipe but lost every delayed diagnostic.
-Keep 100 ms pending a decision on that tradeoff. These results cover a
+The CLI retains the 100 ms budget. These results cover a
 single Linux runner. The linked experiment commits each accept their
 full SHA through the manual CI input `retention_sha` or `diagnostic_sha`,
 respectively, on a temporary branch pointing at the experiment.

@@ -171,11 +171,12 @@ pub(crate) fn diagnostic(message: &str) {
             crate::interrupt::enter(crate::interrupt::Phase::Error);
             let mut bytes = line.as_bytes();
             while !bytes.is_empty() {
-                let n = Destination::Diagnostic(deadline).write(bytes)?;
-                if n == 0 {
-                    break;
+                match Destination::Diagnostic(deadline).write(bytes) {
+                    Ok(0) => break,
+                    Ok(n) => bytes = &bytes[n..],
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
                 }
-                bytes = &bytes[n..];
             }
             Ok(())
         });
