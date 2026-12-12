@@ -24,6 +24,7 @@ mod interactive;
 mod markdown;
 mod menu;
 mod panels;
+mod paste;
 mod run;
 mod term;
 mod ui;

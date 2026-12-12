@@ -381,6 +381,7 @@ fn read_prompt(
     keys: &mut term::Keys,
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
+    pastes: &std::path::Path,
 ) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
     for line in boot {
@@ -447,6 +448,18 @@ fn read_prompt(
             editor::Outcome::CycleMode => {
                 editor.footer = cycle(agent);
             }
+            editor::Outcome::PasteImage => match crate::paste::from_clipboard(pastes) {
+                Ok(path) => {
+                    editor.handle(term::Key::Paste(path));
+                }
+                Err(note) => {
+                    print!("\r\x1b[J\x1b[2m{note}\x1b[0m\n");
+                    drawn = editor.layout(width);
+                    print!("{}", drawn.redraw(0));
+                    let _ = io::stdout().flush();
+                    continue;
+                }
+            },
             editor::Outcome::Redraw => {
                 width = term::width();
                 print!("\x1b[2J\x1b[H");
@@ -510,7 +523,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 33] = [
+const BUILTINS: [(&str, &str, &str, &str); 34] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
     ("name", "<title>", "name this session", "Session"),
@@ -553,6 +566,12 @@ const BUILTINS: [(&str, &str, &str, &str); 33] = [
         "Session",
     ),
     ("history", "", "pick a prompt you typed before", "Session"),
+    (
+        "paste",
+        "",
+        "paste a clipboard image (or Ctrl-V)",
+        "Session",
+    ),
     (
         "init",
         "[notes]",
@@ -795,7 +814,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, &sessions) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
@@ -809,6 +828,15 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             if let Some(command) = shell_command(input) {
                 let result = run_shell(command, &agent.cwd, &mut term);
                 shell_notes.push(tools::shell_note(command, &result));
+            }
+            continue;
+        }
+        if crate::paste::command(input) {
+            match crate::paste::from_clipboard(&sessions) {
+                Ok(path) => {
+                    editor.handle(term::Key::Paste(path));
+                }
+                Err(note) => eprintln!("{}", term.dim(note)),
             }
             continue;
         }
@@ -1325,5 +1353,17 @@ mod tests {
         assert_eq!(shell_command("!"), None, "nothing to run");
         assert_eq!(shell_command("!   "), None);
         assert_eq!(shell_command("why does !x fail"), None);
+    }
+
+    #[test]
+    fn paste_is_listed_with_the_commands() {
+        let about = command_list(&skills::Library::default())
+            .into_iter()
+            .find(|(name, _)| name == "paste")
+            .map(|(_, about)| about);
+        assert_eq!(
+            about.as_deref(),
+            Some("paste a clipboard image (or Ctrl-V)")
+        );
     }
 }
