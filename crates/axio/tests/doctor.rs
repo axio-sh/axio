@@ -19,7 +19,7 @@ impl Home {
     }
 
     fn agent(&self) -> PathBuf {
-        self.root.join("home/.axio/agent")
+        self.root.join("home").join(".axio").join("agent")
     }
 
     fn doctor(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
