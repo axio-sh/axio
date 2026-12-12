@@ -21,6 +21,10 @@ pub struct Settings {
     pub compact_model: Option<String>,
     /// Fast mode by default, on models that have it.
     pub fast_mode: Option<bool>,
+    /// Replaces axio's base system prompt: text, or `@file`.
+    pub system_prompt: Option<String>,
+    /// Added to the system prompt: text, or `@file`.
+    pub append_system_prompt: Option<String>,
     #[serde(default)]
     pub status_line: StatusLine,
     #[serde(default)]
@@ -125,6 +129,8 @@ impl Settings {
             sandbox_network: over.sandbox_network.or(self.sandbox_network),
             compact_model: over.compact_model.or(self.compact_model),
             fast_mode: over.fast_mode.or(self.fast_mode),
+            system_prompt: over.system_prompt.or(self.system_prompt),
+            append_system_prompt: over.append_system_prompt.or(self.append_system_prompt),
             permissions: PermissionSettings {
                 default_mode: over
                     .permissions
@@ -146,11 +152,27 @@ impl Settings {
     }
 
     pub fn load(home: &Path, project: Option<&Path>) -> Result<Settings, String> {
-        let global = Settings::read(&home.join("settings.json"))?;
+        let global = Settings::read(&home.join("settings.json"))?.anchor(home);
         Ok(match project {
-            Some(root) => global.overlay(Settings::read(&root.join(".axio/settings.json"))?),
+            Some(root) => {
+                global.overlay(Settings::read(&root.join(".axio/settings.json"))?.anchor(root))
+            }
             None => global,
         })
+    }
+
+    /// Prompt `@file`s made absolute from `dir`, so a relative one is read
+    /// beside its settings and never from whatever folder axio runs in.
+    fn anchor(mut self, dir: &Path) -> Settings {
+        for value in [&mut self.system_prompt, &mut self.append_system_prompt]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = value.strip_prefix('@') {
+                *value = format!("@{}", crate::path::resolve(dir, name).display());
+            }
+        }
+        self
     }
 }
 
