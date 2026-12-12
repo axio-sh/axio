@@ -41,6 +41,7 @@ pub enum Value {
     Model,
     Effort,
     Session,
+    Title,
     PermissionMode,
     Profile,
 }
@@ -57,6 +58,8 @@ pub enum FlagId {
     Continue,
     Resume,
     Session,
+    Fork,
+    Name,
     NoSession,
     Trust,
     PermissionMode,
@@ -93,6 +96,8 @@ pub const FLAGS: &[Flag] = &[
     flag(&["-c", "--continue"], None, FlagId::Continue),
     flag(&["-r", "--resume"], None, FlagId::Resume),
     flag(&["-s", "--session"], Some(Value::Session), FlagId::Session),
+    flag(&["--fork"], Some(Value::Session), FlagId::Fork),
+    flag(&["--name"], Some(Value::Title), FlagId::Name),
     flag(&["--no-session"], None, FlagId::NoSession),
     flag(&["--trust"], None, FlagId::Trust),
     flag(
@@ -170,6 +175,7 @@ pub const COMMANDS: &[Command] = &[
         &["--project"],
     ),
     command("agents", &[], &[]),
+    command("sessions", &[], &["--search"]),
     command("mcp", &["list", "login", "logout"], &[]),
     command("completions", &["bash", "zsh", "fish", "powershell"], &[]),
     command(
@@ -204,6 +210,9 @@ pub const MODELS: &[&str] = &[
 pub const SLASH_COMMANDS: &[&str] = &[
     "/new",
     "/resume",
+    "/name",
+    "/sessions",
+    "/fork",
     "/compact",
     "/undo",
     "/output",
@@ -258,7 +267,7 @@ fn values(value: Value) -> &'static [&'static str] {
         Value::Effort => &["low", "medium", "high", "xhigh", "max"],
         Value::PermissionMode => &["default", "acceptEdits", "plan", "bypassPermissions"],
         Value::Profile => &["minimal", "standard", "full"],
-        Value::Session => &[],
+        Value::Session | Value::Title => &[],
     }
 }
 
@@ -481,6 +490,7 @@ fn fish() -> String {
             }
             let value = match (command.name, *flag) {
                 ("work", "--session") => None,
+                ("sessions", "--search") => Some(Value::Title),
                 _ => flag_named(flag).and_then(|flag| flag.value),
             };
             if let Some(value) = value {

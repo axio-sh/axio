@@ -18,7 +18,7 @@ pub use axio_core::{
 };
 
 use std::io::{self, BufRead, IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ Usage: axio [options] [prompt...]
        axio update [--check]   (install the latest release)
        axio completions <bash|zsh|fish|powershell>   (print shell completions)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
+       axio sessions [--search <text>]   (this directory's saved sessions)
        axio app   (open the desktop app; macOS, in development)
        axio acp [--profile <name>] [--trust]   (serve the Agent Client Protocol)
        axio work [options] <task>   (one task with the smallest axio; see --help)
@@ -52,6 +53,8 @@ Options:
   -c, --continue        Continue the most recent session in this directory
   -r, --resume          Pick one of this directory's recent sessions
   -s, --session <file>  Continue a session, by its file or its id
+      --fork <id>       Copy a saved session, by its id or file, and continue there
+      --name <title>    Name this session
       --no-session      Do not save this session
       --profile <name>  minimal, standard (default), full or one in
                         ~/.axio/agent/profiles/ (env AXIO_PROFILE)
@@ -75,7 +78,7 @@ Esc or Ctrl-C stops a running turn, Enter during one sends what you typed to
 the model at its next step, Ctrl-D exits. @path attaches a file.
 Commands: /new, /undo, /rewind, /history, /output, /compact, /status, /context, /init,
 /model <model>, /effort <level>, /ultra, /fast, /permissions, /settings, /mcp, /skills, /agents,
-/hooks, /plugins, /session, /help, /quit, plus your own
+/hooks, /plugins, /name <title>, /sessions [text], /fork, /session, /help, /quit, plus your own
 
 ";
 
@@ -116,6 +119,8 @@ struct Args {
     resume_latest: bool,
     pick_session: bool,
     session: Option<PathBuf>,
+    fork: Option<String>,
+    name: Option<String>,
     no_session: bool,
     trust: bool,
     permission_mode: Option<String>,
@@ -149,6 +154,7 @@ impl Args {
                 _ => workspace::Resume::New,
             },
             no_session: self.no_session,
+            name: self.name.clone(),
             inspect: if self.mcp_command.is_some() {
                 Some(workspace::Inspect::Mcp)
             } else if self.list_roles {
@@ -223,6 +229,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             cli::FlagId::Continue => a.resume_latest = true,
             cli::FlagId::Resume => a.pick_session = true,
             cli::FlagId::Session => a.session = Some(value(flag.value)?.into()),
+            cli::FlagId::Fork => a.fork = Some(value(flag.value)?),
+            cli::FlagId::Name => a.name = Some(value(flag.value)?),
             cli::FlagId::NoSession => a.no_session = true,
             cli::FlagId::Trust => a.trust = true,
             cli::FlagId::PermissionMode => a.permission_mode = Some(value(flag.value)?),
@@ -297,6 +305,58 @@ fn mcp_command(sub: &[String], servers: &mcp::Config) -> Result<(), String> {
         }
         _ => Err("usage: axio mcp list | login <name> | logout <name>".into()),
     }
+}
+
+/// `axio sessions [--search <text>]`: this directory's saved sessions.
+fn sessions_main(
+    args: &[String],
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<(), String> {
+    let mut search = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--search" => {
+                search = Some(
+                    it.next()
+                        .map(String::as_str)
+                        .ok_or("--search needs a value")?,
+                );
+            }
+            other => {
+                return Err(format!(
+                    "unknown option {other}; usage: axio sessions [--search <text>]"
+                ));
+            }
+        }
+    }
+    let dir = session::dir_for(home, cwd);
+    let rows = match search {
+        Some(query) => session::search(&dir, query),
+        None => session::recent(&dir, 50),
+    };
+    if rows.is_empty() {
+        println!(
+            "{}",
+            if search.is_some() {
+                "no matching sessions"
+            } else {
+                "no saved sessions"
+            }
+        );
+        return Ok(());
+    }
+    for s in rows {
+        let id = session::plain(s.path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
+        let shown = s.label();
+        let label: String = session::plain(shown.lines().next().unwrap_or(""))
+            .chars()
+            .take(80)
+            .collect();
+        println!("{id}  {label}");
+    }
+    Ok(())
 }
 
 /// `axio agents`: the sub-agent roles.
@@ -465,6 +525,9 @@ fn command_help(command: &str) -> Option<&'static str> {
         "plugin" => plugin_cli::USAGE,
         "agents" => "Usage: axio agents\n\nLists the sub-agent roles.",
         "mcp" => "Usage: axio mcp list | login <name> | logout <name>",
+        "sessions" => {
+            "Usage: axio sessions [--search <text>]\n\nLists this directory's saved sessions. --search keeps those whose name or\nfirst prompt contains <text>."
+        }
         "work" => axio_core::work::USAGE,
         _ => return None,
     })
@@ -594,7 +657,12 @@ fn run() -> Result<ExitCode, String> {
         plugin_cli::main(&all[1..], &home, &cwd, imported)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let args = if all.first().is_some_and(|a| a == "agents") {
+    if all.first().is_some_and(|a| a == "sessions") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        sessions_main(&all[1..], &context::home(), &cwd)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut args = if all.first().is_some_and(|a| a == "agents") {
         Args {
             list_roles: true,
             print: true,
@@ -633,6 +701,16 @@ fn run() -> Result<ExitCode, String> {
     });
     if interactive && args.format != print::Format::Text {
         return Err("--output-format json and stream-json need -p".into());
+    }
+    if let Some(id) = args.fork.take() {
+        if args.session.is_some() || args.resume_latest || args.pick_session {
+            return Err("--fork copies a session; leave off -s, -c and -r".into());
+        }
+        if args.no_session {
+            return Err("--fork saves the copy; leave off --no-session".into());
+        }
+        let parent = session::named(&home, Path::new(&id))?;
+        args.session = Some(session::fork(&home, &parent, &cwd)?);
     }
     let opened = workspace::prepare(&home, &cwd, &args.options(interactive), &mut setup::Console)?;
     let mut prepared = match opened {
