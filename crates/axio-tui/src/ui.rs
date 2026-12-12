@@ -7,7 +7,7 @@ use crate::provider::{Stop, Usage};
 use crate::term;
 use axio_core::front_end::{Event, FrontEnd, InputWake, Permission};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,25 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 pub const DIM: &str = "\x1b[2m";
+
+/// Live output speed for the spinner. The same floor as
+/// [`axio_core::agent::Speed::rate`]: too little output is not a speed.
+/// Whether to show it is `Term::live_speed`, not an argument here.
+pub fn live_speed_mark(tokens: u64, secs: f64) -> Option<String> {
+    if tokens < 20 || secs < 0.2 {
+        return None;
+    }
+    Some(format!("{:.0} tok/s", tokens as f64 / secs))
+}
+
+/// Speed of streaming replies only. Each pair is one reply's output tokens
+/// and the seconds from its first token to its end. A tool between replies
+/// is not a pair, so it cannot pull the rate down.
+pub fn reply_speed(replies: &[(u64, f64)]) -> Option<String> {
+    let tokens = replies.iter().map(|(t, _)| *t).sum();
+    let secs = replies.iter().map(|(_, s)| *s).sum();
+    live_speed_mark(tokens, secs)
+}
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
@@ -31,6 +50,14 @@ pub struct Term {
     pub keys: Option<term::Keys>,
     pub turn: Usage,
     pub turn_started: Instant,
+    /// Live speed on the spinner. Off when settings.json sets `statusLine`,
+    /// so that file is not given a mark it did not have.
+    pub live_speed: bool,
+    /// First token of the reply that is streaming now.
+    reply_open: Option<Instant>,
+    reply_tokens: u64,
+    reply_secs: f64,
+    live_rate: Option<String>,
     /// Totals for the whole session, for the summary on exit.
     pub turns: u32,
     pub total_out: u64,
@@ -61,16 +88,27 @@ pub struct Term {
 
 impl Term {
     pub fn new(cwd: &Path, color_err: bool, color_out: bool) -> Term {
+        let mut md = Markdown::new(color_out);
+        md.links = io::stdout().is_terminal()
+            && crate::settings::Settings::load(&crate::context::home(), None)
+                .ok()
+                .and_then(|s| s.hyperlinks)
+                .unwrap_or(true);
         Term {
             color: color_err,
             keys: None,
             turn: Usage::default(),
             turn_started: Instant::now(),
+            live_speed: true,
+            reply_open: None,
+            reply_tokens: 0,
+            reply_secs: 0.0,
+            live_rate: None,
             turns: 0,
             total_out: 0,
             started: Instant::now(),
             cwd: cwd.to_path_buf(),
-            md: Markdown::new(color_out),
+            md,
             spinner: None,
             drawn: false,
             last_frame: Instant::now(),
@@ -106,6 +144,10 @@ impl Term {
         self.turns += 1;
         self.md.reset();
         self.last = Shown::Nothing;
+        self.reply_open = None;
+        self.reply_tokens = 0;
+        self.reply_secs = 0.0;
+        self.live_rate = None;
     }
 
     /// A tool call's header line: its name and what it works on.
@@ -153,8 +195,16 @@ impl Term {
         } else {
             String::new()
         };
+        let speed = if self.live_speed {
+            self.live_rate
+                .as_deref()
+                .map(|r| format!(" · {r}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let width = term_width().saturating_sub(4);
-        let mut text = fit(&format!("{label}{time}"), width);
+        let mut text = fit(&format!("{label}{time}{speed}"), width);
         let room = width.saturating_sub(term::text_width(&text) + 3);
         let typing = self.keys.as_ref().map(|k| k.typing()).unwrap_or_default();
         let note = if typing.is_empty() {
@@ -514,6 +564,11 @@ impl Term {
         let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
         if !shown {
             for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
+                let line = if self.md.links {
+                    crate::markdown::linkify(&line, &self.cwd)
+                } else {
+                    line
+                };
                 eprintln!("  {line}");
             }
         }
@@ -538,6 +593,11 @@ impl Term {
         self.turn.input = u.input;
         self.turn.cache_read = u.cache_read;
         self.turn.cache_write = u.cache_write;
+        if let Some(start) = self.reply_open.take() {
+            self.reply_secs += start.elapsed().as_secs_f64();
+            self.reply_tokens += u.output;
+            self.live_rate = reply_speed(&[(self.reply_tokens, self.reply_secs)]);
+        }
     }
 
     fn notice(&mut self, text: &str) {
@@ -568,6 +628,9 @@ impl FrontEnd for Term {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Text(t) => {
+                if self.reply_open.is_none() {
+                    self.reply_open = Some(Instant::now());
+                }
                 self.unspin();
                 self.md.width = term_width();
                 let out = self.md.push(&term::clean(t));
@@ -704,6 +767,7 @@ impl FrontEnd for Term {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axio_core::tool_status::BASH_EXIT_CODE_PREFIX;
     use serde_json::json;
 
     fn tool_lines(
@@ -721,6 +785,31 @@ mod tests {
             &std::env::current_dir().unwrap(),
             turn_paint(color),
         )
+    }
+
+    #[test]
+    fn live_speed_is_on_by_default_and_a_set_status_line_is_unchanged() {
+        assert_eq!(
+            live_speed_mark(100, 1.0).as_deref(),
+            Some("100 tok/s"),
+            "the default status line shows live speed once a reply is long enough"
+        );
+        let custom: crate::settings::StatusLine =
+            serde_json::from_str(r#"{"afterTurn": ["context", "output"]}"#).unwrap();
+        assert_eq!(
+            crate::panels::shown(&custom.after_turn, &crate::panels::AFTER_TURN),
+            ["context", "output"],
+            "time and speed stay off that list"
+        );
+    }
+
+    #[test]
+    fn two_replies_keep_their_speed_across_a_slow_tool() {
+        assert_eq!(
+            reply_speed(&[(100, 1.0), (100, 1.0)]).as_deref(),
+            Some("100 tok/s"),
+            "a tool between replies is not part of the speed"
+        );
     }
 
     #[test]
@@ -1126,7 +1215,7 @@ mod tests {
             tool_lines(
                 "Bash",
                 &json!({}),
-                &Err("boom\n[exit code 1]".into()),
+                &Err(format!("boom\n{BASH_EXIT_CODE_PREFIX}1]")),
                 None,
                 false
             ),
