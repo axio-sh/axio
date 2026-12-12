@@ -168,21 +168,24 @@ pub fn write(path: &Path, all: &Map<String, Value>) -> Result<(), String> {
         .unwrap_or("auth.json");
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    #[cfg(not(windows))]
+    let options = {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+    };
     let written = (|| {
-        #[cfg(not(windows))]
-        let created = {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            options.open(&temp)
-        };
         #[cfg(windows)]
-        let created = windows::create(&temp);
-        let mut f = created.map_err(|e| format!("{}: {e}", temp.display()))?;
+        let mut f = windows::create(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+        #[cfg(not(windows))]
+        let mut f = options
+            .open(&temp)
+            .map_err(|e| format!("{}: {e}", temp.display()))?;
         writeln!(f, "{:#}", Value::Object(all.clone())).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         std::fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
