@@ -5,6 +5,9 @@ use crate::mcp::Mcp;
 use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
+use crate::tool_status::{
+    SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED, tool_status_text,
+};
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -609,7 +612,13 @@ impl Agent {
                 format!("--permission-mode bypassPermissions, or {rule}")
             };
             return Some(format!(
-                "not run: {name} needs permission and there is no one to ask; the user can allow it with {how}"
+                concat!(
+                    tool_status_text!(NOT_RUN_PREFIX),
+                    " {}",
+                    tool_status_text!(PERMISSION_WITHOUT_PROMPT),
+                    " the user can allow it with {}"
+                ),
+                name, how
             ));
         }
         #[derive(Clone)]
@@ -668,7 +677,7 @@ impl Agent {
                 add(r);
                 None
             }
-            Some(Act::No) | None => Some("the user declined this call".into()),
+            Some(Act::No) | None => Some(USER_DECLINED.into()),
         }
     }
 
@@ -1214,7 +1223,8 @@ impl Agent {
         let submit = self.hook(Hook::UserPromptSubmit, None, json!({"prompt": text}), ui);
         if let Some(reason) = submit.block.or(submit.stop) {
             ui.event(Event::Notice(&format!(
-                "prompt blocked by a hook: {reason}"
+                concat!("prompt ", tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
             )));
             return Ok(());
         }
@@ -1306,7 +1316,7 @@ impl Agent {
                     .into_iter()
                     .map(|call| Block::ToolResult {
                         id: call.id,
-                        output: "not run: the turn limit was reached".into(),
+                        output: TURN_LIMIT_REACHED.into(),
                         is_error: true,
                     })
                     .collect();
@@ -1409,14 +1419,7 @@ impl Agent {
                             result
                         }
                         PreparedTool::Run { refusal, context } => {
-                            let skip = if stopped {
-                                Some(tools::STOPPED.to_string())
-                            } else {
-                                hook_stop
-                                    .as_ref()
-                                    .map(|reason| format!("a hook ended the turn ({reason})"))
-                            };
-                            if let Some(reason) = skip {
+                            if stopped || hook_stop.is_some() {
                                 let ran = reads.as_mut().filter(|_| refusal.is_none()).is_some_and(
                                     |reads| {
                                         // Wait for cancelled workers to report. An in-flight fetch
@@ -1431,13 +1434,30 @@ impl Agent {
                                         )
                                     },
                                 );
-                                let status = if ran {
-                                    "ran; result discarded"
-                                } else {
-                                    "not run"
+                                let reason = hook_stop.as_deref().filter(|_| !stopped);
+                                let error = match (ran, reason) {
+                                    (true, Some(reason)) => format!(
+                                        concat!(
+                                            tool_status_text!(DISCARDED_PREFIX),
+                                            " a hook ended the turn ({})"
+                                        ),
+                                        reason
+                                    ),
+                                    (true, None) => format!(
+                                        concat!(tool_status_text!(DISCARDED_PREFIX), " {}"),
+                                        STOPPED
+                                    ),
+                                    (false, Some(reason)) => format!(
+                                        concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                                        reason
+                                    ),
+                                    (false, None) => format!(
+                                        concat!(tool_status_text!(NOT_RUN_PREFIX), " {}"),
+                                        STOPPED
+                                    ),
                                 };
                                 call.start(ui);
-                                let result = Err(format!("{status}: {reason}"));
+                                let result = Err(error);
                                 ui.event(Event::ToolEnd(&result));
                                 result
                             } else if call.name == "Agent"
@@ -1471,7 +1491,7 @@ impl Agent {
                             &mut || ui.interrupted(),
                         ) {
                             Ok((block, _)) => images.push(block),
-                            Err(e) if e == tools::STOPPED => {
+                            Err(e) if e == STOPPED => {
                                 stopped = true;
                                 if let Some(reads) = &mut reads {
                                     reads.stop();
@@ -1726,7 +1746,7 @@ impl Agent {
             let Some(session) = done.session.clone() else {
                 return done.result;
             };
-            if matches!(&done.result, Err(e) if e.ends_with(tools::STOPPED)) {
+            if matches!(&done.result, Err(e) if e.ends_with(STOPPED)) {
                 return done.result;
             }
             let o = self.hook(
@@ -1765,9 +1785,12 @@ impl Agent {
         ui: &mut dyn FrontEnd,
     ) -> PreparedTool {
         let result = if stopped {
-            Err(format!("not run: {}", tools::STOPPED))
+            Err(SKIPPED_AFTER_STOP.into())
         } else if let Some(reason) = hook_stop {
-            Err(format!("not run: a hook ended the turn ({reason})"))
+            Err(format!(
+                concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                reason
+            ))
         } else if !self
             .tools
             .iter()
@@ -1792,7 +1815,10 @@ impl Agent {
         let pre = self.hook(Hook::PreToolUse, Some(name), fields, ui);
         if let Some(reason) = pre.stop {
             return PreparedTool::Done {
-                result: Err(format!("not run: a hook ended the turn ({reason})")),
+                result: Err(format!(
+                    concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                    reason
+                )),
                 stop: Some(reason),
             };
         }
@@ -1800,9 +1826,10 @@ impl Agent {
             *input = changed;
         }
         let refusal = match (pre.block, pre.permission) {
-            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => {
-                Some(format!("blocked by a hook: {reason}"))
-            }
+            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => Some(format!(
+                concat!(tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
+            )),
             (None, Some(Permission::Allow)) => None,
             (None, None) => self.check_permission(id, name, input, ui),
             (None, Some(Permission::Ask(reason))) => {
@@ -1818,7 +1845,7 @@ impl Agent {
                     .unwrap_or("");
                 ui.event(Event::PermissionPreview { id, name, input });
                 (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
-                    .then(|| format!("the user declined this call{why}"))
+                    .then(|| format!(concat!(tool_status_text!(USER_DECLINED), "{}"), why))
             }
         };
         PreparedTool::Run {
@@ -1850,7 +1877,10 @@ impl Agent {
             ui,
         );
         if let Some(reason) = post.block {
-            extra.push(format!("[PostToolUse hook] {reason}"));
+            extra.push(format!(
+                concat!(tool_status_text!(POST_TOOL_USE_MARKER), " {}"),
+                reason
+            ));
         }
         extra.extend(post.context);
         if !extra.is_empty() {
@@ -1948,7 +1978,7 @@ impl Agent {
             loop {
                 if ui.interrupted() {
                     reads.stop();
-                    break Err(tools::STOPPED.into());
+                    break Err(STOPPED.into());
                 }
                 match read.recv_timeout(Duration::from_millis(20)) {
                     Ok(WorkerEvent::Found(result)) => break result,
@@ -1973,7 +2003,10 @@ impl Agent {
                     if let Some(reads) = reads {
                         reads.stop();
                     }
-                    Err(format!("not finished: {}", tools::STOPPED))
+                    Err(format!(
+                        concat!(tool_status_text!(NOT_FINISHED_PREFIX), " {}"),
+                        STOPPED
+                    ))
                 }
                 Err(e) => Ok(format!(
                     "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
@@ -1981,7 +2014,7 @@ impl Agent {
                 ok => ok,
             };
         }
-        let stopped = matches!(&result, Err(e) if e.ends_with(tools::STOPPED));
+        let stopped = matches!(&result, Err(e) if e.ends_with(STOPPED));
         ui.event(Event::ToolEnd(&result));
         let (result, end) = self.post_tool(id, name, input, result, context, ui);
         (result, end, stopped)
@@ -2044,7 +2077,7 @@ impl Agent {
         }
         let done = host.run(&plan, self.mcp.clone(), ui);
         let result = self.subagent_stop(host, &call.id, &plan, done, ui);
-        let stopped = matches!(&result, Err(e) if e.ends_with(tools::STOPPED));
+        let stopped = matches!(&result, Err(e) if e.ends_with(STOPPED));
         let (result, end) = self.post_tool(&call.id, &call.name, &call.input, result, context, ui);
         (result, end, stopped)
     }
@@ -2357,7 +2390,7 @@ mod tests {
                         "line"
                     }
                     Event::CommandLine(None) => "clear",
-                    Event::ToolEnd(Err(error)) if error.ends_with(tools::STOPPED) => "end",
+                    Event::ToolEnd(Err(error)) if error.ends_with(STOPPED) => "end",
                     Event::TurnError(ABORTED) => "error",
                     _ => return,
                 };
@@ -3362,13 +3395,13 @@ mod tests {
         for (block, expected) in content.iter().zip(["first", "second"]) {
             assert!(
                 matches!(block, Block::ToolResult { id, output, is_error: true }
-                    if id == expected && output.ends_with(tools::STOPPED)),
+                    if id == expected && output.ends_with(STOPPED)),
                 "{block:?}"
             );
         }
         assert!(
             matches!(&content[1], Block::ToolResult { output, .. }
-            if output.starts_with("ran; result discarded")),
+            if output == &format!("ran; result discarded: {}", STOPPED)),
             "{:?}",
             content[1]
         );
@@ -3555,10 +3588,10 @@ mod tests {
             }
         );
         assert!(
-            matches!(&content[0], Block::ToolResult { output, is_error: true, .. } if output.ends_with(tools::STOPPED))
+            matches!(&content[0], Block::ToolResult { output, is_error: true, .. } if output.ends_with(STOPPED))
         );
         assert!(
-            matches!(&content[1], Block::ToolResult { output, .. } if output.starts_with("not run"))
+            matches!(&content[1], Block::ToolResult { output, .. } if output == crate::tool_status::SKIPPED_AFTER_STOP)
         );
     }
 

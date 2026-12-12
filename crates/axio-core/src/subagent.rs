@@ -5,6 +5,7 @@ use crate::child::{Sees, Spec};
 use crate::front_end::{Event, FrontEnd, Permission};
 use crate::roles::{Call, Parent, Role};
 use crate::settings::Subagents;
+use crate::tool_status::{STOPPED, tool_status_text};
 use crate::tools::ToolSpec;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -302,7 +303,10 @@ impl Host {
             }
             if ui.interrupted() {
                 stop(&mut child);
-                let error = format!("not finished: {}", crate::tools::STOPPED);
+                let error = format!(
+                    concat!(tool_status_text!(NOT_FINISHED_PREFIX), " {}"),
+                    STOPPED
+                );
                 ui.event(Event::SubagentDone {
                     call: &plan.call,
                     label: &plan.label,
