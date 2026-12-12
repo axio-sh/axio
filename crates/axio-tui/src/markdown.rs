@@ -472,8 +472,8 @@ fn leading_path<'a>(s: &'a str, cwd: &std::path::Path) -> Option<(&'a str, usize
 /// ...), so only these get a link.
 const INERT: &[&str] = &[
     "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonl", "toml", "yaml", "yml",
-    "lock", "rs", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt", "swift", "css", "scss",
-    "sql", "proto", "diff", "patch", "png", "jpg", "jpeg", "gif", "webp",
+    "lock", "rs", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt", "swift", "css", "scss", "sql",
+    "proto", "diff", "patch", "png", "jpg", "jpeg", "gif", "webp",
 ];
 
 /// A click on a `file:` link opens the file with the system's default
@@ -818,7 +818,10 @@ mod tests {
             let start = out.find("\u{1b}]8;;").expect(shown) + 5;
             out[start..start + out[start..].find('\u{1b}').unwrap()].to_string()
         };
-        assert_eq!(target("notes#1.txt"), format!("file://{root}/notes%231.txt"));
+        assert_eq!(
+            target("notes#1.txt"),
+            format!("file://{root}/notes%231.txt")
+        );
         assert_eq!(target("q?x=1.md"), format!("file://{root}/q%3Fx%3D1.md"));
         assert_eq!(target("50%.md"), format!("file://{root}/50%25.md"));
         assert_eq!(target("café.md"), format!("file://{root}/caf%C3%A9.md"));
@@ -840,9 +843,26 @@ mod tests {
             assert!(linked(name), "{name}");
         }
         for name in [
-            "payload.html", "p.htm", "p.xhtml", "p.svg", "p.hta", "p.cpl", "p.pif", "p.chm",
-            "p.application", "p.scpt", "p.mobileconfig", "p.dmg", "p.iso", "p.sh", "p.py",
-            "p.js", "run.command#note", "Makefile", "p.pdf", "p.xml",
+            "payload.html",
+            "p.htm",
+            "p.xhtml",
+            "p.svg",
+            "p.hta",
+            "p.cpl",
+            "p.pif",
+            "p.chm",
+            "p.application",
+            "p.scpt",
+            "p.mobileconfig",
+            "p.dmg",
+            "p.iso",
+            "p.sh",
+            "p.py",
+            "p.js",
+            "run.command#note",
+            "Makefile",
+            "p.pdf",
+            "p.xml",
         ] {
             assert!(!linked(name), "{name}");
         }
