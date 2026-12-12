@@ -43,6 +43,9 @@ use std::path::Path;
 #[allow(dead_code)]
 mod acp;
 
+#[allow(dead_code)]
+pub mod projects;
+
 pub const USAGE: &str = "Usage: axio gui [-s <session>] [--theme light|dark]
 
 Opens a saved session in the desktop app, read-only: by its file or its id,
