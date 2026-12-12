@@ -2,7 +2,9 @@ use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use axio_core::{Stop, Stream};
+use axio_core::{Stop, Stream, Turn};
+
+mod stdio;
 
 const HELP: &str = "Axio
 
@@ -31,21 +33,34 @@ fn main() -> ExitCode {
     }
 }
 
+fn start_turn() -> Result<Turn, u8> {
+    let (turn, cancel) = axio_core::turn();
+    ctrlc::try_set_handler(move || cancel.request())
+        .map_err(|_| report(1, "Could not register the interrupt handler."))?;
+    Ok(turn)
+}
+
 fn run_demo() -> u8 {
-    let input = io::stdin().lock();
-    #[cfg(test)]
-    let input = io::BufReader::new(interrupt::Probe(input, 0));
-    let prompt = match read_prompt(input) {
-        Ok(prompt) => prompt,
-        Err((code, message)) => return report(code, message),
+    let turn = match start_turn() {
+        Ok(turn) => turn,
+        Err(code) => return code,
     };
-    run_turn(&prompt, demo, io::stdout().lock())
+    let token = turn.stop_token();
+    let prompt = match read_prompt(stdio::input(&token)) {
+        Ok(prompt) => prompt,
+        Err((code, message)) => {
+            return if turn.reject() == Stop::Cancelled {
+                report(130, "Interrupted.")
+            } else {
+                report(code, message)
+            };
+        }
+    };
+    run_turn(turn, &prompt, demo, stdio::Output(&token))
 }
 
 fn report(code: u8, message: &str) -> u8 {
-    #[cfg(test)]
-    interrupt::enter(interrupt::Phase::Error);
-    let _ = writeln!(io::stderr().lock(), "{message}");
+    stdio::diagnostic(message);
     code
 }
 
@@ -83,15 +98,11 @@ fn demo(prompt: &str, stream: &mut Stream<'_>) -> Result<(), Stop> {
 }
 
 fn run_turn(
+    turn: Turn,
     prompt: &str,
     provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
     mut output: impl Write,
 ) -> u8 {
-    let (turn, cancel) = axio_core::turn();
-    if ctrlc::try_set_handler(move || cancel.request()).is_err() {
-        return report(1, "Could not register the interrupt handler.");
-    }
-
     let mut broken_pipe = false;
     let result = turn.run(prompt, provider, |text| {
         write_fragment(&mut output, text).inspect_err(|error| {
@@ -101,6 +112,7 @@ fn run_turn(
     match result {
         Ok(()) => 0,
         Err(Stop::Cancelled) => report(130, "Interrupted."),
+        Err(Stop::Input) => report(1, "Could not read stdin."),
         Err(Stop::Provider) => report(1, "Provider failed."),
         Err(Stop::Output) if broken_pipe => 1,
         Err(Stop::Output) => report(1, "Could not write the response."),
@@ -108,8 +120,6 @@ fn run_turn(
 }
 
 fn write_fragment(output: &mut impl Write, text: &str) -> io::Result<()> {
-    #[cfg(test)]
-    interrupt::enter(interrupt::Phase::Output);
     output.write_all(text.as_bytes())?;
     output.flush()
 }

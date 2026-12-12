@@ -182,7 +182,7 @@ fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
 }
 
 struct TimedWriter<'a> {
-    output: io::StdoutLock<'a>,
+    output: crate::stdio::Output<'a>,
     flushed: &'a Cell<Option<Instant>>,
 }
 
@@ -199,21 +199,21 @@ impl Write for TimedWriter<'_> {
 }
 
 fn gated_child() -> ! {
-    let mut stdin = io::stdin().lock();
-    // The Windows trigger cannot read until read_prompt releases this lock.
-    #[cfg(windows)]
-    let trigger = thread::spawn(super::console_interrupt);
     println!("\nbegin");
     let flushed = Cell::new(None);
+    let start = Instant::now();
+    let turn = crate::start_turn().unwrap();
+    let token = turn.stop_token();
+    let prompt = read_prompt(crate::stdio::input(&token)).unwrap();
+    let validated = Instant::now();
+    #[cfg(windows)]
+    let trigger = thread::spawn(super::console_interrupt);
     let sink = TimedWriter {
-        output: io::stdout().lock(),
+        output: crate::stdio::Output(&token),
         flushed: &flushed,
     };
-    let start = Instant::now();
-    let prompt = read_prompt(&mut stdin).unwrap();
-    let validated = Instant::now();
-    drop(stdin);
     let code = run_turn(
+        turn,
         &prompt,
         |prompt, stream| {
             let invoked = Instant::now();
@@ -331,20 +331,20 @@ fn gated(samples: &mut File, phase: &str) {
 
 fn growth_child() -> ! {
     println!("\nbegin");
-    let mut output = io::stdout().lock();
-    let mut turn = || {
+    let turn = || {
         let prompt = read_prompt(INPUT).unwrap();
-        axio_core::turn()
-            .0
-            .run(
-                &prompt,
-                |prompt, stream| {
-                    stream.text(&format!("bytes={}", prompt.len()))?;
-                    stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
-                },
-                |text| write_fragment(&mut output, text),
-            )
-            .unwrap();
+        let (turn, _) = axio_core::turn();
+        let token = turn.stop_token();
+        let mut output = crate::stdio::Output(&token);
+        turn.run(
+            &prompt,
+            |prompt, stream| {
+                stream.text(&format!("bytes={}", prompt.len()))?;
+                stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
+            },
+            |text| write_fragment(&mut output, text),
+        )
+        .unwrap();
     };
     for _ in 0..10 {
         turn();

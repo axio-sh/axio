@@ -21,7 +21,10 @@ fn run_child() -> ! {
 
     // Separate the turn's stdout from libtest's banner.
     println!("\nbegin");
+    let turn = crate::start_turn().unwrap();
+    let token = turn.stop_token();
     let code = super::run_turn(
+        turn,
         "one two",
         |_, stream| {
             let _provider = Provider;
@@ -30,7 +33,7 @@ fn run_child() -> ! {
             stream.wait_until(None)?;
             stream.text(" words=2\n")
         },
-        io::stdout().lock(),
+        crate::stdio::Output(&token),
     );
 
     #[cfg(windows)]
@@ -153,4 +156,4 @@ mod stdio;
 #[cfg(windows)]
 mod windows;
 
-pub(crate) use stdio::{Phase, Probe, enter};
+pub(crate) use stdio::{Phase, enter};

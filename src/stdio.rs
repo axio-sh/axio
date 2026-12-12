@@ -1,0 +1,146 @@
+use axio_core::StopToken;
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as native;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as native;
+
+const DIAGNOSTIC_LIMIT: Duration = Duration::from_millis(100);
+
+struct Operation {
+    target: native::Target,
+    active: Mutex<bool>,
+    done: Condvar,
+}
+
+impl Operation {
+    fn interrupt(&self) {
+        let mut active = self.active.lock().unwrap();
+        // A request can land between admission and syscall entry. Retry only
+        // after cancellation, serialized with disarm, until this call returns.
+        while *active {
+            self.target.interrupt();
+            active = self
+                .done
+                .wait_timeout(active, Duration::from_millis(1))
+                .unwrap()
+                .0;
+        }
+    }
+}
+
+struct Disarm<'a>(&'a Operation);
+
+impl Drop for Disarm<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap() = false;
+        self.0.done.notify_all();
+    }
+}
+
+fn operation<T>(call: impl FnOnce(&Arc<Operation>) -> io::Result<T>) -> io::Result<T> {
+    let (target, _guard) = native::Target::current()?;
+    let op = Arc::new(Operation {
+        target,
+        active: Mutex::new(true),
+        done: Condvar::new(),
+    });
+    let _disarm = Disarm(&op);
+    call(&op)
+}
+
+fn transfer(token: &StopToken, call: impl FnOnce() -> io::Result<usize>) -> io::Result<usize> {
+    operation(|op| {
+        let wake = op.clone();
+        let _registration = token
+            .register(move || wake.interrupt())
+            .map_err(|_| io::Error::other("turn stopped"))?;
+        call()
+    })
+}
+
+struct Input<'a> {
+    token: &'a StopToken,
+    #[cfg(test)]
+    received: usize,
+}
+
+pub(crate) fn input(token: &StopToken) -> impl io::BufRead + '_ {
+    io::BufReader::new(Input {
+        token,
+        #[cfg(test)]
+        received: 0,
+    })
+}
+
+impl Read for Input<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        transfer(self.token, || {
+            #[cfg(test)]
+            crate::interrupt::enter(crate::interrupt::Phase::Input(self.received));
+            let count = native::read(bytes)?;
+            #[cfg(test)]
+            {
+                self.received += count;
+            }
+            Ok(count)
+        })
+    }
+}
+
+pub(crate) struct Output<'a>(pub &'a StopToken);
+
+impl Write for Output<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        transfer(self.0, || {
+            #[cfg(test)]
+            crate::interrupt::enter(crate::interrupt::Phase::Output);
+            native::write(false, bytes)
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(()) // Every successful write has already reached the OS.
+    }
+}
+
+pub(crate) fn diagnostic(message: &str) {
+    // The turn may already be terminal. Bound reporting independently of
+    // Ctrl+C, including failure to register the handler in the first place.
+    let line = format!("{message}\n");
+    thread::scope(|scope| {
+        let _ = operation(|op| {
+            let timer = op.clone();
+            thread::Builder::new().spawn_scoped(scope, move || {
+                let active = timer.active.lock().unwrap();
+                let (active, _) = timer
+                    .done
+                    .wait_timeout_while(active, DIAGNOSTIC_LIMIT, |active| *active)
+                    .unwrap();
+                if *active {
+                    drop(active);
+                    timer.interrupt();
+                }
+            })?;
+            #[cfg(test)]
+            crate::interrupt::enter(crate::interrupt::Phase::Error);
+            let mut bytes = line.as_bytes();
+            while !bytes.is_empty() {
+                let n = native::write(true, bytes)?;
+                if n == 0 {
+                    break;
+                }
+                bytes = &bytes[n..];
+            }
+            Ok(())
+        });
+    });
+}

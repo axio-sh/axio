@@ -1,5 +1,5 @@
 use super::{Reap, WATCHDOG, isolated_command};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::{self, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
@@ -22,17 +22,6 @@ pub(crate) fn enter(phase: Phase) {
         && *expected == phase
     {
         sender.send(()).unwrap();
-    }
-}
-
-pub(crate) struct Probe<R>(pub R, pub usize);
-
-impl<R: Read> Read for Probe<R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        enter(Phase::Input(self.1));
-        let n = self.0.read(bytes)?;
-        self.1 += n;
-        Ok(n)
     }
 }
 
