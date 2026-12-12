@@ -29,7 +29,20 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(HOME); os.execve(BIN, [BIN, '--no-session', '--trust'], env)
 out = b''
+# A busy runner can still be streaming or handling the previous command
+# when the next key arrives. Look for a fresh, empty prompt or model picker.
 def pump(t):
+    start = len(out)
+    deadline = time.monotonic() + t + 4
+    while time.monotonic() < deadline:
+        read_for(0.05)
+        fresh = out[start:]
+        if '› \r\n'.encode() in fresh or b'Tab providers' in fresh:
+            return
+        if b'Tab providers' in out[:start]:
+            return  # final Ctrl-D
+
+def read_for(t):
     global out
     end = time.time() + t
     while time.time() < end:
