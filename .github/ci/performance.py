@@ -9,9 +9,15 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 
-SETUP = "a82741de57383991e99c1a261c7f1850aa505eb0"
-RUNTIME = "6f3f403684f196173186fdf66b9726a988f60fb4"
+SETUP = "e58f5b0aee023b8b3f91299a0b7d0fe418f500cd"
+# Pin inputs by Git object so the reviewed tree remains runnable after squash.
+INPUTS = {
+    "Cargo.toml": "2b6612900cfe76d547228445bc5f8de254857124",
+    "crates": "cfbcfbac4a16a3a29c29872de27f6cb429ec961b",
+    "src": "468a2302ef3492e600e102111d9cf7750b3a44c1",
+}
 
 
 def percentile(ordered, p):
@@ -49,8 +55,8 @@ def expected_counts(windows):
         for flag in ("help", "version"):
             for phase, n in (("first", 1), ("pilot", 30), ("warm", 200)):
                 counts[f"{source}.{flag}.{phase}"] = n
-    for metric in ("demo.input", "demo.byte", "demo.prefix", "demo.exit", "peak"):
-        counts[metric] = 30
+        for metric in ("demo.input", "demo.byte", "demo.prefix", "demo.exit", "peak"):
+            counts[f"{source}.{metric}"] = 30
     metrics = ["validate", "prepare", "provide", "flush", "interrupt"]
     if windows:
         metrics.append("transport")
@@ -96,7 +102,7 @@ def parse_samples(text, platform):
             samples[name].append(cpu_percent(cpu, wall))
         else:
             value = int(raw[0])
-            if name == "peak" and value == 0:
+            if name.endswith(".peak") and value == 0:
                 raise ValueError("Missing peak memory reading")
             samples[name].append(value)
     for name, n in counts.items():
@@ -111,7 +117,7 @@ def table(samples):
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for name, values in samples.items():
-        if name in ("growth", "peak"):
+        if name == "growth" or name.endswith(".peak"):
             unit, scale = "bytes", 1
         elif name == "idle":
             unit, scale = "% core", 1
@@ -161,30 +167,28 @@ def checkout(path, sha):
         command("git", "worktree", "remove", "--force", path)
 
 
-def manifest(root):
-    # The fixture alone needs extra Windows API features in the dev dependency.
-    text = (root / "Cargo.toml").read_text(encoding="utf-8")
-    prefix, section, windows = text.partition("[target.'cfg(windows)'.dev-dependencies]")
-    features = r'^\nwindows-sys = \{ version = "0\.61", features = \[[^]]*\] \}'
-    return prefix + section + re.sub(features, "", windows)
-
-
-def measure(root, tmp, rustc):
-    binaries, sizes = {}, {}
+def measure(root, tmp, rustc, head):
+    binaries, sizes, builds = {}, {}, {}
     scratch = dict(TMPDIR=tmp, TEMP=tmp, TMP=tmp)
     exe = "axio.exe" if sys.platform == "win32" else "axio"
-    for name, sha in (("setup", SETUP), ("runtime", RUNTIME)):
+    for name, sha in (("setup", SETUP), ("runtime", head)):
         source = root / name
         with checkout(source, sha):
             if command("rustc", "--version", cwd=source) != rustc:
                 raise RuntimeError("Mismatched Rust toolchain")
-            if name == "runtime" and manifest(source) != manifest(Path.cwd()):
-                raise RuntimeError("Unexpected change to the runtime manifest")
             target = root / f"{name}-target"
+            tree = command(
+                "cargo", "tree", "--locked", "--edges", "normal,build", "--prefix", "none",
+                "--no-dedupe", cwd=source, CARGO_TARGET_DIR=target, **scratch,
+            )
+            packages = set(re.findall(r"^(\S+ v[0-9]\S*)", tree, re.MULTILINE))
+            dependencies = len(packages) - 1
+            start = perf_counter()
             command(
                 "cargo", "build", "--release", "--locked", cwd=source,
                 CARGO_TARGET_DIR=target, **scratch,
             )
+            builds[name] = f"{perf_counter() - start:.2f} s, {dependencies} dependencies"
             binaries[name] = target / "release" / exe
             stripped = root / f"{name}-stripped"
             command(
@@ -201,22 +205,22 @@ def measure(root, tmp, rustc):
         AXIO_RUNTIME=binaries["runtime"], AXIO_SAMPLES=raw, **scratch,
     )
     precision, samples = parse_samples(raw.read_text(encoding="utf-8"), sys.platform)
-    return sizes, precision, samples
+    return sizes, builds, precision, samples
 
 
 def main():
     head = command("git", "rev-parse", "HEAD")
     if any(os.environ[key] != head for key in ("BASELINE_SHA", "GITHUB_SHA", "WORKFLOW_SHA")):
         raise SystemExit("Expected source, dispatch and workflow to match the checked-out SHA")
-    command(
-        "git", "diff", "--quiet", RUNTIME, "--", "src/main.rs", "crates/axio-core",
-        "rust-toolchain.toml", "Cargo.lock",
-    )
+    command("git", "diff", "--quiet", SETUP, "--", "rust-toolchain.toml", "Cargo.lock")
+    for path, expected in INPUTS.items():
+        if command("git", "rev-parse", f"HEAD:{path}") != expected:
+            raise SystemExit(f"Unexpected change to measured input {path}")
     rustc = command("rustc", "--version")
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory).resolve()
         with fixture_directory(root) as tmp:
-            sizes, precision, samples = measure(root, tmp, rustc)
+            sizes, builds, precision, samples = measure(root, tmp, rustc, head)
 
     env = os.environ
     date = datetime.now(timezone.utc).date()
@@ -228,12 +232,13 @@ def main():
 {runner} / {rustc} / {precision}
 
 * Harness and workflow `{head}`
-* Setup `{SETUP}`
-* Runtime `{RUNTIME}`
+* Setup (before) `{SETUP}`
+* Runtime (after) `{head}`
 * Default `cargo build --release --locked` for timings. Separate `CARGO_PROFILE_RELEASE_STRIP=symbols` builds measured {sizes['setup']} bytes (setup) and {sizes['runtime']} bytes (runtime).
-* Launch to first pipe byte. First use per flag, help before version. Runtime help adds demo.
+* One fresh release build each, setup first, after dependency resolution. Unique normal and build dependencies include Core. Setup {builds['setup']}. Runtime {builds['runtime']}.
+* Launch to first pipe byte. First use per flag, help before version. Identical output.
 * Demo from launch with `one two` and LF. Exit includes the one-second pause. Peak covers the real demo.
-* Release fixtures measure internal intervals, gated interruption, 30 seconds idle and growth across 100 turns.
+* Release fixtures on the new runtime measure internal intervals, gated interruption, 30 seconds idle and growth across 100 turns.
 * Nearest-rank p95 and quartiles, IQR = Q3 - Q1. No failed or excluded samples. Fixture directory empty.
 
 {table(samples)}

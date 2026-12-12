@@ -140,7 +140,7 @@ fn launch(exe: &std::ffi::OsStr, flag: &str, expected: &[u8]) -> u128 {
     elapsed
 }
 
-fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
+fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
     let mut command = Command::new(exe);
     command.arg("demo");
     let (times, end) = trial(
@@ -165,20 +165,20 @@ fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
         suffix.as_bytes(),
         stderr.as_bytes()
     ));
-    for (name, time) in [
+    for (metric, time) in [
         ("input", sent),
         ("byte", byte),
         ("prefix", prefix),
         ("exit", end.reaped),
     ] {
-        writeln!(samples, "demo.{name} {}", (time - start).as_nanos()).unwrap();
+        writeln!(samples, "{name}.demo.{metric} {}", (time - start).as_nanos()).unwrap();
     }
     #[cfg(unix)]
     let peak = end.peak;
     #[cfg(windows)]
     let peak = system::peak(&end.child).unwrap();
     assert!(peak > 0);
-    writeln!(samples, "peak {peak}").unwrap();
+    writeln!(samples, "{name}.peak {peak}").unwrap();
 }
 
 struct TimedWriter<'a> {
@@ -419,36 +419,31 @@ fn baseline() {
     let counters = system::precision().unwrap();
     writeln!(samples, "precision {counters} clock_step_ns={step}").unwrap();
 
-    let setup_help = b"Axio
-
-Usage: axio [--help | --version]
-
-  -h, --help       Show this help
-  -V, --version    Print the installed version
-";
-    let runtime_help = format!("{}\n", crate::HELP);
+    let help = format!("{}\n", crate::HELP);
     let version = b"axio 0.0.1\n";
-    for flag in ["help", "version"] {
+    for (flag, expected) in [("help", help.as_bytes()), ("version", version.as_slice())] {
         let arg = format!("--{flag}");
         for (phase, count) in [("first", 1), ("pilot", 30), ("warm", 200)] {
             for i in 0..count {
-                let mut pair = [
-                    ("setup", &setup, setup_help.as_slice()),
-                    ("runtime", &runtime, runtime_help.as_bytes()),
-                ];
+                let mut pair = [("setup", &setup), ("runtime", &runtime)];
                 if i % 2 == 1 {
                     pair.reverse();
                 }
-                for (name, exe, help) in pair {
-                    let expected = if flag == "help" { help } else { version };
+                for (name, exe) in pair {
                     let ns = launch(exe, &arg, expected);
                     writeln!(samples, "{name}.{flag}.{phase} {ns}").unwrap();
                 }
             }
         }
     }
-    for _ in 0..30 {
-        demo(&runtime, &mut samples);
+    for i in 0..30 {
+        let mut pair = [("setup", &setup), ("runtime", &runtime)];
+        if i % 2 == 1 {
+            pair.reverse();
+        }
+        for (name, exe) in pair {
+            demo(name, exe, &mut samples);
+        }
     }
     for (phase, count) in [("pilot", 30), ("warm", 200), ("idle", 3)] {
         for _ in 0..count {

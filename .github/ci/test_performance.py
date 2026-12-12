@@ -36,6 +36,8 @@ class PerformanceTests(unittest.TestCase):
         _, samples = parse_samples(trial(), "linux")
         rendered = table(samples)
         self.assertIn("| runtime.version.warm | ms | 200 | 1 | 1 | 1 to 1 | 0 |", rendered)
+        self.assertIn("| setup.peak | bytes | 30 | 1000000.0 | 1000000 |", rendered)
+        self.assertIn("| runtime.peak | bytes | 30 | 1000000.0 | 1000000 |", rendered)
         self.assertIn("| growth | bytes | 3 | -4096, -4096, -4096 |", rendered)
         self.assertIn("| idle | % core | 3 | 0.1, 0.1, 0.1 |", rendered)
 
@@ -68,6 +70,14 @@ class PerformanceTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main()
         command.assert_called_once_with("git", "rev-parse", "HEAD")
+
+    @patch("performance.command", return_value="a" * 40)
+    def test_refuse_unreviewed_inputs_before_building(self, command):
+        head = "a" * 40
+        with patch.dict(os.environ, BASELINE_SHA=head, GITHUB_SHA=head, WORKFLOW_SHA=head):
+            with self.assertRaisesRegex(SystemExit, "measured input Cargo.toml"):
+                main()
+        command.assert_called_with("git", "rev-parse", "HEAD:Cargo.toml")
 
     @patch("performance.command", return_value="a" * 40)
     def test_failed_revision_check_removes_the_checkout(self, command):
