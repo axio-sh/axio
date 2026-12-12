@@ -736,6 +736,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             (term, raw, interactive::ModelCache::new())
         }
     };
+    term.live_speed = status_line.after_turn.is_none();
     agent.start(source, &mut term)?;
     eprintln!(
         "{} {}",
@@ -940,6 +941,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 // Status line changes apply at once.
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
+                    term.live_speed = status_line.after_turn.is_none();
                 }
             }
             ("/rewind", _) => {

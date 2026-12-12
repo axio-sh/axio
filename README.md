@@ -717,12 +717,14 @@ Commands:
   ChatGPT sign-in shows "ChatGPT plan"; models without a known price show
   their tokens.
   `/status` repeats it.
-- The line after each turn shows the output speed (output tokens a second,
-  timed from each reply's first token to its end), the wait for the first
-  token, and, unless you set `statusLine`, how many files the turn wrote
-  and `stopped` when the turn was stopped. `/status` gives the session
-  average. A `statusLine` you set is used as written: it does not gain
-  `files` or `stopped`.
+- After each turn the default line shows elapsed time, output tokens per
+  second, the wait for the first token and how many files the turn wrote.
+  A cancelled turn also shows `stopped`. Speed is measured from each
+  reply's first token to its end. The spinner shows that speed during
+  later steps, and `/status` gives the session average.
+  If you set `statusLine.afterTurn`, the spinner shows elapsed time only
+  and the line uses exactly the fields you list. An empty list hides it.
+  `"statusLine": {"afterTurn": ["context", "output", "cache", "first"]}`.
 - Each item on both lines can be switched off: `/settings` → "Under the
   prompt" or "After each turn" (Enter switches an item, Esc saves; it
   applies at once), or in settings.json, where an empty list hides the line:
