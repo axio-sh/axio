@@ -13,3 +13,14 @@ auth.json
 *.key
 *.pem
 *.p12
+*.pfx
+.netrc
+.npmrc
+.envrc
+
+# Local editor state and operating system crash reports
+.idea/
+.vscode/
+*.swp
+*.dmp
+*.crash

@@ -5,7 +5,8 @@ from privacy import contains_private_data
 
 class PrivacyTests(unittest.TestCase):
     def test_machine_address_in_trailer(self):
-        self.assertTrue(contains_private_data(b"Co-authored-by: Example <me@build-host.LOCAL>"))
+        trailer = b"Co-authored-by: Example <me@" + b"build-host.LOCAL>"
+        self.assertTrue(contains_private_data(trailer))
 
     def test_personal_paths(self):
         for path in (

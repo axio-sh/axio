@@ -1,0 +1,23 @@
+name: Feature proposal
+description: Discuss a change before starting implementation.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe one task and where you get stuck. Use invented data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: A short example of the expected interaction is helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: What have you tried already?
+      description: Mention alternatives, trade-offs or compatibility concerns.
