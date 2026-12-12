@@ -495,6 +495,7 @@ fn can_report_focus(tty: bool, term: Option<&std::ffi::OsStr>) -> bool {
     tty && term != Some(std::ffi::OsStr::new("dumb"))
 }
 
+#[inline(never)]
 pub fn enable_focus_reporting() {
     if !FOCUS_REPORTING.load(Ordering::Relaxed)
         && can_report_focus(
@@ -529,6 +530,7 @@ fn notification(mode: Notify, event: Notification) -> &'static [u8] {
     }
 }
 
+#[inline(never)]
 pub fn notify(keys: Option<&mut Keys>, mode: Notify, event: Notification) {
     if mode != Notify::Off
         && FOCUS_REPORTING.load(Ordering::Relaxed)
