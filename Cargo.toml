@@ -19,8 +19,8 @@ license = "Apache-2.0"
 repository = "https://github.com/axio-sh/axio"
 
 [profile.release]
-# Use size optimization for the core, but keep JSON parsing at 3:
-# opt-level s everywhere slowed the 1,000-turn resume (#232).
+# Smaller code than opt-level 3. JSON parsing and the session loop stay
+# at 3: opt-level s everywhere slowed the 1,000-turn resume (#232).
 # ryu is not in this tree; zmij is the formatter serde_json uses, and
 # serde_core is where serde's derive runtime lives. Esc is the TUI path,
 # so axio-tui stays at 3 as well.
@@ -31,7 +31,7 @@ strip = true
 panic = "abort"
 
 [profile.release.package.axio-core]
-opt-level = "s"
+opt-level = 3
 
 [profile.release.package.axio-tui]
 opt-level = 3
@@ -53,3 +53,8 @@ opt-level = 3
 
 [profile.release.package.zmij]
 opt-level = 3
+
+# Keep session decoding at full speed for the GUI. Optimise the CLI
+# entry point for size without changing the shared core.
+[profile.release.package.axio]
+opt-level = "z"
