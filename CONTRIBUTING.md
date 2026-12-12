@@ -35,8 +35,10 @@ and common home paths. It also flags tracked files matching the root
 
 ## Verification
 
-GitHub Actions runs formatting checks, lint and tests on hosted runners.
-Keep local work to editing, reviewing diffs and Git operations. For behaviour changes,
+GitHub Actions checks formatting, lint and tests on hosted runners.
+Lint and test commands must include `--workspace` so the engine’s tests
+run alongside the root CLI tests. Keep local work to editing, reviewing
+diffs and Git operations. For behaviour changes,
 show the failing regression on the draft before pushing its fix. The CI
 workflow reads repository contents and requires no provider credentials.
 

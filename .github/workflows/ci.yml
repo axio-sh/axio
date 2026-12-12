@@ -39,7 +39,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test and check for leftover temporary files
         shell: python
@@ -51,7 +51,7 @@ jobs:
 
           with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
               env = dict(os.environ, TMPDIR=root, TEMP=root, TMP=root)
-              result = subprocess.run(["cargo", "test", "--locked"], env=env)
+              result = subprocess.run(["cargo", "test", "--locked", "--workspace"], env=env)
               leftovers = sum(1 for _ in pathlib.Path(root).iterdir())
               if leftovers:
                   raise SystemExit(f"Test run left {leftovers} temporary entries behind.")

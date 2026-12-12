@@ -1,4 +1,5 @@
-use std::process::{Command, Output};
+use std::io::{Write, pipe};
+use std::process::{Command, Output, Stdio};
 
 fn axio(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_axio"))
@@ -42,14 +43,11 @@ fn unsupported_input_fails_without_echoing_it() {
     }
 }
 
-fn demo(input: &[u8]) -> Output {
-    use std::io::Write;
-    use std::process::Stdio;
-
+fn demo(input: &[u8], stdout: Stdio) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
         .arg("demo")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .expect("start demo");
@@ -61,7 +59,7 @@ fn demo(input: &[u8]) -> Output {
 
 #[test]
 fn demo_streams_counts_for_only_the_first_line() {
-    let output = demo(b"one two\r\nignored\n");
+    let output = demo(b"one two\r\nignored\n", Stdio::piped());
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"bytes=7 words=2\n");
     assert!(output.stderr.is_empty());
@@ -69,10 +67,27 @@ fn demo_streams_counts_for_only_the_first_line() {
 
 #[test]
 fn demo_rejects_a_truncated_character_without_echoing_the_prompt() {
-    let output = demo(b"sample-prompt\xe2\x82");
+    let output = demo(b"sample-prompt\xe2\x82", Stdio::piped());
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("UTF-8"));
     assert!(!error.contains("sample-prompt"));
+}
+
+#[test]
+fn demo_stops_quietly_on_a_closed_pipe() {
+    let (reader, writer) = pipe().unwrap();
+    drop(reader);
+    let output = demo(b"sample\n", writer.into());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn demo_counts_utf8_bytes_and_words_at_eof() {
+    let output = demo("é\u{2003}two".as_bytes(), Stdio::piped());
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"bytes=8 words=2\n");
+    assert!(output.stderr.is_empty());
 }
