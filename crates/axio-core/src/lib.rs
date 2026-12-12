@@ -87,6 +87,7 @@ pub mod sandbox;
 pub mod scope;
 /// The search module: the Grep and Glob tools.
 pub mod search;
+pub mod secrets;
 /// Sessions: the append-only JSONL transcripts of a conversation.
 pub mod session;
 /// Settings files, project trust and the profiles they point at.
@@ -125,3 +126,10 @@ pub mod workspace;
 /// A loopback HTTP server the tests serve recorded replies from.
 #[cfg(test)]
 mod testserve;
+
+#[cfg(feature = "ordered-json")]
+fn sorted_json(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    value
+}

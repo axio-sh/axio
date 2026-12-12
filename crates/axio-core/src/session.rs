@@ -58,6 +58,8 @@ impl Session {
     }
 
     fn write_line(&mut self, v: &Value) -> Result<(), String> {
+        #[cfg(feature = "ordered-json")]
+        let v = crate::sorted_json(v);
         writeln!(self.file, "{v}").map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }
