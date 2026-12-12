@@ -43,6 +43,10 @@ mod links;
 mod organize;
 mod thread_id;
 
+// Not shown yet: the file view that uses it is a later slice.
+#[allow(dead_code)]
+mod render;
+
 use axio_core::session;
 use std::path::Path;
 
