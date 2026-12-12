@@ -2,7 +2,7 @@ use axio_core::StopToken;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -124,15 +124,17 @@ impl Write for Output<'_> {
 pub(crate) fn diagnostic(message: &str) {
     // The turn may already be terminal. Bound reporting independently of
     // Ctrl+C, including failure to register the handler in the first place.
+    let deadline = Instant::now() + DIAGNOSTIC_LIMIT;
     let line = format!("{message}\n");
     thread::scope(|scope| {
         let _ = operation(|op| {
             let timer = op.clone();
             thread::Builder::new().spawn_scoped(scope, move || {
                 let active = timer.active.lock().unwrap();
+                let remaining = deadline.saturating_duration_since(Instant::now());
                 let (active, _) = timer
                     .done
-                    .wait_timeout_while(active, DIAGNOSTIC_LIMIT, |active| *active)
+                    .wait_timeout_while(active, remaining, |active| *active)
                     .unwrap();
                 if *active {
                     drop(active);
@@ -142,7 +144,7 @@ pub(crate) fn diagnostic(message: &str) {
             #[cfg(test)]
             crate::interrupt::enter(crate::interrupt::Phase::Error);
             let mut bytes = line.as_bytes();
-            while !bytes.is_empty() {
+            while !bytes.is_empty() && Instant::now() < deadline {
                 let n = native::write(true, bytes)?;
                 if n == 0 {
                     break;
@@ -152,4 +154,48 @@ pub(crate) fn diagnostic(message: &str) {
             Ok(())
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_wake_cannot_target_the_next_operation() {
+        let old = operation(|op| Ok(op.clone())).unwrap();
+        operation(|current| {
+            assert!(!*old.active.lock().unwrap());
+            thread::scope(|scope| {
+                scope.spawn(|| old.interrupt()).join().unwrap();
+            });
+            assert!(*current.active.lock().unwrap());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn partial_progress_is_kept_without_admitting_a_second_write() {
+        let (turn, cancel) = axio_core::turn();
+        let token = turn.stop_token();
+        let mut accepted = Vec::new();
+        let result = turn.run(
+            "input",
+            |_, stream| stream.text("abc"),
+            |text| {
+                let n = transfer(&token, || {
+                    accepted.push(text.as_bytes()[0]);
+                    Ok(1)
+                })?;
+                cancel.request();
+                transfer(&token, || {
+                    accepted.extend_from_slice(&text.as_bytes()[n..]);
+                    Ok(text.len() - n)
+                })?;
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(axio_core::Stop::Cancelled));
+        assert_eq!(accepted, b"a");
+    }
 }

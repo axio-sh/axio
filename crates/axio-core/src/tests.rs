@@ -241,3 +241,29 @@ fn unwind_drops_the_registration_and_releases_its_resources() {
     assert_eq!(recv.try_recv(), Err(TryRecvError::Disconnected));
     assert_eq!(turn.reject(), Stop::Cancelled);
 }
+
+#[test]
+fn simultaneous_completion_and_cancellation_agree_on_one_result() {
+    for outcome in [Ok(()), Err(Stop::Provider)] {
+        let (turn, cancel) = turn();
+        let state = cancel.0.upgrade().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                cancel.request();
+                cancel.request();
+            });
+            turn.run(
+                "sample",
+                |_, _| {
+                    barrier.wait();
+                    outcome
+                },
+                |_| unreachable!(),
+            )
+        });
+        assert!(result == outcome || result == Err(Stop::Cancelled));
+        assert_eq!(state.outcome.lock().unwrap().result, Some(result));
+    }
+}
