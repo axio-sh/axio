@@ -112,6 +112,7 @@ fn expand(text: &str, root: Option<&Path>) -> String {
 }
 
 impl Config {
+    #[inline(never)]
     pub fn add(&mut self, doc: &Value, root: Option<&Path>, source: &Path) {
         let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) else {
             return;
@@ -220,7 +221,7 @@ pub fn edit_config(path: &Path, name: &str, edit: ConfigEdit) -> Result<(), Stri
     let mut doc = crate::auth::read_whole(path)?;
     let servers = doc
         .entry("mcpServers")
-        .or_insert_with(|| json!({}))
+        .or_insert_with(|| Value::Object(serde_json::Map::new()))
         .as_object_mut()
         .ok_or("mcpServers must be an object")?;
     match edit {
@@ -954,6 +955,7 @@ impl Mcp {
     }
 }
 
+#[inline(never)]
 fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>) {
     let tools = match result {
         Ok(t) => t,
@@ -974,12 +976,10 @@ fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>)
         let name = if let Some((_, _, name)) = prior {
             name.clone()
         } else {
-            let taken: Vec<String> = mcp
-                .specs
-                .iter()
-                .map(|s| s.name.clone())
-                .chain(mcp.reserved.iter().map(|(_, _, name)| name.clone()))
-                .collect();
+            let mut taken: Vec<String> = mcp.specs.iter().map(|s| s.name.clone()).collect();
+            for (_, _, reserved) in &mcp.reserved {
+                taken.push(reserved.clone());
+            }
             tool_name(&server.config.name, original, &taken)
         };
         let mut schema = t["inputSchema"].clone();

@@ -646,13 +646,14 @@ fn panel(term: &ui::Term, title: &str, lines: &[String]) {
     }
 }
 
-/// Lists configured MCP servers and their session controls.
+/// `/mcp`: the configured servers and what each is doing; choosing one
+/// lists its tools, and HTTP servers can be signed in to or out of.
 #[cold]
-pub fn mcp(agent: &mut Agent, term: &mut ui::Term, config: &mut crate::mcp::Config) {
+pub fn mcp(agent: &Agent, term: &mut ui::Term, config: &crate::mcp::Config) {
     if config.servers.is_empty() && config.disabled.is_empty() {
         return note(
             term,
-            "no MCP servers are configured; run `axio mcp add --help`",
+            "no MCP servers are configured; add them to ~/.axio/agent/mcp.json or a project's .mcp.json",
         );
     }
     let running = agent.mcp().servers();
@@ -666,82 +667,96 @@ pub fn mcp(agent: &mut Agent, term: &mut ui::Term, config: &mut crate::mcp::Conf
         config
             .disabled
             .iter()
-            .map(|server| Choice::new(&server.name, format!("disabled · {}", server.transport()))),
+            .map(|server| Choice::new(&server.name, "disabled")),
     );
+
     let keys = term.keys.as_mut().expect("keys");
-    let Some(i) = menu::pick(keys, Picker::new("MCP servers", rows, None), term.color) else {
-        return;
-    };
-    let enabled = i < config.servers.len();
-    let server = if enabled {
-        &config.servers[i]
-    } else {
-        &config.disabled[i - config.servers.len()]
-    };
-    let mut actions = Vec::new();
-    if enabled {
-        actions.push(Choice::new("Show tools", ""));
-    }
-    actions.push(Choice::new(
-        if enabled { "Disable" } else { "Enable" },
-        "for this session",
-    ));
-    if enabled && let Some(url) = &server.url {
-        let signed_in = crate::oauth::signed_in(url);
-        actions.push(Choice::new(
-            if signed_in {
-                "Sign in again"
-            } else {
-                "Sign in"
-            },
-            "opens your browser",
-        ));
-        if signed_in {
-            actions.push(Choice::new("Sign out", "forgets the saved sign-in"));
-        }
-    }
-    let Some(action) = menu::pick(
+    let Some(i) = menu::pick(
         keys,
-        Picker::new(&crate::term::clean(&server.name), actions, None),
+        Picker::new("MCP servers · /mcp enable|disable <name>", rows, None),
         term.color,
     ) else {
         return;
     };
-    if !enabled || action == 1 {
-        if let Err(e) = agent.set_mcp_enabled(server, !enabled) {
-            return note(term, &e);
-        }
-        if enabled {
-            config.disabled.push(config.servers.remove(i));
-            return note(term, "MCP server disabled for this session");
-        }
-        config
-            .servers
-            .push(config.disabled.remove(i - config.servers.len()));
-        return note(term, "MCP server enabled for this session");
-    }
-    let url = server.url.as_deref();
-    let tools: Vec<_> = running
+    let Some(server) = config.servers.get(i) else {
+        return;
+    };
+    let tools: Vec<&crate::tools::ToolSpec> = running
         .iter()
         .find(|r| r.name == server.name)
-        .into_iter()
-        .flat_map(|r| {
+        .map(|r| {
             agent
                 .mcp()
                 .specs
                 .iter()
                 .filter(|t| r.tools.contains(&t.name))
+                .collect()
         })
-        .collect();
-    match (action, url) {
-        (0, _) => show_tools(term, &server.name, &tools),
-        (2, Some(url)) => mcp_sign_in(term, &server.name, url, !tools.is_empty()),
-        (3, Some(url)) => match crate::oauth::logout(url) {
+        .unwrap_or_default();
+    let Some(url) = &server.url else {
+        return show_tools(term, &server.name, &tools);
+    };
+    let signed_in = crate::oauth::signed_in(url);
+    let mut actions = vec![Choice::new(
+        "Show tools",
+        format!(
+            "{} tool{}",
+            tools.len(),
+            if tools.len() == 1 { "" } else { "s" }
+        ),
+    )];
+    actions.push(Choice::new(
+        if signed_in {
+            "Sign in again"
+        } else {
+            "Sign in"
+        },
+        "opens your browser",
+    ));
+    if signed_in {
+        actions.push(Choice::new("Sign out", "forgets the saved sign-in"));
+    }
+    let keys = term.keys.as_mut().expect("keys");
+    match menu::pick(
+        keys,
+        Picker::new(&crate::term::clean(&server.name), actions, None),
+        term.color,
+    ) {
+        Some(0) => show_tools(term, &server.name, &tools),
+        Some(1) => mcp_sign_in(term, &server.name, url, !tools.is_empty()),
+        Some(2) => match crate::oauth::logout(url) {
             Ok(_) => note(term, &format!("signed out of {}", server.name)),
             Err(e) => note(term, &format!("axio: {e}")),
         },
         _ => {}
     }
+}
+
+#[cold]
+pub fn toggle_mcp(agent: &mut Agent, term: &ui::Term, config: &mut crate::mcp::Config, args: &str) {
+    let Some((action, name)) = args.split_once(' ') else {
+        return note(term, "usage: /mcp enable|disable <name>");
+    };
+    let (from, into, enabled) = match action {
+        "enable" => (&mut config.disabled, &mut config.servers, true),
+        "disable" => (&mut config.servers, &mut config.disabled, false),
+        _ => return note(term, "usage: /mcp enable|disable <name>"),
+    };
+    let Some(i) = from.iter().position(|server| server.name == name.trim()) else {
+        return note(term, "no MCP server to change with that name; see /mcp");
+    };
+    if let Err(e) = agent.set_mcp_enabled(&from[i], enabled) {
+        return note(term, &e);
+    }
+    into.push(from.remove(i));
+    note(
+        term,
+        if enabled {
+            "MCP server enabled for this session"
+        } else {
+            "MCP server disabled for this session"
+        },
+    );
 }
 
 fn show_tools(term: &ui::Term, server: &str, tools: &[&crate::tools::ToolSpec]) {

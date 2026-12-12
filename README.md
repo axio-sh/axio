@@ -643,8 +643,9 @@ Commands:
   the way tool output is, so it sees what you saw. These are your commands,
   so the `sandbox` module does not apply to them.
 - `/mcp` lists MCP servers with their state (tools and transport, signed in,
-  disabled, needs sign-in, or disconnected). Choose a server to show its tools,
-  enable or disable it for the current session, or manage its HTTP sign-in.
+  disabled, needs sign-in, or disconnected). Choose a server to show its tools
+  or manage its HTTP sign-in. Use `/mcp enable <name>` or `/mcp disable <name>`
+  to change whether a server is available for the current session.
 - `/skills` lists skills and commands, the ones you can run first; Enter runs
   one, or shows where a model-only skill lives. `/agents` lists sub-agent
   roles and shows one in full. `/hooks` lists hooks by event with their

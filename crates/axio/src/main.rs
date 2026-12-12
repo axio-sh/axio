@@ -235,7 +235,9 @@ fn mcp_config(action: &str, args: &[String]) -> Result<ExitCode, String> {
     let mut args = args.iter().map(String::as_str);
     let mut project = false;
     let mut name = None;
-    let mut env = serde_json::Map::new();
+    use serde_json::{Map, Value};
+
+    let mut env = Map::new();
     while let Some(arg) = args.next() {
         match arg {
             "--project" => project = true,
@@ -244,7 +246,7 @@ fn mcp_config(action: &str, args: &[String]) -> Result<ExitCode, String> {
                 if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
                     return Err("--env needs a variable name".into());
                 }
-                env.insert(key.into(), serde_json::Value::String(format!("${{{key}}}")));
+                env.insert(key.into(), Value::String(format!("${{{key}}}")));
             }
             "--" if action == "add" => break,
             arg if !arg.starts_with('-') && !arg.is_empty() && name.is_none() => name = Some(arg),
@@ -269,8 +271,12 @@ fn mcp_config(action: &str, args: &[String]) -> Result<ExitCode, String> {
     let edit = match action {
         "add" => {
             let command = args.next().filter(|s| !s.is_empty()).ok_or(MCP_USAGE)?;
-            let args = args.collect::<Vec<_>>();
-            mcp::ConfigEdit::Add(serde_json::json!({"command": command, "args": args, "env": env}))
+            let argv = args.map(|arg| Value::String(arg.into())).collect();
+            let mut entry = Map::new();
+            entry.insert("command".into(), Value::String(command.into()));
+            entry.insert("args".into(), Value::Array(argv));
+            entry.insert("env".into(), Value::Object(env));
+            mcp::ConfigEdit::Add(Value::Object(entry))
         }
         "remove" => mcp::ConfigEdit::Remove,
         "enable" => mcp::ConfigEdit::Enabled(true),

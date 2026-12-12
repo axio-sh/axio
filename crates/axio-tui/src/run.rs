@@ -776,9 +776,13 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             },
             ("/fast", _) => eprintln!("{}", term.dim(&toggle_fast(&mut agent))),
             ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
-            ("/mcp", _) => {
+            ("/mcp", args) => {
                 agent.join_mcp(&mut term);
-                interactive::mcp(&mut agent, &mut term, &mut servers);
+                if args.is_empty() {
+                    interactive::mcp(&agent, &mut term, &servers);
+                } else {
+                    interactive::toggle_mcp(&mut agent, &term, &mut servers, args);
+                }
             }
             ("/skills", _) => {
                 if let Some(run) = interactive::skills(&mut term, &library) {
