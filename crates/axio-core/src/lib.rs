@@ -51,6 +51,9 @@ pub mod import;
 /// The MCP stdio client: `mcp__<server>__<tool>` tools from configured
 /// servers, over a process's stdin and stdout.
 pub mod mcp;
+/// Private, reviewable local memory for suite pieces that opt in.
+#[cfg(feature = "memory")]
+pub mod memory;
 /// The messages of a conversation, and the blocks they are made of.
 pub mod message;
 /// OAuth sign-in for remote MCP servers, and opening the user's browser for
@@ -88,6 +91,7 @@ pub mod sandbox;
 pub mod scope;
 /// The search module: the Grep and Glob tools.
 pub mod search;
+pub mod secrets;
 /// Sessions: the append-only JSONL transcripts of a conversation.
 pub mod session;
 /// Settings files, project trust and the profiles they point at.
@@ -104,6 +108,8 @@ pub mod subagent;
 pub mod text;
 /// The TOML subset other harnesses' configs use.
 pub mod toml_lite;
+/// Tool result text shared by emitters and front ends.
+pub mod tool_status;
 /// The tool types the harness and its modules share.
 pub mod tool_types;
 /// Read, Write, Edit and Bash, and the modules' tools.
@@ -124,3 +130,10 @@ pub mod workspace;
 /// A loopback HTTP server the tests serve recorded replies from.
 #[cfg(test)]
 mod testserve;
+
+#[cfg(feature = "ordered-json")]
+fn sorted_json(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    value
+}

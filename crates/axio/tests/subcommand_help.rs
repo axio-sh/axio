@@ -41,6 +41,8 @@ const COMMANDS: &[&[&str]] = &[
     &["mcp", "logout", "x"],
     &["work"],
     &["work", "--json", "fix it"],
+    &["sessions"],
+    &["sessions", "--search", "parser"],
     &["settings"],
     &["settings", "set", "effort", "high"],
     &["settings", "--project", "set", "effort", "high"],
