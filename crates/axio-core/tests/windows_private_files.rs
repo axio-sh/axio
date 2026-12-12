@@ -32,30 +32,46 @@ impl Drop for Fixture {
 }
 
 fn assert_private(path: &Path) {
-    let result = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            r#"
-            $ErrorActionPreference = 'Stop'
-            $acl = Get-Acl -LiteralPath $env:AXIO_TEST_ACL_PATH
-            $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-            $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-            if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
-                $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow') {
-                Write-Error 'Expected a protected DACL with one grant to the current user'
-            }
-            "#,
-        ])
-        .env("AXIO_TEST_ACL_PATH", path)
+    let dacl_file = path.with_extension("acl");
+    let result = Command::new("icacls")
+        .arg(path)
+        .arg("/save")
+        .arg(&dacl_file)
         .output()
         .unwrap();
     assert!(
         result.status.success(),
-        "{}: {}",
-        path.file_name().unwrap().to_string_lossy(),
+        "could not read the fixture DACL: {}",
         String::from_utf8_lossy(&result.stderr)
+    );
+    // icacls writes the file name followed by its DACL in UTF-16LE SDDL.
+    let raw = std::fs::read(&dacl_file).unwrap();
+    std::fs::remove_file(&dacl_file).unwrap();
+    let wide: Vec<_> = raw
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let text = String::from_utf16(&wide).unwrap();
+    let dacl = text
+        .lines()
+        .find(|line| line.starts_with("D:"))
+        .expect("DACL in icacls output");
+    let user = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(user.status.success());
+    let user = String::from_utf8_lossy(&user.stdout);
+    let sid = user
+        .split('"')
+        .find(|part| part.starts_with("S-1-"))
+        .expect("current user SID");
+    let (flags, ace) = dacl.split_once('(').expect("DACL has an ACE");
+    assert!(
+        flags.starts_with("D:P")
+            && (ace == format!("A;;FA;;;{sid})") || ace == format!("A;;0x1f01ff;;;{sid})")),
+        "{} must have a protected DACL with one full-access grant to the current user",
+        path.file_name().unwrap().to_string_lossy()
     );
 }
 
