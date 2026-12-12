@@ -82,10 +82,114 @@ windows each. [Routine CI on the same revision](https://github.com/axio-sh/axio/
 queued for 2 s per job and ran for 20, 16 and 34 s on attempt 1. Record time
 from review readiness to verified merge after post-merge CI passes.
 
+## Interruptible stdio · 12 December 2026 UTC
+
+[Run 49032277610, attempt 1](https://github.com/axio-sh/axio/actions/runs/49032277610/attempts/1)
+compared [main at e58f5b0](https://github.com/axio-sh/axio/commit/e58f5b0aee023b8b3f91299a0b7d0fe418f500cd)
+with [CLI and harness 050f7dd](https://github.com/axio-sh/axio/commit/050f7dd107bba349dce058544445edf613d4a887).
+Each job alternated the two executables on one machine. The arrows
+compare separate distributions. Warm launch has 200 observations per
+flag and build. For 30 demos the p95 is the second slowest observation.
+The first launch had uncontrolled cache state. See the job summaries
+for all samples in aggregate, including spread and first uses.
+
+| Before → after | [Linux x64](https://github.com/axio-sh/axio/actions/runs/49032277610/job/150818845056) | [macOS arm64](https://github.com/axio-sh/axio/actions/runs/49032277610/job/150818845095) | [Windows x64](https://github.com/axio-sh/axio/actions/runs/49032277610/job/150818844860) |
+| --- | ---: | ---: | ---: |
+| Warm help p95, ms | 0.524 → 0.536 | 2.76 → 2.79 | 5.44 → 5.43 |
+| Warm version p95, ms | 0.546 → 0.552 | 3.23 → 3.32 | 5.24 → 5.33 |
+| Demo prefix median, ms | 0.710 → 0.722 | 12.09 → 12.03 | 4.98 → 5.12 |
+| Demo prefix p95, ms | 0.770 → 0.788 | 13.29 → 14.00 | 6.08 → 6.13 |
+| Demo exit p95, ms | 1001 → 1001 | 1174 → 1162 | 1014 → 1019 |
+| Maximum peak, MiB | 3.10 → 3.10 | 5.78 → 5.77 | 4.01 → 4.04 |
+| Stripped bytes | 431,440 → 451,952 | 395,984 → 413,088 | 186,880 → 217,088 |
+| Fresh build, s | 2.20 → 2.28 | 4.18 → 2.04 | 4.06 → 3.08 |
+| Unique dependencies | 7 → 7 | 11 → 11 | 4 → 4 |
+
+The lockfile is unchanged. The CLI now uses the existing platform
+bindings directly. Counts include Core and build dependencies. Feature
+changes and code changes are measured together. There was one build per
+revision after dependency resolution, main first. Build order and runner
+noise limit comparisons. No conclusion about cold launch or repeatable
+speedups follows from these measurements.
+
+| New runtime only | Linux | macOS | Windows |
+| --- | ---: | ---: | ---: |
+| Event to flush p95, ms | 0.0084 | 0.0106 | 0.0573 |
+| Silent interrupt to reap p95, ms | 0.275 | 0.372 | 19.67 |
+| Growth per 100 turns, KiB | 0, 0, 0 | 112, 112, 112 | 0, 0, 0 |
+| Idle CPU per 30 seconds, % core | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+
+All starting goals were met in these checks. All binaries stayed below
+512 KiB. Stretch misses were macOS and Windows launch and peak memory,
+macOS growth, Windows interruption and Windows routine CI. The macOS
+growth was seven 16 KiB pages per trial. Windows interruption ranged from
+3.44 to 92.08 ms with a 4.22 ms interquartile range. Its separate trigger
+transport p95 was 0.409 ms. These fixtures have no same-run control.
+
+All jobs used the images and Rust version in the Stage 02.1 table.
+Observed clock steps were 17, 41 and 100 ns respectively. No samples
+failed or were excluded. The fixture directories were empty. Performance
+jobs queued for 1, 1 and 2 s and ran for 178, 183 and 356 s.
+[Routine CI on the measured commit](https://github.com/axio-sh/axio/actions/runs/49032274673)
+queued for 1, 1 and 2 s and ran for 23, 17 and 53 s on attempt 1.
+A subsequent test change restored console handles and moved the
+Windows test rendezvous directly before the console read. The comparison
+above identifies the exact measured commit. Later changes to Windows
+console output, Unix retries and fragment delivery affect release code.
+The pipe timings did not exercise a nonblocking readiness race.
+A new dispatch compares the reviewed head against `e58f5b0`.
+
+### Focused follow-ups
+
+[macOS retention](https://github.com/axio-sh/axio/actions/runs/49033559622)
+used [e532931](https://github.com/axio-sh/axio/commit/e5329314a7521b216a06d2662cb9ec9f1bf85af1)
+on `974fe8a`. Four alternating pairs of fresh processes compared locked
+stdout with interruptible output in one arm64 release test binary. Each
+child completed ten warm-ups and 1,000 in-process turns with synthetic
+input, two flushes per turn and no provider delay or dispatcher. At 100 turns
+median resident growth was 48 KiB (32–64) and 80 KiB (32–128) respectively.
+The latter exceeds the 64 KiB stretch goal. A separate four pairs also
+sampled allocator counters. Live bytes, block count and allocated bytes
+showed no net change at any checkpoint. In all 16 children the resident
+readings at turns 500 and 1,000 matched. This leaves the cause
+of the early growth open. Page size was 16 KiB.
+
+[Linux stderr experiment](https://github.com/axio-sh/axio/actions/runs/49034065216)
+used [3b438aa](https://github.com/axio-sh/axio/commit/3b438aad829a6e0954983e1ddbf9cb25e159ae8f)
+on `974fe8a` with Rust 1.98.1, x64 Ubuntu 26 image 20261129.15.1. The
+release fixture alternated 30 pairs per condition. The test-only 5 ms
+budget applied solely to the interruption message. Times below run from
+SIGINT request to reap, including watchdog shutdown. Each cell gives
+median / nearest-rank p95 in ms and the count of complete diagnostics.
+
+| Reader | 100 ms budget | 5 ms budget |
+| --- | ---: | ---: |
+| Draining | 0.295 / 0.347, 30/30 | 0.290 / 0.369, 30/30 |
+| Full until exit | 100.54 / 100.61, 0/30 | 5.34 / 5.93, 0/30 |
+| Starts draining ≥20 ms after SIGINT request | 20.35 / 20.39, 30/30 | 5.34 / 5.37, 0/30 |
+
+All 180 children returned 130 without a suffix and confirmed provider
+cleanup. No samples were excluded. The shorter budget saved a paired
+median of 95.20 ms on a full pipe but lost every delayed diagnostic.
+The CLI retains the 100 ms budget. These results cover a
+single Linux runner. The linked experiment commits each accept their
+full SHA through the manual CI input `retention_sha` or `diagnostic_sha`,
+respectively, on a temporary branch pointing at the experiment.
+
+The [release stress run](https://github.com/axio-sh/axio/actions/runs/49034320838)
+uses the source of `c3b36ca` with a temporary workflow at
+[`6829e84`](https://github.com/axio-sh/axio/commit/6829e845d7ba3ca866f21d892c754a953b1f97bb)
+and the `stress_sha` input. It builds stripped executables alongside
+`974fe8a` and repeats the focused cancellation tests with one and four
+test threads. These runs do not measure startup or console rendering.
+
 ## Reproduce on hosted runners
 
-Use a reviewed branch containing this workflow and the same runtime inputs.
-From that checkout, dispatch once with the full expected branch head.
+Use a reviewed branch containing this workflow and the same runtime
+inputs. The current comparison uses the previous offline CLI on main at
+`e58f5b0` as `setup` and the dispatch commit as `runtime`. The original
+Stage 02.1 comparison used the harness linked in its record above.
+From the reviewed checkout, dispatch once with the full expected head.
 
 ```sh
 branch=$(git branch --show-current)
@@ -95,9 +199,10 @@ gh workflow run ci.yml --repo axio-sh/axio --ref "$branch" -f baseline_sha="$sha
 
 Verify the run's head and attempt. An empty input runs ordinary CI.
 The [runner](../.github/ci/performance.py) checks the workflow, dispatch and
-checkout SHAs before building. A change to the runtime sources, toolchain,
-lockfile or non-fixture manifest requires reviewing the measurement inputs
-again. Each platform uses its own runner and isolated temporary targets.
+checkout SHAs before building. The runner pins the Git objects for
+`src`, `crates` and the root manifest. It requires the original toolchain
+and lockfile. Review input changes before updating these pins. Each
+platform uses its own runner and isolated temporary targets.
 
 Read each job summary for revisions, environment, first uses, counts,
 median, nearest-rank p95, range and interquartile range. Small sets show
@@ -110,18 +215,22 @@ are discarded. Temporary samples stay on the runner.
   Time direct process creation through the parent's first one-byte pipe
   read. Validate the remaining bytes, stderr and exit. Each flag has
   one first use, 30 pilot and 200 warm samples per binary. Help goes first.
-  Version follows all help trials. Cache state is uncontrolled. Help grew
-  from 121 to 203 bytes including LF with the demo usage and entry.
-- **Demo.** Run the actual runtime executable 30 times with `one two` and LF.
+  Version follows all help trials. Cache state is uncontrolled. Both
+  versions now have identical output. Only the original Stage 02.1
+  comparison changed help from 121 to 203 bytes including LF.
+- **Demo.** Alternate the two actual executables, 30 runs each with
+  `one two` and LF. The original comparison had no demo on the setup side.
   All timestamps start before spawn. Record input write completion, first
   byte, complete `bytes=7` while still running, and reaping. Require the
   exact suffix ` words=2` and LF, empty stderr and exit 0. Total time includes
   the deliberate one-second wait. Pipe receipt cannot measure terminal paint.
 - **Internal timing.** The [release test fixture](../src/interrupt/performance.rs)
   uses the real prompt reader, turn, signal handler and output writer.
-  Its 30 pilot and 200 warm children measure reading through validation,
-  preparation through provider entry (including handler registration),
-  formatting to first event, then `Stream::text` through successful flush.
+  Its 30 pilot and 200 warm children measure registration through input
+  validation, preparation through provider entry, formatting to first
+  event, then `Stream::text` through successful flush. Registration
+  moved from preparation to validation. Windows now starts the trigger
+  thread during preparation. Compare these intervals only within a run.
   There is no separate request builder. The test banner warms stdout.
   Keep these intervals separate from uninstrumented parent observations.
 - **Interruption.** After the prefix and readiness marker the provider waits
@@ -133,8 +242,9 @@ are discarded. Temporary samples stay on the runner.
   diagnostic, no suffix and exit 130. Timing includes draining, exit
   bookkeeping and watchdog shutdown. Windows also joins the trigger
   thread and writes its timestamp. There is no polling interval.
-  [Pre-registration and blocked-write limits](architecture.md#interruption)
-  still apply.
+  The silent-provider benchmark uses draining output. Separate
+  [blocked I/O tests](architecture.md#verification) establish correctness
+  without measuring cancellation latency on a full pipe.
 - **Idle.** Three more children wait for 30 seconds each. Sample process
   user plus kernel CPU from the parent at both ends, including the
   dispatcher. Divide the delta by monotonic elapsed time and multiply
@@ -146,7 +256,7 @@ are discarded. Temporary samples stay on the runner.
   Core turns in one process after ten warm-ups and a probe warm-up.
   Repeat in three fresh processes. Each turn validates input and writes
   both fragments without the delay or repeated signal registration.
-  The CLI only runs one turn. Pages, allocator reuse, shared mappings
+  The CLI runs one turn. Pages, allocator reuse, shared mappings
   and OS reclamation limit this proxy for retention.
 
 [Native counters](../src/interrupt/performance/system.rs) differ by platform.

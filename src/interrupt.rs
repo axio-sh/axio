@@ -21,7 +21,10 @@ fn run_child() -> ! {
 
     // Separate the turn's stdout from libtest's banner.
     println!("\nbegin");
+    let turn = crate::start_turn().unwrap();
+    let token = turn.stop_token();
     let code = super::run_turn(
+        turn,
         "one two",
         |_, stream| {
             let _provider = Provider;
@@ -30,7 +33,7 @@ fn run_child() -> ! {
             stream.wait_until(None)?;
             stream.text(" words=2\n")
         },
-        io::stdout().lock(),
+        |text| crate::stdio::output(&token, text),
     );
 
     #[cfg(windows)]
@@ -40,11 +43,16 @@ fn run_child() -> ! {
 
 #[cfg(windows)]
 fn console_interrupt() -> u64 {
+    io::stdin().read_exact(&mut [0]).unwrap();
+    generate_interrupt()
+}
+
+#[cfg(windows)]
+fn generate_interrupt() -> u64 {
     use windows_sys::Win32::System::Console::{
         CTRL_C_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler,
     };
 
-    io::stdin().read_exact(&mut [0]).unwrap();
     let mut pid = 0;
     // CTRL_C_EVENT targets the entire console. Refuse to signal any other process.
     unsafe {
@@ -144,3 +152,8 @@ fn interrupt_after_first_fragment() {
 }
 
 mod performance;
+mod stdio;
+#[cfg(windows)]
+mod windows;
+
+pub(crate) use stdio::{Phase, enter, simulate_missed_wake};

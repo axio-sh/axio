@@ -1,5 +1,5 @@
 use super::{Provider, Reap, WATCHDOG, isolated_command};
-use crate::{read_prompt, run_turn, write_fragment};
+use crate::{read_prompt, run_turn};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
@@ -140,7 +140,7 @@ fn launch(exe: &std::ffi::OsStr, flag: &str, expected: &[u8]) -> u128 {
     elapsed
 }
 
-fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
+fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
     let mut command = Command::new(exe);
     command.arg("demo");
     let (times, end) = trial(
@@ -165,55 +165,35 @@ fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
         suffix.as_bytes(),
         stderr.as_bytes()
     ));
-    for (name, time) in [
+    for (metric, time) in [
         ("input", sent),
         ("byte", byte),
         ("prefix", prefix),
         ("exit", end.reaped),
     ] {
-        writeln!(samples, "demo.{name} {}", (time - start).as_nanos()).unwrap();
+        let ns = (time - start).as_nanos();
+        writeln!(samples, "{name}.demo.{metric} {ns}").unwrap();
     }
     #[cfg(unix)]
     let peak = end.peak;
     #[cfg(windows)]
     let peak = system::peak(&end.child).unwrap();
     assert!(peak > 0);
-    writeln!(samples, "peak {peak}").unwrap();
-}
-
-struct TimedWriter<'a> {
-    output: io::StdoutLock<'a>,
-    flushed: &'a Cell<Option<Instant>>,
-}
-
-impl Write for TimedWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.output.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.output.flush()?;
-        self.flushed.set(Some(Instant::now()));
-        Ok(())
-    }
+    writeln!(samples, "{name}.peak {peak}").unwrap();
 }
 
 fn gated_child() -> ! {
-    let mut stdin = io::stdin().lock();
-    // The Windows trigger cannot read until read_prompt releases this lock.
+    println!("\nbegin");
+    let flushed = Cell::new(None::<Instant>);
+    let start = Instant::now();
+    let turn = crate::start_turn().unwrap();
+    let token = turn.stop_token();
+    let prompt = read_prompt(crate::stdio::input(&token)).unwrap();
+    let validated = Instant::now();
     #[cfg(windows)]
     let trigger = thread::spawn(super::console_interrupt);
-    println!("\nbegin");
-    let flushed = Cell::new(None);
-    let sink = TimedWriter {
-        output: io::stdout().lock(),
-        flushed: &flushed,
-    };
-    let start = Instant::now();
-    let prompt = read_prompt(&mut stdin).unwrap();
-    let validated = Instant::now();
-    drop(stdin);
     let code = run_turn(
+        turn,
         &prompt,
         |prompt, stream| {
             let invoked = Instant::now();
@@ -229,7 +209,11 @@ fn gated_child() -> ! {
             stream.wait_until(None)?;
             stream.text(" words=2\n")
         },
-        sink,
+        |text| {
+            crate::stdio::output(&token, text)?;
+            flushed.set(Some(Instant::now()));
+            Ok(())
+        },
     );
     #[cfg(windows)]
     eprintln!("{}", trigger.join().unwrap());
@@ -331,20 +315,19 @@ fn gated(samples: &mut File, phase: &str) {
 
 fn growth_child() -> ! {
     println!("\nbegin");
-    let mut output = io::stdout().lock();
-    let mut turn = || {
+    let turn = || {
         let prompt = read_prompt(INPUT).unwrap();
-        axio_core::turn()
-            .0
-            .run(
-                &prompt,
-                |prompt, stream| {
-                    stream.text(&format!("bytes={}", prompt.len()))?;
-                    stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
-                },
-                |text| write_fragment(&mut output, text),
-            )
-            .unwrap();
+        let (turn, _) = axio_core::turn();
+        let token = turn.stop_token();
+        turn.run(
+            &prompt,
+            |prompt, stream| {
+                stream.text(&format!("bytes={}", prompt.len()))?;
+                stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
+            },
+            |text| crate::stdio::output(&token, text),
+        )
+        .unwrap();
     };
     for _ in 0..10 {
         turn();
@@ -419,36 +402,31 @@ fn baseline() {
     let counters = system::precision().unwrap();
     writeln!(samples, "precision {counters} clock_step_ns={step}").unwrap();
 
-    let setup_help = b"Axio
-
-Usage: axio [--help | --version]
-
-  -h, --help       Show this help
-  -V, --version    Print the installed version
-";
-    let runtime_help = format!("{}\n", crate::HELP);
+    let help = format!("{}\n", crate::HELP);
     let version = b"axio 0.0.1\n";
-    for flag in ["help", "version"] {
+    for (flag, expected) in [("help", help.as_bytes()), ("version", version.as_slice())] {
         let arg = format!("--{flag}");
         for (phase, count) in [("first", 1), ("pilot", 30), ("warm", 200)] {
             for i in 0..count {
-                let mut pair = [
-                    ("setup", &setup, setup_help.as_slice()),
-                    ("runtime", &runtime, runtime_help.as_bytes()),
-                ];
+                let mut pair = [("setup", &setup), ("runtime", &runtime)];
                 if i % 2 == 1 {
                     pair.reverse();
                 }
-                for (name, exe, help) in pair {
-                    let expected = if flag == "help" { help } else { version };
+                for (name, exe) in pair {
                     let ns = launch(exe, &arg, expected);
                     writeln!(samples, "{name}.{flag}.{phase} {ns}").unwrap();
                 }
             }
         }
     }
-    for _ in 0..30 {
-        demo(&runtime, &mut samples);
+    for i in 0..30 {
+        let mut pair = [("setup", &setup), ("runtime", &runtime)];
+        if i % 2 == 1 {
+            pair.reverse();
+        }
+        for (name, exe) in pair {
+            demo(name, exe, &mut samples);
+        }
     }
     for (phase, count) in [("pilot", 30), ("warm", 200), ("idle", 3)] {
         for _ in 0..count {

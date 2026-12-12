@@ -1,4 +1,4 @@
-use super::{MAX_PROMPT, read_prompt, write_fragment};
+use super::{MAX_PROMPT, read_prompt, stdio::send_all};
 use std::io::{self, BufReader, Write};
 
 #[test]
@@ -32,6 +32,7 @@ fn oversize_input_is_rejected_without_reading_to_eof() {
 struct ShortWriter {
     bytes: Vec<u8>,
     fail_write: bool,
+    flushed: bool,
 }
 
 impl Write for ShortWriter {
@@ -44,6 +45,7 @@ impl Write for ShortWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.flushed = true;
         Err(io::Error::other("flush failed"))
     }
 }
@@ -54,6 +56,7 @@ fn partial_writes_and_flush_failures_reach_the_turn() {
         let mut writer = ShortWriter {
             bytes: Vec::new(),
             fail_write,
+            flushed: false,
         };
         let (turn, _) = axio_core::turn();
         let result = turn.run(
@@ -62,9 +65,13 @@ fn partial_writes_and_flush_failures_reach_the_turn() {
                 stream.text("abc")?;
                 panic!("continued after output failure");
             },
-            |text| write_fragment(&mut writer, text),
+            |text| {
+                send_all(text.as_bytes(), |part| writer.write(part))?;
+                writer.flush()
+            },
         );
         assert_eq!(result, Err(axio_core::Stop::Output));
+        assert_eq!(writer.flushed, !fail_write);
         assert_eq!(writer.bytes, if fail_write { &b"a"[..] } else { b"abc" });
     }
 }
@@ -79,7 +86,10 @@ fn provider_failure_preserves_only_the_flushed_prefix() {
             stream.text("prefix")?;
             Err(axio_core::Stop::Provider)
         },
-        |text| write_fragment(&mut bytes, text),
+        |text| {
+            send_all(text.as_bytes(), |part| bytes.write(part))?;
+            bytes.flush()
+        },
     );
     cancel.request();
     assert_eq!(result, Err(axio_core::Stop::Provider));

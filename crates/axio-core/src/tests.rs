@@ -44,7 +44,7 @@ fn late_cancellation_cannot_replace_a_completed_result() {
         let result = turn.run("sample", |_, _| outcome, |_| unreachable!());
         cancel.request();
         assert_eq!(result, outcome);
-        assert_eq!(*state.outcome.lock().unwrap(), Some(outcome));
+        assert_eq!(state.outcome.lock().unwrap().result, Some(outcome));
     }
 }
 
@@ -181,10 +181,89 @@ fn cancellation_wakes_an_already_parked_waiter() {
         let start = Instant::now();
         let (outcome, _) = state
             .changed
-            .wait_timeout_while(outcome, WATCHDOG, |value| value.is_none())
+            .wait_timeout_while(outcome, WATCHDOG, |value| value.result.is_none())
             .unwrap();
         // The predicate can become false even if only the watchdog woke us.
         assert!(start.elapsed() < WATCHDOG);
-        assert_eq!(*outcome, Some(Err(Stop::Cancelled)));
+        assert_eq!(outcome.result, Some(Err(Stop::Cancelled)));
     });
+}
+
+#[test]
+fn rejection_and_interruption_preserve_the_first_result() {
+    for first in [Stop::Cancelled, Stop::Input] {
+        let (turn, cancel) = turn();
+        let state = cancel.0.upgrade().unwrap();
+        if first == Stop::Cancelled {
+            cancel.request();
+        }
+        assert_eq!(turn.reject(), first);
+        cancel.request();
+        assert_eq!(state.check(), Err(first));
+    }
+}
+
+#[test]
+fn only_the_live_registration_wakes_once_outside_the_mutex() {
+    let (turn, cancel) = turn();
+    let token = turn.stop_token();
+    let stale = token.register(|| panic!("stale wake")).unwrap();
+    let (send, recv) = mpsc::channel();
+    let repeated = cancel.clone();
+    let _active = token
+        .register(move || {
+            repeated.request();
+            send.send(()).unwrap();
+        })
+        .unwrap();
+    drop(stale);
+    cancel.request();
+    cancel.request();
+    recv.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(recv.try_recv(), Err(TryRecvError::Empty));
+    assert!(token.register(|| unreachable!()).is_err());
+    drop(turn);
+    assert!(cancel.0.upgrade().is_none());
+    assert!(token.register(|| unreachable!()).is_err());
+}
+
+#[test]
+fn unwind_drops_the_registration_and_releases_its_resources() {
+    let (turn, cancel) = turn();
+    let token = turn.stop_token();
+    let (send, recv) = mpsc::channel::<()>();
+    let panic = std::panic::catch_unwind(move || {
+        let _guard = token.register(move || send.send(()).unwrap()).unwrap();
+        panic!("abort operation");
+    });
+    assert!(panic.is_err());
+    cancel.request();
+    assert_eq!(recv.try_recv(), Err(TryRecvError::Disconnected));
+    assert_eq!(turn.reject(), Stop::Cancelled);
+}
+
+#[test]
+fn simultaneous_completion_and_cancellation_agree_on_one_result() {
+    for outcome in [Ok(()), Err(Stop::Provider)] {
+        let (turn, cancel) = turn();
+        let state = cancel.0.upgrade().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                cancel.request();
+                cancel.request();
+            });
+            turn.run(
+                "sample",
+                |_, _| {
+                    barrier.wait();
+                    outcome
+                },
+                |_| unreachable!(),
+            )
+        });
+        assert!(result == outcome || result == Err(Stop::Cancelled));
+        assert_eq!(state.outcome.lock().unwrap().result, Some(result));
+    }
 }
