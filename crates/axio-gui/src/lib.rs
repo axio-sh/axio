@@ -20,8 +20,10 @@ pub mod components;
 mod markdown;
 mod prompt;
 pub mod theme;
+pub mod tools;
 pub mod transcript;
 mod turn;
+mod usage;
 mod window;
 
 use axio_core::session;
