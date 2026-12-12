@@ -127,9 +127,6 @@ jobs:
       # check here, and Linux needs system libraries for it.
       - run: cargo clippy --workspace --exclude axio-gui --all-targets --locked -- -D warnings
       - run: cargo test --workspace --exclude axio-gui --locked
-      - run: cargo clippy -p axio-core --features memory --all-targets --locked -- -D warnings
-      - run: cargo test -p axio-core --features memory --locked --lib memory::
-      - run: cargo test -p axio-core --features memory --locked --doc memory::
       # The PowerShell installer, against a release served from a local folder.
       - if: runner.os == 'Windows'
         shell: bash
@@ -140,6 +137,9 @@ jobs:
       - run: cargo build -p axio --no-default-features --locked
       - run: cargo clippy -p axio --no-default-features --all-targets --locked -- -D warnings
       - run: cargo test -p axio --no-default-features --locked
+      - run: cargo clippy -p axio-core --features memory --all-targets --locked -- -D warnings
+      - run: "cargo test -p axio-core --features memory --locked --lib memory::"
+      - run: "cargo test -p axio-core --features memory --locked --doc memory::"
       - name: Check that CLI-only axio has no TUI dependency
         shell: bash
         run: |
