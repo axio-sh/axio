@@ -1,3 +1,4 @@
+use crate::changes::Log;
 use crate::compact;
 use crate::message::{Block, Message};
 use crate::tool_status::INTERRUPTED_BEFORE_RUN;
@@ -80,7 +81,7 @@ impl Session {
             }
         };
         let mut session = Session::open(path)?;
-        session.write_line(&json!({
+        session.write_json(&json!({
             "type": "session",
             "version": 1,
             "cwd": cwd.display().to_string(),
@@ -106,16 +107,21 @@ impl Session {
     }
 
     pub fn append(&mut self, m: &Message) -> Result<(), String> {
-        self.write_line(&json!({"type": "message", "message": m}))
+        self.write_json(&json!({"type": "message", "message": m}))
     }
 
-    /// The conversation goes back to its first `keep` messages.
-    pub fn rewind(&mut self, keep: usize) -> Result<(), String> {
-        self.write_line(&json!({"type": "rewind", "keep": keep}))
+    /// The conversation goes back to its first `keep` messages, and with
+    /// `files` the files changed since were put back.
+    pub fn rewind(&mut self, keep: usize, files: bool) -> Result<(), String> {
+        let mut line = json!({"type": "rewind", "keep": keep});
+        if files {
+            line["files"] = true.into();
+        }
+        self.write_json(&line)
     }
 
     pub fn compaction(&mut self, summary: &str) -> Result<(), String> {
-        self.write_line(&json!({"type": "compaction", "summary": summary}))
+        self.write_json(&json!({"type": "compaction", "summary": summary}))
     }
 
     /// Stores `title` beside the transcript, never inside it. Another handle
@@ -128,9 +134,13 @@ impl Session {
         write_sidecar(&self.path, &title)
     }
 
-    fn write_line(&mut self, v: &Value) -> Result<(), String> {
+    fn write_json(&mut self, v: &Value) -> Result<(), String> {
         #[cfg(feature = "ordered-json")]
-        let v = crate::sorted_json(v);
+        let v = &crate::sorted_json(v);
+        self.write_line(v)
+    }
+
+    pub(crate) fn write_line(&mut self, v: &dyn std::fmt::Display) -> Result<(), String> {
         writeln!(self.file, "{v}").map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }
@@ -146,23 +156,36 @@ pub enum Entry {
 /// session applied, and a tool call left without a result by an interrupted
 /// run is closed wherever it sits, so the provider accepts the history.
 pub fn load(path: &Path) -> Result<Vec<Message>, String> {
-    Ok(replay(path, false)?.0)
+    Ok(replay(path, false, None)?.0)
+}
+
+/// `load`, with the file changes the session recorded.
+pub fn load_all(path: &Path) -> Result<(Vec<Message>, Log), String> {
+    let mut log = Log::default();
+    let messages = replay(path, false, Some(&mut log))?.0;
+    log.loaded();
+    Ok((messages, log))
 }
 
 /// Everything said in a session, in order: what came before a compaction is
 /// kept and the compaction marked, and what a rewind took back is left out.
 /// `load` gives the history the model continues from instead.
 pub fn history(path: &Path) -> Result<Vec<Entry>, String> {
-    Ok(replay(path, true)?.1)
+    Ok(replay(path, true, None)?.1)
 }
 
 /// Reads a transcript once for both views, so they cannot disagree about
-/// what a line means. `said` is filled only when `keep_said`.
-fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), String> {
+/// what a line means. `said` is filled only when `keep_said`, and `log`
+/// takes the file changes, through the calls the live agent made.
+fn replay(
+    path: &Path,
+    keep_said: bool,
+    log: Option<&mut Log>,
+) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     // Terminal resume repairs interrupted appends after replaying the last line.
-    replay_records(keep_said, |line| {
+    replay_records(keep_said, log, |line| {
         let n = reader.read_until(b'\n', line).map_err(|e| e.to_string())?;
         if std::str::from_utf8(line).is_err() {
             *line = String::from_utf8_lossy(line).into_owned().into_bytes();
@@ -175,12 +198,14 @@ fn replay(path: &Path, keep_said: bool) -> Result<(Vec<Message>, Vec<Entry>), St
 pub(crate) fn replay_reader(
     mut reader: impl BufRead,
     keep_said: bool,
+    log: Option<&mut Log>,
 ) -> Result<(Vec<Message>, Vec<Entry>), String> {
-    replay_records(keep_said, |line| read_record(&mut reader, line))
+    replay_records(keep_said, log, |line| read_record(&mut reader, line))
 }
 
 fn replay_records(
     keep_said: bool,
+    mut log: Option<&mut Log>,
     mut read: impl FnMut(&mut Vec<u8>) -> Result<bool, String>,
 ) -> Result<(Vec<Message>, Vec<Entry>), String> {
     let mut messages = Vec::new();
@@ -202,11 +227,15 @@ fn replay_records(
             Some("message") => {
                 if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
                     close_open_calls(&mut messages, Some(&m));
+                    let prompt = crate::agent::prompt_text(&m).is_some();
                     if keep_said {
                         compact::append(&mut messages, m.clone());
                         said.push((messages.len(), Entry::Said(m)));
                     } else {
                         compact::append(&mut messages, m);
+                    }
+                    if let (Some(log), true) = (log.as_deref_mut(), prompt) {
+                        log.prompt(messages.len() - 1);
                     }
                 }
             }
@@ -214,6 +243,9 @@ fn replay_records(
                 if let Some(summary) = v["summary"].as_str() {
                     close_open_calls(&mut messages, None);
                     compact::apply(&mut messages, summary);
+                    if let Some(log) = log.as_deref_mut() {
+                        log.compact();
+                    }
                     if keep_said {
                         said.push((messages.len(), Entry::Compacted(summary.into())));
                         floor = said.len();
@@ -223,11 +255,19 @@ fn replay_records(
             Some("rewind") => {
                 if let Some(keep) = v["keep"].as_u64() {
                     messages.truncate(keep as usize);
+                    if let Some(log) = log.as_deref_mut() {
+                        log.rewind(keep as usize, v["files"] == true);
+                    }
                     let cut = said[floor..]
                         .iter()
                         .position(|(len, _)| *len > keep as usize)
                         .map_or(said.len(), |i| floor + i);
                     said.truncate(cut);
+                }
+            }
+            Some("change") => {
+                if let Some(log) = log.as_deref_mut() {
+                    log.load(&v);
                 }
             }
             _ => {}
@@ -405,16 +445,17 @@ pub fn dir_for(home: &Path, cwd: &Path) -> PathBuf {
 
 /// The per-project session folders under `home`, newest first.
 pub fn folders(home: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("sessions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
-        .collect();
-    dirs.sort_by(|a, b| b.cmp(a));
-    dirs.into_iter().map(|(_, p)| p).collect()
+    try_folders(home).unwrap_or_default()
+}
+
+/// As [`folders`], with listing errors for a view that can display them.
+pub fn try_folders(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let dir = home.join("sessions");
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(newest(entries, true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The session in `dir` used most recently.
@@ -424,16 +465,34 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 
 /// Session files in `dir`, most recently used first, without reading them.
 fn by_last_use(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
-        .into_iter()
+    std::fs::read_dir(dir)
+        .map(|entries| newest(entries, false))
+        .unwrap_or_default()
+}
+
+fn newest(entries: std::fs::ReadDir, folders: bool) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = entries
         .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !folders && path.extension().is_none_or(|x| x != "jsonl") {
+                return None;
+            }
+            // DirEntry metadata describes the entry itself, including a link.
+            let meta = entry.metadata().ok()?;
+            let include = if folders {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            };
+            if !include {
+                return None;
+            }
+            Some((meta.modified().ok()?, path))
+        })
         .collect();
-    files.sort_by(|a, b| b.cmp(a));
-    files.into_iter().map(|(_, p)| p).collect()
+    paths.sort_by(|a, b| b.cmp(a));
+    paths.into_iter().map(|(_, path)| path).collect()
 }
 
 fn last_byte(path: &Path) -> Option<u8> {
@@ -504,12 +563,32 @@ pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
 }
 
 pub(crate) fn list_recent(dir: &Path, limit: usize, count: bool) -> Vec<Summary> {
-    // Only the newest few are opened, however many sessions there are.
-    by_last_use(dir)
-        .into_iter()
-        .filter_map(|path| preview(&path, count).map(|found| found.summary))
+    page(dir, limit, count, |_| None).unwrap_or_default().0
+}
+
+/// Return a page and the number of older files left unopened. A client
+/// may recover a display title from the last partial record at the byte cap.
+pub fn recent_page(
+    dir: &Path,
+    limit: usize,
+    partial_title: fn(&[u8]) -> Option<String>,
+) -> std::io::Result<(Vec<Summary>, usize)> {
+    page(dir, limit, false, partial_title)
+}
+
+fn page(
+    dir: &Path,
+    limit: usize,
+    count: bool,
+    partial_title: fn(&[u8]) -> Option<String>,
+) -> std::io::Result<(Vec<Summary>, usize)> {
+    let mut files = newest(std::fs::read_dir(dir)?, false).into_iter();
+    let rows = files
+        .by_ref()
+        .filter_map(|path| preview(&path, count, partial_title).map(|found| found.summary))
         .take(limit)
-        .collect()
+        .collect();
+    Ok((rows, files.len()))
 }
 
 /// Sessions in `dir` whose title or first prompt contains `query`,
@@ -521,7 +600,7 @@ pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
     }
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path, false))
+        .filter_map(|path| preview(&path, false, |_| None))
         .filter(|found| {
             found
                 .summary
@@ -618,8 +697,32 @@ fn write_sidecar(session: &Path, title: &str) -> Result<(), String> {
     replaced
 }
 
+fn listed_file(path: &Path) -> Option<File> {
+    let listed = std::fs::symlink_metadata(path).ok()?;
+    if !listed.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if listed.dev() != opened.dev() || listed.ino() != opened.ino() {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 fn read_sidecar(session: &Path) -> Option<String> {
-    let bytes = std::fs::read(sidecar_path(session)).ok()?;
+    let mut bytes = Vec::new();
+    listed_file(&sidecar_path(session))?
+        .take(LIST_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
     let title = sanitize_title(text);
     (!title.is_empty()).then_some(title)
@@ -697,12 +800,12 @@ fn cap_summary(text: &str) -> String {
 /// Only the numbered picker needs counts. Search and other lists stop at
 /// the first prompt. No caller reads past [`LIST_BYTES`].
 /// `prompt` is the first user text before it is clipped for display.
-fn preview(path: &Path, count: bool) -> Option<Found> {
-    let meta = std::fs::metadata(path).ok()?;
+fn preview(path: &Path, count: bool, partial_title: fn(&[u8]) -> Option<String>) -> Option<Found> {
+    let file = listed_file(path)?;
+    let meta = file.metadata().ok()?;
     let modified = meta.modified().ok()?;
     let oversized = meta.len() > LIST_BYTES as u64;
     let count_full_file = count && !oversized;
-    let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(LIST_BYTES as u64));
     let mut title = read_sidecar(path);
     let mut cwd = None;
@@ -715,6 +818,15 @@ fn preview(path: &Path, count: bool) -> Option<Found> {
             continue;
         }
         line_no += 1;
+        if oversized
+            && reader.buffer().is_empty()
+            && reader.get_ref().limit() == 0
+            && prompt.is_empty()
+            && let Some(text) = partial_title(&raw)
+        {
+            prompt = text;
+            break;
+        }
         let Ok(text) = std::str::from_utf8(&raw) else {
             // A damaged header contributes no cwd or title. Later bad lines
             // are skipped; the records after them can still be listed.
@@ -897,7 +1009,7 @@ mod tests {
         ] {
             s.append(&m).unwrap();
         }
-        s.rewind(2).unwrap();
+        s.rewind(2, false).unwrap();
         s.append(&M::user_text("three")).unwrap();
         let loaded = load(&s.path).unwrap();
         assert_eq!(loaded.len(), 3);
@@ -946,7 +1058,8 @@ mod tests {
             .write_all(b"{\"type\":\"mess")
             .unwrap();
 
-        let (loaded, _) = replay_reader(BufReader::new(File::open(&path).unwrap()), false).unwrap();
+        let (loaded, _) =
+            replay_reader(BufReader::new(File::open(&path).unwrap()), false, None).unwrap();
         assert_eq!(loaded, load(&path).unwrap());
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0], Message::user_text("hi"));
@@ -964,7 +1077,8 @@ mod tests {
         let mut resumed = Session::from_open_file(path.clone(), file).unwrap();
         resumed.append(&Message::user_text("continued")).unwrap();
         drop(resumed);
-        let (loaded, _) = replay_reader(BufReader::new(File::open(&path).unwrap()), false).unwrap();
+        let (loaded, _) =
+            replay_reader(BufReader::new(File::open(&path).unwrap()), false, None).unwrap();
         assert_eq!(loaded.last().unwrap().text(), "continued");
         assert_eq!(latest(&dir), Some(path));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1276,6 +1390,30 @@ mod tests {
             Some("do the thing (fork)")
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_ignores_linked_directories_transcripts_and_titles() {
+        use std::os::unix::fs::symlink;
+        let home = scratch("linked-list");
+        let root = home.join("sessions");
+        let dir = root.join("one");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir, Path::new("/w")).unwrap();
+        session.append(&M::user_text("First prompt")).unwrap();
+        let outside = home.join("other.title");
+        std::fs::write(&outside, "Other title").unwrap();
+        symlink(&outside, sidecar_path(&session.path)).unwrap();
+        symlink(&session.path, dir.join("link.jsonl")).unwrap();
+        symlink(&dir, root.join("two")).unwrap();
+        let dirs = folders(&home);
+        let listed = recent(&dir, 10);
+        drop(session);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(dirs, [dir]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label(), "First prompt");
     }
 
     #[test]

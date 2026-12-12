@@ -31,6 +31,9 @@ pub mod components;
 mod markdown;
 mod prompt;
 pub mod theme;
+
+pub mod sidebar;
+
 pub mod tools;
 
 // Not wired to a screen yet.

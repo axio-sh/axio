@@ -159,15 +159,19 @@ impl SavedSession {
     }
 
     pub fn history(&mut self) -> Result<Vec<session::Entry>, String> {
-        self.replay(true).map(|(_, entries)| entries)
+        self.replay(true, None).map(|(_, entries)| entries)
     }
 
-    fn replay(&mut self, history: bool) -> Result<(Vec<Message>, Vec<session::Entry>), String> {
+    fn replay(
+        &mut self,
+        history: bool,
+        log: Option<&mut crate::changes::Log>,
+    ) -> Result<(Vec<Message>, Vec<session::Entry>), String> {
         let err = |e: String| format!("{}: {e}", self.info.path.display());
         self.file
             .seek(SeekFrom::Start(self.body))
             .map_err(|e| err(e.to_string()))?;
-        session::replay_reader(BufReader::new(&mut self.file), history).map_err(err)
+        session::replay_reader(BufReader::new(&mut self.file), history, log).map_err(err)
     }
 }
 
@@ -247,7 +251,9 @@ impl Session {
             no_import: !interactive,
             ..Options::default()
         };
-        let (messages, _) = saved.replay(false)?;
+        let mut log = crate::changes::Log::default();
+        let (messages, _) = saved.replay(false, Some(&mut log))?;
+        log.loaded();
         let file = saved
             .file
             .try_clone()
@@ -258,7 +264,7 @@ impl Session {
             &info.cwd,
             &options,
             host,
-            Some((transcript, messages)),
+            Some((transcript, messages, log)),
         )?
         else {
             return Err("workspace setup did not return a session".into());

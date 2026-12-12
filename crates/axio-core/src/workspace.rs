@@ -417,7 +417,11 @@ pub(crate) fn prepare_with_session(
     cwd: &Path,
     options: &Options,
     host: &mut dyn SetupHost,
-    saved: Option<(session::Session, Vec<crate::message::Message>)>,
+    saved: Option<(
+        session::Session,
+        Vec<crate::message::Message>,
+        crate::changes::Log,
+    )>,
 ) -> Result<Opened, String> {
     let project = trusted_project(home, cwd, options, host)?;
     let config = settings::Settings::load(home, project.as_deref())?;
@@ -520,14 +524,14 @@ pub(crate) fn prepare_with_session(
         "startup"
     };
     let mut resumed = 0;
-    if let Some((file, messages)) = saved {
+    if let Some((file, messages, log)) = saved {
         resumed = messages.len();
         agent.messages = messages;
+        agent.changes = std::sync::Mutex::new(log);
         agent.session = Some(file);
     } else if let Some(path) = resume {
-        agent.messages = session::load(&path)?;
+        agent.resume(path)?;
         resumed = agent.messages.len();
-        agent.session = Some(session::Session::open(path)?);
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
     }
