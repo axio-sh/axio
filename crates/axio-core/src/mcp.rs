@@ -322,8 +322,6 @@ fn http_post(
     initialized: bool,
     msg: &Value,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    #[cfg(feature = "ordered-json")]
-    let msg = crate::sorted_json(msg);
     let agent = crate::provider::http(None);
     let send = |token: Option<&str>| {
         let mut req = agent
@@ -342,6 +340,8 @@ fn http_post(
         if let Some(t) = token {
             req = req.header("authorization", &format!("Bearer {t}"));
         }
+        #[cfg(feature = "ordered-json")]
+        let msg = crate::sorted_json(msg);
         req.send(msg.to_string())
             .map_err(|e| format!("could not reach {url}: {e}"))
     };
