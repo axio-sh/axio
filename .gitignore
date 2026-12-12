@@ -1,0 +1,15 @@
+/target/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+
+# Keep local configuration, credentials and sessions off GitHub.
+.env
+.env.*
+!.env.example
+.axio/
+auth.json
+*.key
+*.pem
+*.p12
