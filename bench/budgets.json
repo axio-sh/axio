@@ -150,13 +150,6 @@
         "slack": 5.0,
         "what": "start to the drawn prompt"
       },
-      "tui.first_frame_mcp.prompt_ready": {
-        "level": "block",
-        "unit": "ms",
-        "margin": 0.5,
-        "slack": 5.0,
-        "what": "start to the prompt with a delayed HTTP MCP server and a stdio one"
-      },
       "tui.first_frame_heavy.prompt_ready": {
         "level": "block",
         "unit": "ms",
@@ -170,6 +163,13 @@
         "margin": 0.5,
         "slack": 5.0,
         "what": "a character typed as soon as the heavy prompt is drawn, until it is echoed"
+      },
+      "tui.first_frame_mcp.prompt_ready": {
+        "level": "block",
+        "unit": "ms",
+        "margin": 0.5,
+        "slack": 5.0,
+        "what": "start to the prompt with a delayed HTTP MCP server and a stdio one"
       },
       "tui.typing_while_streaming.stream_token_to_screen": {
         "level": "block",

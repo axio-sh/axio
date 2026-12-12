@@ -39,8 +39,8 @@ and `stdev`, plus `p95` when there are at least 10 samples. `--runs`
 | `version` | `python_spawn`, `hyperfine` | Wall time of `axio --version`: 300 runs from Python (includes Python's spawn cost), and `hyperfine -N` when installed. |
 | `tui` | `first_frame` | From `fork` to axio's first byte, and to the drawn prompt with the cursor on it (`\r\e[2C`, the marker `e2e/golden_tui.py` waits for). 20 runs after two warm-ups, fresh `AXIO_HOME` each. Also lists any request axio sent the stub before its first frame. |
 | | `first_frame_mcp` | The same prompt, with a stdio MCP server and an HTTP one that waits 300 ms on `initialize`. |
-| | `first_frame_heavy` | The same prompt, with 50 skills, 5 plugins (one with a skill, one with an agent, one with `.mcp.json`), 5 stdio MCP connectors that wait 300 ms on `initialize`, a 50 KB `AGENTS.md` and nested instruction files. `key_echo` is a character typed as soon as that prompt is drawn, until it is echoed. A warm-up run checks the first model request contains a skill name and the AGENTS.md text. |
 | | `typing_while_streaming` | The stub streams 1,200 tokens, one every 20 ms. axio does not echo the prompt editor during a turn (`echo_while_streaming` records whether any typed text appeared before Enter), so each of 40 samples types a word and presses Enter, and the measure is Enter to the `queued: <word>` notice. The terminal reader wakes the turn loop on Enter. `stream_token_to_screen` is the time from the stub writing a token to that token reaching the terminal. The process's CPU time and peak RSS for the whole session are recorded too. |
+| | `first_frame_heavy` | Time to the first prompt, with 50 skills, 5 plugins (one with a skill, one with an agent, one with `.mcp.json`), 5 stdio MCP connectors that wait 300 ms on `initialize`, a 50 KB `AGENTS.md` and nested instruction files. `key_echo` is a character typed as soon as that prompt is drawn, until it is echoed. A warm-up run checks the first model request contains a skill name and the AGENTS.md text. |
 | | `esc_to_stopped` | Esc during a streaming reply to the `stopped` line. On Unix during a turn, Esc can stop immediately if the rest of an escape sequence is not already buffered. |
 | `memory` | `idle_rss`, `idle_peak_rss` | Resident size one second after the first frame, and peak resident size over the process's life: `VmRSS` and `VmHWM` from `/proc/<pid>/status` on Linux, `ps -o rss` and `wait4` `ru_maxrss` elsewhere. |
 | | `session_in_context` | A generated 60-turn session (240 messages, about 300 KB) resumed with `--session`: time to the prompt, RSS after resume, then one more turn that sends the whole history, RSS after it and peak RSS. |
@@ -234,7 +234,10 @@ down:
   baseline. The head's median may not pass `held + slack`; the slack covers
   the runner's noise (about 0.2 MiB between two runs of one build). Timings
   are not held: they vary between hosted runners far more than a ratchet
-  could bear, so they stay fenced by the comparison alone.
+  could bear, so they stay fenced by the comparison alone. The size is known
+  as soon as the head is built, so `compare.py --ratchet bench/ratchet.json`
+  fails a size over `held` there, before the timed rounds; `ratchet.py` then
+  judges only the measures taken.
 - **Per-turn overhead** is the system prompt plus the tool list that every
   request carries, for the built-in `minimal` and `standard` profiles in an
   empty project, at four bytes a token (as `/context` and compaction
