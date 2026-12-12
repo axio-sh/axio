@@ -22,14 +22,20 @@ struct Operation {
 }
 
 impl Operation {
+    fn wake(&self) {
+        #[cfg(test)]
+        if crate::interrupt::simulate_missed_wake() {
+            return;
+        }
+        self.target.interrupt();
+    }
+
     fn interrupt(&self) {
         let mut active = self.active.lock().unwrap();
         // A request can land between admission and syscall entry. Retry only
         // after cancellation, serialized with disarm, until this call returns.
         while *active {
-            self.target.interrupt();
-            #[cfg(test)]
-            crate::interrupt::attempted();
+            self.wake();
             active = self
                 .done
                 .wait_timeout(active, Duration::from_millis(1))

@@ -1,7 +1,7 @@
 use super::{Reap, WATCHDOG, isolated_command};
 use std::io::{self, Write};
 use std::process::{self, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,12 +18,12 @@ pub(crate) enum Phase {
 // Only the isolated child arms this rendezvous. stdin remains exclusively data.
 static TRIGGER: OnceLock<(Phase, mpsc::Sender<()>)> = OnceLock::new();
 
-static PRE_ENTRY: OnceLock<AtomicBool> = OnceLock::new();
+static PRE_ENTRY: OnceLock<AtomicUsize> = OnceLock::new();
 
-pub(crate) fn attempted() {
-    if let Some(first) = PRE_ENTRY.get() {
-        first.store(true, Ordering::Release);
-    }
+pub(crate) fn simulate_missed_wake() -> bool {
+    PRE_ENTRY
+        .get()
+        .is_some_and(|count| count.fetch_add(1, Ordering::AcqRel) == 0)
 }
 
 pub(crate) fn enter(phase: Phase) {
@@ -34,7 +34,7 @@ pub(crate) fn enter(phase: Phase) {
         if let Some(first) = PRE_ENTRY.get() {
             // Deliberately let the first wake miss the syscall.
             let deadline = Instant::now() + WATCHDOG;
-            while !first.load(Ordering::Acquire) {
+            while first.load(Ordering::Acquire) == 0 {
                 assert!(Instant::now() < deadline);
                 thread::yield_now();
             }
@@ -98,6 +98,19 @@ fn interrupt(phase: Phase) {
     }
 }
 
+#[cfg(unix)]
+fn available(reader: &io::PipeReader) -> u32 {
+    use std::os::fd::AsRawFd;
+
+    let mut bytes: libc::c_int = 0;
+    let result = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut bytes) };
+    assert_eq!(result, 0);
+    u32::try_from(bytes).unwrap()
+}
+
+#[cfg(windows)]
+use super::windows::available;
+
 fn child(case: &str) -> ! {
     // Darwin records FWASWRITTEN on the first write. Prime stderr just as
     // libtest primes stdout, then compare every flag across the operation.
@@ -110,11 +123,14 @@ fn child(case: &str) -> ! {
         "stderr" => Phase::Error,
         _ => unreachable!(),
     };
-    let _peers = match case {
+    let peers = match case {
         "stdout" | "nonblocking" => Some(full_pipe(false)),
         "stderr" | "both" => Some(full_pipe(true)),
         _ => None,
     };
+    let queued = || peers.as_ref().map(|(reader, _)| available(reader));
+    let initial = queued();
+    assert_ne!(initial, Some(0));
     let verify_terminal = (case == "terminal").then(terminal);
     #[cfg(unix)]
     let flags = || [0, 1, 2].map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) });
@@ -126,7 +142,7 @@ fn child(case: &str) -> ! {
     #[cfg(unix)]
     let before = flags();
     if case == "early" {
-        PRE_ENTRY.set(AtomicBool::new(false)).unwrap();
+        PRE_ENTRY.set(AtomicUsize::new(0)).unwrap();
     }
     let (sender, receiver) = mpsc::channel();
     TRIGGER.set((phase, sender)).unwrap();
@@ -145,6 +161,11 @@ fn child(case: &str) -> ! {
     });
     let code = crate::run_demo();
     trigger.join().unwrap();
+    // A FIFO that has never been drained must contain exactly its original fill.
+    assert_eq!(queued(), initial);
+    if let Some(attempts) = PRE_ENTRY.get() {
+        assert!(attempts.load(Ordering::Acquire) >= 2);
+    }
     #[cfg(unix)]
     assert_eq!(flags(), before);
     if let Some(verify) = verify_terminal {

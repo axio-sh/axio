@@ -28,6 +28,10 @@ pub(super) fn fill(reader: &PipeReader, writer: &mut PipeWriter) {
     };
     assert_ne!(quota, 0);
     writer.write_all(&vec![b'x'; quota as usize]).unwrap();
+    assert_eq!(available(reader), quota);
+}
+
+pub(super) fn available(reader: &PipeReader) -> u32 {
     let mut available = 0;
     let ok = unsafe {
         PeekNamedPipe(
@@ -40,7 +44,7 @@ pub(super) fn fill(reader: &PipeReader, writer: &mut PipeWriter) {
         )
     };
     assert_ne!(ok, 0, "{}", io::Error::last_os_error());
-    assert_eq!(available, quota);
+    available
 }
 
 pub(super) fn redirect(writer: &PipeWriter, stderr: bool) {

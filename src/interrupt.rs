@@ -156,4 +156,4 @@ mod stdio;
 #[cfg(windows)]
 mod windows;
 
-pub(crate) use stdio::{Phase, attempted, enter};
+pub(crate) use stdio::{Phase, enter, simulate_missed_wake};
