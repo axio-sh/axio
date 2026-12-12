@@ -558,6 +558,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "axio-dictate"
+version = "0.14.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "axio-gui"
 version = "0.14.0"
 dependencies = [
