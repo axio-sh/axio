@@ -8,8 +8,63 @@ use crate::{
     permissions, private, profile, session, settings, skills, term, tools, ui, workspace,
 };
 use axio_core::front_end::{Event, FrontEnd};
+use axio_core::tool_status::STOPPED;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
+
+/// Branch name from `.git/HEAD`, including a worktree `gitdir:` file.
+/// No subprocess: a dirty mark would mean reading the index and the
+/// worktree, so the header shows the branch only. The name is cleaned
+/// and capped: `.git/HEAD` is repository data, not a terminal sequence.
+pub fn git_branch(start: &std::path::Path) -> Option<String> {
+    let mut dir = start.to_path_buf();
+    loop {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            return branch_from_gitdir(&git);
+        }
+        if git.is_file() {
+            let text = read_text_file(&git, 512)?;
+            let rest = text.trim().strip_prefix("gitdir:")?.trim();
+            let rel = std::path::Path::new(rest);
+            let gitdir = if rel.is_absolute() {
+                rel.to_path_buf()
+            } else {
+                git.parent()?.join(rel)
+            };
+            return branch_from_gitdir(&gitdir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+/// A short regular file. A FIFO or a huge HEAD must not stall startup.
+fn read_text_file(path: &std::path::Path, max: usize) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0; max];
+    let n = std::io::Read::read(&mut file, &mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+fn branch_from_gitdir(git: &std::path::Path) -> Option<String> {
+    let head = read_text_file(&git.join("HEAD"), 512)?;
+    let head = head.trim();
+    let raw = if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        name.to_string()
+    } else if let Some(rest) = head.strip_prefix("ref: ") {
+        rest.rsplit('/').next().unwrap_or("").to_string()
+    } else {
+        head.chars().take(7).collect()
+    };
+    let name: String = term::clean(&raw).chars().take(80).collect();
+    (!name.is_empty()).then_some(name)
+}
 
 /// The interactive header's name. A dev build adds a short `dev` tag.
 fn program_title(dev: Option<&str>) -> &'static str {
@@ -428,7 +483,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     }
     match &result {
         Ok(_) => {}
-        Err(e) if e.ends_with(tools::STOPPED) => eprintln!("{}", term.dim("stopped")),
+        Err(e) if e.ends_with(STOPPED) => eprintln!("{}", term.dim("stopped")),
         Err(e) => {
             let last = e.lines().last().unwrap_or_default();
             let status = last.trim_start_matches('[').trim_end_matches(']');
@@ -665,9 +720,12 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         "{} {}",
         term.paint("\x1b[1m", program_title(option_env!("AXIO_DEV"))),
         term.dim(&format!(
-            "{} · {} · {}",
+            "{} · {}{} · {}",
             model_line(&agent),
             profile.name,
+            git_branch(&cwd)
+                .map(|name| format!(" · {name}"))
+                .unwrap_or_default(),
             ui::short_path(
                 &cwd.display().to_string(),
                 std::path::Path::new("/nonexistent")
@@ -977,6 +1035,62 @@ mod tests {
         assert_eq!(program_title(Some("")), "axio");
         assert_eq!(program_title(Some("0.13.2-dev.4+ff5c632")), "axio dev");
         assert_eq!(program_title(Some("0.13.1-pr.175+ff5c632")), "axio dev");
+    }
+
+    #[test]
+    fn git_branch_reads_head_and_a_worktree_gitdir() {
+        let root = std::env::temp_dir().join(format!("axio-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/status\n").unwrap();
+        assert_eq!(git_branch(&proj).as_deref(), Some("feat/status"));
+        let src = proj.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        assert_eq!(git_branch(&src).as_deref(), Some("feat/status"));
+        let linked = root.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: ../proj/.git\n").unwrap();
+        assert_eq!(git_branch(&linked).as_deref(), Some("feat/status"));
+        std::fs::write(git.join("HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&proj).as_deref(), Some("0123456"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_branch_name_cannot_write_escape_codes() {
+        let root = std::env::temp_dir().join(format!("axio-branch-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/\u{1b}]0;x\u{7}evil\n").unwrap();
+        let name = git_branch(&proj).unwrap_or_default();
+        assert!(
+            !name.contains('\u{1b}') && name.chars().all(|c| !c.is_control()),
+            "header branch {name:?}"
+        );
+        assert!(name.chars().count() <= 80);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_named_head_does_not_stall_startup() {
+        let root = std::env::temp_dir().join(format!("axio-branch-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let git = proj.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let head = git.join("HEAD");
+        let made = std::process::Command::new("mkfifo").arg(&head).status();
+        if made.as_ref().is_ok_and(|s| s.success()) {
+            let started = std::time::Instant::now();
+            assert_eq!(git_branch(&proj), None);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -439,6 +439,11 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 
 ## Settings and trust
 
+Set `"hyperlinks": false` to turn off clickable links. Axio enables them
+when stdout is a terminal. Replies link only to web pages. Tool output can
+also link to non-executable text, source and image files inside the project.
+HTML, SVG, scripts and installers are excluded.
+
 `~/.axio/agent/settings.json` holds `model`, `effort` and `profile`, and
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
 compaction summaries; it defaults to the main model.
@@ -769,6 +774,11 @@ matters.
   the rest of axio. The default, CLI-only and `axio work` builds never
   compile them. GPUI tracks the latest stable Rust, so that build needs Rust
   1.100 (`cargo +1.100.0 build --features gui`).
+
+Two workspace crates keep remote screens separate from the CLI.
+`axio-protocol` defines the wire messages. `axio-remote` uses them to
+manage client state and test reconnects against a fake server. Neither
+crate ships in the default binary.
 
 Axio started as a Rust CLI agent in 2026. This repository is a fresh start on
 that idea; the desktop app that grew out of it is Axio Atrium.

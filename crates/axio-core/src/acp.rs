@@ -72,6 +72,8 @@ impl Peer {
     }
 
     fn send(&self, v: &Value) {
+        #[cfg(feature = "ordered-json")]
+        let v = crate::sorted_json(v);
         if let Ok(mut o) = self.out.lock()
             && writeln!(o, "{v}").and_then(|_| o.flush()).is_err()
         {

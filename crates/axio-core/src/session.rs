@@ -1,5 +1,6 @@
 use crate::compact;
 use crate::message::{Block, Message};
+use crate::tool_status::INTERRUPTED_BEFORE_RUN;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -80,6 +81,8 @@ impl Session {
     }
 
     fn write_line(&mut self, v: &Value) -> Result<(), String> {
+        #[cfg(feature = "ordered-json")]
+        let v = crate::sorted_json(v);
         writeln!(self.file, "{v}").map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }
@@ -195,7 +198,7 @@ fn close_open_calls(messages: &mut Vec<Message>, next: Option<&Message>) {
         .filter(|(id, _, _)| !answered.contains(id))
         .map(|(id, _, _)| Block::ToolResult {
             id: id.to_string(),
-            output: "interrupted before the tool ran".into(),
+            output: INTERRUPTED_BEFORE_RUN.into(),
             is_error: true,
         })
         .collect();
