@@ -180,14 +180,6 @@ impl Editor {
         }
     }
 
-    /// Inserts `s` at the cursor, as a clipboard image's `@` mention.
-    pub fn insert_text(&mut self, s: &str) {
-        self.browsing = None;
-        self.insert(s);
-        self.menu_selected = 0;
-        self.menu_closed = false;
-    }
-
     /// Moves between lines of the buffer, or through history at its edges.
     fn vertical(&mut self, up: bool) {
         let start = self.line_start(self.cursor);

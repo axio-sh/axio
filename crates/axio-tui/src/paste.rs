@@ -4,11 +4,12 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const NONE: &str = "no image on the clipboard";
 const SAVE: &str = "could not save the image";
-const WAIT: Duration = Duration::from_secs(3);
+// PowerShell can take seconds to start.
+const WAIT: Duration = Duration::from_secs(5);
 
 struct Tool {
     program: &'static str,
@@ -62,29 +63,23 @@ fn read_tools(tools: &[Tool], run: ToolRun<'_>) -> Result<Vec<u8>, &'static str>
     Err(NONE)
 }
 
-/// Saves `png` under the session directory and returns its `@` mention.
-pub fn mention_for(dir: &Path, png: &[u8]) -> Result<String, &'static str> {
-    if !png.starts_with(b"\x89PNG") {
-        return Err(NONE);
-    }
+/// Saves `png` in the session directory's `pastes` folder and returns its
+/// path, which the editor takes as a dropped image.
+fn save(dir: &Path, png: &[u8]) -> Result<String, &'static str> {
     crate::private::dir(dir).map_err(|_| SAVE)?;
     let folder = dir.join("pastes");
     crate::private::dir(&folder).map_err(|_| SAVE)?;
     let path = folder.join(paste_name());
     crate::private::write(&path, png).map_err(|_| SAVE)?;
-    Ok(format!(
-        "{} ",
-        crate::context::mention(&path.display().to_string())
-    ))
+    Ok(path.display().to_string())
 }
 
 /// Reads the clipboard and stores the image under the session directory.
-pub fn into_prompt(dir: &Path) -> Result<String, &'static str> {
-    mention_for(dir, &read_tools(host_tools(), &mut run_tool)?)
-}
-
-fn run_tool(program: &str, args: &[&str]) -> Option<Vec<u8>> {
-    run_for(program, args, WAIT)
+pub fn from_clipboard(dir: &Path) -> Result<String, &'static str> {
+    save(
+        dir,
+        &read_tools(host_tools(), &mut |p, a| run_for(p, a, WAIT))?,
+    )
 }
 
 fn run_for(program: &str, args: &[&str], limit: Duration) -> Option<Vec<u8>> {
@@ -102,30 +97,12 @@ fn run_for(program: &str, args: &[&str], limit: Duration) -> Option<Vec<u8>> {
         let _ = stdout.read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let deadline = Instant::now() + limit;
-    let (status, bytes) = loop {
-        if let Ok(buf) = rx.try_recv() {
-            break (child.wait().ok(), buf);
-        }
-        match child.try_wait() {
-            Ok(Some(ended)) => {
-                break (
-                    Some(ended),
-                    rx.recv_timeout(Duration::from_millis(200)).ok()?,
-                );
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+    let Ok(buf) = rx.recv_timeout(limit) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
     };
-    status
-        .is_some_and(|ended| ended.success())
-        .then_some(bytes)
-        .filter(|buf| !buf.is_empty())
+    (child.wait().ok()?.success() && !buf.is_empty()).then_some(buf)
 }
 
 fn paste_name() -> String {
@@ -261,27 +238,32 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_image_is_a_private_png_mention() {
+    fn a_pasted_image_is_a_private_file_dropped_as_a_mention() {
         let dir = std::env::temp_dir().join(format!("axio-paste-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let png = b"\x89PNG\r\n\x1a\nrest";
-        let mention = mention_for(&dir, png).unwrap();
+        let path = save(&dir, png).unwrap();
         let file = std::fs::read_dir(dir.join("pastes"))
             .unwrap()
             .next()
             .unwrap()
             .unwrap()
             .path();
+        assert_eq!(path, file.display().to_string());
         assert_eq!(std::fs::read(&file).unwrap(), png);
         assert!(file.extension().is_some_and(|ext| ext == "png"));
+        let mut e = crate::editor::Editor::default();
+        e.handle(crate::term::Key::Paste(path.clone()));
         assert_eq!(
-            mention,
-            format!("{} ", crate::context::mention(&file.display().to_string()))
+            e.text(),
+            format!("{} ", crate::context::mention(&path)),
+            "the same mention as a dropped image"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
             assert_eq!(mode(&dir.join("pastes")), 0o700);
             assert_eq!(mode(&file), 0o600);
         }
@@ -290,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_missing_clipboard_tool_is_skipped() {
-        assert!(run_tool("axio-no-such-paste-tool", &[]).is_none());
+        assert!(run_for("axio-no-such-paste-tool", &[], WAIT).is_none());
     }
 
     #[cfg(unix)]
@@ -303,7 +285,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_clipboard_tool_is_stopped_at_the_timeout() {
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         assert!(run_for("sleep", &["30"], Duration::from_millis(200)).is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
     }

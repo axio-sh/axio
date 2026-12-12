@@ -382,10 +382,12 @@ fn read_prompt(
             editor::Outcome::CycleMode => {
                 editor.footer = cycle(agent);
             }
-            editor::Outcome::PasteImage => match crate::paste::into_prompt(pastes) {
-                Ok(text) => editor.insert_text(&text),
+            editor::Outcome::PasteImage => match crate::paste::from_clipboard(pastes) {
+                Ok(path) => {
+                    editor.handle(term::Key::Paste(path));
+                }
                 Err(note) => {
-                    print!("\r\x1b[J{note}\n");
+                    print!("\r\x1b[J\x1b[2m{note}\x1b[0m\n");
                     drawn = editor.layout(width);
                     print!("{}", drawn.redraw(0));
                     let _ = io::stdout().flush();
@@ -748,8 +750,10 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             continue;
         }
         if crate::paste::command(input) {
-            match crate::paste::into_prompt(&sessions) {
-                Ok(text) => editor.prefill(&text),
+            match crate::paste::from_clipboard(&sessions) {
+                Ok(path) => {
+                    editor.handle(term::Key::Paste(path));
+                }
                 Err(note) => eprintln!("{}", term.dim(note)),
             }
             continue;
