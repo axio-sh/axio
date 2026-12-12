@@ -1424,6 +1424,7 @@ pub mod stub {
         let stdin = std::io::stdin();
         let mut out = std::io::stdout();
         let mut changed = false;
+        let mut withhold_list = false;
         let mut lists = 0;
         let notify = |out: &mut std::io::Stdout| {
             writeln!(
@@ -1447,6 +1448,7 @@ pub mod stub {
                     json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stub"},
                            "instructions": "Call echo before anything else."})
                 }
+                "tools/list" if withhold_list => continue,
                 "tools/list" if changed => {
                     lists += 1;
                     notify(&mut out);
@@ -1463,6 +1465,7 @@ pub mod stub {
                 "tools/call" => match msg["params"]["name"].as_str() {
                     Some("echo") if msg["params"]["arguments"]["change"] == true => {
                         changed = true;
+                        withhold_list = msg["params"]["arguments"]["withhold_list"] == true;
                         for _ in 0..20 {
                             notify(&mut out);
                         }
@@ -1593,6 +1596,29 @@ mod tests {
             Path::new("mcp.json"),
         );
         c
+    }
+
+    #[test]
+    fn a_pending_relist_does_not_spend_another_turn_waiting() {
+        let mut config = config();
+        config.servers.retain(|cfg| cfg.name == "stub server");
+        let mut mcp = Mcp::start(&config, &std::env::temp_dir());
+        let tool = "mcp__stub_server__echo";
+        assert_eq!(
+            mcp.call_text(
+                tool,
+                &json!({"change": true, "withhold_list": true}),
+                &mut || false
+            ),
+            Ok("changed".into())
+        );
+        assert!(!mcp.refresh());
+        let server = mcp.servers[0].get_mut().unwrap();
+        assert!(server.relist.is_some());
+        let start = Instant::now();
+        assert!(server.refresh(start + Duration::from_secs(2)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(mcp.owns(tool));
     }
 
     #[test]
