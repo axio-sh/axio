@@ -137,6 +137,9 @@ jobs:
       - run: cargo build -p axio --no-default-features --locked
       - run: cargo clippy -p axio --no-default-features --all-targets --locked -- -D warnings
       - run: cargo test -p axio --no-default-features --locked
+      - run: cargo clippy -p axio-core --features memory --all-targets --locked -- -D warnings
+      - run: "cargo test -p axio-core --features memory --locked --lib memory::"
+      - run: "cargo test -p axio-core --features memory --locked --doc memory::"
       - name: Check that CLI-only axio has no TUI dependency
         shell: bash
         run: |

@@ -48,6 +48,9 @@ pub mod import;
 /// The MCP stdio client: `mcp__<server>__<tool>` tools from configured
 /// servers, over a process's stdin and stdout.
 pub mod mcp;
+/// Private, reviewable local memory for suite pieces that opt in.
+#[cfg(feature = "memory")]
+pub mod memory;
 /// The messages of a conversation, and the blocks they are made of.
 pub mod message;
 /// OAuth sign-in for remote MCP servers, and opening the user's browser for
