@@ -22,6 +22,10 @@ mod appearance;
 pub mod diff;
 pub mod highlight;
 
+pub mod keys;
+pub mod palette;
+pub mod text_field;
+
 pub mod bench;
 pub mod components;
 pub mod theme;
