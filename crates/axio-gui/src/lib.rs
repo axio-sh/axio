@@ -42,6 +42,10 @@ mod window;
 // Window routing will consume these models.
 #[allow(dead_code)]
 mod layout;
+
+#[allow(dead_code)]
+mod files;
+
 #[allow(dead_code)]
 mod links;
 #[allow(dead_code)]
