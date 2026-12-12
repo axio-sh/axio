@@ -83,18 +83,28 @@ fn interrupt(phase: Phase) {
 
 fn child(case: &str) -> ! {
     let phase = match case {
-        "empty" | "both" => Phase::Input(0),
+        "empty" | "both" | "terminal" => Phase::Input(0),
         "partial" => Phase::Input(3),
         "boundary" => Phase::Input(crate::MAX_PROMPT + 1),
-        "stdout" => Phase::Output,
+        "stdout" | "nonblocking" => Phase::Output,
         "stderr" => Phase::Error,
         _ => unreachable!(),
     };
     let _peers = match case {
-        "stdout" => Some(full_pipe(false)),
+        "stdout" | "nonblocking" => Some(full_pipe(false)),
         "stderr" | "both" => Some(full_pipe(true)),
         _ => None,
     };
+    let verify_terminal = (case == "terminal").then(terminal);
+    #[cfg(unix)]
+    let flags = || [0, 1, 2].map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) });
+    #[cfg(unix)]
+    if case == "nonblocking" {
+        let mode = flags()[1] | libc::O_NONBLOCK;
+        assert_eq!(unsafe { libc::fcntl(1, libc::F_SETFL, mode) }, 0);
+    }
+    #[cfg(unix)]
+    let before = flags();
     let (sender, receiver) = mpsc::channel();
     TRIGGER.set((phase, sender)).unwrap();
     #[cfg(windows)]
@@ -108,6 +118,11 @@ fn child(case: &str) -> ! {
     });
     let code = crate::run_demo();
     trigger.join().unwrap();
+    #[cfg(unix)]
+    assert_eq!(flags(), before);
+    if let Some(verify) = verify_terminal {
+        verify();
+    }
     process::exit(i32::from(code));
 }
 
@@ -185,4 +200,65 @@ fn full_stderr_retains_prior_input_error() {
 #[test]
 fn interrupted_input_with_full_stderr_needs_only_one_interrupt() {
     check("both", b"", 130);
+}
+
+#[cfg(unix)]
+fn terminal() -> impl FnOnce() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+
+    // Give this child a private terminal. Keep the master open until return.
+    let master = unsafe {
+        let (mut master, mut slave) = (-1, -1);
+        let result = libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut());
+        assert_eq!(result, 0);
+        assert_eq!(libc::dup2(slave, 0), 0);
+        libc::close(slave);
+        OwnedFd::from_raw_fd(master)
+    };
+    let mode = || unsafe {
+        let mut attrs = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(0, &mut attrs), 0);
+        (attrs.c_iflag, attrs.c_oflag, attrs.c_cflag, attrs.c_lflag)
+    };
+    let before = mode();
+    move || {
+        assert_eq!(mode(), before);
+        drop(master);
+    }
+}
+
+#[cfg(windows)]
+fn terminal() -> impl FnOnce() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{GetConsoleMode, STD_INPUT_HANDLE, SetStdHandle};
+
+    let console = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
+        .unwrap();
+    let handle = console.as_raw_handle();
+    assert_ne!(unsafe { SetStdHandle(STD_INPUT_HANDLE, handle) }, 0);
+    let mode = move || {
+        let mut flags = 0;
+        assert_ne!(unsafe { GetConsoleMode(handle, &mut flags) }, 0);
+        flags
+    };
+    let before = mode();
+    move || {
+        assert_eq!(mode(), before);
+        drop(console);
+    }
+}
+
+#[test]
+fn interrupt_terminal_without_another_key_or_mode_change() {
+    check("terminal", b"", 130);
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_nonblocking_stdout_stays_nonblocking() {
+    check("nonblocking", b"one two\n", 130);
 }
