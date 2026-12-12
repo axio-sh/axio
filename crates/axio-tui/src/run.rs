@@ -511,9 +511,22 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
 
 /// Built-in commands: name, arguments, what each does and its section in
 /// /help.
-const BUILTINS: [(&str, &str, &str, &str); 30] = [
+const BUILTINS: [(&str, &str, &str, &str); 33] = [
     ("new", "", "start a new session", "Session"),
     ("resume", "", "pick a saved session to continue", "Session"),
+    ("name", "<title>", "name this session", "Session"),
+    (
+        "sessions",
+        "[text]",
+        "list sessions, or search names and first prompts",
+        "Session",
+    ),
+    (
+        "fork",
+        "",
+        "copy this session so far and continue in the copy",
+        "Session",
+    ),
     ("compact", "", "summarize the conversation now", "Session"),
     (
         "undo",
@@ -833,6 +846,9 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                     report_resume(&agent);
                 }
             }
+            ("/name", title) => interactive::name(&mut agent, &term, title),
+            ("/sessions", query) => interactive::sessions(&term, &sessions, query),
+            ("/fork", _) => interactive::fork(&mut agent, &term, &home, &cwd),
             ("/new" | "/clear", _) => {
                 shell_notes.clear();
                 agent.messages.clear();
