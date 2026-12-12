@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+#[cfg(unix)]
 use std::time::Duration;
 
 const STUB_RS: &str = r#"fn main() {
@@ -90,13 +91,20 @@ impl Fixture {
             .root
             .join("bin")
             .join(Path::new(env!("CARGO_BIN_EXE_axio")).file_name().unwrap());
-        fs::copy(env!("CARGO_BIN_EXE_axio"), &exe).unwrap();
+        // A parallel fork can inherit a writable copy and make exec fail
+        // with ETXTBSY. Link the read-only binary when the volume allows it.
+        if !exe.exists() && fs::hard_link(env!("CARGO_BIN_EXE_axio"), &exe).is_err() {
+            fs::copy(env!("CARGO_BIN_EXE_axio"), &exe).unwrap();
+        }
         exe
     }
 
     fn place(&self, dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(stub_bin(), &path).unwrap();
+        let stub = stub_bin();
+        if fs::hard_link(&stub, &path).is_err() {
+            fs::copy(stub, &path).unwrap();
+        }
         path
     }
 
