@@ -24,17 +24,32 @@ impl Fixture {
         }
         // Resolved, as axio's working directory is (macOS: /var is /private/var).
         let root = root.canonicalize().unwrap();
+        // Win32 reports the working directory without the verbatim drive
+        // prefix that canonicalize adds. Trust records match the cwd exactly.
+        #[cfg(windows)]
+        let root = match root.components().next() {
+            Some(std::path::Component::Prefix(p))
+                if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_)) =>
+            {
+                PathBuf::from(root.to_str().unwrap().strip_prefix(r"\\?\").unwrap())
+            }
+            _ => root,
+        };
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         proxy.set_nonblocking(true).unwrap();
         Fixture { root, proxy }
     }
 
     fn user_file(&self) -> PathBuf {
-        self.root.join("home/.axio/agent/settings.json")
+        self.root
+            .join("home")
+            .join(".axio")
+            .join("agent")
+            .join("settings.json")
     }
 
     fn project_file(&self) -> PathBuf {
-        self.root.join("work/.axio/settings.json")
+        self.root.join("work").join(".axio").join("settings.json")
     }
 
     fn run(&self, args: &[&str]) -> Output {
