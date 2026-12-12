@@ -12,7 +12,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-axio-core = { path = "../axio-core" }
+axio-core = { path = "../axio-core", features = ["ordered-json"] }
 # GPUI and its platform layer are one project at one version; the owner
 # approved GPUI for this crate only (README, dependencies). The platform
 # features match GPUI's own examples.
