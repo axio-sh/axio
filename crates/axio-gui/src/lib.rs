@@ -15,18 +15,18 @@
 //! and the parent and child always speak the same version of the child
 //! protocol. A `--features gui` build run as `axio gui` is its own helper.
 
+pub mod bench;
+pub mod components;
+pub mod theme;
+pub mod transcript;
+mod window;
+
 // Window routing will consume these models.
 #[allow(dead_code)]
 mod layout;
 #[allow(dead_code)]
 mod links;
 mod thread_id;
-
-pub mod bench;
-pub mod components;
-pub mod theme;
-pub mod transcript;
-mod window;
 
 use axio_core::session;
 use std::path::Path;
