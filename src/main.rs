@@ -56,7 +56,7 @@ fn run_demo() -> u8 {
             };
         }
     };
-    run_turn(turn, &prompt, demo, stdio::Output(&token))
+    run_turn(turn, &prompt, demo, |text| stdio::output(&token, text))
 }
 
 fn report(code: u8, message: &str) -> u8 {
@@ -101,11 +101,11 @@ fn run_turn(
     turn: Turn,
     prompt: &str,
     provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
-    mut output: impl Write,
+    mut output: impl FnMut(&str) -> io::Result<()>,
 ) -> u8 {
     let mut broken_pipe = false;
     let result = turn.run(prompt, provider, |text| {
-        write_fragment(&mut output, text).inspect_err(|error| {
+        output(text).inspect_err(|error| {
             broken_pipe = error.kind() == io::ErrorKind::BrokenPipe;
         })
     });
@@ -117,11 +117,6 @@ fn run_turn(
         Err(Stop::Output) if broken_pipe => 1,
         Err(Stop::Output) => report(1, "Could not write the response."),
     }
-}
-
-fn write_fragment(output: &mut impl Write, text: &str) -> io::Result<()> {
-    output.write_all(text.as_bytes())?;
-    output.flush()
 }
 
 #[cfg(test)]

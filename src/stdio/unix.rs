@@ -103,8 +103,8 @@ fn transfer(
         return Err(error);
     }
     wait()?;
-    // Readiness can race with cancellation. Let read_until, write_all or
-    // the diagnostic loop retry through admission, just as for EINTR.
+    // Readiness can race with cancellation. Let read_until or send_all
+    // retry through admission, just as for EINTR.
     Err(io::ErrorKind::Interrupted.into())
 }
 

@@ -1,4 +1,4 @@
-use crate::stdio::Destination;
+use crate::stdio::{Destination, send_all};
 use std::io;
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
@@ -92,23 +92,12 @@ pub(super) fn write(
     })
 }
 
-fn write_with(
-    bytes: &[u8],
-    mut send: impl FnMut(&[u16]) -> io::Result<usize>,
-) -> io::Result<usize> {
+fn write_with(bytes: &[u8], send: impl FnMut(&[u16]) -> io::Result<usize>) -> io::Result<usize> {
     let text = str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let units: Vec<_> = text.encode_utf16().collect();
     // A partial UTF-16 write may have no corresponding UTF-8 boundary.
     // Keep the offset in units so even an interrupted retry cannot replay it.
-    let mut pending = units.as_slice();
-    while !pending.is_empty() {
-        match send(pending) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => pending = pending.get(n..).ok_or(io::ErrorKind::InvalidData)?,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
+    send_all(&units, send)?;
     Ok(bytes.len())
 }
 

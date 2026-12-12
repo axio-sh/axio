@@ -47,8 +47,10 @@ a fresh target. The dispatcher retries only after cancellation, covering
 the gap between registration and syscall entry. A second, operation-local
 mutex serializes each attempt with disarm, including during unwinding.
 Once disarmed, even a late callback cannot signal the next operation.
-Short writes and retries have to pass admission again. Unbuffered writes
-leave nothing to flush at shutdown.
+Short writes and retries have to pass admission again. The sink reports
+success only for a complete fragment. A failed fragment may already have
+visible bytes and must never be replayed. Unbuffered writes leave nothing
+to flush at shutdown.
 
 - [Unix](../src/stdio/unix.rs) uses thread-directed SIGURG without syscall
   restart. Readiness alone can be lost to another reader or writer. A

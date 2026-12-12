@@ -16,7 +16,7 @@ SETUP = "e58f5b0aee023b8b3f91299a0b7d0fe418f500cd"
 INPUTS = {
     "Cargo.toml": "2b6612900cfe76d547228445bc5f8de254857124",
     "crates": "cfbcfbac4a16a3a29c29872de27f6cb429ec961b",
-    "src": "fe007671fe2f630882dd9c0ff8aae909fc084193",
+    "src": "cdc8514db37f177034e84af1f5eb223588152b55",
 }
 
 

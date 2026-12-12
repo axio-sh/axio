@@ -135,11 +135,10 @@ pub(super) fn verify_console_output() {
     let _redirect = ConsoleRedirect::install(STD_OUTPUT_HANDLE, output);
     let (stopped, cancel) = axio_core::turn();
     cancel.request();
-    let mut rejected = crate::stdio::Output(&stopped.stop_token());
-    assert!(crate::write_fragment(&mut rejected, "X").is_err());
+    assert!(crate::stdio::output(&stopped.stop_token(), "X").is_err());
     let (turn, _) = axio_core::turn();
     let token = turn.stop_token();
-    crate::write_fragment(&mut crate::stdio::Output(&token), "one").unwrap();
+    crate::stdio::output(&token, "one").unwrap();
     let (mut text, mut count, mut after) = ([0; 3], 0, 0);
     unsafe {
         let pos = info.dwCursorPosition;

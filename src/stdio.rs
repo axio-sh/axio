@@ -1,5 +1,5 @@
 use axio_core::StopToken;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -111,8 +111,6 @@ impl Read for Input<'_> {
     }
 }
 
-pub(crate) struct Output<'a>(pub &'a StopToken);
-
 enum Destination<'a> {
     Output(&'a StopToken),
     Diagnostic(Instant),
@@ -137,14 +135,26 @@ impl Destination<'_> {
     }
 }
 
-impl Write for Output<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        Destination::Output(self.0).write(bytes)
-    }
+// A console error can follow an accepted UTF-16 prefix. Only expose the
+// fragment's outcome. Native transfers are unbuffered, so this includes flush.
+pub(crate) fn output(token: &StopToken, text: &str) -> io::Result<()> {
+    let output = Destination::Output(token);
+    send_all(text.as_bytes(), |bytes| output.write(bytes))
+}
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(()) // Every successful write has already reached the OS.
+pub(super) fn send_all<T>(
+    mut pending: &[T],
+    mut send: impl FnMut(&[T]) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !pending.is_empty() {
+        match send(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => pending = pending.get(n..).ok_or(io::ErrorKind::InvalidData)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
+    Ok(())
 }
 
 pub(crate) fn diagnostic(message: &str) {
@@ -169,16 +179,8 @@ pub(crate) fn diagnostic(message: &str) {
             })?;
             #[cfg(test)]
             crate::interrupt::enter(crate::interrupt::Phase::Error);
-            let mut bytes = line.as_bytes();
-            while !bytes.is_empty() {
-                match Destination::Diagnostic(deadline).write(bytes) {
-                    Ok(0) => break,
-                    Ok(n) => bytes = &bytes[n..],
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(())
+            let output = Destination::Diagnostic(deadline);
+            send_all(line.as_bytes(), |bytes| output.write(bytes))
         });
     });
 }
@@ -186,6 +188,28 @@ pub(crate) fn diagnostic(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_retry_keeps_the_unwritten_suffix() {
+        let mut calls = 0;
+        send_all(b"abc", |bytes| {
+            calls += 1;
+            match calls {
+                1 => Ok(1),
+                2 => {
+                    assert_eq!(bytes, b"bc");
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+                3 => {
+                    assert_eq!(bytes, b"bc");
+                    Ok(2)
+                }
+                _ => panic!("retried a complete fragment"),
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 3);
+    }
 
     #[test]
     fn delayed_wake_cannot_target_the_next_operation() {

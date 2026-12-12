@@ -1,5 +1,5 @@
 use super::{Provider, Reap, WATCHDOG, isolated_command};
-use crate::{read_prompt, run_turn, write_fragment};
+use crate::{read_prompt, run_turn};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
@@ -182,26 +182,9 @@ fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
     writeln!(samples, "{name}.peak {peak}").unwrap();
 }
 
-struct TimedWriter<'a> {
-    output: crate::stdio::Output<'a>,
-    flushed: &'a Cell<Option<Instant>>,
-}
-
-impl Write for TimedWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.output.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.output.flush()?;
-        self.flushed.set(Some(Instant::now()));
-        Ok(())
-    }
-}
-
 fn gated_child() -> ! {
     println!("\nbegin");
-    let flushed = Cell::new(None);
+    let flushed = Cell::new(None::<Instant>);
     let start = Instant::now();
     let turn = crate::start_turn().unwrap();
     let token = turn.stop_token();
@@ -209,10 +192,6 @@ fn gated_child() -> ! {
     let validated = Instant::now();
     #[cfg(windows)]
     let trigger = thread::spawn(super::console_interrupt);
-    let sink = TimedWriter {
-        output: crate::stdio::Output(&token),
-        flushed: &flushed,
-    };
     let code = run_turn(
         turn,
         &prompt,
@@ -230,7 +209,11 @@ fn gated_child() -> ! {
             stream.wait_until(None)?;
             stream.text(" words=2\n")
         },
-        sink,
+        |text| {
+            crate::stdio::output(&token, text)?;
+            flushed.set(Some(Instant::now()));
+            Ok(())
+        },
     );
     #[cfg(windows)]
     eprintln!("{}", trigger.join().unwrap());
@@ -336,14 +319,13 @@ fn growth_child() -> ! {
         let prompt = read_prompt(INPUT).unwrap();
         let (turn, _) = axio_core::turn();
         let token = turn.stop_token();
-        let mut output = crate::stdio::Output(&token);
         turn.run(
             &prompt,
             |prompt, stream| {
                 stream.text(&format!("bytes={}", prompt.len()))?;
                 stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
             },
-            |text| write_fragment(&mut output, text),
+            |text| crate::stdio::output(&token, text),
         )
         .unwrap();
     };

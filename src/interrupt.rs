@@ -33,7 +33,7 @@ fn run_child() -> ! {
             stream.wait_until(None)?;
             stream.text(" words=2\n")
         },
-        crate::stdio::Output(&token),
+        |text| crate::stdio::output(&token, text),
     );
 
     #[cfg(windows)]

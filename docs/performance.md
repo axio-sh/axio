@@ -134,9 +134,9 @@ jobs queued for 1, 1 and 2 s and ran for 178, 183 and 356 s.
 queued for 1, 1 and 2 s and ran for 23, 17 and 53 s on attempt 1.
 A subsequent test change restored console handles and moved the
 Windows test rendezvous directly before the console read. The comparison
-above identifies the exact measured commit. The later Windows console
-and Unix nonblocking retry fixes change release code. The pipe timings
-did not exercise console output or a nonblocking readiness race.
+above identifies the exact measured commit. Later changes to Windows
+console output, Unix retries and fragment delivery affect release code.
+The pipe timings did not exercise a nonblocking readiness race.
 A new dispatch compares the reviewed head against `e58f5b0`.
 
 ### Focused follow-ups
