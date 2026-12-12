@@ -521,6 +521,47 @@ fn recovers_after_a_failed_create() {
 }
 
 #[test]
+fn recovery_preserves_edits_after_an_interrupted_create() {
+    for name in ["README.md", "notes.txt"] {
+        let mut f = Fixture::new();
+        let stuck = FailingGit {
+            inner: &f.git,
+            stuck: true,
+        };
+        assert_eq!(
+            place(
+                &mut f.registry,
+                &stuck,
+                &f.config,
+                &f.project,
+                &f.a,
+                "t-1",
+                None
+            ),
+            Err(PlaceError::Git(GitError::Timeout))
+        );
+        let path = f.config.root.join(f.a.as_str()).join("t-1");
+        let edit = path.join(name);
+        fs::write(&edit, "work since the interruption").unwrap();
+        let mut registry = f.reloaded();
+        let done = recover_incomplete(&mut registry, &f.git, &f.project).unwrap();
+        assert_eq!(
+            fs::read_to_string(edit).unwrap(),
+            "work since the interruption"
+        );
+        assert!(done[0].kept_folder && done[0].kept_branch);
+        assert!(f.tip(&f.a_root, "axio/t-1").is_some());
+        assert!(
+            f.reloaded()
+                .project(&f.project)
+                .unwrap()
+                .placements()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn recovers_a_create_left_half_done_at_the_next_start() {
     let mut f = Fixture::new();
     let a = f.a.clone();

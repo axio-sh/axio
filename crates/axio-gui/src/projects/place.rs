@@ -136,9 +136,9 @@ pub struct Recovery {
     pub thread: String,
     pub repo: RepoId,
     pub path: PathBuf,
-    /// A folder git did not know was there and held files, so it stays.
+    /// The folder held work or no longer matched the pending placement.
     pub kept_folder: bool,
-    /// The branch had moved past its base, so it stays.
+    /// The branch moved past its base or is still in use.
     pub kept_branch: bool,
 }
 
@@ -166,8 +166,8 @@ pub fn recover_incomplete(
     Ok(done)
 }
 
-/// A `Creating` placement was never handed to a thread, so nothing in it is
-/// the person's: the worktree goes even if a checkout stopped halfway.
+/// A checkout interrupted before publication may have missing files.
+/// Preserve any work done in the folder since the interruption.
 fn recover_one(
     registry: &mut Registry,
     git: &impl Git,
@@ -176,23 +176,47 @@ fn recover_one(
 ) -> Result<Recovery, PlaceError> {
     let repo_root = registry.repo(project, &record.repo)?.root().to_path_buf();
     let registered = git::worktrees(git, &repo_root)?
-        .iter()
-        .any(|entry| super::same_path(&entry.path, &record.path));
-    if registered {
-        run_ok(
+        .into_iter()
+        .find(|entry| super::same_path(&entry.path, &record.path));
+    let mut preserve = false;
+    if let Some(entry) = registered.filter(|entry| !entry.prunable) {
+        let status = run_ok(
             git,
-            &repo_root,
-            &["worktree", "remove", "--force", path_arg(&record.path)?],
+            &record.path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--ignored=matching",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
         )?;
+        // Only unstaged deletions are consistent with an unfinished checkout.
+        preserve = entry.locked
+            || entry.branch.as_ref() != Some(&record.branch)
+            || entry.head.as_ref() != Some(&record.base_oid)
+            || status
+                .split_terminator('\0')
+                .any(|row| !row.starts_with(" D "));
+        if !preserve {
+            let mut args = vec!["worktree", "remove"];
+            if !status.is_empty() {
+                args.push("--force");
+            }
+            args.push(path_arg(&record.path)?);
+            run_ok(git, &repo_root, &args)?;
+        }
     }
     run_ok(git, &repo_root, &["worktree", "prune"])?;
     // Removes only an empty folder: one holding files was not made here.
-    let kept_folder = match std::fs::remove_dir(&record.path) {
-        Ok(()) => false,
-        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
-    };
+    let kept_folder = preserve
+        || match std::fs::remove_dir(&record.path) {
+            Ok(()) => false,
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        };
     let kept_branch = match branch_tip(git, &repo_root, &record.branch)? {
-        Some(tip) if tip == record.base_oid => {
+        Some(tip) if !preserve && tip == record.base_oid => {
             run_ok(git, &repo_root, &["branch", "-D", &record.branch])?;
             false
         }
