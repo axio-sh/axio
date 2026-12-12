@@ -296,6 +296,21 @@ impl Agent {
         self.settle_mcp(ui, true);
     }
 
+    /// Changes the tools available for this session.
+    pub fn set_mcp_enabled(
+        &mut self,
+        config: &crate::mcp::ServerConfig,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let mcp = Arc::get_mut(&mut self.mcp).ok_or("MCP servers are in use")?;
+        if let Some(connecting) = &mut self.connecting {
+            connecting.cancel(&config.name);
+        }
+        mcp.set_enabled(config, enabled);
+        self.sync_held();
+        Ok(())
+    }
+
     /// Servers that finished in the background, without waiting. `true` while
     /// any are still connecting.
     pub fn poll_mcp(&mut self) -> (Vec<String>, bool) {
