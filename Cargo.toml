@@ -7,3 +7,17 @@ description = "A coding agent for the terminal"
 repository = "https://github.com/axio-sh/axio"
 license = "Apache-2.0"
 publish = false
+
+[workspace]
+members = ["crates/axio-core"]
+resolver = "3"
+
+[dependencies]
+axio-core = { path = "crates/axio-core" }
+ctrlc = "=3.5.4"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }

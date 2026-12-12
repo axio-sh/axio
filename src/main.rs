@@ -1,24 +1,111 @@
+use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use axio_core::{Stop, Stream};
 
 const HELP: &str = "Axio
 
-Usage: axio [--help | --version]
+Usage: axio [demo | --help | --version]
 
+  demo             Stream counts for one line of stdin offline (temporary)
   -h, --help       Show this help
   -V, --version    Print the installed version";
 
+const MAX_PROMPT: usize = 65_536;
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (None, None) => println!("{HELP}"),
-        (Some(flag), None) if flag == "--help" || flag == "-h" => println!("{HELP}"),
+    let text = match (args.next(), args.next()) {
+        (None, None) => HELP,
+        (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,
         (Some(flag), None) if flag == "--version" || flag == "-V" => {
-            println!("axio {}", env!("CARGO_PKG_VERSION"));
+            concat!("axio ", env!("CARGO_PKG_VERSION"))
         }
-        _ => {
-            eprintln!("Unsupported arguments. Run axio --help for usage.");
-            return ExitCode::from(2);
+        (Some(command), None) if command == "demo" => {
+            let prompt = match read_prompt(io::stdin().lock()) {
+                Ok(prompt) => prompt,
+                Err((code, message)) => return report(code, message).into(),
+            };
+            return run_turn(&prompt, demo, io::stdout().lock()).into();
+        }
+        _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
+    };
+    match writeln!(io::stdout().lock(), "{text}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn report(code: u8, message: &str) -> u8 {
+    let _ = writeln!(io::stderr().lock(), "{message}");
+    code
+}
+
+fn read_prompt(input: impl BufRead) -> Result<String, (u8, &'static str)> {
+    let mut input = Read::take(input, MAX_PROMPT as u64 + 1);
+    let mut bytes = Vec::new();
+    let read_error = |_| (1, "Could not read stdin.");
+    input.read_until(b'\n', &mut bytes).map_err(read_error)?;
+
+    // Only a possible CRLF at the limit needs one more byte.
+    if bytes.len() == MAX_PROMPT + 1 && bytes.ends_with(b"\r") {
+        input.set_limit(1);
+        input.read_until(b'\n', &mut bytes).map_err(read_error)?;
+    }
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+        if bytes.ends_with(b"\r") {
+            bytes.pop();
         }
     }
-    ExitCode::SUCCESS
+    if bytes.len() > MAX_PROMPT {
+        return Err((2, "Prompt exceeds 65536 bytes."));
+    }
+    let prompt = String::from_utf8(bytes).map_err(|_| (2, "Expected a UTF-8 prompt."))?;
+    if prompt.trim().is_empty() {
+        return Err((2, "Expected a non-empty prompt on stdin."));
+    }
+    Ok(prompt)
 }
+
+fn demo(prompt: &str, stream: &mut Stream<'_>) -> Result<(), Stop> {
+    stream.text(&format!("bytes={}", prompt.len()))?;
+    stream.wait_until(Some(Instant::now() + Duration::from_secs(1)))?;
+    stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
+}
+
+fn run_turn(
+    prompt: &str,
+    provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
+    mut output: impl Write,
+) -> u8 {
+    let (turn, cancel) = axio_core::turn();
+    if ctrlc::try_set_handler(move || cancel.request()).is_err() {
+        return report(1, "Could not register the interrupt handler.");
+    }
+
+    let mut broken_pipe = false;
+    let result = turn.run(prompt, provider, |text| {
+        write_fragment(&mut output, text).inspect_err(|error| {
+            broken_pipe = error.kind() == io::ErrorKind::BrokenPipe;
+        })
+    });
+    match result {
+        Ok(()) => 0,
+        Err(Stop::Cancelled) => report(130, "Interrupted."),
+        Err(Stop::Provider) => report(1, "Provider failed."),
+        Err(Stop::Output) if broken_pipe => 1,
+        Err(Stop::Output) => report(1, "Could not write the response."),
+    }
+}
+
+fn write_fragment(output: &mut impl Write, text: &str) -> io::Result<()> {
+    output.write_all(text.as_bytes())?;
+    output.flush()
+}
+
+#[cfg(test)]
+mod interrupt;
+#[cfg(test)]
+mod tests;
