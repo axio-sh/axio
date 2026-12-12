@@ -40,11 +40,21 @@ mod composer;
 
 pub mod transcript;
 mod usage;
+
+#[allow(dead_code)]
+mod git;
+
 mod window;
+
+pub mod foreign;
 
 // Window routing will consume these models.
 #[allow(dead_code)]
 mod layout;
+
+#[allow(dead_code)]
+mod files;
+
 #[allow(dead_code)]
 mod links;
 #[allow(dead_code)]
