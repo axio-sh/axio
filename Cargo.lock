@@ -594,6 +594,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "axio-remote"
+version = "0.14.0"
+dependencies = [
+ "axio-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "axio-tui"
 version = "0.14.0"
 dependencies = [

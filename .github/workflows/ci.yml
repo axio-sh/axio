@@ -154,6 +154,12 @@ jobs:
           cargo tree -p axio-core --locked -e normal,build --prefix none --format '{p}' >> "$tree"
           cargo tree -p axio-tui --locked -e normal,build --prefix none --format '{p}' >> "$tree"
           ! grep -E '^(gpui[^ ]*|axio-gui|axio-dispatch|axio-protocol|axio-remote|uniffi[^ ]*|tokio|async-std|smol) v' "$tree"
+      - name: Check axio-remote dependencies
+        shell: bash
+        run: |
+          tree="$RUNNER_TEMP/axio-remote-tree.txt"
+          cargo tree -p axio-remote --all-features --locked --prefix none --format '{p}' > "$tree"
+          ! grep -E '^(axio-core|ureq|gpui[^ ]*|uniffi[^ ]*|tokio|async-std|smol) v' "$tree"
 
   # The macOS jobs wait for the Linux check: a run that a newer push replaces,
   # or that fails on Linux, never takes one of the few macOS runners.
