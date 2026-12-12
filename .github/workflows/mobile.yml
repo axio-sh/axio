@@ -35,9 +35,9 @@ jobs:
         with:
           key: mobile
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt -p axio-protocol -- --check
-      - run: cargo clippy -p axio-protocol --all-targets --locked -- -D warnings
-      - run: cargo test -p axio-protocol --locked
+      - run: cargo fmt -p axio-protocol -p axio-remote -- --check
+      - run: cargo clippy -p axio-protocol -p axio-remote --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p axio-protocol -p axio-remote --all-features --locked
 
   check-macos:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')

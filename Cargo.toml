@@ -6,6 +6,7 @@ members = [
     "crates/axio-dictate",
     "crates/axio-gui",
     "crates/axio-protocol",
+    "crates/axio-remote",
     "crates/axio-tui",
 ]
 default-members = ["crates/axio"]
