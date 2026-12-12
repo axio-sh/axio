@@ -39,6 +39,8 @@ mod window;
 mod layout;
 #[allow(dead_code)]
 mod links;
+#[allow(dead_code)]
+mod organize;
 mod thread_id;
 
 use axio_core::session;
