@@ -129,6 +129,7 @@ echo "consistency: no file outside CHANGELOG.md names the old repository"
 slow=$(python3 -I scripts/check-e2e-loopback.py e2e) || fail "scripts/check-e2e-loopback.py failed"
 [ -z "$slow" ] || fail "these e2e scripts start a stub server without importing loopback: $slow"
 echo "consistency: every e2e stub server skips the reverse lookup"
+sh scripts/test-terminal-queue.sh || fail "terminal queue fixtures failed"
 # 6. Development releases publish only commits ci passed: they start when a
 #    ci run on a push to main succeeds (or, run by hand, take the newest
 #    such commit), and they build and tag that commit, never the branch tip.
