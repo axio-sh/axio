@@ -22,26 +22,52 @@ mod appearance;
 pub mod diff;
 pub mod highlight;
 
+pub mod keys;
+pub mod palette;
+pub mod text_field;
+
 pub mod bench;
 pub mod components;
 pub mod theme;
 pub mod tools;
+
+// Not wired to a screen yet.
+#[allow(dead_code)]
+mod composer;
+
 pub mod transcript;
 mod usage;
+
+#[allow(dead_code)]
+mod git;
+
 mod window;
 
 // Window routing will consume these models.
 #[allow(dead_code)]
 mod layout;
+
+#[allow(dead_code)]
+mod files;
+
 #[allow(dead_code)]
 mod links;
+#[allow(dead_code)]
+mod organize;
 mod thread_id;
+
+// Not shown yet: the file view that uses it is a later slice.
+#[allow(dead_code)]
+mod render;
 
 use axio_core::session;
 use std::path::Path;
 
 #[allow(dead_code)]
 mod acp;
+
+#[allow(dead_code)]
+pub mod projects;
 
 pub const USAGE: &str = "Usage: axio gui [-s <session>] [--theme light|dark]
 

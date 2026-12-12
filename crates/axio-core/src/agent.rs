@@ -362,13 +362,7 @@ impl Agent {
     /// servers that have connected so far.
     fn sync_held(&mut self) {
         let specs = self.mcp.specs.clone();
-        if self.held.len() == specs.len()
-            && self
-                .held
-                .iter()
-                .zip(&specs)
-                .all(|(a, b)| a.name == b.name && a.description == b.description)
-        {
+        if self.held == specs {
             return;
         }
         const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
@@ -1199,6 +1193,9 @@ impl Agent {
             // Servers that are still connecting are joined here, once, up to
             // the cap. Later rounds only take what has finished since.
             self.settle_mcp(ui, true);
+            if rounds == 0 && Arc::get_mut(&mut self.mcp).is_some_and(Mcp::refresh) {
+                self.sync_held();
+            }
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -3167,6 +3164,59 @@ mod tests {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn mcp_tool_list_changes_between_user_turns() {
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"stub": {
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
+                "env": {"AXIO_MCP_STUB": "1"}
+            }}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let old = "mcp__stub__echo";
+        let new = "mcp__stub__new";
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let mut agent = agent(move |req, _| {
+            let requests = requests.fetch_add(1, Ordering::Relaxed) + 1;
+            match requests {
+                1 | 2 => {
+                    assert!(req.system.contains(old));
+                    assert!(!req.system.contains(new));
+                    if requests == 2 {
+                        assert_eq!(results(req), ["changed"]);
+                    }
+                }
+                _ => {
+                    assert!(!req.system.contains(old), "{}", req.system);
+                    assert!(req.system.contains("mcp__stub__new: 1"), "{}", req.system);
+                    assert!(!offered(req).iter().any(|name| name == old));
+                }
+            }
+            if requests == 1 {
+                reply(
+                    vec![Block::ToolCall {
+                        id: "change".into(),
+                        name: old.into(),
+                        input: json!({"change": true}),
+                    }],
+                    Stop::ToolUse,
+                    1,
+                )
+            } else {
+                reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+            }
+        });
+        let mcp = Mcp::start(&config, &agent.cwd);
+        agent.set_tools(Modules::default(), mcp);
+        let mut ui = Log::default();
+        agent.prompt("change", &mut ui).unwrap();
+        agent.prompt("next", &mut ui).unwrap();
+        agent.prompt("again", &mut ui).unwrap();
     }
 
     #[test]
