@@ -347,16 +347,17 @@ pub fn dir_for(home: &Path, cwd: &Path) -> PathBuf {
 
 /// The per-project session folders under `home`, newest first.
 pub fn folders(home: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("sessions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
-        .collect();
-    dirs.sort_by(|a, b| b.cmp(a));
-    dirs.into_iter().map(|(_, p)| p).collect()
+    try_folders(home).unwrap_or_default()
+}
+
+/// As [`folders`], with listing errors for a view that can display them.
+pub fn try_folders(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let dir = home.join("sessions");
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(newest(entries, true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The session in `dir` used most recently.
@@ -366,16 +367,34 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
 
 /// Session files in `dir`, most recently used first, without reading them.
 fn by_last_use(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
-        .into_iter()
+    std::fs::read_dir(dir)
+        .map(|entries| newest(entries, false))
+        .unwrap_or_default()
+}
+
+fn newest(entries: std::fs::ReadDir, folders: bool) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = entries
         .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !folders && path.extension().is_none_or(|x| x != "jsonl") {
+                return None;
+            }
+            // DirEntry metadata describes the entry itself, including a link.
+            let meta = entry.metadata().ok()?;
+            let include = if folders {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            };
+            if !include {
+                return None;
+            }
+            Some((meta.modified().ok()?, path))
+        })
         .collect();
-    files.sort_by(|a, b| b.cmp(a));
-    files.into_iter().map(|(_, p)| p).collect()
+    paths.sort_by(|a, b| b.cmp(a));
+    paths.into_iter().map(|(_, path)| path).collect()
 }
 
 fn last_byte(path: &Path) -> Option<u8> {
@@ -444,12 +463,32 @@ pub fn recent(dir: &Path, limit: usize) -> Vec<Summary> {
 }
 
 pub(crate) fn list_recent(dir: &Path, limit: usize, count: bool) -> Vec<Summary> {
-    // Only the newest few are opened, however many sessions there are.
-    by_last_use(dir)
-        .into_iter()
-        .filter_map(|path| preview(&path, count).map(|found| found.summary))
+    page(dir, limit, count, |_| None).unwrap_or_default().0
+}
+
+/// Return a page and the number of older files left unopened. A client
+/// may recover a display title from the last partial record at the byte cap.
+pub fn recent_page(
+    dir: &Path,
+    limit: usize,
+    partial_title: fn(&[u8]) -> Option<String>,
+) -> std::io::Result<(Vec<Summary>, usize)> {
+    page(dir, limit, false, partial_title)
+}
+
+fn page(
+    dir: &Path,
+    limit: usize,
+    count: bool,
+    partial_title: fn(&[u8]) -> Option<String>,
+) -> std::io::Result<(Vec<Summary>, usize)> {
+    let mut files = newest(std::fs::read_dir(dir)?, false).into_iter();
+    let rows = files
+        .by_ref()
+        .filter_map(|path| preview(&path, count, partial_title).map(|found| found.summary))
         .take(limit)
-        .collect()
+        .collect();
+    Ok((rows, files.len()))
 }
 
 /// Sessions in `dir` whose title or first prompt contains `query`,
@@ -461,7 +500,7 @@ pub fn search(dir: &Path, query: &str) -> Vec<Summary> {
     }
     by_last_use(dir)
         .into_iter()
-        .filter_map(|path| preview(&path, false))
+        .filter_map(|path| preview(&path, false, |_| None))
         .filter(|found| {
             found
                 .summary
@@ -558,8 +597,32 @@ fn write_sidecar(session: &Path, title: &str) -> Result<(), String> {
     replaced
 }
 
+fn listed_file(path: &Path) -> Option<File> {
+    let listed = std::fs::symlink_metadata(path).ok()?;
+    if !listed.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if listed.dev() != opened.dev() || listed.ino() != opened.ino() {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 fn read_sidecar(session: &Path) -> Option<String> {
-    let bytes = std::fs::read(sidecar_path(session)).ok()?;
+    let mut bytes = Vec::new();
+    listed_file(&sidecar_path(session))?
+        .take(LIST_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
     let title = sanitize_title(text);
     (!title.is_empty()).then_some(title)
@@ -637,12 +700,12 @@ fn cap_summary(text: &str) -> String {
 /// Only the numbered picker needs counts. Search and other lists stop at
 /// the first prompt. No caller reads past [`LIST_BYTES`].
 /// `prompt` is the first user text before it is clipped for display.
-fn preview(path: &Path, count: bool) -> Option<Found> {
-    let meta = std::fs::metadata(path).ok()?;
+fn preview(path: &Path, count: bool, partial_title: fn(&[u8]) -> Option<String>) -> Option<Found> {
+    let file = listed_file(path)?;
+    let meta = file.metadata().ok()?;
     let modified = meta.modified().ok()?;
     let oversized = meta.len() > LIST_BYTES as u64;
     let count_full_file = count && !oversized;
-    let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(LIST_BYTES as u64));
     let mut title = read_sidecar(path);
     let mut cwd = None;
@@ -655,6 +718,15 @@ fn preview(path: &Path, count: bool) -> Option<Found> {
             continue;
         }
         line_no += 1;
+        if oversized
+            && reader.buffer().is_empty()
+            && reader.get_ref().limit() == 0
+            && prompt.is_empty()
+            && let Some(text) = partial_title(&raw)
+        {
+            prompt = text;
+            break;
+        }
         let Ok(text) = std::str::from_utf8(&raw) else {
             // A damaged header contributes no cwd or title. Later bad lines
             // are skipped; the records after them can still be listed.
@@ -1203,6 +1275,30 @@ mod tests {
             Some("do the thing (fork)")
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_ignores_linked_directories_transcripts_and_titles() {
+        use std::os::unix::fs::symlink;
+        let home = scratch("linked-list");
+        let root = home.join("sessions");
+        let dir = root.join("one");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir, Path::new("/w")).unwrap();
+        session.append(&M::user_text("First prompt")).unwrap();
+        let outside = home.join("other.title");
+        std::fs::write(&outside, "Other title").unwrap();
+        symlink(&outside, sidecar_path(&session.path)).unwrap();
+        symlink(&session.path, dir.join("link.jsonl")).unwrap();
+        symlink(&dir, root.join("two")).unwrap();
+        let dirs = folders(&home);
+        let listed = recent(&dir, 10);
+        drop(session);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(dirs, [dir]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label(), "First prompt");
     }
 
     #[test]
