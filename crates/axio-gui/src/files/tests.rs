@@ -443,3 +443,58 @@ fn vim_and_emacs_map_only_supported_editor_actions() {
     assert_eq!(keymap::emacs(Key::Ctrl('?')), Some(Action::Redo));
     assert_eq!(keymap::emacs(Key::Ctrl('x')), None);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn opened_directory_operations_stay_anchored_after_path_replacement() {
+    use std::ffi::OsStr;
+    use std::io::{Read, Write};
+
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    fs::create_dir(fixture.0.join("folder")).unwrap();
+    fixture.write("folder/inside", "inside");
+    outside.write("outside", "outside");
+
+    let root = fixture.root();
+    let directory = root.directory(Path::new("folder")).unwrap();
+    fs::rename(fixture.0.join("folder"), fixture.0.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&outside.0, fixture.0.join("folder")).unwrap();
+
+    let mut entries = Vec::new();
+    directory
+        .visit(|name, _| entries.push(name.to_owned()))
+        .unwrap();
+    assert_eq!(entries, ["inside"]);
+    let mut contents = String::new();
+    directory
+        .open_file(OsStr::new("inside"))
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    assert_eq!(contents, "inside");
+    let temp = OsStr::new("temp");
+    directory
+        .create_file(temp)
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
+    directory.rename(temp, OsStr::new("inside")).unwrap();
+    assert_eq!(fs::read(fixture.0.join("moved/inside")).unwrap(), b"new");
+    assert!(!outside.0.join("temp").exists());
+    assert!(!outside.0.join("inside").exists());
+    assert!(root.directory(Path::new("folder")).is_err());
+}
+
+#[test]
+fn finds_line_breaks_in_both_styles_without_rewriting_mixed_endings() {
+    let fixture = Fixture::new();
+    fixture.write("mixed", "a\r\nb\nc");
+    let mut buffer = fixture.open("mixed", 32, 4);
+    assert_eq!(buffer.find("\n", Find::default()), vec![1..3, 4..5]);
+    assert_eq!(
+        buffer.replace_all("b\nc", "B\nC", Find::default()).unwrap(),
+        1
+    );
+    assert_eq!(buffer.text(), Some("a\r\nB\r\nC"));
+}

@@ -1,4 +1,5 @@
-use super::root::{ProjectRoot, is_link, path_changed, relative};
+pub(crate) use super::root::Kind;
+use super::root::{ProjectRoot, relative};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::io;
@@ -8,14 +9,6 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Flags {
     pub(crate) hidden: bool,
     pub(crate) ignored: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Directory,
-    File,
-    Link,
-    Other,
 }
 
 pub(crate) struct Entry {
@@ -177,6 +170,7 @@ impl Tree {
 
     fn apply(&mut self, change: &Change, classify: &impl Fn(&Path) -> Flags) {
         let renamed_to = match change {
+            Change::Renamed { from, to } if from == to => return,
             Change::Renamed { to, .. } => Some(to.as_path()),
             Change::Deleted(_) => None,
         };
@@ -214,27 +208,14 @@ impl Tree {
         reveal: Option<&Path>,
         classify: &impl Fn(&Path) -> Flags,
     ) -> io::Result<Listing> {
-        let absolute = self.root.directory(dir)?;
+        let directory = self.root.directory(dir)?;
         let pinned = reveal.and_then(|path| direct_child(dir, path));
         let mut entries = BinaryHeap::new();
         let mut more = false;
-        for entry in absolute.read_dir()? {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err),
-            };
-            let kind = match entry.metadata() {
-                Ok(meta) if is_link(&meta) => Kind::Link,
-                Ok(meta) if meta.is_dir() => Kind::Directory,
-                Ok(meta) if meta.is_file() => Kind::File,
-                Ok(_) => Kind::Other,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err),
-            };
-            let path = dir.join(entry.file_name());
+        directory.visit(|name, kind| {
+            let path = dir.join(name);
             let ranked = Ranked {
-                folded: entry.file_name().to_string_lossy().to_lowercase(),
+                folded: name.to_string_lossy().to_lowercase(),
                 pinned: Some(&path) == pinned.as_ref(),
                 entry: Entry {
                     path,
@@ -247,10 +228,8 @@ impl Tree {
                 entries.pop();
                 more = true;
             }
-        }
-        if self.root.directory(dir)? != absolute {
-            return Err(path_changed());
-        }
+        })?;
+        self.root.check_directory(dir, &directory)?;
         let mut entries = entries.into_vec();
         entries.sort_unstable_by(Ranked::listing_order);
         let entries = entries
@@ -268,7 +247,7 @@ impl Tree {
         if query.is_empty() || cap == 0 {
             return Vec::new();
         }
-        let mut matches = Vec::new();
+        let mut matches = BTreeMap::new();
         for listing in self.loaded.values() {
             for entry in listing
                 .entries
@@ -282,16 +261,14 @@ impl Tree {
                     .to_string_lossy()
                     .to_lowercase();
                 if let Some(score) = fuzzy(&name, &query) {
-                    matches.push((score, entry));
+                    matches.insert((score, &entry.path), entry);
+                    if matches.len() > cap {
+                        matches.pop_last();
+                    }
                 }
             }
         }
-        matches.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path)));
-        matches
-            .into_iter()
-            .take(cap)
-            .map(|(_, entry)| entry)
-            .collect()
+        matches.into_values().collect()
     }
 }
 

@@ -1,7 +1,8 @@
-use super::root::{ProjectRoot, path_changed, relative};
+use super::root::{Directory, ProjectRoot, path_changed, relative, same_file};
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::fs::{self, File, Metadata, OpenOptions, Permissions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata, Permissions};
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -74,7 +75,11 @@ impl Buffer {
         history_cap: usize,
     ) -> io::Result<Self> {
         let path = relative(path)?;
-        let snapshot = Snapshot::read(root, &path, cap)?;
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let directory = root.directory(parent)?;
+        let snapshot = Snapshot::read(&directory, name, cap)?;
+        root.check_directory(parent, &directory)?;
         let text = match snapshot.bytes {
             None => Err(ReadOnly::TooLarge),
             Some(bytes) if binary(&bytes) => Err(ReadOnly::Binary),
@@ -164,7 +169,6 @@ impl Buffer {
     }
 
     fn edit_input<'a>(&self, input: &'a str) -> Result<Cow<'a, str>, EditError> {
-        self.check_size(input.len())?;
         if binary(input.as_bytes()) {
             return Err(EditError::BinaryInput);
         }
@@ -235,10 +239,9 @@ impl Buffer {
         let Some(text) = self.text() else {
             return Vec::new();
         };
-        let query = line_endings(query, self.crlf);
         let mut previous_end = 0;
         let mut chars = 0;
-        match_ranges(text, &query, options)
+        match_ranges(text, query, options)
             .into_iter()
             .map(|range| {
                 chars += text[previous_end..range.start].chars().count();
@@ -257,8 +260,7 @@ impl Buffer {
         options: Find,
     ) -> Result<usize, EditError> {
         let text = self.editable()?;
-        let query = line_endings(query, self.crlf);
-        let ranges = match_ranges(text, &query, options);
+        let ranges = match_ranges(text, query, options);
         if ranges.is_empty() {
             return Ok(0);
         }
@@ -295,7 +297,14 @@ impl Buffer {
             ));
         };
 
-        let snapshot = match Snapshot::read(&self.root, &self.path, self.cap) {
+        let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let name = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let directory = match self.root.directory(parent) {
+            Ok(directory) => directory,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Save::Deleted),
+            Err(err) => return Err(err),
+        };
+        let snapshot = match Snapshot::read(&directory, name, self.cap) {
             Ok(snapshot) => snapshot,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Save::Deleted),
             Err(err) => return Err(err),
@@ -307,21 +316,32 @@ impl Buffer {
             });
         }
         if snapshot.bytes.as_deref() == Some(text.as_bytes()) {
+            self.root.check_directory(parent, &directory)?;
             self.end_typing();
             return Ok(Save::Saved(expected));
         }
 
-        let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let directory = self.root.directory(parent)?;
+        #[cfg(windows)]
+        if snapshot.permissions.readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "file is read-only",
+            ));
+        }
         let (mut temp, mut file) = TempFile::new(&directory)?;
         file.write_all(text.as_bytes())?;
-        file.set_permissions(snapshot.permissions)?;
+        file.set_permissions(snapshot.permissions.clone())?;
         file.sync_all()?;
+        let staged = file.metadata()?;
         drop(file);
-        let saved = make_version(text.as_bytes(), fs::metadata(temp.path())?.modified()?);
+        let staged_closed = directory.file_metadata(temp.name())?;
+        if !same_file(&staged, &staged_closed) {
+            return Err(path_changed());
+        }
+        let saved = make_version(text.as_bytes(), staged_closed.modified()?);
 
         // Preparing and syncing the replacement can take time. Compare again before rename.
-        let current = match Snapshot::read(&self.root, &self.path, self.cap) {
+        let current = match Snapshot::read(&directory, name, self.cap) {
             Ok(snapshot) => snapshot,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Save::Deleted),
             Err(err) => return Err(err),
@@ -332,10 +352,15 @@ impl Buffer {
                 actual: current.version,
             });
         }
-        if self.root.directory(parent)? != directory || snapshot.path != current.path {
+        if snapshot.permissions != current.permissions {
             return Err(path_changed());
         }
-        fs::rename(temp.path(), current.path)?;
+        match self.root.check_directory(parent, &directory) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Save::Deleted),
+            Err(err) => return Err(err),
+        }
+        directory.rename(temp.name(), name)?;
         temp.commit();
         self.version = DiskVersion::File(saved);
         self.end_typing();
@@ -411,23 +436,35 @@ fn match_ranges(text: &str, query: &str, options: Find) -> Vec<Range<usize>> {
     if query.is_empty() {
         return Vec::new();
     }
+    let query = line_endings(query, false);
     let mut offsets = Vec::new();
-    let (haystack, needle) = if options.case_sensitive {
-        (Cow::Borrowed(text), Cow::Borrowed(query))
+    let (haystack, needle) = if options.case_sensitive && !text.contains("\r\n") {
+        (Cow::Borrowed(text), query)
     } else {
         let mut folded = String::with_capacity(text.len());
-        for (offset, ch) in text.char_indices() {
+        let mut chars = text.char_indices().peekable();
+        while let Some((offset, mut ch)) = chars.next() {
             offsets.push((folded.len(), offset));
-            folded.extend(ch.to_lowercase());
+            if ch == '\r' && chars.peek().is_some_and(|&(_, ch)| ch == '\n') {
+                chars.next();
+                ch = '\n';
+            }
+            if options.case_sensitive {
+                folded.push(ch);
+            } else {
+                folded.extend(ch.to_lowercase());
+            }
         }
         offsets.push((folded.len(), text.len()));
-        (
-            Cow::Owned(folded),
-            Cow::Owned(query.chars().flat_map(char::to_lowercase).collect()),
-        )
+        let needle = if options.case_sensitive {
+            query
+        } else {
+            Cow::Owned(query.chars().flat_map(char::to_lowercase).collect())
+        };
+        (Cow::Owned(folded), needle)
     };
     let original_offset = |offset| {
-        if options.case_sensitive {
+        if offsets.is_empty() {
             Some(offset)
         } else {
             let index = offsets
@@ -443,8 +480,6 @@ fn match_ranges(text: &str, query: &str, options: Find) -> Vec<Range<usize>> {
         let start = cursor + relative;
         let end = start + needle.len();
         if let (Some(from), Some(to)) = (original_offset(start), original_offset(end))
-            && !splits_crlf(text, from)
-            && !splits_crlf(text, to)
             && (!options.whole_word
                 || (!text[..from].chars().next_back().is_some_and(word)
                     && !text[to..].chars().next().is_some_and(word)))
@@ -459,15 +494,14 @@ fn match_ranges(text: &str, query: &str, options: Find) -> Vec<Range<usize>> {
 }
 
 struct Snapshot {
-    path: PathBuf,
     permissions: Permissions,
     version: DiskVersion,
     bytes: Option<Vec<u8>>,
 }
 
 impl Snapshot {
-    fn read(root: &ProjectRoot, path: &Path, cap: u64) -> io::Result<Self> {
-        let (absolute, mut file) = root.open_file(path)?;
+    fn read(directory: &Directory, name: &OsStr, cap: u64) -> io::Result<Self> {
+        let mut file = directory.open_file(name)?;
         let meta = file.metadata()?;
         let size = meta.len();
         let modified = meta.modified()?;
@@ -486,12 +520,14 @@ impl Snapshot {
         };
 
         let after = file.metadata()?;
-        if !unchanged(&meta, &after)? {
+        let current = directory.file_metadata(name)?;
+        if !unchanged(&meta, &after)?
+            || !same_file(&after, &current)
+            || !unchanged(&after, &current)?
+        {
             return Err(path_changed());
         }
-        root.check_file(path, &after)?;
         Ok(Self {
-            path: absolute,
             permissions: after.permissions(),
             version,
             bytes,
@@ -515,46 +551,50 @@ fn make_version(bytes: &[u8], modified: SystemTime) -> Version {
     }
 }
 
-struct TempFile(Option<PathBuf>);
+struct TempFile<'a> {
+    directory: &'a Directory,
+    name: Option<OsString>,
+}
 
-impl TempFile {
-    fn new(directory: &Path) -> io::Result<(Self, File)> {
+impl<'a> TempFile<'a> {
+    fn new(directory: &'a Directory) -> io::Result<(Self, File)> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
         loop {
-            let name = format!(
+            let name: OsString = format!(
                 ".axio-editor-{}-{}.tmp",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = directory.join(name);
-            match options.open(&path) {
-                Ok(file) => return Ok((Self(Some(path)), file)),
+            )
+            .into();
+            match directory.create_file(&name) {
+                Ok(file) => {
+                    return Ok((
+                        Self {
+                            directory,
+                            name: Some(name),
+                        },
+                        file,
+                    ));
+                }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
             }
         }
     }
 
-    fn path(&self) -> &Path {
-        self.0.as_deref().unwrap()
+    fn name(&self) -> &OsStr {
+        self.name.as_deref().unwrap()
     }
 
     fn commit(&mut self) {
-        self.0 = None;
+        self.name = None;
     }
 }
 
-impl Drop for TempFile {
+impl Drop for TempFile<'_> {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = fs::remove_file(path);
+        if let Some(name) = &self.name {
+            let _ = self.directory.remove_file(name);
         }
     }
 }
