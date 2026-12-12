@@ -1423,13 +1423,10 @@ mod tests {
 
     #[test]
     fn stdio_json_bytes_match_default_order() {
-        let config = config();
-        let server = config
-            .servers
-            .iter()
-            .find(|s| s.name == "stub server")
-            .unwrap();
-        let mut conn = Connection::open(server, &std::env::temp_dir()).unwrap();
+        let mut config = config();
+        config.servers.retain(|s| s.name == "stub server");
+        let mut mcp = Mcp::start(&config, &std::env::temp_dir());
+        let conn = mcp.servers[0].get_mut().unwrap().conn.as_mut().unwrap();
         let line = conn
             .request(
                 "test/echo-line",
@@ -1440,7 +1437,7 @@ mod tests {
         assert_eq!(
             line,
             concat!(
-                r#"{"id":1,"jsonrpc":"2.0","method":"test/echo-line","params":{"a":0,"z":[{"a":1,"b":2}]}}"#,
+                r#"{"id":4,"jsonrpc":"2.0","method":"test/echo-line","params":{"a":0,"z":[{"a":1,"b":2}]}}"#,
                 "\n"
             )
         );
