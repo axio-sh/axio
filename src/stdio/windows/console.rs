@@ -36,6 +36,8 @@ impl Reader {
         }
         let mut count = 0;
         let start = usize::from(self.high.is_some());
+        #[cfg(test)]
+        crate::interrupt::enter(crate::interrupt::Phase::Console);
         unsafe {
             SetLastError(0);
             if ReadConsoleW(

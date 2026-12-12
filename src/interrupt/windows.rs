@@ -1,8 +1,11 @@
+use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null_mut;
 use std::time::Instant;
-use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeInfo, PIPE_SERVER_END, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     GetCurrentThreadId, GetThreadIOPendingFlag, OpenThread, THREAD_QUERY_INFORMATION,
@@ -84,6 +87,33 @@ pub(super) fn monitor(terminal: bool) -> impl FnOnce() + Send + 'static {
     }
 }
 
+pub(super) struct ConsoleRedirect {
+    stream: u32,
+    original: RawHandle,
+    _console: File,
+}
+
+impl ConsoleRedirect {
+    pub(super) fn install(stream: u32, console: File) -> Self {
+        let original = unsafe { GetStdHandle(stream) };
+        assert_ne!(unsafe { SetStdHandle(stream, console.as_raw_handle()) }, 0);
+        Self {
+            stream,
+            original,
+            _console: console,
+        }
+    }
+}
+
+impl Drop for ConsoleRedirect {
+    fn drop(&mut self) {
+        // Restore the borrowed standard handle before closing the console.
+        let restored = unsafe { SetStdHandle(self.stream, self.original) };
+        assert_ne!(restored, 0);
+        assert_eq!(unsafe { GetStdHandle(self.stream) }, self.original);
+    }
+}
+
 pub(super) fn verify_console_output() {
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, GetConsoleMode, GetConsoleScreenBufferInfo,
@@ -101,8 +131,8 @@ pub(super) fn verify_console_output() {
     unsafe {
         assert_ne!(GetConsoleMode(handle, &mut before), 0);
         assert_ne!(GetConsoleScreenBufferInfo(handle, &mut info), 0);
-        assert_ne!(SetStdHandle(STD_OUTPUT_HANDLE, handle), 0);
     }
+    let _redirect = ConsoleRedirect::install(STD_OUTPUT_HANDLE, output);
     let (turn, _) = axio_core::turn();
     let token = turn.stop_token();
     crate::write_fragment(&mut crate::stdio::Output(&token), "one").unwrap();

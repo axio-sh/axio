@@ -11,6 +11,8 @@ const CASE: &str = "AXIO_STDIO_CHILD";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     Input(usize),
+    #[cfg(windows)]
+    Console,
     Output,
     Error,
 }
@@ -116,7 +118,11 @@ fn child(case: &str) -> ! {
     // libtest primes stdout, then compare every flag across the operation.
     eprintln!("begin");
     let phase = match case {
-        "empty" | "both" | "terminal" | "early" => Phase::Input(0),
+        "empty" | "both" | "early" => Phase::Input(0),
+        #[cfg(unix)]
+        "terminal" => Phase::Input(0),
+        #[cfg(windows)]
+        "terminal" => Phase::Console,
         "partial" => Phase::Input(3),
         "boundary" => Phase::Input(crate::MAX_PROMPT + 1),
         "stdout" | "nonblocking" => Phase::Output,
@@ -293,7 +299,7 @@ fn terminal() -> impl FnOnce() {
 #[cfg(windows)]
 fn terminal() -> impl FnOnce() {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::Console::{GetConsoleMode, STD_INPUT_HANDLE, SetStdHandle};
+    use windows_sys::Win32::System::Console::{GetConsoleMode, STD_INPUT_HANDLE};
 
     let console = std::fs::OpenOptions::new()
         .read(true)
@@ -301,7 +307,7 @@ fn terminal() -> impl FnOnce() {
         .open("CONIN$")
         .unwrap();
     let handle = console.as_raw_handle();
-    assert_ne!(unsafe { SetStdHandle(STD_INPUT_HANDLE, handle) }, 0);
+    let redirect = super::windows::ConsoleRedirect::install(STD_INPUT_HANDLE, console);
     let mode = move || {
         let mut flags = 0;
         assert_ne!(unsafe { GetConsoleMode(handle, &mut flags) }, 0);
@@ -310,7 +316,7 @@ fn terminal() -> impl FnOnce() {
     let before = mode();
     move || {
         assert_eq!(mode(), before);
-        drop(console);
+        drop(redirect);
     }
 }
 
