@@ -8,6 +8,7 @@ use crate::{
     permissions, private, profile, session, settings, skills, term, tools, ui, workspace,
 };
 use axio_core::front_end::{Event, FrontEnd};
+use axio_core::tool_status::STOPPED;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 use term::ProgramStatus;
@@ -429,7 +430,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     }
     match &result {
         Ok(_) => {}
-        Err(e) if e.ends_with(tools::STOPPED) => eprintln!("{}", term.dim("stopped")),
+        Err(e) if e.ends_with(STOPPED) => eprintln!("{}", term.dim("stopped")),
         Err(e) => {
             let last = e.lines().last().unwrap_or_default();
             let status = last.trim_start_matches('[').trim_end_matches(']');
