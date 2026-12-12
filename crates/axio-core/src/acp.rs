@@ -71,6 +71,8 @@ impl Peer {
     }
 
     fn send(&self, v: &Value) {
+        #[cfg(feature = "ordered-json")]
+        let v = crate::sorted_json(v);
         if let Ok(mut o) = self.out.lock()
             && writeln!(o, "{v}").and_then(|_| o.flush()).is_err()
         {
@@ -1545,7 +1547,11 @@ mod tests {
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"found"}}}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"missing"}}]}}}"#,
         ]
-        .map(|line| serde_json::from_str::<Value>(line).unwrap().to_string())
+        .map(|line| {
+            let mut update: Value = serde_json::from_str(line).unwrap();
+            update.sort_all_objects();
+            update.to_string()
+        })
         .join("\n")
             + "\n";
         assert_eq!(out.0.lock().unwrap().as_slice(), expected.as_bytes());
