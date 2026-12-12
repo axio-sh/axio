@@ -43,19 +43,28 @@ pub fn parse(lines: &[&str]) -> Option<(Table, usize)> {
     if !head.contains('|') && !delimiter.contains('|') {
         return None;
     }
-    let align = cells(delimiter)
-        .iter()
-        .map(|cell| alignment(cell))
-        .collect::<Option<Vec<_>>>()?;
-    let header = cells(head);
-    if header.len() != align.len() {
+    let mut fields = cells(head);
+    let mut header = Vec::new();
+    let mut align = Vec::new();
+    let mut more_columns = 0;
+    for marker in cells(delimiter) {
+        let alignment = alignment(marker)?;
+        let field = fields.next()?;
+        if header.len() < MAX_COLUMNS {
+            header.push(unescape(field));
+            align.push(alignment);
+        } else {
+            more_columns += 1;
+        }
+    }
+    if fields.next().is_some() {
         return None;
     }
-    let width = header.len().min(MAX_COLUMNS);
+    let width = header.len();
     let mut table = Table {
-        more_columns: header.len() - width,
-        align: align[..width].to_vec(),
-        header: header.into_iter().take(width).collect(),
+        more_columns,
+        align,
+        header,
         rows: Vec::new(),
         more_rows: 0,
     };
@@ -69,7 +78,7 @@ pub fn parse(lines: &[&str]) -> Option<(Table, usize)> {
             table.more_rows += 1;
             continue;
         }
-        let mut row = cells(line);
+        let mut row: Vec<_> = cells(line).take(width).map(unescape).collect();
         row.resize(width, String::new());
         table.rows.push(row);
     }
@@ -85,39 +94,26 @@ fn ends_table(line: &str) -> bool {
         || line.starts_with("~~~")
 }
 
-/// A row's cells, trimmed, with `\|` read as a literal pipe. Other
-/// backslash escapes are left for the inline renderer.
-fn cells(line: &str) -> Vec<String> {
+/// Split on unescaped pipes before allocating any retained cell text.
+fn cells(line: &str) -> impl Iterator<Item = &str> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
-    let mut out = Vec::new();
-    let mut cell = String::new();
-    let mut chars = line.chars();
-    let mut closed = true;
-    while let Some(c) = chars.next() {
-        closed = false;
-        match c {
-            '\\' => match chars.next() {
-                Some('|') => cell.push('|'),
-                Some(next) => {
-                    cell.push('\\');
-                    cell.push(next);
-                }
-                None => cell.push('\\'),
-            },
-            '|' => {
-                out.push(cell.trim().to_string());
-                cell.clear();
-                closed = true;
-            }
-            c => cell.push(c),
-        }
-    }
-    // A trailing pipe closes the row rather than opening an empty cell.
-    if !closed || out.is_empty() {
-        out.push(cell.trim().to_string());
-    }
-    out
+    let mut escaped = false;
+    let parts = line.split_terminator(move |c| {
+        let split = c == '|' && !escaped;
+        escaped = c == '\\' && !escaped;
+        split
+    });
+    // A blank row still has one empty field.
+    line.is_empty()
+        .then_some("")
+        .into_iter()
+        .chain(parts)
+        .map(str::trim)
+}
+
+fn unescape(cell: &str) -> String {
+    cell.replace(r"\|", "|")
 }
 
 fn alignment(cell: &str) -> Option<Align> {

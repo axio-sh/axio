@@ -117,6 +117,20 @@ fn columns_past_the_cap_are_dropped_and_counted() {
 }
 
 #[test]
+fn a_wide_row_does_not_retain_storage_for_discarded_cells() {
+    let row = "x|".repeat(4096);
+    let (t, _) = table::parse(&["| one |", "| - |", &row]).unwrap();
+    assert_eq!(t.rows[0], ["x"]);
+    assert!(t.rows[0].capacity() <= table::MAX_COLUMNS);
+
+    let header = "h|".repeat(4096);
+    let delimiter = "-|".repeat(4096);
+    assert!(table::parse(&[&header, &format!("{delimiter}bad|")]).is_none());
+    assert!(table::parse(&[&format!("{header}h|"), &format!("{delimiter}bad|")]).is_none());
+    assert!(table::parse(&[&format!("{header}h|"), &delimiter]).is_none());
+}
+
+#[test]
 fn rows_past_the_cap_are_counted_with_a_marker() {
     let mut lines = vec!["| a |", "|---|"];
     lines.extend(std::iter::repeat_n("| x |", table::MAX_ROWS + 3));
