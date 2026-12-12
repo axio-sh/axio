@@ -15,6 +15,9 @@ pub struct Settings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub profile: Option<String>,
+    /// Clickable terminal links (OSC 8). Unset means on; `false` turns them
+    /// off. They are also off when stdout is not a terminal.
+    pub hyperlinks: Option<bool>,
     pub import_from_other_harnesses: Option<String>,
     /// Lets sandboxed commands reach the network.
     pub sandbox_network: Option<bool>,
@@ -119,6 +122,7 @@ impl Settings {
             model: over.model.or(self.model),
             effort: over.effort.or(self.effort),
             profile: over.profile.or(self.profile),
+            hyperlinks: over.hyperlinks.or(self.hyperlinks),
             import_from_other_harnesses: over
                 .import_from_other_harnesses
                 .or(self.import_from_other_harnesses),
