@@ -20,6 +20,7 @@ const COMMANDS: &[&[&str]] = &[
     &["update", "--check"],
     &["completions"],
     &["completions", "bash"],
+    &["doctor"],
     &["app"],
     &["export"],
     &["export", "-s", "x"],

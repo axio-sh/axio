@@ -1,6 +1,7 @@
 mod auth;
 mod child;
 mod cli;
+mod doctor;
 mod export;
 mod oauth;
 mod plugin_cli;
@@ -32,6 +33,7 @@ Usage: axio [options] [prompt...]
        axio profile [name]   (show or set the default profile)
        axio update [--check]   (install the latest release)
        axio completions <bash|zsh|fish|powershell>   (print shell completions)
+       axio doctor   (check this installation and its configuration)
        axio export [-s <session>] [-o <file>] [--full]   (a session as Markdown)
        axio sessions [--search <text>]   (this directory's saved sessions)
        axio app   (open the desktop app; macOS, in development)
@@ -574,6 +576,7 @@ fn command_help(command: &str) -> Option<&'static str> {
         "completions" => {
             "Usage: axio completions <bash|zsh|fish|powershell>\n\nPrints a completion script generated from axio's command and flag table."
         }
+        "doctor" => doctor::USAGE,
         "app" => "Usage: axio app\n\nOpens the desktop app (macOS, in development).",
         #[cfg(feature = "gui")]
         "gui" => axio_gui::USAGE,
@@ -619,6 +622,10 @@ fn run() -> Result<ExitCode, String> {
             .ok_or("usage: axio completions <bash|zsh|fish|powershell>")?;
         print!("{}", cli::completion(shell)?);
         return Ok(ExitCode::SUCCESS);
+    }
+    if all.first().is_some_and(|a| a == "doctor") {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        return doctor::main(&all[1..], &context::home(), &cwd);
     }
     if all.first().is_some_and(|a| a == "import") {
         let home = context::home();
