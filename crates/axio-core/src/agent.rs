@@ -6,8 +6,10 @@ use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
 use crate::tool_status::{
-    SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED, tool_status_text,
+    ASK_USER_UNAVAILABLE, SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED,
+    tool_status_text,
 };
+use crate::tool_types::ASK_USER;
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -1289,7 +1291,11 @@ impl Agent {
                 } else if !self.tools.iter().any(|t| t.name == name)
                     && !self.held.iter().any(|t| t.name == name)
                 {
-                    Err(format!("no tool named {name} here"))
+                    if name == ASK_USER {
+                        Err(ASK_USER_UNAVAILABLE.into())
+                    } else {
+                        Err(format!("no tool named {name} here"))
+                    }
                 } else if name == LOAD_TOOLS {
                     self.load_tools(&id, &input)
                 } else if stop == Stop::MaxTokens {
@@ -1799,6 +1805,8 @@ impl Agent {
                     let (r, images) = self.mcp.call(name, &input, &mut || ui.interrupted());
                     self.keep_images(images);
                     r
+                } else if name == ASK_USER {
+                    tools::ask_user(&input, ui)
                 } else {
                     // The newest line the command printed, as last shown.
                     let mut shown: Option<String> = None;

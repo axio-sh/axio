@@ -11,6 +11,9 @@ pub mod turn;
 /// text could set the clipboard (OSC 52), hide or forge output, or move the
 /// cursor. axio's own colours are added after cleaning.
 pub fn clean(s: &str) -> String {
+    if s.bytes().all(|b| matches!(b, b' '..=b'~' | b'\n' | b'\t')) {
+        return s.to_owned();
+    }
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
@@ -207,6 +210,7 @@ pub fn tool_title(name: &str, input: &serde_json::Value, cwd: &Path) -> (String,
         "TaskStop" => s("task_id").to_string(),
         "TodoWrite" => String::new(),
         "Agent" => s("description").to_string(),
+        crate::tool_types::ASK_USER => clip(s("question").lines().next().unwrap_or(""), 90),
         _ => String::new(),
     };
     let title = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
