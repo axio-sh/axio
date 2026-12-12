@@ -110,12 +110,13 @@ pub fn models() -> Result<Vec<String>, String> {
 /// The request body, its messages written one at a time.
 pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
     let each = |m: &Message, out: &mut Vec<Value>| out.push(message(m));
-    super::json_body(&super::Lazy {
+    super::Lazy {
         head: body(req),
         key: "messages",
         messages: req.messages,
         each: &each,
-    })
+    }
+    .into_bytes()
 }
 
 fn body(req: &Request) -> Value {

@@ -1,8 +1,8 @@
 //! The bytes a fixture session sends to each provider over HTTP: a turn
 //! with the whole history, the compaction request and the turn after it.
 //! They are checked against recordings in `wire/sorted/`, or in
-//! `wire/inserted/` when serde_json keeps keys in insertion order (its
-//! `preserve_order` feature, which the GUI build turns on). GOLDEN_UPDATE=1
+//! `wire/inserted/` when serde_json keeps keys in insertion order (and
+//! Axio's `ordered-json` feature is off). GOLDEN_UPDATE=1
 //! records the set for the build's order again.
 
 use super::*;
@@ -155,12 +155,12 @@ fn run(a: &mut Agent) {
 }
 
 /// Where this build's recordings are: serde_json writes object keys sorted
-/// unless `preserve_order` is on.
+/// unless only `preserve_order` is on. The GUI restores sorted wire order.
 fn order() -> &'static str {
     let mut probe = Map::new();
     probe.insert("b".into(), Value::Null);
     probe.insert("a".into(), Value::Null);
-    if probe.keys().next().is_some_and(|k| k == "a") {
+    if cfg!(feature = "ordered-json") || probe.keys().next().is_some_and(|k| k == "a") {
         "sorted"
     } else {
         "inserted"

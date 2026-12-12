@@ -158,9 +158,7 @@ enum Json<'a> {
     },
 }
 
-/// An object, its keys in the order a `json!` value of the same fields
-/// would write them: sorted, unless a crate in the build turns on
-/// serde_json's `preserve_order` (the GUI's does), and then as given.
+/// Match the order of a `json!` value, including the GUI's wire sort.
 fn object<'a>(mut fields: Vec<(&'static str, Json<'a>)>) -> Json<'a> {
     static SORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let sorted = *SORTED.get_or_init(|| {
@@ -169,7 +167,7 @@ fn object<'a>(mut fields: Vec<(&'static str, Json<'a>)>) -> Json<'a> {
         probe.insert("a".into(), Value::Null);
         probe.keys().next().is_some_and(|k| k == "a")
     });
-    if sorted {
+    if cfg!(feature = "ordered-json") || sorted {
         fields.sort_by_key(|(k, _)| *k);
     }
     Json::Object(fields)
@@ -181,8 +179,16 @@ impl Serialize for Json<'_> {
             Json::Str(v) => s.serialize_str(v),
             Json::Null => s.serialize_unit(),
             Json::True => s.serialize_bool(true),
-            Json::Raw(v) => v.serialize(s),
-            Json::Compact(v) => s.collect_str(v),
+            Json::Raw(v) => {
+                #[cfg(feature = "ordered-json")]
+                let v = &crate::sorted_json(v);
+                v.serialize(s)
+            }
+            Json::Compact(v) => {
+                #[cfg(feature = "ordered-json")]
+                let v = &crate::sorted_json(v);
+                s.collect_str(v)
+            }
             Json::Said(said) => s.collect_str(said),
             Json::Joined(blocks) => s.collect_str(&Joined(blocks)),
             Json::DataUrl { media_type, data } => {

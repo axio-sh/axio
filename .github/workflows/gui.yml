@@ -9,10 +9,19 @@ on:
   pull_request:
     paths: &gui-paths
       - "crates/axio-gui/**"
+      - "crates/axio-core/Cargo.toml"
+      - "crates/axio/Cargo.toml"
+      - "crates/axio-core/src/acp.rs"
+      - "crates/axio-core/src/child.rs"
       - "crates/axio-core/src/front_end.rs"
       - "crates/axio-core/src/session.rs"
       - "crates/axio-core/src/message.rs"
       - "crates/axio-core/src/text.rs"
+      - "crates/axio-core/src/provider.rs"
+      - "crates/axio-core/src/provider/**"
+      - "crates/axio-core/src/print.rs"
+      - "crates/axio/tests/golden.rs"
+      - "crates/axio/tests/golden/**"
       - ".github/workflows/gui.yml"
       - "bench/gui.py"
       - "bench/gui-budgets.json"
@@ -63,6 +72,7 @@ jobs:
       - run: cargo clippy -p axio-gui --all-targets --locked --no-deps -- -D warnings
       - run: cargo clippy -p axio --features gui --locked --no-deps -- -D warnings
       - run: cargo test -p axio-gui --locked
+      - run: cargo test -p axio --features gui --locked --test golden
       # The app as people run it: `axio gui`, linked on this system.
       - run: cargo build -p axio --features gui --locked
 

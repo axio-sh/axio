@@ -339,6 +339,17 @@ pub(crate) struct Lazy<'a> {
     pub each: &'a dyn Fn(&Message, &mut Vec<serde_json::Value>),
 }
 
+impl Lazy<'_> {
+    fn into_bytes(mut self) -> Vec<u8> {
+        // The history is still a placeholder here. Sort each message only
+        // when we write it, so the GUI never copies the whole transcript.
+        if cfg!(feature = "ordered-json") {
+            self.head.sort_all_objects();
+        }
+        json_body(&self)
+    }
+}
+
 impl serde::Serialize for Lazy<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -364,7 +375,10 @@ impl serde::Serialize for Each<'_, '_> {
         let mut items = Vec::new();
         for m in self.0.messages {
             (self.0.each)(m, &mut items);
-            for item in items.drain(..) {
+            for mut item in items.drain(..) {
+                if cfg!(feature = "ordered-json") {
+                    item.sort_all_objects();
+                }
                 seq.serialize_element(&item)?;
             }
         }

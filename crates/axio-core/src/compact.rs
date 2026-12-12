@@ -73,6 +73,8 @@ fn write_transcript(out: &mut String, messages: &[Message]) {
             let _ = match b {
                 Block::Text { text } => write!(out, "{who}: {text}\n\n"),
                 Block::ToolCall { name, input, .. } => {
+                    #[cfg(feature = "ordered-json")]
+                    let input = crate::sorted_json(input);
                     write!(out, "Assistant called {name}: {input}\n\n")
                 }
                 Block::ToolResult {

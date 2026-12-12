@@ -50,12 +50,13 @@ pub(crate) fn complete_at(
 /// The request body, its input written one message at a time.
 pub(crate) fn wire_body(req: &Request) -> Vec<u8> {
     let each = |m: &Message, out: &mut Vec<Value>| push_input(out, m, &req.model.provider);
-    super::json_body(&super::Lazy {
+    super::Lazy {
         head: body(req),
         key: "input",
         messages: req.messages,
         each: &each,
-    })
+    }
+    .into_bytes()
 }
 
 fn body(req: &Request) -> Value {
@@ -118,6 +119,9 @@ fn push_input(out: &mut Vec<Value>, m: &Message, provider: &str) {
                         "type": "function_call", "call_id": id, "name": name,
                         "arguments": match input {
                             Value::String(raw) => raw.clone(),
+                            #[cfg(feature = "ordered-json")]
+                            other => crate::sorted_json(other).to_string(),
+                            #[cfg(not(feature = "ordered-json"))]
                             other => other.to_string(),
                         },
                     })),
