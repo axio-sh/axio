@@ -8,6 +8,7 @@ use crate::{
     permissions, private, profile, session, settings, skills, term, tools, ui, workspace,
 };
 use axio_core::front_end::{Event, FrontEnd};
+use axio_core::tool_status::STOPPED;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -313,16 +314,42 @@ enum Input {
 fn read_prompt(
     editor: &mut editor::Editor,
     keys: &mut term::Keys,
-    cycle: &mut dyn FnMut() -> String,
+    cycle: &mut dyn FnMut(&mut Agent) -> String,
+    agent: &mut Agent,
 ) -> Input {
+    let (boot, mut watch) = agent.poll_mcp();
+    for line in boot {
+        eprintln!("axio: {line}");
+    }
     let mut width = term::width();
     let mut drawn = editor.layout(width);
     print!("{}", drawn.redraw(0));
     let _ = io::stdout().flush();
     let mut last_interrupt: Option<Instant> = None;
     loop {
-        let Some(key) = keys.next() else {
-            return Input::Exit;
+        let key = if watch {
+            match keys.next_for(Duration::from_millis(200)) {
+                None => return Input::Exit,
+                Some(None) => {
+                    let (lines, pending) = agent.poll_mcp();
+                    watch = pending;
+                    if !lines.is_empty() {
+                        for line in lines {
+                            eprintln!("axio: {line}");
+                        }
+                        drawn = editor.layout(width);
+                        print!("{}", drawn.redraw(0));
+                        let _ = io::stdout().flush();
+                    }
+                    continue;
+                }
+                Some(Some(key)) => key,
+            }
+        } else {
+            let Some(key) = keys.next() else {
+                return Input::Exit;
+            };
+            key
         };
         let outcome = editor.handle(key);
         let previous = drawn.cursor_row;
@@ -353,7 +380,7 @@ fn read_prompt(
                 continue;
             }
             editor::Outcome::CycleMode => {
-                editor.footer = cycle();
+                editor.footer = cycle(agent);
             }
             editor::Outcome::Redraw => {
                 width = term::width();
@@ -402,7 +429,7 @@ fn run_shell(command: &str, cwd: &std::path::Path, term: &mut ui::Term) -> Resul
     }
     match &result {
         Ok(_) => {}
-        Err(e) if e.ends_with(tools::STOPPED) => eprintln!("{}", term.dim("stopped")),
+        Err(e) if e.ends_with(STOPPED) => eprintln!("{}", term.dim("stopped")),
         Err(e) => {
             let last = e.lines().last().unwrap_or_default();
             let status = last.trim_start_matches('[').trim_end_matches(']');
@@ -611,7 +638,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         profile,
         mut status_line,
         servers,
-        mcp_failed,
+        mcp_failed: _,
         role_list,
         resumed,
         source,
@@ -619,7 +646,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
     let sessions = session::dir_for(&home, &cwd);
     let mut term = crate::term_for(&cwd);
 
-    let _raw = term::RawMode::enter().ok_or("could not configure the terminal (stty failed)")?;
+    let _raw = term::RawMode::enter().ok_or("could not configure the terminal")?;
     term.keys = Some(term::Keys::spawn());
     agent.start(source, &mut term)?;
     eprintln!(
@@ -683,11 +710,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             );
             let keys = term.keys.as_mut().expect("keys");
             let items = panels::shown(&status_line.under_prompt, &panels::UNDER_PROMPT);
-            let mut cycle = || {
+            let mut cycle = |agent: &mut Agent| {
                 agent.set_mode(agent.permissions().mode.next());
-                footer(&agent, &items)
+                footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle) {
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;
@@ -750,7 +777,11 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             },
             ("/fast", _) => eprintln!("{}", term.dim(&toggle_fast(&mut agent))),
             ("/ultra", _) => eprintln!("{}", term.dim(&toggle_ultra(&mut agent))),
-            ("/mcp", _) => interactive::mcp(&agent, &mut term, &servers.servers, &mcp_failed),
+            ("/mcp", _) => {
+                agent.join_mcp(&mut term);
+                let failed = agent.mcp().failed.clone();
+                interactive::mcp(&agent, &mut term, &servers.servers, &failed);
+            }
             ("/skills", _) => {
                 if let Some(run) = interactive::skills(&mut term, &library) {
                     prompt = run;
@@ -829,19 +860,22 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 }
             }
             ("/context", _) => {
+                agent.join_mcp(&mut term);
                 for l in context_lines(&agent, &library, &cwd, term.color) {
                     eprintln!("  {l}");
                 }
             }
             ("/init", extra) => prompt = context::init_prompt(&settings::project_root(&cwd), extra),
             ("/status", _) => {
+                agent.join_mcp(&mut term);
+                let failed = agent.mcp().failed.clone();
                 for l in status_lines(
                     &agent,
                     &profile,
                     project.as_deref(),
                     &term,
                     &servers.servers,
-                    &mcp_failed,
+                    &failed,
                 ) {
                     eprintln!("  {l}");
                 }

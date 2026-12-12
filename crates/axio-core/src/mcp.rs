@@ -19,6 +19,29 @@ use std::time::{Duration, Instant};
 
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the first model request waits for servers that are still
+/// connecting, in total. A test may shorten it; there is no user setting.
+const JOIN_CAP: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static JOIN_CAP_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// The cap on the join before a model request. Tests set a shorter one.
+pub(crate) fn join_cap() -> Duration {
+    #[cfg(test)]
+    if let Some(cap) = JOIN_CAP_TEST.with(|c| c.get()) {
+        return cap;
+    }
+    JOIN_CAP
+}
+
+/// Shortens [`join_cap`] for one test. `None` restores the 30s cap.
+#[cfg(test)]
+pub(crate) fn set_join_cap_for_test(cap: Option<Duration>) {
+    JOIN_CAP_TEST.with(|c| c.set(cap));
+}
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Anthropic and OpenAI both cap tool names at 64 characters.
 const NAME_LIMIT: usize = 64;
@@ -816,40 +839,165 @@ impl Mcp {
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
-        let mut mcp = Mcp {
-            cwd: cwd.to_path_buf(),
-            ..Mcp::default()
-        };
-        for (mut server, result) in started {
-            let tools = match result {
-                Ok(t) => t,
-                Err(e) => {
-                    mcp.failed.push(format!("{}: {e}", server.config.name));
-                    continue;
-                }
-            };
-            for t in tools {
-                let Some(original) = t["name"].as_str() else {
-                    continue;
-                };
-                let taken: Vec<String> = mcp.specs.iter().map(|s| s.name.clone()).collect();
-                let name = tool_name(&server.config.name, original, &taken);
-                let mut schema = t["inputSchema"].clone();
-                if !schema.is_object() {
-                    schema = json!({"type": "object", "properties": {}});
-                }
-                mcp.specs.push(ToolSpec {
-                    name: name.clone(),
-                    description: t["description"].as_str().unwrap_or("").to_string(),
-                    schema,
-                });
-                server.tools.push((name, original.to_string()));
-            }
-            mcp.servers.push(Mutex::new(server));
+        let mut mcp = Mcp::rooted(cwd);
+        for (server, result) in started {
+            absorb(&mut mcp, server, result);
         }
         mcp
     }
 
+    pub(crate) fn rooted(cwd: &Path) -> Mcp {
+        Mcp {
+            cwd: cwd.to_path_buf(),
+            ..Mcp::default()
+        }
+    }
+}
+
+fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>) {
+    let tools = match result {
+        Ok(t) => t,
+        Err(e) => {
+            mcp.failed.push(format!("{}: {e}", server.config.name));
+            return;
+        }
+    };
+    for t in tools {
+        let Some(original) = t["name"].as_str() else {
+            continue;
+        };
+        let taken: Vec<String> = mcp.specs.iter().map(|s| s.name.clone()).collect();
+        let name = tool_name(&server.config.name, original, &taken);
+        let mut schema = t["inputSchema"].clone();
+        if !schema.is_object() {
+            schema = json!({"type": "object", "properties": {}});
+        }
+        mcp.specs.push(ToolSpec {
+            name: name.clone(),
+            description: t["description"].as_str().unwrap_or("").to_string(),
+            schema,
+        });
+        server.tools.push((name, original.to_string()));
+    }
+    mcp.servers.push(Mutex::new(server));
+}
+
+enum Started {
+    // Boxed: a live server is much larger than a failure, and Clippy rejects
+    // the difference.
+    Up(Box<(Server, Vec<Value>)>),
+    Down { name: String, why: String },
+}
+
+/// One thread per server. A caller can stop waiting and pick the rest up
+/// later; a server that has not answered stays in `left`.
+pub(crate) struct Connecting {
+    rx: Receiver<Started>,
+    left: Vec<String>,
+}
+
+impl Connecting {
+    pub(crate) fn spawn(servers: &[ServerConfig], cwd: &Path) -> Connecting {
+        let (tx, rx) = mpsc::channel();
+        let left = servers.iter().map(|s| s.name.clone()).collect();
+        for cfg in servers {
+            let tx = tx.clone();
+            let cwd = cwd.to_path_buf();
+            let cfg = cfg.clone();
+            std::thread::spawn(move || {
+                let name = cfg.name.clone();
+                let mut server = Server {
+                    config: cfg,
+                    conn: None,
+                    tools: Vec::new(),
+                    instructions: None,
+                };
+                let started = match server.connect(&cwd) {
+                    Ok(tools) => Started::Up(Box::new((server, tools))),
+                    Err(e) => Started::Down { name, why: e },
+                };
+                let _ = tx.send(started);
+            });
+        }
+        drop(tx);
+        Connecting { rx, left }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        !self.left.is_empty()
+    }
+
+    /// Takes servers that have finished. `cap` is how long to wait for the
+    /// ones that have not; `None` does not block. `on_wait` runs once, before
+    /// that wait, when at least one server is still out.
+    ///
+    /// The returned lines are the servers still connecting after the cap.
+    /// Failures land on `mcp.failed` as they arrive.
+    pub(crate) fn take(
+        &mut self,
+        mcp: &mut Mcp,
+        cap: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+    ) -> Vec<String> {
+        self.drain(mcp);
+        let Some(cap) = cap else {
+            return Vec::new();
+        };
+        if self.left.is_empty() {
+            return Vec::new();
+        }
+        on_wait();
+        let deadline = Instant::now() + cap;
+        while !self.left.is_empty() {
+            let rest = deadline.saturating_duration_since(Instant::now());
+            if rest.is_zero() {
+                break;
+            }
+            match self.rx.recv_timeout(rest) {
+                Ok(started) => self.apply(mcp, started),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.fail_left(mcp);
+                    break;
+                }
+            }
+        }
+        self.left
+            .iter()
+            .map(|name| format!("{name} is still connecting; its tools join from the next turn"))
+            .collect()
+    }
+
+    fn drain(&mut self, mcp: &mut Mcp) {
+        while let Ok(started) = self.rx.try_recv() {
+            self.apply(mcp, started);
+        }
+    }
+
+    fn apply(&mut self, mcp: &mut Mcp, started: Started) {
+        let name = match &started {
+            Started::Up(up) => up.0.config.name.clone(),
+            Started::Down { name, .. } => name.clone(),
+        };
+        self.left.retain(|n| n != &name);
+        match started {
+            Started::Up(up) => {
+                let (server, tools) = *up;
+                absorb(mcp, server, Ok(tools));
+            }
+            Started::Down { name, why } => mcp.failed.push(format!("{name}: {why}")),
+        }
+    }
+
+    fn fail_left(&mut self, mcp: &mut Mcp) {
+        for name in self.left.drain(..) {
+            mcp.failed
+                .push(format!("{name}: the server thread stopped"));
+        }
+    }
+}
+
+impl Mcp {
     /// Servers' own instructions for the system prompt, as Claude Code
     /// passes them; with `only`, just the servers owning one of those tools.
     pub fn prompt_section(&self, only: Option<&[String]>) -> Option<String> {

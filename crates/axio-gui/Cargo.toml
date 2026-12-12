@@ -1,0 +1,25 @@
+[package]
+name = "axio-gui"
+version.workspace = true
+edition.workspace = true
+# GPUI tracks the latest stable Rust; 0.3.0 needs 1.100, past the
+# workspace's 1.98 (rust-toolchain.toml). Build `--features gui` with
+# `cargo +1.100.0`, as the gui workflow does.
+rust-version = "1.100"
+description = "The desktop front end of axio, in GPUI, over axio-core"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axio-core = { path = "../axio-core", features = ["ordered-json"] }
+# GPUI and its platform layer are one project at one version; the owner
+# approved GPUI for this crate only (README, dependencies). The platform
+# features match GPUI's own examples.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+serde_json = "1.0.149"
+
+[dev-dependencies]
+# GPUI's test platform: windows without a display, on every system.
+gpui = { version = "=0.3.0", features = ["test-support"] }

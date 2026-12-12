@@ -5,6 +5,9 @@ use crate::mcp::Mcp;
 use crate::message::{Block, Message};
 use crate::provider::{self, Delta, Model, Reply, Request, Stop};
 use crate::session::Session;
+use crate::tool_status::{
+    SKIPPED_AFTER_STOP, STOPPED, TURN_LIMIT_REACHED, USER_DECLINED, tool_status_text,
+};
 use crate::tools::{self, Modules, ToolSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -178,6 +181,10 @@ pub struct Agent {
     /// Images MCP tools returned in this round, sent after the results.
     tool_images: std::sync::Mutex<Vec<Block>>,
     mcp: Arc<Mcp>,
+    /// Servers still starting. Empty once they have all reported.
+    connecting: Option<crate::mcp::Connecting>,
+    /// The first join before a model request has already waited out its cap.
+    mcp_waited: bool,
     subagents: Option<Arc<crate::subagent::Host>>,
     tools: Vec<ToolSpec>,
     /// What `axio work --read/--write` lets the file tools touch.
@@ -225,6 +232,8 @@ impl Agent {
             modules: Modules::default(),
             compact_ratio: 0.85,
             mcp: Arc::default(),
+            connecting: None,
+            mcp_waited: false,
             subagents: None,
             tools: tools::specs(),
             held: Vec::new(),
@@ -268,6 +277,115 @@ impl Agent {
             self.system.push_str(&held_section(&self.held));
         }
         self.mcp = Arc::new(mcp);
+    }
+
+    /// Holds servers that are still starting. The first request joins them.
+    pub(crate) fn defer_mcp(&mut self, connecting: crate::mcp::Connecting) {
+        self.connecting = Some(connecting);
+    }
+
+    /// The non-interactive open already waited out the join cap.
+    pub(crate) fn note_mcp_waited(&mut self) {
+        self.mcp_waited = true;
+    }
+
+    /// Joins MCP servers before something that needs their tools. The first
+    /// blocking join waits at most [`crate::mcp::join_cap`]; later calls only
+    /// take servers that have finished since.
+    pub fn join_mcp(&mut self, ui: &mut dyn FrontEnd) {
+        self.settle_mcp(ui, true);
+    }
+
+    /// Servers that finished in the background, without waiting. `true` while
+    /// any are still connecting.
+    pub fn poll_mcp(&mut self) -> (Vec<String>, bool) {
+        let mut lines = Vec::new();
+        self.collect_mcp(None, &mut || {}, &mut lines);
+        let pending = self.connecting.as_ref().is_some_and(|c| c.pending());
+        if !pending {
+            self.connecting = None;
+        }
+        (lines, pending)
+    }
+
+    fn settle_mcp(&mut self, ui: &mut dyn FrontEnd, block: bool) {
+        let cap = if block && !self.mcp_waited {
+            self.mcp_waited = true;
+            Some(crate::mcp::join_cap())
+        } else {
+            None
+        };
+        let mut lines = Vec::new();
+        self.collect_mcp(
+            cap,
+            &mut || ui.event(Event::Notice("connecting MCP servers…")),
+            &mut lines,
+        );
+        for line in &lines {
+            ui.event(Event::Notice(line));
+        }
+        if self.connecting.as_ref().is_some_and(|c| !c.pending()) {
+            self.connecting = None;
+        }
+    }
+
+    fn collect_mcp(
+        &mut self,
+        cap: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+        lines: &mut Vec<String>,
+    ) {
+        let Some(mut connecting) = self.connecting.take() else {
+            return;
+        };
+        let before = self.mcp.failed.len();
+        let waiting = match Arc::get_mut(&mut self.mcp) {
+            Some(mcp) => connecting.take(mcp, cap, on_wait),
+            None => {
+                self.connecting = Some(connecting);
+                return;
+            }
+        };
+        self.connecting = Some(connecting);
+        let failed: Vec<String> = self.mcp.failed[before..].to_vec();
+        for why in failed {
+            lines.push(format!(
+                "MCP server failed to start: {}",
+                crate::text::clean(&why)
+            ));
+        }
+        lines.extend(waiting);
+        self.sync_held();
+    }
+
+    /// Rebuilds the held-tool list and its system-prompt section from the
+    /// servers that have connected so far.
+    fn sync_held(&mut self) {
+        let specs = self.mcp.specs.clone();
+        if self.held.len() == specs.len()
+            && self
+                .held
+                .iter()
+                .zip(&specs)
+                .all(|(a, b)| a.name == b.name && a.description == b.description)
+        {
+            return;
+        }
+        const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
+        if let Some(i) = self.system.find(MARK) {
+            self.system.truncate(i);
+        }
+        self.tools.retain(|t| t.name != LOAD_TOOLS);
+        self.held = specs;
+        if !self.held.is_empty() {
+            let spec = load_tools_spec();
+            match self.tools.iter().position(|t| t.name == "Agent") {
+                Some(i) => self.tools.insert(i, spec),
+                None => self.tools.push(spec),
+            }
+            self.system.push_str("\n\n");
+            self.system.push_str(&held_section(&self.held));
+        }
     }
 
     /// The held-back MCP tools the conversation has loaded or called,
@@ -415,7 +533,13 @@ impl Agent {
                 format!("--permission-mode bypassPermissions, or {rule}")
             };
             return Some(format!(
-                "not run: {name} needs permission and there is no one to ask; the user can allow it with {how}"
+                concat!(
+                    tool_status_text!(NOT_RUN_PREFIX),
+                    " {}",
+                    tool_status_text!(PERMISSION_WITHOUT_PROMPT),
+                    " the user can allow it with {}"
+                ),
+                name, how
             ));
         }
         #[derive(Clone)]
@@ -474,7 +598,7 @@ impl Agent {
                 add(r);
                 None
             }
-            Some(Act::No) | None => Some("the user declined this call".into()),
+            Some(Act::No) | None => Some(USER_DECLINED.into()),
         }
     }
 
@@ -1019,7 +1143,8 @@ impl Agent {
         let submit = self.hook(Hook::UserPromptSubmit, None, json!({"prompt": text}), ui);
         if let Some(reason) = submit.block.or(submit.stop) {
             ui.event(Event::Notice(&format!(
-                "prompt blocked by a hook: {reason}"
+                concat!("prompt ", tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
             )));
             return Ok(());
         }
@@ -1071,6 +1196,9 @@ impl Agent {
         let mut pauses = 0;
         let mut resuming = false;
         loop {
+            // Servers that are still connecting are joined here, once, up to
+            // the cap. Later rounds only take what has finished since.
+            self.settle_mcp(ui, true);
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -1104,7 +1232,7 @@ impl Agent {
                     .into_iter()
                     .map(|(id, _, _)| Block::ToolResult {
                         id,
-                        output: "not run: the turn limit was reached".into(),
+                        output: TURN_LIMIT_REACHED.into(),
                         is_error: true,
                     })
                     .collect();
@@ -1152,9 +1280,12 @@ impl Agent {
                 let mut input_path = None;
                 // A reply cut off at max_tokens can end inside a tool call.
                 let result = if stopped {
-                    Err("not run: the user stopped the turn".into())
+                    Err(SKIPPED_AFTER_STOP.into())
                 } else if let Some(reason) = &hook_stop {
-                    Err(format!("not run: a hook ended the turn ({reason})"))
+                    Err(format!(
+                        concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                        reason
+                    ))
                 } else if !self.tools.iter().any(|t| t.name == name)
                     && !self.held.iter().any(|t| t.name == name)
                 {
@@ -1180,7 +1311,7 @@ impl Agent {
                     // The path as run, after any hook rewrote the input.
                     let (r, end, ran) = self.run_tool(&id, &name, input, ui);
                     input_path = ran["file_path"].as_str().map(String::from);
-                    stopped = matches!(&r, Err(e) if e.ends_with(tools::STOPPED));
+                    stopped = matches!(&r, Err(e) if e.ends_with(STOPPED));
                     hook_stop = end;
                     r
                 };
@@ -1232,13 +1363,19 @@ impl Agent {
                         .collect()
                 };
                 let outs = match (&hook_stop, stopped) {
-                    (Some(reason), _) => skip(format!("not run: a hook ended the turn ({reason})")),
-                    (None, true) => skip(format!("not run: {}", tools::STOPPED)),
+                    (Some(reason), _) => skip(format!(
+                        concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                        reason
+                    )),
+                    (None, true) => skip(format!(
+                        concat!(tool_status_text!(NOT_RUN_PREFIX), " {}"),
+                        STOPPED
+                    )),
                     (None, false) => host.run_all(&plans, self.mcp.clone(), ui),
                 };
                 for ((slot, id, input, context, plan), done) in pending.into_iter().zip(outs) {
                     let out = self.subagent_stop(&host, &id, &plan, done, ui);
-                    stopped = stopped || matches!(&out, Err(e) if e.ends_with(tools::STOPPED));
+                    stopped = stopped || matches!(&out, Err(e) if e.ends_with(STOPPED));
                     let (out, end) = self.post_tool(&id, "Agent", &input, out, context, ui);
                     hook_stop = hook_stop.or(end);
                     let (output, is_error) = match out {
@@ -1492,7 +1629,7 @@ impl Agent {
             let Some(session) = done.session.clone() else {
                 return done.result;
             };
-            if matches!(&done.result, Err(e) if e.ends_with(tools::STOPPED)) {
+            if matches!(&done.result, Err(e) if e.ends_with(STOPPED)) {
                 return done.result;
             }
             let o = self.hook(
@@ -1541,7 +1678,10 @@ impl Agent {
         let pre = self.hook(Hook::PreToolUse, Some(name), fields, ui);
         if let Some(reason) = pre.stop {
             return Err((
-                Err(format!("not run: a hook ended the turn ({reason})")),
+                Err(format!(
+                    concat!(tool_status_text!(HOOK_ENDED_TURN_PREFIX), "{})"),
+                    reason
+                )),
                 Some(reason),
                 input,
             ));
@@ -1550,9 +1690,10 @@ impl Agent {
             input = changed;
         }
         let refusal = match (pre.block, pre.permission) {
-            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => {
-                Some(format!("blocked by a hook: {reason}"))
-            }
+            (Some(reason), _) | (_, Some(Permission::Deny(reason))) => Some(format!(
+                concat!(tool_status_text!(HOOK_BLOCKED), ": {}"),
+                reason
+            )),
             (None, Some(Permission::Allow)) => None,
             (None, None) => self.check_permission(name, &input, ui),
             (None, Some(Permission::Ask(reason))) => {
@@ -1567,7 +1708,7 @@ impl Agent {
                     .or(input["description"].as_str())
                     .unwrap_or("");
                 (!ui.confirm(&format!("Allow {name} {summary}{why}?")))
-                    .then(|| format!("the user declined this call{why}"))
+                    .then(|| format!(concat!(tool_status_text!(USER_DECLINED), "{}"), why))
             }
         };
         Ok((input, refusal, pre.context))
@@ -1596,7 +1737,10 @@ impl Agent {
             ui,
         );
         if let Some(reason) = post.block {
-            extra.push(format!("[PostToolUse hook] {reason}"));
+            extra.push(format!(
+                concat!(tool_status_text!(POST_TOOL_USE_MARKER), " {}"),
+                reason
+            ));
         }
         extra.extend(post.context);
         if !extra.is_empty() {
@@ -1676,7 +1820,10 @@ impl Agent {
                 let prompt = input["prompt"].as_str().filter(|p| !p.trim().is_empty());
                 let r = match (name, r, prompt) {
                     ("WebFetch", Ok(page), Some(prompt)) => match self.digest(&page, prompt, ui) {
-                        Err(e) if e == ABORTED => Err(format!("not finished: {}", tools::STOPPED)),
+                        Err(e) if e == ABORTED => Err(format!(
+                            concat!(tool_status_text!(NOT_FINISHED_PREFIX), " {}"),
+                            STOPPED
+                        )),
                         Err(e) => Ok(format!(
                             "{page}\n\n[answering the prompt failed ({e}); this is the whole page]"
                         )),
@@ -3646,6 +3793,71 @@ mod tests {
             matches!((at("tool WebSearch"), at("ok false")), (Some(a), Some(b)) if a < b),
             "{:?}",
             ui.events
+        );
+    }
+
+    /// A server that accepts the connection and never replies. The first
+    /// request has to leave within the test cap, without that server's tools,
+    /// and the user sees that it is still connecting.
+    #[test]
+    fn a_silent_mcp_server_does_not_hold_the_first_request() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::mcp::set_join_cap_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        crate::mcp::set_join_cap_for_test(Some(Duration::from_millis(200)));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for incoming in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match std::io::Read::read(&mut &incoming, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"silent": {"type": "http", "url": url}}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let connecting = crate::mcp::Connecting::spawn(&config.servers, std::path::Path::new("."));
+        let seen = Arc::new(Mutex::new(String::new()));
+        let record = seen.clone();
+        let mut agent = agent(move |req, _| {
+            *record.lock().unwrap() = req.system.to_string();
+            reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+        });
+        agent.set_tools(Modules::default(), crate::mcp::Mcp::default());
+        agent.defer_mcp(connecting);
+        let mut ui = Log::default();
+        let started = std::time::Instant::now();
+        agent.prompt("go", &mut ui).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the first request took {elapsed:?}; a silent server must not hold it past the join cap"
+        );
+        assert!(
+            ui.events
+                .iter()
+                .any(|e| e.contains("silent is still connecting")),
+            "missing the still-connecting line: {:?}",
+            ui.events
+        );
+        let system = seen.lock().unwrap().clone();
+        assert!(
+            !system.contains("mcp__silent"),
+            "the silent server's tools were offered: {system}"
         );
     }
 }

@@ -1,13 +1,42 @@
-//! Terminal input without a terminal library: `stty` switches modes, a thread
+//! Terminal input without a terminal library: termios switches modes, a thread
 //! reads raw bytes, and `parse` turns them into keys.
 
 use axio_core::front_end::InputWake;
 pub use axio_core::text::{char_width, clean, clean_value, text_width};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long a lone Escape waits for the rest of an escape sequence.
@@ -32,6 +61,8 @@ pub enum Key {
     Esc,
     Paste(String),
     Ctrl(char),
+    /// Tab, distinct from Ctrl+I when the terminal speaks the kitty protocol.
+    Tab,
     /// Shift+Tab.
     BackTab,
     /// A sequence axio has no use for, such as an F-key.
@@ -44,6 +75,16 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
     let b = next(None)?;
     Some(match b {
         0x1b => escape(next, esc_wait),
+        0x00..=0x1f | 0x7f => control(b),
+        _ => Key::Char(utf8(b, next)),
+    })
+}
+
+/// A control byte, the way a terminal without the kitty protocol sends
+/// Ctrl+letter. The kitty path maps Ctrl+letter here too, so the keys keep
+/// one meaning either way.
+fn control(b: u8) -> Key {
+    match b {
         b'\r' | b'\n' => Key::Enter,
         0x7f | 0x08 => Key::Backspace,
         0x02 => Key::Left,
@@ -52,9 +93,8 @@ fn parse(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>, esc_wait: Duratio
         0x0e => Key::Down,
         0x01 => Key::Home,
         0x05 => Key::End,
-        0x00..=0x1f => Key::Ctrl((b + b'a' - 1) as char),
-        _ => Key::Char(utf8(b, next)),
-    })
+        _ => Key::Ctrl((b + b'a' - 1) as char),
+    }
 }
 
 fn utf8(first: u8, next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> char {
@@ -123,9 +163,57 @@ fn csi(next: &mut dyn FnMut(Option<Duration>) -> Option<u8>) -> Key {
         ("3", b'~') => Key::Delete,
         ("200", b'~') => paste(next),
         ("", b'Z') => Key::BackTab,
+        (params, b'u') => kitty_key(params),
         // F-keys, Shift-Tab, focus events and the like: never a stop.
         _ => Key::Other,
     }
+}
+
+/// Kitty keyboard protocol, flags 1: `CSI <code> ; <mods> u`.
+/// `mods` is `1 + shift + 2*alt + 4*ctrl`. Unmodified Enter, Tab and
+/// Backspace stay legacy bytes, so only the ambiguous forms arrive here.
+fn kitty_key(params: &str) -> Key {
+    let mut parts = params.split(';');
+    let Some(code) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return Key::Other;
+    };
+    let Some((bits, release)) = kitty_mods(parts.next()) else {
+        return Key::Other;
+    };
+    if release {
+        return Key::Other;
+    }
+    let shift = bits & 1 != 0;
+    let alt = bits & 2 != 0;
+    let ctrl = bits & 4 != 0;
+    match (code, shift, alt, ctrl) {
+        (27, false, false, false) => Key::Esc,
+        (13, _, true, false) | (13, true, false, false) => Key::AltEnter,
+        (13, false, false, false) => Key::Enter,
+        (9, true, _, false) => Key::BackTab,
+        (9, false, false, false) => Key::Tab,
+        (127 | 8, _, true, false) => Key::AltBackspace,
+        (127 | 8, false, false, false) => Key::Backspace,
+        (98, false, true, false) => Key::WordLeft,
+        (102, false, true, false) => Key::WordRight,
+        (n @ 97..=122, false, false, true) => control((n - 96) as u8),
+        _ => Key::Other,
+    }
+}
+
+/// Modifier bits (the `1 + …` value, minus one) and whether this is a key
+/// release. A release is ignored so a key is not handled twice.
+fn kitty_mods(field: Option<&str>) -> Option<(u32, bool)> {
+    let Some(field) = field else {
+        return Some((0, false));
+    };
+    let mut sub = field.split(':');
+    let mods: u32 = match sub.next().unwrap_or("") {
+        "" => 1,
+        s => s.parse().ok()?,
+    };
+    let release = sub.next() == Some("3");
+    Some((mods.saturating_sub(1), release))
 }
 
 /// Bracketed paste: everything up to ESC [ 2 0 1 ~ is literal text.
@@ -210,6 +298,22 @@ impl Keys {
         self.pending.pop_front()
     }
 
+    /// The next key, or `Some(None)` if none arrives within `wait`. `None`
+    /// means stdin closed.
+    pub fn next_for(&mut self, wait: Duration) -> Option<Option<Key>> {
+        if let Some(k) = self.typed_ahead.pop_front() {
+            return Some(Some(k));
+        }
+        if self.pending.is_empty() {
+            match self.rx.recv_timeout(wait) {
+                Ok(bytes) => self.pending = bytes.into(),
+                Err(RecvTimeoutError::Timeout) => return Some(None),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        Some(parse(&mut |w| self.byte(w), ESC_WAIT))
+    }
+
     /// Blocks for the next key, typed-ahead keys first; `None` when stdin closed.
     pub fn next(&mut self) -> Option<Key> {
         if let Some(k) = self.typed_ahead.pop_front() {
@@ -282,8 +386,21 @@ fn typed_text(keys: impl Iterator<Item = Key>) -> String {
     s
 }
 
-static SAVED: OnceLock<String> = OnceLock::new();
-
+/// `stty` remains only where the `termios` layout is not spelled out below.
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
 fn stty(args: &[&str]) -> Option<String> {
     let out = Command::new("stty")
         .args(args)
@@ -295,6 +412,22 @@ fn stty(args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
+
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
+static SAVED: OnceLock<String> = OnceLock::new();
 
 /// Character-at-a-time input with signals off, so Ctrl-C reaches the editor
 /// as a key. Output processing stays on, so `\n` still returns the carriage.
@@ -309,37 +442,34 @@ impl RawMode {
             restore();
             previous(info);
         }));
-        print!("\x1b[?2004h");
+        print!("\x1b[?2004h\x1b[>1u");
         let _ = std::io::stdout().flush();
         Some(RawMode)
     }
 
     #[cfg(not(windows))]
     pub fn enter() -> Option<RawMode> {
-        let saved = stty(&["-g"])?;
-        stty(&[
-            "-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "1", "time", "0",
-        ])?;
-        let _ = SAVED.set(saved);
+        mode::enter()?;
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
             previous(info);
         }));
-        print!("\x1b[?2004h");
+        print!("\x1b[?2004h\x1b[>1u");
         let _ = std::io::stdout().flush();
         Some(RawMode)
     }
 }
 
 fn restore() {
-    print!("\x1b[?2004l");
+    // Pop the kitty keyboard flags pushed in `enter`. Terminals that never
+    // saw the push ignore the pop.
+    print!("\x1b[?2004l\x1b[<u");
     let _ = std::io::stdout().flush();
     #[cfg(windows)]
     win::restore();
-    if let Some(saved) = SAVED.get() {
-        let _ = stty(&[saved]);
-    }
+    #[cfg(unix)]
+    mode::restore();
 }
 
 /// The Windows console through kernel32, without a crate: virtual-terminal
@@ -462,10 +592,46 @@ impl Drop for RawMode {
 
 pub fn width() -> usize {
     ioctl_width()
-        .or_else(|| stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok()))
         .filter(|w: &usize| *w > 0)
+        .or_else(stty_columns)
         .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
         .unwrap_or(80)
+}
+
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+))]
+fn stty_columns() -> Option<usize> {
+    None
+}
+
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos",
+    windows
+)))]
+fn stty_columns() -> Option<usize> {
+    stty(&["size"]).and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
 }
 
 /// The terminal's columns straight from the kernel: cheap enough to ask on
@@ -507,6 +673,233 @@ fn ioctl_width() -> Option<usize> {
     None
 }
 
+/// Linux on the common architectures, and macOS: the same flags `stty -icanon -echo -isig -ixon -iexten
+/// min 1 time 0` sets, through `tcgetattr` / `tcsetattr`. The `termios`
+/// layout is not the same on the two, so each has its own struct. Linux on
+/// PowerPC, MIPS, SPARC and Alpha uses other flag values and layouts, so it
+/// keeps `stty`.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos"
+))]
+mod mode {
+    use std::sync::OnceLock;
+
+    #[cfg(target_os = "linux")]
+    const IXON: u32 = 0x400;
+    #[cfg(target_os = "linux")]
+    const ISIG: u32 = 0x1;
+    #[cfg(target_os = "linux")]
+    const ICANON: u32 = 0x2;
+    #[cfg(target_os = "linux")]
+    const ECHO: u32 = 0x8;
+    #[cfg(target_os = "linux")]
+    const IEXTEN: u32 = 0x8000;
+    #[cfg(target_os = "linux")]
+    const VMIN: usize = 6;
+    #[cfg(target_os = "linux")]
+    const VTIME: usize = 5;
+
+    #[cfg(target_os = "macos")]
+    const IXON: u64 = 0x200;
+    #[cfg(target_os = "macos")]
+    const ISIG: u64 = 0x80;
+    #[cfg(target_os = "macos")]
+    const ICANON: u64 = 0x100;
+    #[cfg(target_os = "macos")]
+    const ECHO: u64 = 0x8;
+    #[cfg(target_os = "macos")]
+    const IEXTEN: u64 = 0x400;
+    #[cfg(target_os = "macos")]
+    const VMIN: usize = 16;
+    #[cfg(target_os = "macos")]
+    const VTIME: usize = 17;
+
+    #[cfg(all(test, target_os = "linux"))]
+    const PENDIN: u32 = 0x4000;
+    #[cfg(all(test, target_os = "macos"))]
+    const PENDIN: u64 = 0x2000_0000;
+
+    /// `TCSADRAIN`, what `stty` uses: wait for output, then apply.
+    const TCSADRAIN: i32 = 1;
+
+    /// glibc's `struct termios` on Linux: `c_line` then 32 control
+    /// characters, then the speeds. `tcflag_t` is an unsigned int.
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Termios {
+        c_iflag: u32,
+        c_oflag: u32,
+        c_cflag: u32,
+        c_lflag: u32,
+        c_line: u8,
+        c_cc: [u8; 32],
+        c_ispeed: u32,
+        c_ospeed: u32,
+    }
+
+    /// Darwin's `struct termios`: no `c_line`, 20 control characters, and
+    /// `tcflag_t` / `speed_t` are `unsigned long` (8 bytes on 64-bit).
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Termios {
+        c_iflag: u64,
+        c_oflag: u64,
+        c_cflag: u64,
+        c_lflag: u64,
+        c_cc: [u8; 20],
+        c_ispeed: u64,
+        c_ospeed: u64,
+    }
+
+    unsafe extern "C" {
+        fn tcgetattr(fd: i32, termios_p: *mut Termios) -> i32;
+        fn tcsetattr(fd: i32, actions: i32, termios_p: *const Termios) -> i32;
+    }
+
+    fn get(fd: i32) -> Option<Termios> {
+        let mut term = Termios::default();
+        // SAFETY: `term` is a `struct termios` for this OS, and `fd` is a
+        // file descriptor the caller owns. `tcgetattr` only writes that one
+        // struct.
+        (unsafe { tcgetattr(fd, &mut term) } == 0).then_some(term)
+    }
+
+    fn set(fd: i32, term: &Termios) -> bool {
+        // SAFETY: `term` is a live `struct termios` for this OS. `TCSADRAIN`
+        // waits for output, then installs it on `fd`.
+        unsafe { tcsetattr(fd, TCSADRAIN, term) == 0 }
+    }
+
+    fn apply_raw(term: &mut Termios) {
+        term.c_iflag &= !IXON;
+        term.c_lflag &= !(ISIG | ICANON | ECHO | IEXTEN);
+        term.c_cc[VMIN] = 1;
+        term.c_cc[VTIME] = 0;
+    }
+
+    static SAVED: OnceLock<Termios> = OnceLock::new();
+
+    pub fn enter() -> Option<()> {
+        let original = get(0)?;
+        let mut raw = original;
+        apply_raw(&mut raw);
+        if !set(0, &raw) {
+            return None;
+        }
+        let _ = SAVED.set(original);
+        Some(())
+    }
+
+    pub fn restore() {
+        if let Some(saved) = SAVED.get() {
+            let _ = set(0, saved);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn round_trip(fd: i32) -> bool {
+        let Some(original) = get(fd) else {
+            return false;
+        };
+        let mut raw = original;
+        apply_raw(&mut raw);
+        if !set(fd, &raw) {
+            return false;
+        }
+        let Some(got) = get(fd) else {
+            return false;
+        };
+        let raw_ok = (got.c_iflag & IXON) == 0
+            && (got.c_lflag & (ISIG | ICANON | ECHO | IEXTEN)) == 0
+            && got.c_cc[VMIN] == 1
+            && got.c_cc[VTIME] == 0
+            && got.c_oflag == original.c_oflag
+            && got.c_cflag == original.c_cflag;
+        if !set(fd, &original) {
+            return false;
+        }
+        let Some(back) = get(fd) else {
+            return false;
+        };
+        // The kernel may set PENDIN (retype pending input) on its own when a
+        // terminal returns to canonical mode; macOS does. It is state, not a
+        // setting `restore` chose, so the comparison leaves that bit out.
+        let settled = |t: Termios| Termios {
+            c_lflag: t.c_lflag & !PENDIN,
+            ..t
+        };
+        raw_ok && settled(back) == settled(original)
+    }
+}
+
+/// Other Unix: `stty`, because its `termios` layout is not declared here.
+#[cfg(all(
+    unix,
+    not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))
+))]
+mod mode {
+    use super::{SAVED, stty};
+
+    pub fn enter() -> Option<()> {
+        let saved = stty(&["-g"])?;
+        stty(&[
+            "-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "1", "time", "0",
+        ])?;
+        let _ = SAVED.set(saved);
+        Some(())
+    }
+
+    pub fn restore() {
+        if let Some(saved) = SAVED.get() {
+            let _ = stty(&[saved]);
+        }
+    }
+}
+
+/// Get, set the same flags `stty -icanon -echo -isig -ixon -iexten min 1 time 0`
+/// sets, get, restore the saved state, get. Used by the pty test.
+#[cfg(test)]
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
+    target_os = "macos"
+))]
+pub(crate) fn raw_mode_round_trip(fd: i32) -> bool {
+    mode::round_trip(fd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +911,39 @@ mod tests {
             out.push(k);
         }
         out
+    }
+
+    /// With the protocol on, Ctrl and Alt keys arrive as CSI u. They must
+    /// mean what the same keys mean on a terminal without it.
+    #[test]
+    fn kitty_ctrl_and_alt_keys_keep_their_legacy_meaning() {
+        for b in 0x01u8..=0x1a {
+            let letter = b + b'a' - 1;
+            let csi = format!("\x1b[{letter};5u");
+            assert_eq!(
+                keys(csi.as_bytes()),
+                keys(&[b]),
+                "Ctrl+{} under the kitty protocol",
+                letter as char
+            );
+        }
+        assert_eq!(keys(b"\x1b[13;3u"), keys(b"\x1b\r"), "Alt+Enter");
+    }
+
+    #[test]
+    fn kitty_keyboard_tells_shift_enter_tab_and_esc_apart() {
+        // A terminal that does not speak the protocol still sends a bare tab.
+        assert_eq!(keys(b"\t"), [Key::Ctrl('i')]);
+        // CSI u with flags 1: Shift+Enter is a newline, Tab is not Ctrl+I,
+        // and a lone Escape is not the start of a sequence.
+        assert_eq!(keys(b"\x1b[13;2u"), [Key::AltEnter]);
+        assert_eq!(keys(b"\x1b[9u"), [Key::Tab]);
+        assert_eq!(keys(b"\x1b[105;5u"), [Key::Ctrl('i')]);
+        assert_eq!(keys(b"\x1b[27u"), [Key::Esc]);
+        // ctrl and alt letters move to CSI u when the protocol is on.
+        assert_eq!(keys(b"\x1b[99;5u"), [Key::Ctrl('c')]);
+        assert_eq!(keys(b"\x1b[98;3u"), [Key::WordLeft]);
+        assert_eq!(keys(b"\x1b[102;3u"), [Key::WordRight]);
     }
 
     fn input() -> (std::sync::mpsc::Sender<Vec<u8>>, Keys) {
@@ -598,5 +1024,114 @@ mod tests {
             keys(b"\x1b[200~a\r\nb\x1b[201~x"),
             [Key::Paste("a\nb".into()), Key::Char('x')]
         );
+    }
+
+    /// A pty's mode survives get → raw → get → restore → get. No pty (a
+    /// test run with no `/dev/ptmx`) skips; CI has one.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
+    #[test]
+    fn raw_mode_round_trips_on_a_pty() {
+        let Some((master, slave)) = open_pty() else {
+            eprintln!("no pty; skipping raw-mode round trip");
+            return;
+        };
+        struct Close(i32);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                unsafe extern "C" {
+                    fn close(fd: i32) -> i32;
+                }
+                unsafe { close(self.0) };
+            }
+        }
+        let _master = Close(master);
+        let _slave = Close(slave);
+        assert!(
+            super::raw_mode_round_trip(slave),
+            "tcgetattr, the raw flags, tcsetattr, and the saved state"
+        );
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
+    fn open_pty() -> Option<(i32, i32)> {
+        use std::ffi::c_char;
+        unsafe extern "C" {
+            fn open(path: *const c_char, flags: i32) -> i32;
+            fn grantpt(fd: i32) -> i32;
+            fn unlockpt(fd: i32) -> i32;
+            fn ptsname(fd: i32) -> *mut c_char;
+        }
+        const O_RDWR: i32 = 2;
+        #[cfg(target_os = "linux")]
+        const O_NOCTTY: i32 = 0x100;
+        #[cfg(target_os = "macos")]
+        const O_NOCTTY: i32 = 0x20000;
+        // SAFETY: the path is a C string; grantpt/unlockpt/ptsname/open take
+        // the master fd we just opened, and ptsname's pointer is only read
+        // before the next call that would overwrite it.
+        unsafe {
+            let master = open(c"/dev/ptmx".as_ptr(), O_RDWR | O_NOCTTY);
+            if master < 0 || grantpt(master) != 0 || unlockpt(master) != 0 {
+                if master >= 0 {
+                    close_fd(master);
+                }
+                return None;
+            }
+            let name = ptsname(master);
+            if name.is_null() {
+                close_fd(master);
+                return None;
+            }
+            let slave = open(name, O_RDWR | O_NOCTTY);
+            if slave < 0 {
+                close_fd(master);
+                return None;
+            }
+            Some((master, slave))
+        }
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ),
+        target_os = "macos"
+    ))]
+    fn close_fd(fd: i32) {
+        unsafe extern "C" {
+            fn close(fd: i32) -> i32;
+        }
+        unsafe { close(fd) };
     }
 }
