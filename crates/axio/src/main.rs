@@ -66,6 +66,7 @@ const USAGE_OPTIONS_END: &str = ")
       --dangerously-skip-permissions  Never ask (bypassPermissions)
       --no-project-config  Ignore this project's .axio/ and .mcp.json
       --no-import       Skip hooks, plugins and servers from other harnesses
+      --git-context     Add the branch and recent commits to the prompt
   -h, --help            Show this help
   -V, --version         Show the version
 
@@ -127,6 +128,7 @@ struct Args {
     profile: Option<String>,
     no_project_config: bool,
     no_import: bool,
+    git_context: bool,
     /// `axio mcp …`, run after configuration loads.
     mcp_command: Option<Vec<String>>,
     /// `axio agents`: list the sub-agent roles.
@@ -142,6 +144,7 @@ impl Args {
             trust: self.trust,
             no_project_config: self.no_project_config,
             no_import: self.no_import,
+            git_context: self.git_context,
             profile: self.profile.clone().or_else(program_profile),
             model: self.model.clone(),
             effort: self.effort.clone(),
@@ -238,6 +241,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             cli::FlagId::Profile => a.profile = Some(value(flag.value)?),
             cli::FlagId::NoProjectConfig => a.no_project_config = true,
             cli::FlagId::NoImport => a.no_import = true,
+            cli::FlagId::GitContext => a.git_context = true,
         }
     }
     Ok(Some(a))

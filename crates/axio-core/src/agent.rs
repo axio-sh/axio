@@ -133,6 +133,8 @@ pub struct Agent {
     pub ultra: bool,
     pub cwd: PathBuf,
     pub system: String,
+    /// Git snapshot to insert at the end of the base prompt on the first turn.
+    pub(crate) git_context: Option<(bool, usize)>,
     pub messages: Vec<Message>,
     pub session: Option<Session>,
     /// Context size after the latest reply, in tokens.
@@ -225,6 +227,7 @@ impl Agent {
             ultra: false,
             cwd,
             system,
+            git_context: None,
             messages: Vec::new(),
             session: None,
             context: 0,
@@ -1161,6 +1164,11 @@ impl Agent {
                 reason
             )));
             return Ok(());
+        }
+        if let Some((trusted, offset)) = self.git_context.take()
+            && let Some(section) = crate::git::summary(&self.cwd, trusted)
+        {
+            self.system.insert_str(offset, &section);
         }
         if self.context >= self.compact_at() {
             match self.compact("auto", ui) {

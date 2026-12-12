@@ -498,6 +498,15 @@ trust the project: axio asks once, remembers the answer in
 `~/.axio/agent/trust.json`, and `--trust` or `--no-project-config` decide it for
 one run. Flags beat environment variables, which beat settings.
 
+`"gitContext": true`, or `--git-context` for one run, adds a short git
+summary after the working directory in the system prompt. Axio collects it
+when you send the first prompt. It reads the branch or detached commit ID
+directly from Git metadata, including linked worktrees. In a trusted
+project, it also runs bounded Git commands for the number of modified and
+untracked files and the last three commit subjects. For an untrusted
+project, it includes recent commit subjects when available in the local
+reflog. The section is at most 300 bytes and stays off by default.
+
 ## Hooks and plugins
 
 Hooks are commands axio runs at fixed points, in the format Claude Code, Codex
