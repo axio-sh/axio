@@ -62,7 +62,7 @@ impl Session {
         self.write_line(&json!({"type": "compaction", "summary": summary}))
     }
 
-    pub(crate) fn write_line(&mut self, v: &Value) -> Result<(), String> {
+    pub(crate) fn write_line(&mut self, v: &dyn std::fmt::Display) -> Result<(), String> {
         writeln!(self.file, "{v}").map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }

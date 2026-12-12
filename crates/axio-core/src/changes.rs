@@ -5,7 +5,7 @@
 //! their own.
 
 use crate::crypto::sha256;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -136,10 +136,14 @@ impl Base {
     /// What a path held, from its bytes (`None`: absent), keeping them or
     /// only their hash.
     fn of(old: Option<Vec<u8>>, keep: bool) -> Base {
-        match old {
-            None => Base::Absent,
-            Some(b) if keep => Base::Kept(sha256(&b), b.into()),
-            Some(b) => Base::Hashed(sha256(&b)),
+        let Some(b) = old else {
+            return Base::Absent;
+        };
+        let h = sha256(&b);
+        if keep {
+            Base::Kept(h, b.into())
+        } else {
+            Base::Hashed(h)
         }
     }
 
@@ -276,7 +280,7 @@ impl Log {
     /// count as made just before it, so a deeper rewind still has them.
     pub(crate) fn rewind(&mut self, keep: usize, files: bool) {
         let floor = self.floor;
-        self.changes.retain_mut(|c| {
+        self.retain(&mut |c| {
             let later = c.at >= keep;
             c.at = c.at.min(keep);
             c.n >= floor && !(later && files)
@@ -288,8 +292,15 @@ impl Log {
     /// turn's records stay, for /undo, and rewind and review stop at it.
     pub(crate) fn compact(&mut self) {
         let turn = self.turn;
-        self.changes.retain(|c| c.n >= turn);
+        self.retain(&mut |c| c.n >= turn);
         self.floor = self.next;
+    }
+
+    /// The records `keep` takes, which it may relabel. One copy for rewind
+    /// and compact: each of their own took about 400 bytes.
+    #[inline(never)]
+    fn retain(&mut self, keep: &mut dyn FnMut(&mut FileChange) -> bool) {
+        self.changes.retain_mut(keep);
     }
 
     /// Each path's records among those `pick` takes, first touched first.
@@ -331,36 +342,28 @@ impl Log {
         self.groups(&|c| c.n >= self.floor && c.at >= at)
     }
 
-    /// Session lines for the records not written yet; with `want` false
-    /// they are only marked written.
-    pub(crate) fn unsaved(&mut self, want: bool) -> Vec<Value> {
+    /// Session lines, one per line of the text, for the records not
+    /// written yet; with `want` false they are only marked written.
+    pub(crate) fn unsaved(&mut self, want: bool) -> String {
         let saved = std::mem::replace(&mut self.saved, self.next);
-        if !want {
-            return Vec::new();
+        let mut lines = String::new();
+        for c in self.changes.iter().filter(|c| want && c.n >= saved) {
+            if !lines.is_empty() {
+                lines.push('\n');
+            }
+            lines += &line(c, &mut self.kept);
         }
-        let kept = &mut self.kept;
-        (self.changes.iter())
-            .filter(|c| c.n >= saved)
-            .map(|c| line(c, kept))
-            .collect()
+        lines
     }
 
     /// Replays a session's `change` line.
     pub(crate) fn load(&mut self, v: &Value) {
-        let hash = |v: &Value| -> Option<Hash> {
-            let s = v["sha256"].as_str()?;
-            let mut h = [0u8; 32];
-            for (i, b) in h.iter_mut().enumerate() {
-                *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-            }
-            Some(h)
-        };
         let (Some(n), Some(at), Some(path)) =
             (v["n"].as_u64(), v["at"].as_u64(), v["path"].as_str())
         else {
             return;
         };
-        let before = match (hash(&v["before"]), v["before"]["text"].as_str()) {
+        let before = match (hash_of(&v["before"]), v["before"]["text"].as_str()) {
             (None, _) => Base::Absent,
             (Some(h), Some(text)) => {
                 self.kept += text.len();
@@ -379,7 +382,7 @@ impl Log {
             call: v["call"].as_str().unwrap_or_default().into(),
             path: path.into(),
             before,
-            after: hash(&v["after"]),
+            after: hash_of(&v["after"]),
             file: (v["file"].as_array())
                 .and_then(|f| Some((f.first()?.as_u64()?, f.get(1)?.as_u64()?))),
             remote: v["remote"] == true,
@@ -394,55 +397,55 @@ impl Log {
     }
 }
 
+/// A record's `{"sha256": hex}` as a hash. Kept out of line: replay is
+/// built at opt-level 3, which would copy the loop into each use.
+#[inline(never)]
+fn hash_of(v: &Value) -> Option<Hash> {
+    let s = v["sha256"].as_str()?.as_bytes();
+    let mut h = [0; 32];
+    (s.len() == 64).then_some(())?;
+    for (b, [hi, lo]) in h.iter_mut().zip(s.as_chunks::<2>().0) {
+        let digit = |c: &u8| char::from(*c).to_digit(16);
+        *b = (digit(hi)? * 16 + digit(lo)?) as u8;
+    }
+    Some(h)
+}
+
 /// A record as a session line. The old bytes go in while the bounds allow,
 /// counted in `kept`; otherwise the line says why only the hash is there.
-fn line(c: &FileChange, kept: &mut usize) -> Value {
-    let hex = |h: &Hash| -> Value {
-        let mut v = Map::new();
-        v.insert("sha256".into(), crate::crypto::hex(h).into());
-        v.into()
-    };
+/// It is written out by hand: a `serde_json` map cost about 1 KB more code.
+fn line(c: &FileChange, kept: &mut usize) -> String {
+    let hash = |h: &Hash| format!(r#"{{"sha256":"{}"}}"#, crate::crypto::hex(h));
     let before = match &c.before {
-        Base::Absent => Value::Null,
-        Base::Hashed(h) => hex(h),
+        Base::Absent => "null".into(),
+        Base::Hashed(h) => hash(h),
         Base::Kept(h, bytes) => {
-            let mut v = hex(h);
-            match std::str::from_utf8(bytes) {
-                Err(_) => v["not_kept"] = "not UTF-8".into(),
-                Ok(_) if bytes.len() > FILE_BOUND => v["not_kept"] = "over 1 MiB".into(),
+            let (key, value) = match std::str::from_utf8(bytes) {
+                Err(_) => ("not_kept", "not UTF-8"),
+                Ok(_) if bytes.len() > FILE_BOUND => ("not_kept", "over 1 MiB"),
                 Ok(_) if *kept + bytes.len() > SESSION_BOUND => {
-                    v["not_kept"] = "over 32 MiB in this session".into()
+                    ("not_kept", "over 32 MiB in this session")
                 }
                 Ok(text) => {
                     *kept += text.len();
-                    v["text"] = text.into();
+                    ("text", text)
                 }
-            }
-            v
+            };
+            let h = crate::crypto::hex(h);
+            format!(r#"{{"sha256":"{h}","{key}":{}}}"#, Value::from(value))
         }
     };
-    let fields = [
-        ("type", "change".into()),
-        ("n", c.n.into()),
-        ("at", c.at.into()),
-        ("call", c.call.as_str().into()),
-        ("path", c.path.display().to_string().into()),
-        ("before", before),
-        ("after", c.after.as_ref().map_or(Value::Null, hex)),
-        (
-            "file",
-            c.file.map_or(Value::Null, |(d, i)| vec![d, i].into()),
-        ),
-        ("remote", c.remote.into()),
-        ("of", c.of.map_or(Value::Null, Value::from)),
-    ];
-    let mut v = Map::new();
-    for (k, x) in fields {
-        if k != "of" || !x.is_null() {
-            v.insert(k.into(), x);
-        }
-    }
-    v.into()
+    let of = c.of.map_or(String::new(), |of| format!(r#","of":{of}"#));
+    format!(
+        r#"{{"type":"change","n":{},"at":{},"call":{},"path":{},"before":{before},"after":{},"file":{},"remote":{}{of}}}"#,
+        c.n,
+        c.at,
+        Value::from(c.call.as_str()),
+        Value::from(c.path.display().to_string()),
+        c.after.as_ref().map_or("null".into(), hash),
+        c.file.map_or("null".into(), |(d, i)| format!("[{d},{i}]")),
+        c.remote,
+    )
 }
 
 /// A file's identity, and its link count.
@@ -530,6 +533,8 @@ pub(crate) fn replace(
     Ok(Some(old))
 }
 
+/// Out of line: at opt-level 3 its uses took copies of the formatting.
+#[inline(never)]
 fn io(e: std::io::Error) -> Refusal {
     Refusal::Io(e.to_string())
 }
@@ -538,9 +543,22 @@ fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// The rest of `f`. A plain loop: `read_to_end` on a file handle brings
+/// about 1 KB of code the binary otherwise does without.
 fn contents(f: &mut File) -> std::io::Result<Vec<u8>> {
-    let mut b = Vec::new();
-    f.read_to_end(&mut b)?;
+    let (mut b, mut n) = (vec![0; 16 << 10], 0);
+    loop {
+        if n == b.len() {
+            b.resize(2 * n, 0);
+        }
+        match f.read(&mut b[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    b.truncate(n);
     Ok(b)
 }
 
@@ -842,6 +860,18 @@ mod tests {
     }
 
     #[test]
+    fn replace_reads_a_file_longer_than_one_read() {
+        let d = dir("long");
+        let f = d.join("a.bin");
+        let old: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&f, &old).unwrap();
+        let r = replace(&f, Some(sha256(&old)), identity(&f), Some(b"new"), true);
+        assert_eq!(r, Ok(Some(Some(old))));
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn replace_writes_nothing_unless_the_file_holds_what_was_expected() {
         let d = dir("expected");
         let f = d.join("a.txt");
@@ -943,7 +973,12 @@ mod tests {
                 b"new",
             ));
         }
-        let lines = log.unsaved(true);
+        let parse = |lines: String| -> Vec<Value> {
+            (lines.lines())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let lines = parse(log.unsaved(true));
         assert_eq!(lines[0]["before"]["text"], "old");
         assert_eq!(lines[0]["before"]["sha256"].as_str().unwrap().len(), 64);
         assert!(lines[1]["before"]["text"].is_null());
@@ -958,7 +993,7 @@ mod tests {
             Base::Kept(sha256(&small), small.clone()),
             b"new",
         ));
-        let lines = log.unsaved(true);
+        let lines = parse(log.unsaved(true));
         assert_eq!(
             lines[0]["before"]["not_kept"],
             "over 32 MiB in this session"

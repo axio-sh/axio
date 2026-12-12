@@ -72,7 +72,9 @@ fn held_section(held: &[ToolSpec]) -> String {
 
 /// The text of a prompt the user typed, or `None` for any other message:
 /// notes axio adds (hooks, interruptions, summaries) are bracketed or
-/// tagged, and the user's text is not.
+/// tagged, and the user's text is not. Out of line, as replay and
+/// `prompts` each took a copy.
+#[inline(never)]
 pub(crate) fn prompt_text(m: &Message) -> Option<&str> {
     let Message::User { content } = m else {
         return None;
@@ -763,12 +765,18 @@ impl Agent {
         self.changes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The records without a lock, which `&mut self` makes needless.
+    fn log_mut(&mut self) -> &mut crate::changes::Log {
+        self.changes.get_mut().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Writes the records made since the last call to the session file.
     fn save_changes(&mut self) -> Result<(), String> {
-        let lines = self.log().unsaved(self.session.is_some());
+        let want = self.session.is_some();
+        let lines = self.log_mut().unsaved(want);
         match &mut self.session {
-            Some(s) => lines.iter().try_for_each(|l| s.write_line(l)),
-            None => Ok(()),
+            Some(s) if !lines.is_empty() => s.write_line(&lines),
+            _ => Ok(()),
         }
     }
 
@@ -1113,7 +1121,7 @@ impl Agent {
         let before = self.context.max(self.estimated_context());
         compact::apply(&mut self.messages, &summary);
         // Message indexes change; file changes before this point stay.
-        self.log().compact();
+        self.log_mut().compact();
         if let Some(s) = &mut self.session {
             s.compaction(&summary)?;
         }
@@ -1192,7 +1200,8 @@ impl Agent {
             });
         }
         self.push(Message::User { content })?;
-        self.log().prompt(self.messages.len() - 1);
+        let at = self.messages.len() - 1;
+        self.log_mut().prompt(at);
         let result = self.run_turn(ui);
         if matches!(&result, Err(e) if e == ABORTED) {
             self.push(Message::user_text(compact::INTERRUPTED))?;
@@ -1457,7 +1466,7 @@ impl Agent {
             .to_string();
         let mut restored = Vec::new();
         if files {
-            let groups = self.log().since(at);
+            let groups = self.log_mut().since(at);
             // Every file is checked before any is written; a retry after a
             // failed write finds the ones already put back done.
             for write in [false, true] {
@@ -1477,7 +1486,7 @@ impl Agent {
                 restored.push((g.path, g.before != Base::Absent));
             }
         }
-        self.log().rewind(at, files);
+        self.log_mut().rewind(at, files);
         self.messages.truncate(at);
         if let Some(s) = &mut self.session {
             s.rewind(at, files)?;
@@ -1523,39 +1532,43 @@ impl Agent {
         expected: Option<Hash>,
         bytes: Option<&[u8]>,
     ) -> Result<Option<Hash>, Refusal> {
-        self.write_back(of, path, expected, bytes)?;
+        let file = match self.log_mut().turn(of).iter().find(|g| g.path == path) {
+            None => return Err(Refusal::NotInTurn),
+            Some(g) if g.remote => return Err(Refusal::Remote),
+            Some(g) => g.file,
+        };
+        self.write_back(of, path, expected, file, bytes)?;
         Ok(bytes.map(crate::crypto::sha256))
     }
 
-    /// `put_file`, saying whether it wrote.
+    /// Writes back a file of turn `of` that the last record left as `file`,
+    /// saying whether it wrote.
     fn write_back(
         &mut self,
         of: usize,
         path: &Path,
         expected: Option<Hash>,
+        file: Option<crate::changes::FileId>,
         bytes: Option<&[u8]>,
     ) -> Result<bool, Refusal> {
-        let file = match self.log().turn(of).iter().find(|g| g.path == path) {
-            None => return Err(Refusal::NotInTurn),
-            Some(g) if g.remote => return Err(Refusal::Remote),
-            Some(g) => g.file,
-        };
         let Some(old) = crate::changes::replace(path, expected, file, bytes, true)? else {
             return Ok(false);
         };
         let at = self.messages.len().saturating_sub(1);
-        self.log().review(of, at, path, old, bytes);
+        self.log_mut().review(of, at, path, old, bytes);
         self.save_changes().map_err(Refusal::Io)?;
         Ok(true)
     }
 
     /// Continues the session in `path`: its history, its file changes, and
-    /// new lines appended to it.
+    /// new lines appended to it. Kept out of line: at opt-level 3 each of
+    /// its callers took a copy.
+    #[inline(never)]
     pub fn resume(&mut self, path: PathBuf) -> Result<(), String> {
         let (messages, log) = crate::session::load_all(&path)?;
         self.session = Some(Session::open(path)?);
         self.messages = messages;
-        *self.log() = log;
+        *self.log_mut() = log;
         Ok(())
     }
 
@@ -1565,7 +1578,7 @@ impl Agent {
     /// after a failure, /undo again does the rest.
     pub fn undo(&mut self, only: Option<&Path>) -> Result<Vec<(PathBuf, bool)>, String> {
         let (at, mut groups) = {
-            let log = self.log();
+            let log = self.log_mut();
             (log.at, log.latest())
         };
         groups.retain(|g| only.is_none_or(|p| g.path == p));
@@ -1582,13 +1595,14 @@ impl Agent {
         for g in groups.iter().rev() {
             match g
                 .bytes()
-                .and_then(|b| self.write_back(at, &g.path, g.expected, b))
+                .and_then(|b| self.write_back(at, &g.path, g.expected, g.file, b))
             {
                 Ok(true) => done.push((g.path.clone(), g.before != Base::Absent)),
                 Ok(false) => {}
                 Err(e) => errors.push(format!("{} {e}", g.path.display())),
             }
         }
+        let errors = errors.join("; ");
         if !done.is_empty() {
             let names: Vec<String> = done.iter().map(|(p, _)| p.display().to_string()).collect();
             let mut note = format!(
@@ -1596,10 +1610,7 @@ impl Agent {
                 names.join(", ")
             );
             if !errors.is_empty() {
-                note.push_str(&format!(
-                    " These could not be put back: {}.",
-                    errors.join("; ")
-                ));
+                note.push_str(&format!(" These could not be put back: {errors}."));
             }
             note.push(']');
             self.push(Message::user_text(note))?;
@@ -1609,10 +1620,9 @@ impl Agent {
                 Err("nothing to undo: the last turn's files are already as they were".into())
             }
             (_, true) => Ok(done),
-            (0, false) => Err(format!("{}; not undone", errors.join("; "))),
+            (0, false) => Err(format!("{errors}; not undone")),
             (n, false) => Err(format!(
-                "restored {n} file(s); could not put back: {} (run /undo again once fixed)",
-                errors.join("; ")
+                "restored {n} file(s); could not put back: {errors} (run /undo again once fixed)"
             )),
         }
     }
