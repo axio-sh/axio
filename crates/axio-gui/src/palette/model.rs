@@ -260,18 +260,24 @@ mod tests {
 
     #[test]
     fn empty_it_lists_recent_first_then_the_groups_in_order() {
-        let model = Model::new(entries(), vec!["quit", "toggle-theme"]);
+        let mut all = entries();
+        all.push(entry("next-thread", "Go to the next thread", Group::GoTo));
+        let model = Model::new(all, vec!["quit", "toggle-theme"]);
         assert_eq!(
             ids(&model),
             [
                 "quit",
                 "toggle-theme",
+                "next-thread",
                 "new-chat",
                 "close-window",
                 "full-screen"
             ]
         );
-        assert_eq!(headings(&model), ["Recently used", "New", "Commands"]);
+        assert_eq!(
+            headings(&model),
+            ["Recently used", "Go to", "New", "Commands"]
+        );
         assert_eq!(model.selected().unwrap().id, "quit");
         assert_eq!(model.selected_line(), Some(1));
     }

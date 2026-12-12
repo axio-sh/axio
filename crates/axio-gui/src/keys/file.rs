@@ -575,11 +575,48 @@ mod tests {
         }
     }
 
-    /// The command a default key runs with focus in `stack` (outermost
-    /// first; each level's names separated by spaces), by GPUI's rule: the
-    /// deepest matching context wins, a binding with no `when` counts as
-    /// the deepest, and among equals the later one wins.
+    type Planned = (
+        Vec<Keystroke>,
+        Option<KeyBindingContextPredicate>,
+        &'static str,
+    );
+
+    /// The command a key runs today with focus in `stack`: only the
+    /// defaults that are bound, so a command waiting for its slice can
+    /// never be the answer.
     fn resolve(keys: &str, stack: &[&str], os: OperatingSystem) -> Option<&'static str> {
+        let bound = defaults(os)
+            .into_iter()
+            .map(|b| (b.parsed, b.when, b.command.id))
+            .collect();
+        resolve_in(keys, stack, os, bound)
+    }
+
+    /// The same over the whole table, commands for later slices included,
+    /// to check that the planned keys will not fight when they arrive.
+    fn resolve_planned(keys: &str, stack: &[&str], os: OperatingSystem) -> Option<&'static str> {
+        let planned = commands::COMMANDS
+            .iter()
+            .flat_map(|c| {
+                c.default_keys(os).iter().map(move |keys| {
+                    let when = c.when.map(|w| parse_when(w).unwrap());
+                    (parse_keys(keys, os).unwrap(), when, c.id)
+                })
+            })
+            .collect();
+        resolve_in(keys, stack, os, planned)
+    }
+
+    /// GPUI's rule, with focus in `stack` (outermost first; each level's
+    /// names separated by spaces): the deepest matching context wins, a
+    /// binding with no `when` counts as the deepest, and among equals the
+    /// later one wins.
+    fn resolve_in(
+        keys: &str,
+        stack: &[&str],
+        os: OperatingSystem,
+        bindings: Vec<Planned>,
+    ) -> Option<&'static str> {
         let contexts: Vec<KeyContext> = stack
             .iter()
             .map(|names| {
@@ -592,33 +629,32 @@ mod tests {
             .collect();
         let parsed = parse_keys(keys, os).unwrap();
         let mut best: Option<(usize, &'static str)> = None;
-        for command in commands::COMMANDS {
-            for keys in command.default_keys(os) {
-                if parse_keys(keys, os).unwrap() != parsed {
-                    continue;
-                }
-                let depth = match command.when {
-                    None => Some(contexts.len()),
-                    Some(when) => parse_when(when).unwrap().depth_of(&contexts),
-                };
-                if let Some(depth) = depth
-                    && best.is_none_or(|(at, _)| depth >= at)
-                {
-                    best = Some((depth, command.id));
-                }
+        for (keys, when, id) in bindings {
+            if keys != parsed {
+                continue;
+            }
+            let depth = match when {
+                None => Some(contexts.len()),
+                Some(when) => when.depth_of(&contexts),
+            };
+            if let Some(depth) = depth
+                && best.is_none_or(|(at, _)| depth >= at)
+            {
+                best = Some((depth, id));
             }
         }
         best.map(|(_, id)| id)
     }
 
     #[test]
-    fn close_in_a_terminal_inside_a_pane_closes_the_pane() {
+    fn close_window_never_fires_inside_a_pane() {
+        let pane = ["Workspace", "Pane", "Terminal"];
         for (os, keys) in [(Mac, "cmd-w"), (Linux, "ctrl-w"), (Windows, "ctrl-w")] {
-            assert_eq!(
-                resolve(keys, &["Workspace", "Pane", "Terminal"], os),
-                Some("close-pane")
-            );
             assert_eq!(resolve(keys, &["Workspace"], os), Some("close-window"));
+            // Nothing is bound there yet: panes come in U9.
+            assert_eq!(resolve(keys, &pane, os), None);
+            // TODO(U9): close-pane is bound then, and takes the key here.
+            assert_eq!(resolve_planned(keys, &pane, os), Some("close-pane"));
         }
     }
 
@@ -626,10 +662,14 @@ mod tests {
     fn answers_and_stop_follow_whether_an_agent_asks() {
         let asking = ["Workspace Asking", "Thread", "Composer"];
         let not = ["Workspace", "Thread", "Composer"];
-        assert_eq!(resolve("cmd-enter", &asking, Mac), Some("allow"));
-        assert_eq!(resolve("cmd-enter", &not, Mac), Some("send-and-next"));
-        assert_eq!(resolve("ctrl-.", &asking, Linux), Some("reject"));
-        assert_eq!(resolve("ctrl-.", &not, Linux), Some("stop"));
+        // All four come in later slices; this checks the plan.
+        assert_eq!(resolve_planned("cmd-enter", &asking, Mac), Some("allow"));
+        assert_eq!(
+            resolve_planned("cmd-enter", &not, Mac),
+            Some("send-and-next")
+        );
+        assert_eq!(resolve_planned("ctrl-.", &asking, Linux), Some("reject"));
+        assert_eq!(resolve_planned("ctrl-.", &not, Linux), Some("stop"));
     }
 
     #[test]

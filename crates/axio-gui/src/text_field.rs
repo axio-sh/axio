@@ -18,8 +18,8 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Role, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    SharedString, Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 use std::panic::Location;
@@ -77,11 +77,17 @@ pub struct TextField {
     reversed: bool,
     /// The text an input method is composing, in bytes.
     marked: Option<Range<usize>>,
+    /// An input method has just committed its text, and the next key has
+    /// not been handled yet. Some systems commit, redraw, and only then
+    /// match the key that ended the composition (Enter, say), which by
+    /// then would reach the view around the field.
+    committed: bool,
     label: SharedString,
     placeholder: SharedString,
     max_chars: usize,
     scroll_x: Pixels,
     last: Option<Layout>,
+    _keys: Subscription,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -100,17 +106,27 @@ impl TextField {
         placeholder: impl Into<SharedString>,
         cx: &mut Context<TextField>,
     ) -> TextField {
+        // Runs after each key has been handled, so the latch covers
+        // exactly the key that follows a commit.
+        let keys = cx.observe_keystrokes(|field, _, _, cx| {
+            if field.committed {
+                field.committed = false;
+                cx.notify();
+            }
+        });
         TextField {
             focus: cx.focus_handle(),
             text: String::new(),
             selection: 0..0,
             reversed: false,
             marked: None,
+            committed: false,
             label: label.into(),
             placeholder: placeholder.into(),
             max_chars: MAX_CHARS,
             scroll_x: px(0.),
             last: None,
+            _keys: keys,
         }
     }
 
@@ -124,14 +140,19 @@ impl TextField {
         &self.text
     }
 
-    pub fn set_text(&mut self, text: &str, cx: &mut Context<TextField>) {
-        self.marked = None;
-        self.replace(0..self.text.len(), text, cx);
-        self.move_to(self.text.len(), cx);
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<TextField>) {
+        self.edit(0..self.text.len(), text, window, cx);
     }
 
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
+    }
+
+    /// Whether an input method has just committed, and the key after it
+    /// has not been handled yet. Views around the field leave that key
+    /// alone.
+    pub fn just_committed(&self) -> bool {
+        self.committed
     }
 
     /// The selection in bytes, and whether the caret is at its start.
@@ -147,13 +168,24 @@ impl TextField {
         }
     }
 
-    fn move_to(&mut self, at: usize, cx: &mut Context<TextField>) {
-        self.selection = at..at;
-        self.reversed = false;
+    /// The person moved the caret, by key or mouse. That ends a
+    /// composition: what was composed stays as typed, and the platform
+    /// hears of both changes.
+    fn moved(&mut self, window: &mut Window, cx: &mut Context<TextField>) {
+        if self.marked.take().is_some() {
+            window.notify_text_input_changed(&self.focus);
+        }
+        window.notify_text_selection_changed(&self.focus);
         cx.notify();
     }
 
-    fn select_to(&mut self, at: usize, cx: &mut Context<TextField>) {
+    fn move_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<TextField>) {
+        self.selection = at..at;
+        self.reversed = false;
+        self.moved(window, cx);
+    }
+
+    fn select_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<TextField>) {
         if self.reversed {
             self.selection.start = at;
         } else {
@@ -163,7 +195,7 @@ impl TextField {
             self.reversed = !self.reversed;
             self.selection = self.selection.end..self.selection.start;
         }
-        cx.notify();
+        self.moved(window, cx);
     }
 
     /// Puts `new` in place of `range`: line breaks and tabs become spaces,
@@ -195,32 +227,50 @@ impl TextField {
         at..at + new.len()
     }
 
-    /// Replaces the selection, or deletes from the caret to `to` when
-    /// nothing is selected.
-    fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<TextField>) {
-        if self.selection.is_empty() {
-            self.select_to(to, cx);
-        }
+    /// An edit the person made with a key, not through the input method,
+    /// which is told the text changed under it.
+    fn edit(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<TextField>,
+    ) {
         self.marked = None;
-        self.replace_text_in_range(None, "", window, cx);
+        let end = self.replace(range, text, cx).end;
+        self.selection = end..end;
+        self.reversed = false;
+        window.notify_text_input_changed(&self.focus);
     }
 
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<TextField>) {
+    /// Deletes the selection, or from the caret to `to` when nothing is
+    /// selected.
+    fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<TextField>) {
+        let range = if self.selection.is_empty() {
+            let at = self.cursor();
+            at.min(to)..at.max(to)
+        } else {
+            self.selection.clone()
+        };
+        self.edit(range, "", window, cx);
+    }
+
+    fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<TextField>) {
         let to = if self.selection.is_empty() {
             previous(&self.text, self.cursor())
         } else {
             self.selection.start
         };
-        self.move_to(to, cx);
+        self.move_to(to, window, cx);
     }
 
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<TextField>) {
+    fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<TextField>) {
         let to = if self.selection.is_empty() {
             next(&self.text, self.cursor())
         } else {
             self.selection.end
         };
-        self.move_to(to, cx);
+        self.move_to(to, window, cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<TextField>) {
@@ -233,28 +283,32 @@ impl TextField {
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<TextField>) {
         if !self.selection.is_empty() {
             self.copy(&Copy, window, cx);
-            self.replace_text_in_range(None, "", window, cx);
+            self.edit(self.selection.clone(), "", window, cx);
         }
     }
 
     fn paste_clipboard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<TextField>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text, window, cx);
+            self.edit(self.selection.clone(), &text, window, cx);
         }
     }
 
     fn commit(&mut self, _: &CommitComposition, window: &mut Window, cx: &mut Context<TextField>) {
         self.marked = None;
+        self.committed = false;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
 
     fn cancel(&mut self, _: &CancelComposition, window: &mut Window, cx: &mut Context<TextField>) {
+        self.committed = false;
         if let Some(marked) = self.marked.take() {
             let at = self.replace(marked, "", cx).start;
-            self.move_to(at, cx);
+            self.selection = at..at;
+            self.reversed = false;
             window.notify_text_input_changed(&self.focus);
         }
+        cx.notify();
     }
 
     fn mouse_down(
@@ -266,9 +320,9 @@ impl TextField {
         window.focus(&self.focus, cx);
         let at = self.index_for_x(event.position.x);
         if event.modifiers.shift {
-            self.select_to(at, cx);
+            self.select_to(at, window, cx);
         } else {
-            self.move_to(at, cx);
+            self.move_to(at, window, cx);
         }
     }
 
@@ -282,8 +336,9 @@ impl TextField {
         }
     }
 
+    /// A start inside a character rounds down to it, an end rounds up.
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        from_utf16(&self.text, range.start)..from_utf16(&self.text, range.end)
+        from_utf16(&self.text, range.start, false)..from_utf16(&self.text, range.end, true)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -291,16 +346,45 @@ impl TextField {
     }
 }
 
-fn previous(text: &str, at: usize) -> usize {
-    text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+/// A combining mark (general categories Mn and Me) in the blocks that
+/// hold them for most scripts. It belongs to the character before it, so
+/// the caret and word moves never stop between the two. Marks that the
+/// standard library already counts as alphabetic (most Indic vowel signs)
+/// are words anyway.
+fn is_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
+/// The start of the character before `at`, with its marks.
+fn previous(text: &str, at: usize) -> usize {
+    text[..at]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_mark(*c))
+        .map_or(0, |(i, _)| i)
+}
+
+/// The end of the character at `at`, with its marks.
 fn next(text: &str, at: usize) -> usize {
-    text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+    let mut rest = text[at..].char_indices();
+    if rest.next().is_none() {
+        return at;
+    }
+    rest.find(|(_, c)| !is_mark(*c))
+        .map_or(text.len(), |(i, _)| at + i)
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c.is_alphanumeric() || c == '_' || is_mark(c)
 }
 
 /// The start of the word before `at`, past any spaces and punctuation.
@@ -335,15 +419,19 @@ fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte].encode_utf16().count()
 }
 
-/// The byte where UTF-16 offset `unit` falls, rounded up to a whole
-/// character.
-fn from_utf16(text: &str, unit: usize) -> usize {
+/// The byte where UTF-16 offset `unit` falls. An offset inside a
+/// character (half a surrogate pair) goes to its end when `up`, else to
+/// its start.
+fn from_utf16(text: &str, unit: usize, up: bool) -> usize {
     let mut units = 0;
     for (i, c) in text.char_indices() {
         if units >= unit {
             return i;
         }
         units += c.len_utf16();
+        if units > unit {
+            return if up { i + c.len_utf8() } else { i };
+        }
     }
     text.len()
 }
@@ -394,13 +482,19 @@ impl EntityInputHandler for TextField {
         if !text.is_empty() && text.chars().all(char::is_control) {
             return;
         }
+        let committing = self.marked.is_some();
         let range = range
             .map(|r| self.range_from_utf16(&r))
             .or_else(|| self.marked.take())
             .unwrap_or_else(|| self.selection.clone());
         self.marked = None;
         let end = self.replace(range, text, cx).end;
-        self.move_to(end, cx);
+        self.selection = end..end;
+        self.reversed = false;
+        if committing {
+            self.committed = true;
+        }
+        cx.notify();
     }
 
     fn replace_and_mark_text_in_range(
@@ -420,7 +514,8 @@ impl EntityInputHandler for TextField {
         let inserted = &self.text[new.clone()];
         self.selection = match selected {
             Some(s) => {
-                new.start + from_utf16(inserted, s.start)..new.start + from_utf16(inserted, s.end)
+                new.start + from_utf16(inserted, s.start, false)
+                    ..new.start + from_utf16(inserted, s.end, true)
             }
             None => new.end..new.end,
         };
@@ -464,7 +559,7 @@ impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let mut context = keys::key_context(Some("TextField"), cx);
-        if self.marked.is_some() {
+        if self.marked.is_some() || self.committed {
             context.add("composing");
         }
         div()
@@ -477,33 +572,33 @@ impl Render for TextField {
             .aria_placeholder(self.placeholder.clone())
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(|f, _: &SelectLeft, _, cx| {
-                f.select_to(previous(&f.text, f.cursor()), cx)
+            .on_action(cx.listener(|f, _: &SelectLeft, window, cx| {
+                f.select_to(previous(&f.text, f.cursor()), window, cx)
             }))
-            .on_action(
-                cx.listener(|f, _: &SelectRight, _, cx| f.select_to(next(&f.text, f.cursor()), cx)),
-            )
-            .on_action(
-                cx.listener(|f, _: &WordLeft, _, cx| f.move_to(word_left(&f.text, f.cursor()), cx)),
-            )
-            .on_action(
-                cx.listener(|f, _: &WordRight, _, cx| {
-                    f.move_to(word_right(&f.text, f.cursor()), cx)
-                }),
-            )
-            .on_action(cx.listener(|f, _: &SelectWordLeft, _, cx| {
-                f.select_to(word_left(&f.text, f.cursor()), cx)
+            .on_action(cx.listener(|f, _: &SelectRight, window, cx| {
+                f.select_to(next(&f.text, f.cursor()), window, cx)
             }))
-            .on_action(cx.listener(|f, _: &SelectWordRight, _, cx| {
-                f.select_to(word_right(&f.text, f.cursor()), cx)
+            .on_action(cx.listener(|f, _: &WordLeft, window, cx| {
+                f.move_to(word_left(&f.text, f.cursor()), window, cx)
             }))
-            .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to(0, cx)))
-            .on_action(cx.listener(|f, _: &End, _, cx| f.move_to(f.text.len(), cx)))
-            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.select_to(0, cx)))
-            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.select_to(f.text.len(), cx)))
-            .on_action(cx.listener(|f, _: &SelectAll, _, cx| {
-                f.move_to(0, cx);
-                f.select_to(f.text.len(), cx);
+            .on_action(cx.listener(|f, _: &WordRight, window, cx| {
+                f.move_to(word_right(&f.text, f.cursor()), window, cx)
+            }))
+            .on_action(cx.listener(|f, _: &SelectWordLeft, window, cx| {
+                f.select_to(word_left(&f.text, f.cursor()), window, cx)
+            }))
+            .on_action(cx.listener(|f, _: &SelectWordRight, window, cx| {
+                f.select_to(word_right(&f.text, f.cursor()), window, cx)
+            }))
+            .on_action(cx.listener(|f, _: &Home, window, cx| f.move_to(0, window, cx)))
+            .on_action(cx.listener(|f, _: &End, window, cx| f.move_to(f.text.len(), window, cx)))
+            .on_action(cx.listener(|f, _: &SelectHome, window, cx| f.select_to(0, window, cx)))
+            .on_action(
+                cx.listener(|f, _: &SelectEnd, window, cx| f.select_to(f.text.len(), window, cx)),
+            )
+            .on_action(cx.listener(|f, _: &SelectAll, window, cx| {
+                f.move_to(0, window, cx);
+                f.select_to(f.text.len(), window, cx);
             }))
             .on_action(cx.listener(|f, _: &Backspace, window, cx| {
                 f.delete_to(previous(&f.text, f.cursor()), window, cx)
@@ -723,15 +818,32 @@ mod tests {
     }
 
     #[test]
+    fn combining_marks_stay_with_their_letter() {
+        // e and a combining acute accent, then x.
+        let text = "e\u{0301}x y";
+        assert_eq!(word_right(text, 0), 4);
+        assert_eq!(word_left(text, 4), 0);
+        assert_eq!(next(text, 0), 3);
+        assert_eq!(previous(text, 3), 0);
+        assert_eq!(next(text, 3), 4);
+    }
+
+    #[test]
     fn utf16_offsets_count_surrogate_pairs() {
         let text = "a😀é";
         assert_eq!(to_utf16(text, 1), 1);
         assert_eq!(to_utf16(text, 5), 3);
         assert_eq!(to_utf16(text, text.len()), 4);
-        assert_eq!(from_utf16(text, 3), 5);
-        // Half a pair rounds up to the whole character.
-        assert_eq!(from_utf16(text, 2), 5);
-        assert_eq!(from_utf16(text, 9), text.len());
+        for up in [false, true] {
+            assert_eq!(from_utf16(text, 0, up), 0);
+            assert_eq!(from_utf16(text, 1, up), 1);
+            assert_eq!(from_utf16(text, 3, up), 5);
+            assert_eq!(from_utf16(text, 4, up), text.len());
+            assert_eq!(from_utf16(text, 9, up), text.len());
+        }
+        // Half a pair: a start goes back to the character, an end past it.
+        assert_eq!(from_utf16(text, 2, false), 1);
+        assert_eq!(from_utf16(text, 2, true), 5);
     }
 
     struct Host {
@@ -878,8 +990,54 @@ mod tests {
         });
         assert_eq!(text.as_deref(), Some("😀"));
         assert_eq!(adjusted, Some(1..3));
+        // A range that starts in the middle of the pair takes all of it.
+        let mut adjusted = None;
+        let text = ime(&field, cx, |f, w, cx| {
+            f.text_for_range(2..3, &mut adjusted, w, cx)
+        });
+        assert_eq!(text.as_deref(), Some("😀"));
+        assert_eq!(adjusted, Some(1..3));
         cx.simulate_keystrokes("left backspace");
         assert_eq!(state(&field, cx), ("ab".into(), 1..1));
+    }
+
+    #[gpui::test]
+    fn moving_the_caret_ends_the_composition(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, MAX_CHARS);
+        ime(&field, cx, |f, w, cx| {
+            f.replace_and_mark_text_in_range(None, "かん", None, w, cx)
+        });
+        cx.simulate_keystrokes("left");
+        assert!(!field.read_with(&*cx, |f, _| f.is_composing()));
+        assert_eq!(state(&field, cx), ("かん".into(), 3..3));
+        // What the input method sends next goes at the caret, and the
+        // kana typed before stay as they were.
+        ime(&field, cx, |f, w, cx| {
+            f.replace_and_mark_text_in_range(None, "漢", None, w, cx)
+        });
+        assert_eq!(state(&field, cx).0, "か漢ん");
+    }
+
+    #[gpui::test]
+    fn the_key_after_a_commit_is_the_input_methods(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, MAX_CHARS);
+        ime(&field, cx, |f, w, cx| {
+            f.replace_and_mark_text_in_range(None, "かん", None, w, cx)
+        });
+        ime(&field, cx, |f, w, cx| {
+            f.replace_text_in_range(None, "漢", w, cx)
+        });
+        assert!(field.read_with(&*cx, |f, _| f.just_committed()));
+        cx.simulate_keystrokes("escape");
+        assert!(!field.read_with(&*cx, |f, _| f.just_committed()));
+        assert_eq!(
+            state(&field, cx),
+            ("漢".into(), 3..3),
+            "escape dropped nothing"
+        );
+        // Typing commits nothing, so sets no latch.
+        cx.simulate_input("x");
+        assert!(!field.read_with(&*cx, |f, _| f.just_committed()));
     }
 
     #[gpui::test]

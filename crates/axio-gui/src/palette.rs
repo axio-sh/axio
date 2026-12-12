@@ -120,13 +120,25 @@ impl Palette {
         self.changed(cx);
     }
 
+    /// The key right after an input method commits ends the composition;
+    /// it neither runs nor closes.
+    fn just_committed(&self, cx: &Context<Palette>) -> bool {
+        self.field.read(cx).just_committed()
+    }
+
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Palette>) {
+        if self.just_committed(cx) {
+            return;
+        }
         if let Some(entry) = self.model.selected() {
             cx.emit(PaletteEvent::Run(entry.id));
         }
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Palette>) {
+        if self.just_committed(cx) {
+            return;
+        }
         cx.emit(PaletteEvent::Dismissed);
     }
 
@@ -574,6 +586,47 @@ mod tests {
         );
         assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Light);
         // Now Enter runs the command.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&root, cx), None);
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Dark);
+    }
+
+    #[gpui::test]
+    fn the_key_after_an_input_method_commits_runs_nothing(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (root, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        let field = root.read_with(&*cx, |root, cx| {
+            root.palette().unwrap().read(cx).field().clone()
+        });
+        // Composed, then committed by the input method before the key
+        // that ended it is matched.
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "theme", None, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "theme", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&root, cx).unwrap(), ["toggle-theme"], "still open");
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Light);
+        // Escape after a commit does not close it either.
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, " ", None, window, cx);
+                field.replace_text_in_range(None, "", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(shown(&root, cx).is_some(), "still open");
+        // The next Enter runs.
         cx.simulate_keystrokes("enter");
         assert_eq!(shown(&root, cx), None);
         assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), Mode::Dark);
