@@ -7,7 +7,7 @@ use crate::provider::{Stop, Usage};
 use crate::term;
 use axio_core::front_end::{Event, FrontEnd, InputWake, Permission};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,12 @@ pub struct Term {
 
 impl Term {
     pub fn new(cwd: &Path, color_err: bool, color_out: bool) -> Term {
+        let mut md = Markdown::new(color_out);
+        md.links = io::stdout().is_terminal()
+            && crate::settings::Settings::load(&crate::context::home(), None)
+                .ok()
+                .and_then(|s| s.hyperlinks)
+                .unwrap_or(true);
         Term {
             color: color_err,
             keys: None,
@@ -72,7 +78,7 @@ impl Term {
             total_out: 0,
             started: Instant::now(),
             cwd: cwd.to_path_buf(),
-            md: Markdown::new(color_out),
+            md,
             spinner: None,
             drawn: false,
             last_frame: Instant::now(),
@@ -516,6 +522,11 @@ impl Term {
         let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
         if !shown {
             for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
+                let line = if self.md.links {
+                    crate::markdown::linkify(&line, &self.cwd)
+                } else {
+                    line
+                };
                 eprintln!("  {line}");
             }
         }
