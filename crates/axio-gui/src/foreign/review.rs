@@ -1,6 +1,5 @@
 //! Cases from the review of the first foreign-session reader (PR #281), one
-//! group per finding. The leak tests that need the shared matcher are
-//! ignored until `axio_core::secrets` (#285) is the redactor.
+//! group per finding.
 
 use super::{
     Limits, Message, Source, Temp, ToolCall, Transcript, discover, link_dir, markdown, read_claude,
@@ -168,10 +167,10 @@ fn tool_input_strings_are_redacted_as_decoded_text() {
     assert!(!md.contains("sk-proj"), "{md}");
 }
 
-/// The shapes from the review, through the whole export. Written against
-/// the shared matcher (#285); the stand-in scanner misses most of them.
+/// The shapes from the review, through the whole export and the shared
+/// matcher: JWTs, assignments, `.env` lines, Basic auth, URL userinfo, and
+/// keys split by zero-width characters, a line break, or JSON escapes.
 #[test]
-#[ignore = "needs axio_core::secrets (#285)"]
 fn credentials_in_every_field_are_redacted_by_the_shared_matcher() {
     let jwt = [
         "eyJhbGciOiJIUzI1NiJ9",
@@ -225,7 +224,6 @@ fn credentials_in_every_field_are_redacted_by_the_shared_matcher() {
 }
 
 #[test]
-#[ignore = "needs axio_core::secrets (#285)"]
 fn ordinary_words_are_not_redacted() {
     for plain in [
         "Bearer championship results",
