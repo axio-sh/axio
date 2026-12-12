@@ -444,6 +444,11 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 
 ## Settings and trust
 
+Set `"hyperlinks": false` to turn off clickable links. Axio enables them
+when stdout is a terminal. Replies link only to web pages. Tool output can
+also link to non-executable text, source and image files inside the project.
+HTML, SVG, scripts and installers are excluded.
+
 `~/.axio/agent/settings.json` holds `model`, `effort` and `profile`, and
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
 compaction summaries; it defaults to the main model.

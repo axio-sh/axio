@@ -581,6 +581,15 @@ dependencies = [
  "axio-core",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "axio-protocol"
+version = "0.14.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 
