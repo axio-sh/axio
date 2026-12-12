@@ -44,6 +44,38 @@ axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
 ```
 
+### Shell completions
+
+The completion scripts come from the same command and flag table as the CLI,
+including built-in model names and slash commands. Install one for your shell:
+
+```sh
+# bash (create the folder first when needed)
+mkdir -p ~/.local/share/bash-completion/completions
+axio completions bash > ~/.local/share/bash-completion/completions/axio
+
+# zsh: put ~/.zfunc in fpath and run compinit from ~/.zshrc
+mkdir -p ~/.zfunc
+axio completions zsh > ~/.zfunc/_axio
+# Add these before the first `compinit` in ~/.zshrc:
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+
+# fish
+mkdir -p ~/.config/fish/completions
+axio completions fish > ~/.config/fish/completions/axio.fish
+```
+
+```powershell
+# PowerShell: all new sessions (create $PROFILE first when needed)
+axio completions powershell >> $PROFILE
+# Or load it only in the current session:
+axio completions powershell | Out-String | Invoke-Expression
+```
+
+Restart the shell after installation. The scripts cover `axio`, `ax`,
+`axio-full` and `axio-min`.
+
 Release binaries for macOS, Linux and Windows are on the
 [releases page](https://github.com/axio-sh/axio/releases), each listed in
 `SHA256SUMS`. `axio update` downloads the one for your platform, checks its
