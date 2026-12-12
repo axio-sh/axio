@@ -39,7 +39,7 @@ fn run_child() -> ! {
 }
 
 #[cfg(windows)]
-fn console_interrupt() {
+fn console_interrupt() -> u64 {
     use windows_sys::Win32::System::Console::{
         CTRL_C_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler,
     };
@@ -51,17 +51,34 @@ fn console_interrupt() {
         assert_eq!(GetConsoleProcessList(&mut pid, 1), 1);
         assert_eq!(pid, process::id());
         assert_ne!(SetConsoleCtrlHandler(None, 0), 0);
+        let requested = performance::system::counter().unwrap();
         assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
+        requested
     }
 }
 
-struct Reap(Child);
+struct Reap(Option<Child>);
 
 impl Drop for Reap {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            child.wait().expect("reap fixture child");
+        }
     }
+}
+
+fn isolated_command() -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.stdin(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+        command.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    command
 }
 
 #[test]
@@ -70,7 +87,7 @@ fn interrupt_after_first_fragment() {
         run_child();
     }
 
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = isolated_command();
     command
         .arg("--exact")
         .arg("interrupt::interrupt_after_first_fragment")
@@ -78,20 +95,13 @@ fn interrupt_after_first_fragment() {
         .env(CHILD, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
-
-        command.creation_flags(CREATE_NEW_CONSOLE);
-        command.stdin(Stdio::piped());
-    }
 
     thread::scope(|scope| {
         // On panic, reap the child before the scope joins the pipe reader.
-        let mut child = Reap(command.spawn().unwrap());
-        let mut out = BufReader::new(child.0.stdout.take().unwrap());
-        let mut err = BufReader::new(child.0.stderr.take().unwrap());
+        let mut guard = Reap(Some(command.spawn().unwrap()));
+        let child = guard.0.as_mut().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut err = BufReader::new(child.stderr.take().unwrap());
         let (ready, gated) = mpsc::channel();
         scope.spawn(move || {
             assert!(out.by_ref().lines().any(|line| line.unwrap() == "begin"));
@@ -110,7 +120,7 @@ fn interrupt_after_first_fragment() {
         gated.recv_timeout(WATCHDOG).expect("fragment and gate");
         #[cfg(unix)]
         {
-            let pid = libc::pid_t::try_from(child.0.id()).unwrap();
+            let pid = libc::pid_t::try_from(child.id()).unwrap();
             assert!(pid > 0);
             // The unreaped child owns this positive PID.
             assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
@@ -118,12 +128,12 @@ fn interrupt_after_first_fragment() {
         #[cfg(windows)]
         {
             use std::io::Write;
-            child.0.stdin.take().unwrap().write_all(b"!").unwrap();
+            child.stdin.take().unwrap().write_all(b"!").unwrap();
         }
 
         let deadline = Instant::now() + WATCHDOG;
         loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
+            if let Some(status) = child.try_wait().unwrap() {
                 assert_eq!(status.code(), Some(130));
                 break;
             }
