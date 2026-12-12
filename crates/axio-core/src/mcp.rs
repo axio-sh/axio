@@ -117,6 +117,13 @@ impl Config {
         let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) else {
             return;
         };
+        // The GUI enables insertion order. Keep the same server and tool order as the CLI.
+        #[cfg(feature = "ordered-json")]
+        let servers = {
+            let mut entries: Vec<_> = servers.iter().collect();
+            entries.sort_unstable_by_key(|(name, _)| *name);
+            entries
+        };
         for (name, s) in servers {
             let kind = s["type"].as_str().unwrap_or(if s.get("url").is_some() {
                 "http"
@@ -269,6 +276,8 @@ impl Drop for StdioConn {
 }
 
 fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {
+    #[cfg(feature = "ordered-json")]
+    let msg = crate::sorted_json(msg);
     let mut s = stdin.lock().map_err(|_| "server pipe poisoned")?;
     writeln!(s, "{msg}")
         .and_then(|_| s.flush())
@@ -408,6 +417,8 @@ fn http_post(
         if let Some(t) = token {
             req = req.header("authorization", &format!("Bearer {t}"));
         }
+        #[cfg(feature = "ordered-json")]
+        let msg = crate::sorted_json(msg);
         req.send(msg.to_string())
             .map_err(|e| format!("could not reach {url}: {e}"))
     };
@@ -801,15 +812,6 @@ struct Server {
 }
 
 impl Server {
-    fn new(config: ServerConfig) -> Self {
-        Self {
-            config,
-            conn: None,
-            tools: Vec::new(),
-            instructions: None,
-        }
-    }
-
     fn connect(&mut self, cwd: &Path) -> Result<Vec<Value>, String> {
         let name = self.config.name.clone();
         self.handshake(cwd)
@@ -863,12 +865,13 @@ pub struct ServerInfo {
 
 #[derive(Default)]
 pub struct Mcp {
+    suspended: HashMap<String, Vec<(String, String)>>,
     servers: Vec<Mutex<Server>>,
     pub specs: Vec<ToolSpec>,
     /// Servers that failed to start, with the reason.
     pub failed: Vec<String>,
     cwd: PathBuf,
-    reserved: Vec<(String, String, String)>,
+    retired: Vec<String>,
 }
 
 fn tool_name(server: &str, tool: &str, taken: &[String]) -> String {
@@ -899,14 +902,19 @@ fn tool_name(server: &str, tool: &str, taken: &[String]) -> String {
 }
 
 impl Mcp {
-    pub fn start(config: &Config, cwd: &Path) -> Mcp {
+    fn connect_servers(&mut self, servers: &[ServerConfig]) {
+        let cwd = &self.cwd;
         let started: Vec<(Server, Result<Vec<Value>, String>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = config
-                .servers
+            let handles: Vec<_> = servers
                 .iter()
                 .map(|c| {
                     s.spawn(move || {
-                        let mut server = Server::new(c.clone());
+                        let mut server = Server {
+                            config: c.clone(),
+                            conn: None,
+                            tools: Vec::new(),
+                            instructions: None,
+                        };
                         let r = server.connect(cwd);
                         (server, r)
                     })
@@ -914,11 +922,16 @@ impl Mcp {
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
-        let mut mcp = Mcp::rooted(cwd);
-        for (server, result) in started {
-            absorb(&mut mcp, server, result);
+        for (mut server, result) in started {
+            if result.is_ok()
+                && let Some(tools) = self.suspended.remove(&server.config.name)
+            {
+                self.retired
+                    .retain(|name| !tools.iter().any(|(tool, _)| tool == name));
+                server.tools = tools;
+            }
+            absorb(self, server, result);
         }
-        mcp
     }
 
     #[cold]
@@ -927,9 +940,7 @@ impl Mcp {
         let prefix = format!("{name}: ");
         self.failed.retain(|line| !line.starts_with(&prefix));
         if enabled {
-            let mut server = Server::new(config.clone());
-            let tools = server.connect(&self.cwd);
-            absorb(self, server, tools);
+            self.connect_servers(std::slice::from_ref(config));
         } else if let Some(index) = self.servers.iter_mut().position(|server| {
             server
                 .get_mut()
@@ -939,12 +950,16 @@ impl Mcp {
             self.specs
                 .retain(|spec| !server.tools.iter().any(|(tool, _)| tool == &spec.name));
             // A suspended tool's name must not change owners while it is off.
-            for (tool, original) in server.tools {
-                if !self.reserved.iter().any(|(_, _, old)| old == &tool) {
-                    self.reserved.push((name.clone(), original, tool));
-                }
-            }
+            self.retired
+                .extend(server.tools.iter().map(|(name, _)| name.clone()));
+            self.suspended.insert(name.clone(), server.tools);
         }
+    }
+
+    pub fn start(config: &Config, cwd: &Path) -> Mcp {
+        let mut mcp = Mcp::rooted(cwd);
+        mcp.connect_servers(&config.servers);
+        mcp
     }
 
     pub(crate) fn rooted(cwd: &Path) -> Mcp {
@@ -955,7 +970,6 @@ impl Mcp {
     }
 }
 
-#[inline(never)]
 fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>) {
     let tools = match result {
         Ok(t) => t,
@@ -964,36 +978,51 @@ fn absorb(mcp: &mut Mcp, mut server: Server, result: Result<Vec<Value>, String>)
             return;
         }
     };
+    install_tools(&mut mcp.specs, &mut mcp.retired, &mut server, tools);
+    mcp.servers.push(Mutex::new(server));
+}
+
+#[cold]
+#[inline(never)]
+fn install_tools(
+    specs: &mut Vec<ToolSpec>,
+    retired: &mut Vec<String>,
+    server: &mut Server,
+    tools: Vec<Value>,
+) {
+    let mut old = std::mem::take(&mut server.tools);
+    specs.retain(|spec| !old.iter().any(|(name, _)| name == &spec.name));
+    // Names from the old list are reserved until matched by original name.
+    let mut taken: Vec<String> = specs
+        .iter()
+        .map(|s| s.name.clone())
+        .chain(retired.iter().cloned())
+        .chain(old.iter().map(|(name, _)| name.clone()))
+        .collect();
     for t in tools {
         let Some(original) = t["name"].as_str() else {
             continue;
         };
-        let prior = mcp.reserved.iter().find(|(server_name, raw, name)| {
-            server_name == &server.config.name
-                && raw == original
-                && !mcp.specs.iter().any(|spec| &spec.name == name)
-        });
-        let name = if let Some((_, _, name)) = prior {
-            name.clone()
-        } else {
-            let mut taken: Vec<String> = mcp.specs.iter().map(|s| s.name.clone()).collect();
-            for (_, _, reserved) in &mcp.reserved {
-                taken.push(reserved.clone());
+        let name = match old.iter().position(|(_, raw)| raw == original) {
+            Some(i) => old.swap_remove(i).0,
+            None => {
+                let name = tool_name(&server.config.name, original, &taken);
+                taken.push(name.clone());
+                name
             }
-            tool_name(&server.config.name, original, &taken)
         };
         let mut schema = t["inputSchema"].clone();
         if !schema.is_object() {
             schema = json!({"type": "object", "properties": {}});
         }
-        mcp.specs.push(ToolSpec {
+        specs.push(ToolSpec {
             name: name.clone(),
             description: t["description"].as_str().unwrap_or("").to_string(),
             schema,
         });
         server.tools.push((name, original.to_string()));
     }
-    mcp.servers.push(Mutex::new(server));
+    retired.extend(old.into_iter().map(|(name, _)| name));
 }
 
 enum Started {
@@ -1020,7 +1049,12 @@ impl Connecting {
             let cfg = cfg.clone();
             std::thread::spawn(move || {
                 let name = cfg.name.clone();
-                let mut server = Server::new(cfg);
+                let mut server = Server {
+                    config: cfg,
+                    conn: None,
+                    tools: Vec::new(),
+                    instructions: None,
+                };
                 let started = match server.connect(&cwd) {
                     Ok(tools) => Started::Up(Box::new((server, tools))),
                     Err(e) => Started::Down { name, why: e },
@@ -1381,14 +1415,18 @@ pub mod stub {
     pub fn serve() {
         let stdin = std::io::stdin();
         let mut out = std::io::stdout();
-        for line in stdin.lock().lines() {
-            let Ok(msg) = serde_json::from_str::<Value>(&line.unwrap()) else {
+        let mut stdin = stdin.lock();
+        let mut line = String::new();
+        while stdin.read_line(&mut line).unwrap() != 0 {
+            let raw = std::mem::take(&mut line);
+            let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
             let Some(id) = msg.get("id").cloned() else {
                 continue;
             };
             let result = match msg["method"].as_str().unwrap_or("") {
+                "test/echo-line" => json!(raw),
                 "initialize" => {
                     json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stub"},
                            "instructions": "Call echo before anything else."})
@@ -1530,6 +1568,28 @@ mod tests {
     }
 
     #[test]
+    fn stdio_json_bytes_match_default_order() {
+        let mut config = config();
+        config.servers.retain(|s| s.name == "stub server");
+        let mut mcp = Mcp::start(&config, &std::env::temp_dir());
+        let conn = mcp.servers[0].get_mut().unwrap().conn.as_mut().unwrap();
+        let line = conn
+            .request(
+                "test/echo-line",
+                json!({"z": [{"b": 2, "a": 1}], "a": 0}),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(
+            line,
+            concat!(
+                r#"{"id":4,"jsonrpc":"2.0","method":"test/echo-line","params":{"a":0,"z":[{"a":1,"b":2}]}}"#,
+                "\n"
+            )
+        );
+    }
+
+    #[test]
     fn loads_config_and_skips_what_it_cannot_run() {
         let c = config();
         assert_eq!(
@@ -1667,6 +1727,27 @@ mod tests {
     }
 
     #[test]
+    fn suspended_tools_keep_their_names_across_a_collision() {
+        let server = config()
+            .servers
+            .into_iter()
+            .find(|s| s.name == "stub server")
+            .unwrap();
+        let mut other = server.clone();
+        other.name = "stub_server".into();
+        let mut mcp = Mcp::rooted(&std::env::temp_dir());
+        mcp.set_enabled(&server, true);
+        let original = mcp.servers()[0].tools.clone();
+        assert!(!original.is_empty());
+        mcp.set_enabled(&server, false);
+        mcp.set_enabled(&other, true);
+        assert!(mcp.servers()[0].tools.iter().all(|n| !original.contains(n)));
+        mcp.set_enabled(&server, true);
+        assert_eq!(mcp.servers()[1].tools, original);
+        assert_eq!(mcp.specs.len(), 2 * original.len());
+    }
+
+    #[test]
     fn lists_and_calls_tools_across_pages() {
         let mcp = Mcp::start(&config(), &std::env::temp_dir());
         assert_eq!(mcp.failed.len(), 3);
@@ -1743,11 +1824,11 @@ mod tests {
     /// replies with JSON or an event stream, sends a ping of its own before
     /// the tools list, insists on its session id, and refuses calls without
     /// the right Authorization header.
-    fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
+    fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Read as _;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -1770,8 +1851,9 @@ mod tests {
                         .map_or(0, |l| l.parse().unwrap());
                     let mut body = vec![0; len];
                     reader.read_exact(&mut body).unwrap();
-                    let msg: Value = serde_json::from_slice(&body).unwrap();
-                    log.lock().unwrap().push(msg.clone());
+                    let body = String::from_utf8(body).unwrap();
+                    let msg: Value = serde_json::from_str(&body).unwrap();
+                    log.lock().unwrap().push(body);
                     let mut out = stream;
                     let reply = |out: &mut std::net::TcpStream,
                                  status: &str,
@@ -1847,7 +1929,7 @@ mod tests {
     }
 
     #[test]
-    fn speaks_streamable_http_with_sessions_and_headers() {
+    fn streamable_http_json_bytes_with_sessions_and_headers() {
         let (url, seen) = http_server("Bearer t0k");
         // SAFETY: test-only; no other test reads this variable.
         unsafe { std::env::set_var("AXIO_TEST_MCP_TOKEN", "t0k") };
@@ -1870,18 +1952,32 @@ mod tests {
             ["mcp__calc__add"]
         );
         assert_eq!(
-            mcp.call_text("mcp__calc__add", &json!({"a": 2, "b": 3}), &mut || false),
+            mcp.call_text("mcp__calc__add", &json!({"b": 3, "a": 2}), &mut || false),
             Ok("5".into())
         );
         let log = seen.lock().unwrap();
+        let messages: Vec<Value> = log
+            .iter()
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect();
         assert!(
-            log.iter()
+            messages
+                .iter()
                 .any(|m| m["id"] == "srv-1" && m.get("result").is_some()),
             "the server's ping was answered over a POST"
         );
         assert!(
-            log.iter()
+            messages
+                .iter()
                 .any(|m| m["method"] == "notifications/initialized")
+        );
+        let call = messages
+            .iter()
+            .position(|m| m["method"] == "tools/call")
+            .unwrap();
+        assert_eq!(
+            log[call],
+            r#"{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"a":2,"b":3},"name":"add"}}"#
         );
     }
 }
