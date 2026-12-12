@@ -41,3 +41,38 @@ fn unsupported_input_fails_without_echoing_it() {
         assert!(!error.contains("sample-prompt"));
     }
 }
+
+fn demo(input: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
+        .arg("demo")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start demo");
+    let sent = child.stdin.take().unwrap().write_all(input);
+    let output = child.wait_with_output().expect("wait for demo");
+    sent.expect("send prompt");
+    output
+}
+
+#[test]
+fn demo_streams_counts_for_only_the_first_line() {
+    let output = demo(b"one two\r\nignored\n");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"bytes=7 words=2\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn demo_rejects_a_truncated_character_without_echoing_the_prompt() {
+    let output = demo(b"sample-prompt\xe2\x82");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("UTF-8"));
+    assert!(!error.contains("sample-prompt"));
+}
