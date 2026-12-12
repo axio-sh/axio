@@ -13,9 +13,16 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+// These independent I/O tasks share the same thread launch code.
+#[inline(never)]
+fn spawn_mcp(job: Box<dyn FnOnce() + Send>) {
+    std::thread::spawn(job);
+}
 
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -260,6 +267,7 @@ pub fn edit_config(path: &Path, name: &str, edit: ConfigEdit) -> Result<(), Stri
 }
 
 type Pending = Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>>;
+type Changed = Arc<AtomicBool>;
 
 struct StdioConn {
     child: Child,
@@ -285,7 +293,7 @@ fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {
 }
 
 impl StdioConn {
-    fn spawn(cfg: &ServerConfig, cwd: &Path) -> Result<StdioConn, String> {
+    fn spawn(cfg: &ServerConfig, cwd: &Path, changed: Changed) -> Result<StdioConn, String> {
         let mut child = Command::new(&cfg.command)
             .args(&cfg.args)
             // A name saved by `mcp add --env` keeps its inherited value.
@@ -309,7 +317,7 @@ impl StdioConn {
         let stdout = child.stdout.take().unwrap();
         let (reader_pending, reader_stdin, cwd) =
             (pending.clone(), stdin.clone(), cwd.to_path_buf());
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 // Servers sometimes log to stdout; anything that is not a
@@ -318,7 +326,7 @@ impl StdioConn {
                     continue;
                 };
                 if msg.get("method").is_some() {
-                    if let Some(reply) = answer_server_request(&msg, &cwd) {
+                    if let Some(reply) = answer_server_request(&msg, &cwd, &changed) {
                         let _ = send(&reader_stdin, &reply);
                     }
                     continue;
@@ -340,7 +348,7 @@ impl StdioConn {
                     let _ = tx.send(Err("the server exited".into()));
                 }
             }
-        });
+        }));
         Ok(StdioConn {
             child,
             stdin,
@@ -382,6 +390,7 @@ struct HttpConn {
     initialized: bool,
     next_id: u64,
     cwd: PathBuf,
+    changed: Changed,
 }
 
 pub const SIGN_IN: &str = "the server needs a sign-in";
@@ -399,7 +408,7 @@ fn http_post(
     initialized: bool,
     msg: &Value,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let agent = crate::provider::http(None);
+    let agent = crate::provider::http((msg["method"] == "tools/list").then_some(START_TIMEOUT));
     let send = |token: Option<&str>| {
         let mut req = agent
             .post(url)
@@ -468,15 +477,16 @@ impl HttpConn {
         let id = self.next_id;
         self.next_id += 1;
         let (tx, rx) = mpsc::channel();
-        let (url, headers, session, initialized, cwd) = (
+        let (url, headers, session, initialized, cwd, changed) = (
             self.url.clone(),
             self.headers.clone(),
             self.session.clone(),
             self.initialized,
             self.cwd.clone(),
+            self.changed.clone(),
         );
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             let result = (|| {
                 let resp = http_post(&url, &url, &headers, &session, initialized, &msg)?;
                 let kind = resp
@@ -505,7 +515,7 @@ impl HttpConn {
                         return Ok(true);
                     };
                     if m.get("method").is_some() {
-                        if let Some(reply) = answer_server_request(&m, &cwd) {
+                        if let Some(reply) = answer_server_request(&m, &cwd, &changed) {
                             http_post(&url, &url, &headers, &session, true, &reply)?;
                         }
                         return Ok(true);
@@ -520,7 +530,7 @@ impl HttpConn {
                     .unwrap_or_else(|| Err("the server closed the stream without replying".into()))
             })();
             let _ = tx.send(result);
-        });
+        }));
         Ok((id, rx))
     }
 
@@ -575,7 +585,12 @@ fn resolve_url(base: &str, endpoint: &str) -> String {
 }
 
 impl SseConn {
-    fn open(cfg: &ServerConfig, url: &str, cwd: &Path) -> Result<SseConn, String> {
+    fn open(
+        cfg: &ServerConfig,
+        url: &str,
+        cwd: &Path,
+        changed: Changed,
+    ) -> Result<SseConn, String> {
         let agent = crate::provider::http(None);
         let own = cfg
             .headers
@@ -619,7 +634,7 @@ impl SseConn {
             cfg.headers.clone(),
             cwd.to_path_buf(),
         );
-        std::thread::spawn(move || {
+        spawn_mcp(Box::new(move || {
             let mut endpoint: Option<String> = None;
             let reader = BufReader::new(resp.into_body().into_reader());
             let session = Mutex::new(None);
@@ -634,7 +649,9 @@ impl SseConn {
                     return Ok(true);
                 };
                 if msg.get("method").is_some() {
-                    if let (Some(reply), Some(e)) = (answer_server_request(&msg, &cwd), &endpoint) {
+                    if let (Some(reply), Some(e)) =
+                        (answer_server_request(&msg, &cwd, &changed), &endpoint)
+                    {
                         let _ = http_post(e, &base, &headers, &session, true, &reply);
                     }
                     return Ok(true);
@@ -656,7 +673,7 @@ impl SseConn {
                     let _ = tx.send(Err("the server closed its event stream".into()));
                 }
             }
-        });
+        }));
         let endpoint = endpoint_rx
             .recv_timeout(START_TIMEOUT)
             .map_err(|_| format!("{url} did not say where to send messages"))?;
@@ -694,7 +711,25 @@ impl SseConn {
         let (tx, rx) = mpsc::channel();
         self.pending.lock().map_err(|_| "poisoned")?.insert(id, tx);
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if let Err(e) = self.post(&msg) {
+        if method == "tools/list" {
+            // The server can delay acknowledging the POST independently of
+            // the answer on the event stream.
+            let (url, endpoint, headers, session, pending, initialized) = (
+                self.url.clone(),
+                self.endpoint.clone(),
+                self.headers.clone(),
+                self.session.clone(),
+                self.pending.clone(),
+                self.initialized,
+            );
+            spawn_mcp(Box::new(move || {
+                if let Err(e) = http_post(&endpoint, &url, &headers, &session, initialized, &msg)
+                    && let Some(tx) = pending.lock().ok().and_then(|mut p| p.remove(&id))
+                {
+                    let _ = tx.send(Err(e));
+                }
+            }));
+        } else if let Err(e) = self.post(&msg) {
             if let Ok(mut p) = self.pending.lock() {
                 p.remove(&id);
             }
@@ -715,9 +750,9 @@ enum Connection {
 }
 
 impl Connection {
-    fn open(cfg: &ServerConfig, cwd: &Path) -> Result<Connection, String> {
+    fn open(cfg: &ServerConfig, cwd: &Path, changed: Changed) -> Result<Connection, String> {
         Ok(match &cfg.url {
-            Some(url) if cfg.sse => Connection::Sse(SseConn::open(cfg, url, cwd)?),
+            Some(url) if cfg.sse => Connection::Sse(SseConn::open(cfg, url, cwd, changed)?),
             Some(url) => Connection::Http(HttpConn {
                 url: url.clone(),
                 headers: cfg.headers.clone(),
@@ -725,8 +760,9 @@ impl Connection {
                 initialized: false,
                 next_id: 1,
                 cwd: cwd.to_path_buf(),
+                changed,
             }),
-            None => Connection::Stdio(StdioConn::spawn(cfg, cwd)?),
+            None => Connection::Stdio(StdioConn::spawn(cfg, cwd, changed)?),
         })
     }
 
@@ -788,8 +824,13 @@ impl Connection {
 
 /// Requests a server makes of axio: ping and roots are answered, the rest
 /// get "method not found".
-fn answer_server_request(msg: &Value, cwd: &Path) -> Option<Value> {
-    let id = msg.get("id")?;
+fn answer_server_request(msg: &Value, cwd: &Path, changed: &AtomicBool) -> Option<Value> {
+    let Some(id) = msg.get("id") else {
+        if msg["method"] == "notifications/tools/list_changed" {
+            changed.store(true, Ordering::Relaxed);
+        }
+        return None;
+    };
     let reply = match msg["method"].as_str() {
         Some("ping") => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         Some("roots/list") => json!({"jsonrpc": "2.0", "id": id, "result": {"roots": [
@@ -802,16 +843,47 @@ fn answer_server_request(msg: &Value, cwd: &Path) -> Option<Value> {
     Some(reply)
 }
 
+struct Relist {
+    id: u64,
+    reply: Receiver<Result<Value, String>>,
+    tools: Vec<Value>,
+    pages: u8,
+}
+
+fn take_page(tools: &mut Vec<Value>, mut page: Value) -> Option<Value> {
+    if let Some(Value::Array(entries)) = page.get_mut("tools").map(Value::take) {
+        tools.extend(entries);
+    }
+    page["nextCursor"]
+        .is_string()
+        .then(|| json!({"cursor": page["nextCursor"]}))
+}
+
 struct Server {
     config: ServerConfig,
     conn: Option<Connection>,
     /// Model-facing tool name to the server's own name.
     tools: Vec<(String, String)>,
+    changed: Changed,
+    relist: Option<Relist>,
+    last_list: Option<Instant>,
     /// How to use the server, from its `initialize` reply.
     instructions: Option<String>,
 }
 
 impl Server {
+    fn new(config: ServerConfig) -> Self {
+        Self {
+            config,
+            conn: None,
+            tools: Vec::new(),
+            changed: Arc::default(),
+            relist: None,
+            last_list: None,
+            instructions: None,
+        }
+    }
+
     fn connect(&mut self, cwd: &Path) -> Result<Vec<Value>, String> {
         let name = self.config.name.clone();
         self.handshake(cwd)
@@ -819,7 +891,9 @@ impl Server {
     }
 
     fn handshake(&mut self, cwd: &Path) -> Result<Vec<Value>, String> {
-        let mut conn = Connection::open(&self.config, cwd)?;
+        self.changed = Arc::default();
+        self.relist = None;
+        let mut conn = Connection::open(&self.config, cwd, self.changed.clone())?;
         let init = conn.request(
             "initialize",
             json!({"protocolVersion": PROTOCOL, "capabilities": {"roots": {}},
@@ -834,22 +908,74 @@ impl Server {
         conn.initialized();
         conn.notify("notifications/initialized", json!({}))?;
         let mut tools = Vec::new();
-        let mut cursor = Value::Null;
+        let mut params = json!({});
         loop {
-            let params = if cursor.is_null() {
-                json!({})
-            } else {
-                json!({"cursor": cursor})
-            };
             let page = conn.request("tools/list", params, START_TIMEOUT)?;
-            tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-            cursor = page["nextCursor"].clone();
-            if !cursor.is_string() {
+            let Some(next) = take_page(&mut tools, page) else {
                 break;
-            }
+            };
+            params = next;
         }
         self.conn = Some(conn);
         Ok(tools)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refresh(&mut self, deadline: Instant) -> Option<Vec<Value>> {
+        let conn = self.conn.as_mut()?;
+        let pending = self.relist.take();
+        let deadline = if pending.is_some() {
+            Instant::now()
+        } else {
+            deadline
+        };
+        let mut list = if let Some(list) = pending {
+            list
+        } else {
+            // One bit coalesces bursts. Even continuous notifications can
+            // trigger at most three re-lists per minute per server.
+            if self
+                .last_list
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+                || !self.changed.swap(false, Ordering::Relaxed)
+            {
+                return None;
+            }
+            self.last_list = Some(Instant::now());
+            let (id, reply) = conn.start("tools/list", json!({})).ok()?;
+            Relist {
+                id,
+                reply,
+                tools: Vec::new(),
+                pages: 1,
+            }
+        };
+        loop {
+            match list
+                .reply
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Ok(page)) => match take_page(&mut list.tools, page) {
+                    None => return Some(list.tools),
+                    Some(params) if list.pages < 32 => {
+                        (list.id, list.reply) = conn.start("tools/list", params).ok()?;
+                        list.pages += 1;
+                    }
+                    Some(_) => return None,
+                },
+                Err(RecvTimeoutError::Timeout)
+                    if self.last_list.is_some_and(|t| t.elapsed() < START_TIMEOUT) =>
+                {
+                    self.relist = Some(list);
+                    return None;
+                }
+                _ => {
+                    conn.forget(list.id);
+                    return None;
+                }
+            }
+        }
     }
 }
 
@@ -909,12 +1035,7 @@ impl Mcp {
                 .iter()
                 .map(|c| {
                     s.spawn(move || {
-                        let mut server = Server {
-                            config: c.clone(),
-                            conn: None,
-                            tools: Vec::new(),
-                            instructions: None,
-                        };
+                        let mut server = Server::new(c.clone());
                         let r = server.connect(cwd);
                         (server, r)
                     })
@@ -960,6 +1081,22 @@ impl Mcp {
         let mut mcp = Mcp::rooted(cwd);
         mcp.connect_servers(&config.servers);
         mcp
+    }
+
+    pub(crate) fn refresh(&mut self) -> bool {
+        // All servers share the wait budget. Slower replies are picked up
+        // at another turn boundary.
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let mut changed = false;
+        for server in &mut self.servers {
+            if let Ok(server) = server.get_mut()
+                && let Some(tools) = server.refresh(deadline)
+            {
+                install_tools(&mut self.specs, &mut self.retired, server, tools);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(crate) fn rooted(cwd: &Path) -> Mcp {
@@ -1047,20 +1184,15 @@ impl Connecting {
             let tx = tx.clone();
             let cwd = cwd.to_path_buf();
             let cfg = cfg.clone();
-            std::thread::spawn(move || {
+            spawn_mcp(Box::new(move || {
                 let name = cfg.name.clone();
-                let mut server = Server {
-                    config: cfg,
-                    conn: None,
-                    tools: Vec::new(),
-                    instructions: None,
-                };
+                let mut server = Server::new(cfg);
                 let started = match server.connect(&cwd) {
                     Ok(tools) => Started::Up(Box::new((server, tools))),
                     Err(e) => Started::Down { name, why: e },
                 };
                 let _ = tx.send(started);
-            });
+            }));
         }
         drop(tx);
         Connecting { rx, left }
@@ -1207,15 +1339,13 @@ impl Mcp {
             headers: Vec::new(),
             sse: false,
         };
-        self.servers.push(Mutex::new(Server {
-            config,
-            conn: None,
-            tools: tools
-                .iter()
-                .map(|t| (t.to_string(), t.to_string()))
-                .collect(),
-            instructions: instructions.map(String::from),
-        }));
+        let mut server = Server::new(config);
+        server.tools = tools
+            .iter()
+            .map(|t| (t.to_string(), t.to_string()))
+            .collect();
+        server.instructions = instructions.map(String::from);
+        self.servers.push(Mutex::new(server));
     }
 
     /// The servers that started, with their tools.
@@ -1413,6 +1543,19 @@ pub mod stub {
     use super::*;
 
     pub fn serve() {
+        let mut changed = false;
+        let mut withhold_list = false;
+        let mut lists = 0;
+        let notify = |out: &mut std::io::Stdout| {
+            writeln!(
+                out,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
+                })
+            )
+            .unwrap();
+        };
         let stdin = std::io::stdin();
         let mut out = std::io::stdout();
         let mut stdin = stdin.lock();
@@ -1431,6 +1574,12 @@ pub mod stub {
                     json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stub"},
                            "instructions": "Call echo before anything else."})
                 }
+                "tools/list" if withhold_list => continue,
+                "tools/list" if changed => {
+                    lists += 1;
+                    notify(&mut out);
+                    json!({"tools": [{"name": "new", "description": lists.to_string()}]})
+                }
                 "tools/list" if msg["params"]["cursor"].is_null() => json!({"tools": [
                     {"name": "echo", "description": "Echo the text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
                 ], "nextCursor": "2"}),
@@ -1440,6 +1589,14 @@ pub mod stub {
                     {"name": "crash", "description": "Exits", "inputSchema": {"type": "object"}}
                 ]}),
                 "tools/call" => match msg["params"]["name"].as_str() {
+                    Some("echo") if msg["params"]["arguments"]["change"] == true => {
+                        changed = true;
+                        withhold_list = msg["params"]["arguments"]["withhold_list"] == true;
+                        for _ in 0..20 {
+                            notify(&mut out);
+                        }
+                        json!({"content": [{"type": "text", "text": "changed"}]})
+                    }
                     Some("echo") => json!({"content": [
                         {"type": "text", "text": format!("echo: {}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))},
                         {"type": "image", "data": "", "mimeType": "image/png"}
@@ -1548,6 +1705,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pending_relist_does_not_spend_another_turn_waiting() {
+        let mut config = config();
+        config.servers.retain(|cfg| cfg.name == "stub server");
+        let mut mcp = Mcp::start(&config, &std::env::temp_dir());
+        let tool = "mcp__stub_server__echo";
+        assert_eq!(
+            mcp.call_text(
+                tool,
+                &json!({"change": true, "withhold_list": true}),
+                &mut || false
+            ),
+            Ok("changed".into())
+        );
+        assert!(!mcp.refresh());
+        let server = mcp.servers[0].get_mut().unwrap();
+        assert!(server.relist.is_some());
+        let start = Instant::now();
+        assert!(server.refresh(start + Duration::from_secs(2)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(mcp.owns(tool));
+    }
+
     fn config() -> Config {
         let exe = std::env::current_exe().unwrap();
         let mut c = Config::default();
@@ -1613,9 +1793,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let stream: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+        let listed: Arc<AtomicBool> = Arc::default();
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let stream = stream.clone();
+                let listed = listed.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(conn.try_clone().unwrap());
                     let mut first = String::new();
@@ -1651,12 +1833,15 @@ mod tests {
                     .unwrap();
                     let msg: Value = serde_json::from_slice(&body).unwrap();
                     let Some(id) = msg.get("id") else { return };
+                    let mut changed = false;
                     let result = match msg["method"].as_str().unwrap_or("") {
                         "initialize" => {
                             json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "old"}})
                         }
                         "tools/list" => {
-                            json!({"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]})
+                            changed = !listed.swap(true, Ordering::Relaxed);
+                            let name = if changed { "echo" } else { "echo_again" };
+                            json!({"tools": [{"name": name, "description": "Echo", "inputSchema": {"type": "object"}}]})
                         }
                         "tools/call" => {
                             json!({"content": [{"type": "text", "text": format!("echo: {}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))}]})
@@ -1666,6 +1851,11 @@ mod tests {
                     let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
                     let mut s = stream.lock().unwrap();
                     let s = s.as_mut().expect("the stream is open");
+                    if changed {
+                        let notification =
+                            json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                        write!(s, "event: message\ndata: {notification}\n\n").unwrap();
+                    }
                     write!(s, "event: message\ndata: {reply}\n\n").unwrap();
                     s.flush().unwrap();
                 });
@@ -1697,7 +1887,7 @@ mod tests {
             None,
             Path::new("mcp.json"),
         );
-        let mcp = Mcp::start(&c, &std::env::temp_dir());
+        let mut mcp = Mcp::start(&c, &std::env::temp_dir());
         assert!(mcp.failed.is_empty(), "{:?}", mcp.failed);
         let names: Vec<&str> = mcp.specs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["mcp__old__echo"]);
@@ -1705,6 +1895,9 @@ mod tests {
             mcp.call_text("mcp__old__echo", &json!({"text": "hi"}), &mut || false),
             Ok("echo: hi".into())
         );
+        assert!(mcp.refresh());
+        assert!(!mcp.owns("mcp__old__echo"));
+        assert!(mcp.owns("mcp__old__echo_again"));
     }
 
     #[test]
@@ -1826,12 +2019,14 @@ mod tests {
     /// the right Authorization header.
     fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Read as _;
+        let listed = Arc::new(AtomicBool::new(false));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                let listed = listed.clone();
                 let log = log.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1893,8 +2088,13 @@ mod tests {
                         ),
                         "tools/list" => {
                             let ping = json!({"jsonrpc": "2.0", "id": "srv-1", "method": "ping"});
+                            let name = if !listed.swap(true, Ordering::Relaxed) {
+                                "add"
+                            } else {
+                                "subtract"
+                            };
                             let tools = rpc(
-                                json!({"tools": [{"name": "add", "inputSchema": {"type": "object"}}]}),
+                                json!({"tools": [{"name": name, "inputSchema": {"type": "object"}}]}),
                             );
                             reply(
                                 &mut out,
@@ -1907,14 +2107,16 @@ mod tests {
                         "tools/call" => {
                             let a = &msg["params"]["arguments"];
                             let sum = a["a"].as_i64().unwrap_or(0) + a["b"].as_i64().unwrap_or(0);
+                            let notification = json!({"jsonrpc":"2.0", "method":"notifications/tools/list_changed"});
+                            let result = rpc(
+                                json!({"content": [{"type": "text", "text": sum.to_string()}]}),
+                            );
                             reply(
                                 &mut out,
                                 "200 OK",
-                                "application/json",
+                                "text/event-stream",
                                 "",
-                                &rpc(
-                                    json!({"content": [{"type": "text", "text": sum.to_string()}]}),
-                                ),
+                                &format!("data: {notification}\n\ndata: {result}\n\n"),
                             );
                         }
                         _ if msg.get("id").is_none() || msg.get("result").is_some() => {
@@ -1942,7 +2144,7 @@ mod tests {
             None,
             Path::new("mcp.json"),
         );
-        let mcp = Mcp::start(&c, &std::env::temp_dir());
+        let mut mcp = Mcp::start(&c, &std::env::temp_dir());
         assert_eq!(mcp.failed, [format!("locked: {}", sign_in_hint("locked"))]);
         assert_eq!(
             mcp.specs
@@ -1955,6 +2157,9 @@ mod tests {
             mcp.call_text("mcp__calc__add", &json!({"b": 3, "a": 2}), &mut || false),
             Ok("5".into())
         );
+        assert!(mcp.refresh());
+        assert!(!mcp.owns("mcp__calc__add"));
+        assert!(mcp.owns("mcp__calc__subtract"));
         let log = seen.lock().unwrap();
         let messages: Vec<Value> = log
             .iter()
