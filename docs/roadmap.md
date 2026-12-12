@@ -4,7 +4,7 @@
 | --- | --- |
 | 01 · Foundations | A standalone, private Rust workspace with hosted checks on three platforms. |
 | 02 · Runtime | [One offline turn](architecture.md) streams a fragment, stops on interruption and releases its resources. |
-| Next · Measurements | Record a [hosted baseline](performance.md) for the existing CLI and offline turn. |
+| 02.1 · Measurements | [Hosted baselines](performance.md) cover launch, first output, interruption, idle CPU, memory, size and cleanup on three platforms. |
 | 03 · Intelligence | One approved provider completes a turn. Prove cancellation during silent I/O and partial frames, and revisit stdin and blocked output first. |
 | 04 · Tools | Read a selected file and show a proposed edit. Require approval for that exact diff and preserve changes on decline or a stale proposal. |
 | 05 · Terminal | Verify keyboard input, resizing, long output, contrast and restoration. |
