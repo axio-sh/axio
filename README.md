@@ -221,8 +221,7 @@ read-only sub-agents are held to read-only by permission rules instead.
   Each Write and Edit adds a `change` line: the file's SHA-256 before and
   after, and what it held before the turn, up to 1 MiB a file and 32 MiB a
   session (past that, only the hash), so `/undo` and `/rewind` work after
-  `-c`; a resumed session reads those contents back from the file only
-  when it needs them. Export leaves these lines out.
+  `-c`. Export leaves these lines out.
 - **Compaction**: at 85% of the model's context window, the conversation is
   replaced by your recent requests (about 20k tokens, verbatim) and a summary
   of everything else. `/compact` does it on

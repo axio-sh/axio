@@ -85,7 +85,7 @@ pub fn load(path: &Path) -> Result<Vec<Message>, String> {
 pub fn load_all(path: &Path) -> Result<(Vec<Message>, Log), String> {
     let mut log = Log::default();
     let messages = replay(path, false, Some(&mut log))?.0;
-    log.loaded(path);
+    log.loaded();
     Ok((messages, log))
 }
 
@@ -111,17 +111,8 @@ fn replay(
     let mut said: Vec<(usize, Entry)> = Vec::new();
     // Entries before this predate the last compaction; no rewind reaches them.
     let mut floor = 0;
-    let mut reader = BufReader::new(file);
-    // Where each line starts: a change line's old bytes are read from there
-    // when needed.
-    let (mut line, mut end) = (String::new(), 0u64);
-    loop {
-        line.clear();
-        let start = end;
-        match reader.read_line(&mut line).map_err(|e| e.to_string())? {
-            0 => break,
-            n => end += n as u64,
-        }
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| e.to_string())?;
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue; // a line cut short by a crash
         };
@@ -169,7 +160,7 @@ fn replay(
             }
             Some("change") => {
                 if let Some(log) = log.as_deref_mut() {
-                    log.load(&v, start);
+                    log.load(&v);
                 }
             }
             _ => {}
