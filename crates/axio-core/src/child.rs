@@ -163,8 +163,7 @@ pub fn agent(
         return Ok(a);
     }
     if let Some(path) = &spec.resume {
-        a.messages = crate::session::load(path)?;
-        a.session = Some(crate::session::Session::open(path.clone())?);
+        a.resume(path.clone())?;
     } else {
         let dir = match &spec.session_dir {
             Some(d) => d.clone(),

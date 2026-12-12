@@ -102,7 +102,9 @@ impl Fixture {
     fn place(&self, dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         let stub = stub_bin();
-        if fs::hard_link(&stub, &path).is_err() {
+        // On macOS, parallel launches through hard links to the same stub
+        // intermittently die with SIGKILL. Give each fixture its own file.
+        if cfg!(target_os = "macos") || fs::hard_link(&stub, &path).is_err() {
             fs::copy(stub, &path).unwrap();
         }
         path
