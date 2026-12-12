@@ -282,10 +282,27 @@ fn history_path() -> std::path::PathBuf {
 }
 
 /// Notices for loads that finish after the prompt is on screen.
-struct LateHost;
+#[derive(Default)]
+struct LateHost {
+    painted: bool,
+}
+
+fn clear_prompt() {
+    print!("\r\x1b[J");
+    let _ = io::stdout().flush();
+}
+
+impl LateHost {
+    fn clear(&mut self) {
+        if std::mem::take(&mut self.painted) {
+            clear_prompt();
+        }
+    }
+}
 
 impl workspace::SetupHost for LateHost {
     fn notice(&mut self, notice: workspace::Notice<'_>) {
+        self.clear();
         eprintln!("{}", workspace::notice_line(notice));
     }
 
@@ -352,15 +369,22 @@ fn read_prompt(
     keys: &mut term::Keys,
     cycle: &mut dyn FnMut(&mut Agent) -> String,
     agent: &mut Agent,
+    mut painted: bool,
 ) -> Input {
     let (boot, mut watch) = agent.poll_mcp();
+    if painted && !boot.is_empty() {
+        clear_prompt();
+        painted = false;
+    }
     for line in boot {
         eprintln!("axio: {line}");
     }
     let mut width = term::width();
     let mut drawn = editor.layout(width);
-    print!("{}", drawn.redraw(0));
-    let _ = io::stdout().flush();
+    if !painted {
+        print!("{}", drawn.redraw(0));
+        let _ = io::stdout().flush();
+    }
     let mut last_interrupt: Option<Instant> = None;
     loop {
         let key = if watch {
@@ -726,6 +750,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             );
         }
     }
+    let mut late = LateHost::default();
     // The prompt is on screen before skills, instructions and connectors load,
     // and only when there is nothing to run yet. A prompt argument is the
     // first turn: drawing now would leave it under the reply.
@@ -737,11 +762,19 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         );
         print!("{}", editor.layout(term::width()).redraw(0));
         let _ = io::stdout().flush();
-        // Late notices and hook lines replace that frame; the first read draws it again.
-        print!("\r\x1b[J");
-        let _ = io::stdout().flush();
+        late.painted = true;
     }
-    prepared.finish(&mut LateHost)?;
+    if let Err(error) = prepared.finish(&mut late) {
+        late.clear();
+        return Err(error);
+    }
+    if prepared
+        .agent
+        .hooks
+        .has(axio_core::hooks::Event::SessionStart)
+    {
+        late.clear();
+    }
     let source = prepared.source;
     prepared.agent.start(source, &mut term)?;
     editor.commands = command_list(&prepared.library);
@@ -763,17 +796,22 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
             if !first_frame {
                 println!();
             }
-            editor.footer = footer(
+            let status = footer(
                 &agent,
                 &panels::shown(&status_line.under_prompt, &panels::UNDER_PROMPT),
             );
+            if editor.footer != status {
+                late.clear();
+                editor.footer = status;
+            }
             let keys = term.keys.as_mut().expect("keys");
             let items = panels::shown(&status_line.under_prompt, &panels::UNDER_PROMPT);
             let mut cycle = |agent: &mut Agent| {
                 agent.set_mode(agent.permissions().mode.next());
                 footer(agent, &items)
             };
-            match read_prompt(&mut editor, keys, &mut cycle, &mut agent) {
+            let painted = std::mem::take(&mut late.painted);
+            match read_prompt(&mut editor, keys, &mut cycle, &mut agent, painted) {
                 Input::Line(line) => {
                     save_history(&line);
                     prompt = line;

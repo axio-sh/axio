@@ -410,9 +410,6 @@ pub struct Prepared {
     /// Skills, instructions, hooks, roles and MCP, loaded after the first
     /// frame when this is set.
     pending: Option<Later>,
-    /// Already read, with skill notices already shown, when `finish` runs
-    /// on the synchronous path.
-    preloaded: Option<World>,
 }
 
 /// What [`prepare`] built: an agent, or the listing [`Options::inspect`]
@@ -460,7 +457,13 @@ pub fn prepare(
         .or(config.model)
         .or(profile.model.clone())
         .unwrap_or_else(|| provider::DEFAULT_MODEL.into());
-    let mut agent = Agent::new(Model::parse(&spec), cwd.to_path_buf(), String::new());
+    let defer = options.interactive && options.inspect.is_none();
+    let (library, system) = if defer {
+        (skills::Library::default(), String::new())
+    } else {
+        load_prompt(&sources, cwd, host)
+    };
+    let mut agent = Agent::new(Model::parse(&spec), cwd.to_path_buf(), system);
     agent.effort = options
         .effort
         .clone()
@@ -477,19 +480,6 @@ pub fn prepare(
     agent.compact_ratio = profile.compact_at;
     agent.compact_model = config.compact_model.clone();
     agent.fast = config.fast_mode.unwrap_or(false);
-    // Skill notices come before permission-rule notices. An interactive open
-    // defers the reads until the prompt is on screen.
-    let defer = options.interactive && options.inspect.is_none();
-    let world = if defer {
-        None
-    } else {
-        let world = gather(&sources, cwd);
-        for shadowed in &world.library.shadowed {
-            host.notice(Notice::Duplicate(shadowed));
-        }
-        agent.system = context::system_prompt(cwd, world.library.prompt_section().as_deref());
-        Some(world)
-    };
     let mode_name = options
         .permission_mode
         .clone()
@@ -544,142 +534,47 @@ pub fn prepare(
     } else if !options.no_session {
         agent.session = Some(session::Session::create(&sessions, cwd)?);
     }
-    if defer {
-        if profile.modules.sandbox && !options.preview {
-            sandbox::activate(sandbox::Sandbox::for_project(
-                &settings::project_root(cwd),
-                config.sandbox_network.unwrap_or(false),
-            ))?;
-        }
-        return Ok(Opened::Ready(Box::new(Prepared {
-            agent,
-            library: skills::Library::default(),
-            sources,
-            project,
-            profile,
-            status_line,
-            servers: mcp::Config::default(),
-            mcp_failed: Vec::new(),
-            role_list: Vec::new(),
-            resumed,
-            source,
-            pending: Some(Later {
-                preview: options.preview,
-                interactive: true,
-                client_mcp: options.client_mcp.clone(),
-                subagents: config.subagents,
-                sandbox_network: config.sandbox_network.unwrap_or(false),
-            }),
-            preloaded: None,
-        })));
-    }
-    let world = world.expect("loaded with the open");
-    let mut servers = world.servers?;
-    if let Some(doc) = &options.client_mcp {
-        servers.add(doc, None, std::path::Path::new("the ACP client"));
-    }
-    if options.inspect == Some(Inspect::Mcp) {
-        return Ok(Opened::Mcp(servers));
-    }
-    if options.inspect == Some(Inspect::Roles) {
-        agent.hooks = world.hooks?;
-        for skipped in &agent.hooks.skipped {
-            host.notice(Notice::SkippedHook(skipped));
-        }
-        for skipped in &servers.skipped {
-            host.notice(Notice::SkippedMcp(skipped));
-        }
-        let mut started = mcp::Mcp::rooted(cwd);
-        if !options.preview && !servers.servers.is_empty() {
-            let mut connecting = mcp::Connecting::spawn(&servers.servers, cwd);
-            let waiting = connecting.take(&mut started, Some(mcp::join_cap()), &mut || {});
-            for line in &waiting {
-                host.notice(Notice::McpPending(line));
-            }
-        }
-        for failed in &started.failed {
-            host.notice(Notice::McpFailed(failed));
-        }
-        let (roles, role_errors) = world.roles;
-        for e in &role_errors {
-            host.notice(Notice::SkippedRole(e));
-        }
-        return Ok(Opened::Roles(roles));
-    }
+    let startup = Later {
+        preview: options.preview,
+        interactive: defer,
+        client_mcp: options.client_mcp.clone(),
+        subagents: config.subagents,
+        sandbox_network: config.sandbox_network.unwrap_or(false),
+    };
     let mut prepared = Prepared {
         agent,
-        preloaded: Some(World {
-            library: world.library,
-            hooks: world.hooks,
-            servers: Ok(mcp::Config::default()),
-            roles: world.roles,
-        }),
-        library: skills::Library::default(),
+        library,
         sources,
         project,
         profile,
         status_line,
-        servers,
+        servers: mcp::Config::default(),
         mcp_failed: Vec::new(),
         role_list: Vec::new(),
         resumed,
         source,
-        pending: Some(Later {
-            preview: options.preview,
-            interactive: false,
-            client_mcp: None,
-            subagents: config.subagents,
-            sandbox_network: config.sandbox_network.unwrap_or(false),
-        }),
+        pending: None,
     };
-    // Servers were already taken, including a client document. Put them back
-    // for finish without adding the client a second time.
-    if let Some(pre) = prepared.preloaded.as_mut() {
-        pre.servers = Ok(std::mem::take(&mut prepared.servers));
+    if defer {
+        prepared.activate_sandbox(&startup)?;
+        prepared.pending = Some(startup);
+    } else if let Some(listing) = prepared.finish_startup(startup, options.inspect, host)? {
+        return Ok(listing);
     }
-    prepared.finish(host)?;
     Ok(Opened::Ready(Box::new(prepared)))
 }
 
-struct World {
-    library: skills::Library,
-    hooks: Result<hooks::Hooks, String>,
-    servers: Result<mcp::Config, String>,
-    roles: (Vec<roles::Role>, Vec<String>),
-}
-
-/// Reads skills, hooks, MCP configuration and roles. Threads only when the
-/// home has some of that to read, so an empty start does not pay for them.
-fn gather(sources: &Sources, cwd: &Path) -> World {
-    let home = &sources.home;
-    let parallel = home.join("skills").is_dir()
-        || home.join("plugins").is_dir()
-        || home.join("mcp.json").is_file()
-        || home.join("agents").is_dir()
-        || cwd.join("AGENTS.md").is_file()
-        || cwd.join("CLAUDE.md").is_file();
-    if !parallel {
-        return World {
-            library: sources.library(),
-            hooks: sources.hooks(cwd),
-            servers: sources.mcp(),
-            roles: sources.roles(),
-        };
+fn load_prompt(
+    sources: &Sources,
+    cwd: &Path,
+    host: &mut dyn SetupHost,
+) -> (skills::Library, String) {
+    let library = sources.library();
+    for shadowed in &library.shadowed {
+        host.notice(Notice::Duplicate(shadowed));
     }
-    // One extra thread for hooks, MCP and roles. Skills stay on this thread:
-    // they are the slow read, and four scoped threads cost more code than
-    // they save.
-    std::thread::scope(|scope| {
-        let rest = scope.spawn(|| (sources.hooks(cwd), sources.mcp(), sources.roles()));
-        let library = sources.library();
-        let (hooks, servers, roles) = rest.join().expect("startup reads");
-        World {
-            library,
-            hooks,
-            servers,
-            roles,
-        }
-    })
+    let system = context::system_prompt(cwd, library.prompt_section().as_deref());
+    (library, system)
 }
 
 /// What an interactive open still has to load after the prompt is drawn.
@@ -688,49 +583,60 @@ struct Later {
     interactive: bool,
     client_mcp: Option<Value>,
     subagents: settings::Subagents,
-    /// Already applied for an interactive open, before the frame.
     sandbox_network: bool,
 }
 
 impl Prepared {
-    /// Loads skills, instruction files, hooks, roles and MCP configuration.
-    /// Independent reads run on threads. The system prompt and tool list
-    /// match a non-interactive open of the same home. Safe to call twice.
+    /// Loads the deferred startup context before accepting a prompt.
     pub fn finish(&mut self, host: &mut dyn SetupHost) -> Result<(), String> {
-        let Some(later) = self.pending.take() else {
-            return Ok(());
-        };
-        let cwd = self.agent.cwd.clone();
-        let world = if let Some(world) = self.preloaded.take() {
-            world
-        } else {
-            let world = gather(&self.sources, &cwd);
-            for shadowed in &world.library.shadowed {
-                host.notice(Notice::Duplicate(shadowed));
-            }
-            self.agent.system =
-                context::system_prompt(&cwd, world.library.prompt_section().as_deref());
-            world
-        };
-        self.agent.hooks = world.hooks?;
+        if let Some(later) = self.pending.take() {
+            self.finish_startup(later, None, host)?;
+        }
+        Ok(())
+    }
+
+    fn activate_sandbox(&self, startup: &Later) -> Result<(), String> {
+        if self.profile.modules.sandbox && !startup.preview {
+            sandbox::activate(sandbox::Sandbox::for_project(
+                &settings::project_root(&self.agent.cwd),
+                startup.sandbox_network,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn finish_startup(
+        &mut self,
+        later: Later,
+        inspect: Option<Inspect>,
+        host: &mut dyn SetupHost,
+    ) -> Result<Option<Opened>, String> {
+        let cwd = &self.agent.cwd;
+        if later.interactive {
+            (self.library, self.agent.system) = load_prompt(&self.sources, cwd, host);
+        }
+        self.agent.hooks = self.sources.hooks(cwd)?;
         for skipped in &self.agent.hooks.skipped {
             host.notice(Notice::SkippedHook(skipped));
         }
-        let mut servers = world.servers?;
+        let mut servers = self.sources.mcp()?;
         if let Some(doc) = &later.client_mcp {
             servers.add(doc, None, Path::new("the ACP client"));
+        }
+        if inspect == Some(Inspect::Mcp) {
+            return Ok(Some(Opened::Mcp(servers)));
         }
         for skipped in &servers.skipped {
             host.notice(Notice::SkippedMcp(skipped));
         }
         let (started, connecting) = if later.preview || servers.servers.is_empty() {
-            (mcp::Mcp::rooted(&cwd), None)
+            (mcp::Mcp::rooted(cwd), None)
         } else {
-            let mut connecting = mcp::Connecting::spawn(&servers.servers, &cwd);
+            let mut connecting = mcp::Connecting::spawn(&servers.servers, cwd);
             if later.interactive {
-                (mcp::Mcp::rooted(&cwd), Some(connecting))
+                (mcp::Mcp::rooted(cwd), Some(connecting))
             } else {
-                let mut mcp = mcp::Mcp::rooted(&cwd);
+                let mut mcp = mcp::Mcp::rooted(cwd);
                 let waiting = connecting.take(&mut mcp, Some(mcp::join_cap()), &mut || {});
                 for line in &waiting {
                     host.notice(Notice::McpPending(line));
@@ -747,12 +653,8 @@ impl Prepared {
         for failed in &self.mcp_failed {
             host.notice(Notice::McpFailed(failed));
         }
-        // Interactive already activated the sandbox, before the frame.
-        if self.profile.modules.sandbox && !later.preview && !later.interactive {
-            sandbox::activate(sandbox::Sandbox::for_project(
-                &settings::project_root(&cwd),
-                later.sandbox_network,
-            ))?;
+        if !later.interactive {
+            self.activate_sandbox(&later)?;
         }
         self.agent.set_tools(self.profile.modules, started);
         if !later.interactive {
@@ -761,9 +663,12 @@ impl Prepared {
         if let Some(connecting) = connecting {
             self.agent.defer_mcp(connecting);
         }
-        let (roles, role_errors) = world.roles;
+        let (roles, role_errors) = self.sources.roles();
         for e in &role_errors {
             host.notice(Notice::SkippedRole(e));
+        }
+        if inspect == Some(Inspect::Roles) {
+            return Ok(Some(Opened::Roles(roles)));
         }
         self.role_list = roles.clone();
         if self.profile.modules.agents && subagent::depth() == 0 {
@@ -774,13 +679,12 @@ impl Prepared {
                 0,
             ));
         }
-        self.library = world.library;
         self.servers = servers;
         if !self.agent.messages.is_empty() {
             // The estimate before finish ran without the system prompt or tools.
             self.agent.context = self.agent.estimated_context();
         }
-        Ok(())
+        Ok(None)
     }
 }
 
