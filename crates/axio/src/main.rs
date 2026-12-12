@@ -822,7 +822,13 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     #[cfg(feature = "tui")]
-    axio_tui::text(agent, prepared.source, &cwd, expand)?;
+    axio_tui::text(
+        agent,
+        prepared.source,
+        &cwd,
+        prepared.theme.as_deref(),
+        expand,
+    )?;
     #[cfg(not(feature = "tui"))]
     text_print::run(agent, prepared.source, &cwd, expand)?;
     Ok(ExitCode::SUCCESS)

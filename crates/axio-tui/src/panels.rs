@@ -308,6 +308,12 @@ pub fn settings_rows(s: &crate::settings::Settings) -> Vec<Setting> {
             about: "what the line after each turn shows",
         },
         Setting {
+            path: &["theme"],
+            label: "Code colours",
+            value: or(s.theme.clone(), crate::highlight::THEMES[0]),
+            about: "code blocks in the terminal's colours: dark, light or none",
+        },
+        Setting {
             path: &["permissions", "defaultMode"],
             label: "Permission mode",
             value: s
@@ -643,7 +649,7 @@ mod tests {
     #[test]
     fn settings_rows_show_values_and_defaults() {
         let s: crate::settings::Settings = serde_json::from_str(
-            r#"{"model": "anthropic/claude-opus-5-5", "fastMode": true, "subagents": {"parallel": 2}}"#,
+            r#"{"model": "anthropic/claude-opus-5-5", "fastMode": true, "theme": "light", "subagents": {"parallel": 2}}"#,
         )
         .unwrap();
         let rows = settings_rows(&s);
@@ -656,6 +662,15 @@ mod tests {
         };
         assert_eq!(value("Default model"), "anthropic/claude-opus-5-5");
         assert_eq!(value("Fast mode by default"), "on");
+        assert_eq!(value("Code colours"), "light");
+        assert_eq!(
+            settings_rows(&Default::default())
+                .iter()
+                .find(|r| r.label == "Code colours")
+                .unwrap()
+                .value,
+            "dark (default)"
+        );
         assert_eq!(value("Effort"), "model default");
         assert_eq!(value("Sub-agents at once"), "2");
         assert_eq!(value("Sub-agent nesting"), "0 (default)");

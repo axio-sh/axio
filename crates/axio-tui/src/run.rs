@@ -715,6 +715,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         project,
         profile,
         mut status_line,
+        theme,
         mut servers,
         mcp_failed: _,
         role_list,
@@ -722,7 +723,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         source,
     } = prepared;
     let sessions = session::dir_for(&home, &cwd);
-    let mut term = crate::term_for(&cwd);
+    let mut term = crate::term_for(&cwd, theme.as_deref());
     // Live speed is part of the default status line only. A settings file
     // that sets statusLine keeps the spinner it has today.
     term.live_speed = status_line.after_turn.is_none();
@@ -938,6 +939,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
                     term.live_speed = status_line.after_turn.is_none();
+                    term.set_theme(c.theme.as_deref());
                 }
             }
             ("/rewind", _) => {

@@ -20,6 +20,7 @@ use axio_core::{
 };
 
 mod editor;
+mod highlight;
 mod interactive;
 mod markdown;
 mod menu;
@@ -50,9 +51,10 @@ pub fn text(
     agent: &mut Agent,
     source: &str,
     cwd: &Path,
+    theme: Option<&str>,
     prompt: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
-    let mut term = term_for(cwd);
+    let mut term = term_for(cwd, theme);
     agent.start(source, &mut term)?;
     let prompt = prompt()?;
     let result = agent.prompt(&prompt, &mut term);
@@ -62,12 +64,43 @@ pub fn text(
 }
 
 /// The front end for `cwd`, in colour on each stream that is a terminal
-/// unless `NO_COLOR` is set.
-fn term_for(cwd: &Path) -> ui::Term {
-    let no_color = std::env::var_os("NO_COLOR").is_some();
-    ui::Term::new(
+/// unless `NO_COLOR` is set or the terminal takes none, with code coloured
+/// as `theme` names.
+fn term_for(cwd: &Path, theme: Option<&str>) -> ui::Term {
+    let allowed = color_allowed(
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").ok().as_deref(),
+    );
+    let mut term = ui::Term::new(
         cwd,
-        io::stderr().is_terminal() && !no_color,
-        io::stdout().is_terminal() && !no_color,
-    )
+        io::stderr().is_terminal() && allowed,
+        io::stdout().is_terminal() && allowed,
+    );
+    term.set_theme(theme);
+    term
+}
+
+/// Whether colour may be used: not under `NO_COLOR`, nor `TERM=dumb`. An
+/// unset or empty `TERM` means an unknown terminal on Unix, but is how
+/// Windows consoles run.
+fn color_allowed(no_color: bool, term: Option<&str>) -> bool {
+    !no_color
+        && match term {
+            Some("dumb") => false,
+            None | Some("") => cfg!(windows),
+            Some(_) => true,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dumb_or_unknown_terminals_get_no_colour() {
+        assert!(super::color_allowed(false, Some("xterm-256color")));
+        assert!(!super::color_allowed(true, Some("xterm")), "NO_COLOR");
+        assert!(!super::color_allowed(false, Some("dumb")));
+        // Windows consoles set no TERM and still take colour.
+        assert_eq!(super::color_allowed(false, None), cfg!(windows));
+        assert_eq!(super::color_allowed(false, Some("")), cfg!(windows));
+    }
 }

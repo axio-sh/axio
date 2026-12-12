@@ -384,6 +384,8 @@ pub struct Prepared {
     pub project: Option<PathBuf>,
     pub profile: profile::Profile,
     pub status_line: settings::StatusLine,
+    /// The `theme` setting, for the terminal's code blocks.
+    pub theme: Option<String>,
     pub servers: mcp::Config,
     pub mcp_failed: Vec<String>,
     pub role_list: Vec<roles::Role>,
@@ -495,6 +497,7 @@ pub fn prepare(
     });
     agent.rules_home = Some((home.to_path_buf(), root));
     let status_line = config.status_line.clone();
+    let theme = config.theme.clone();
     agent.fast_model = config.subagents.fast_model.clone();
 
     let sessions = session::dir_for(home, cwd);
@@ -607,6 +610,7 @@ pub fn prepare(
         project,
         profile,
         status_line,
+        theme,
         servers,
         mcp_failed,
         role_list,

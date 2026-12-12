@@ -1026,6 +1026,10 @@ pub fn settings(agent: &mut Agent, term: &mut ui::Term, home: &Path, models: &mu
             Some(v) => serde_json::json!(v),
             None => return,
         },
+        ["theme"] => match pick_one(term, "Code colours", &crate::highlight::THEMES) {
+            Some(v) => serde_json::json!(v),
+            None => return,
+        },
         ["model"] => return pick_model(agent, term, models, None),
         ["effort"] => return pick_effort(agent, term),
         ["profile"] => {
@@ -1113,7 +1117,7 @@ pub fn settings(agent: &mut Agent, term: &mut ui::Term, home: &Path, models: &mu
         v => v.to_string(),
     };
     let when = match row.path {
-        ["statusLine", _] => " (now and for new sessions)",
+        ["statusLine", _] | ["theme"] => " (now and for new sessions)",
         ["fastMode"] => " for new sessions; /fast changes this session",
         _ => " for new sessions",
     };
