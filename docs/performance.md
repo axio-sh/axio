@@ -122,8 +122,7 @@ speedups follows from these measurements.
 All starting goals were met in these checks. All binaries stayed below
 512 KiB. Stretch misses were macOS and Windows launch and peak memory,
 macOS growth, Windows interruption and Windows routine CI. The macOS
-growth was seven 16 KiB pages per trial. Longer runs would distinguish
-a plateau from continuing growth. Windows interruption ranged from
+growth was seven 16 KiB pages per trial. Windows interruption ranged from
 3.44 to 92.08 ms with a 4.22 ms interquartile range. Its separate trigger
 transport p95 was 0.409 ms. These fixtures have no same-run control.
 
@@ -135,7 +134,53 @@ jobs queued for 1, 1 and 2 s and ran for 178, 183 and 356 s.
 queued for 1, 1 and 2 s and ran for 23, 17 and 53 s on attempt 1.
 A subsequent test change restored console handles and moved the
 Windows test rendezvous directly before the console read. The comparison
-above identifies the exact measured commit.
+above identifies the exact measured commit. The later Windows console
+fix changes release code. The pipe timings did not exercise console
+output. A new dispatch compares the reviewed head against `e58f5b0`.
+
+### Focused follow-ups
+
+[macOS retention](https://github.com/axio-sh/axio/actions/runs/49033559622)
+used [e532931](https://github.com/axio-sh/axio/commit/e5329314a7521b216a06d2662cb9ec9f1bf85af1)
+on `974fe8a`. Four alternating pairs of fresh processes compared locked
+stdout with interruptible output in one arm64 release test binary. Each
+child completed ten warm-ups and 1,000 in-process turns with synthetic
+input, two flushes per turn and no provider delay or dispatcher. At 100 turns
+median resident growth was 48 KiB (32–64) and 80 KiB (32–128) respectively.
+The latter exceeds the 64 KiB stretch goal. A separate four pairs also
+sampled allocator counters. Live bytes, block count and allocated bytes
+showed no net change at any checkpoint. In all 16 children the resident
+readings at turns 500 and 1,000 matched. This leaves the cause
+of the early growth open. Page size was 16 KiB.
+
+[Linux stderr experiment](https://github.com/axio-sh/axio/actions/runs/49034065216)
+used [3b438aa](https://github.com/axio-sh/axio/commit/3b438aad829a6e0954983e1ddbf9cb25e159ae8f)
+on `974fe8a` with Rust 1.98.1, x64 Ubuntu 26 image 20261129.15.1. The
+release fixture alternated 30 pairs per condition. The test-only 5 ms
+budget applied solely to the interruption message. Times below run from
+SIGINT request to reap, including watchdog shutdown. Each cell gives
+median / nearest-rank p95 in ms and the count of complete diagnostics.
+
+| Reader | 100 ms budget | 5 ms budget |
+| --- | ---: | ---: |
+| Draining | 0.295 / 0.347, 30/30 | 0.290 / 0.369, 30/30 |
+| Full until exit | 100.54 / 100.61, 0/30 | 5.34 / 5.93, 0/30 |
+| Starts draining ≥20 ms after SIGINT request | 20.35 / 20.39, 30/30 | 5.34 / 5.37, 0/30 |
+
+All 180 children returned 130 without a suffix and confirmed provider
+cleanup. No samples were excluded. The shorter budget saved a paired
+median of 95.20 ms on a full pipe but lost every delayed diagnostic.
+Keep 100 ms pending a decision on that tradeoff. These results cover a
+single Linux runner. The linked experiment commits each accept their
+full SHA through the manual CI input `retention_sha` or `diagnostic_sha`,
+respectively, on a temporary branch pointing at the experiment.
+
+The [release stress run](https://github.com/axio-sh/axio/actions/runs/49034320838)
+uses the source of `c3b36ca` with a temporary workflow at
+[`6829e84`](https://github.com/axio-sh/axio/commit/6829e845d7ba3ca866f21d892c754a953b1f97bb)
+and the `stress_sha` input. It builds stripped executables alongside
+`974fe8a` and repeats the focused cancellation tests with one and four
+test threads. These runs do not measure startup or console rendering.
 
 ## Reproduce on hosted runners
 
