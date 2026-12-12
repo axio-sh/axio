@@ -113,13 +113,33 @@ impl Read for Input<'_> {
 
 pub(crate) struct Output<'a>(pub &'a StopToken);
 
+enum Destination<'a> {
+    Output(&'a StopToken),
+    Diagnostic(Instant),
+}
+
+impl Destination<'_> {
+    fn admit(&self, call: impl FnOnce() -> io::Result<usize>) -> io::Result<usize> {
+        match self {
+            Self::Output(token) => transfer(token, || {
+                #[cfg(test)]
+                crate::interrupt::enter(crate::interrupt::Phase::Output);
+                call()
+            }),
+            Self::Diagnostic(deadline) if Instant::now() < *deadline => call(),
+            Self::Diagnostic(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
+    #[cfg(unix)]
+    fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        self.admit(|| native::write(matches!(self, Self::Diagnostic(_)), bytes))
+    }
+}
+
 impl Write for Output<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        transfer(self.0, || {
-            #[cfg(test)]
-            crate::interrupt::enter(crate::interrupt::Phase::Output);
-            native::write(false, bytes)
-        })
+        Destination::Output(self.0).write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -150,8 +170,8 @@ pub(crate) fn diagnostic(message: &str) {
             #[cfg(test)]
             crate::interrupt::enter(crate::interrupt::Phase::Error);
             let mut bytes = line.as_bytes();
-            while !bytes.is_empty() && Instant::now() < deadline {
-                let n = native::write(true, bytes)?;
+            while !bytes.is_empty() {
+                let n = Destination::Diagnostic(deadline).write(bytes)?;
                 if n == 0 {
                     break;
                 }

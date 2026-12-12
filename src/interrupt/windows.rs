@@ -133,6 +133,10 @@ pub(super) fn verify_console_output() {
         assert_ne!(GetConsoleScreenBufferInfo(handle, &mut info), 0);
     }
     let _redirect = ConsoleRedirect::install(STD_OUTPUT_HANDLE, output);
+    let (stopped, cancel) = axio_core::turn();
+    cancel.request();
+    let mut rejected = crate::stdio::Output(&stopped.stop_token());
+    assert!(crate::write_fragment(&mut rejected, "X").is_err());
     let (turn, _) = axio_core::turn();
     let token = turn.stop_token();
     crate::write_fragment(&mut crate::stdio::Output(&token), "one").unwrap();

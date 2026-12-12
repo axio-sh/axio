@@ -1,3 +1,4 @@
+use crate::stdio::Destination;
 use std::io;
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
@@ -81,8 +82,14 @@ impl Reader {
     }
 }
 
-pub(super) fn write(handle: RawHandle, bytes: &[u8]) -> io::Result<usize> {
-    write_with(bytes, |units| write_units(handle, units))
+pub(super) fn write(
+    destination: &Destination<'_>,
+    handle: RawHandle,
+    bytes: &[u8],
+) -> io::Result<usize> {
+    write_with(bytes, |units| {
+        destination.admit(|| write_units(handle, units))
+    })
 }
 
 fn write_with(
@@ -91,13 +98,18 @@ fn write_with(
 ) -> io::Result<usize> {
     let text = str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let units: Vec<_> = text.encode_utf16().collect();
-    let count = send(&units)?;
-    if count == units.len() {
-        return Ok(bytes.len());
+    // A partial UTF-16 write may have no corresponding UTF-8 boundary.
+    // Keep the offset in units so even an interrupted retry cannot replay it.
+    let mut pending = units.as_slice();
+    while !pending.is_empty() {
+        match send(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => pending = pending.get(n..).ok_or(io::ErrorKind::InvalidData)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
-    String::from_utf16(&units[..count])
-        .map(|prefix| prefix.len())
-        .map_err(|_| io::ErrorKind::InvalidData.into())
+    Ok(bytes.len())
 }
 
 fn write_units(handle: RawHandle, units: &[u16]) -> io::Result<usize> {
@@ -106,7 +118,7 @@ fn write_units(handle: RawHandle, units: &[u16]) -> io::Result<usize> {
         WriteConsoleW(
             handle,
             units.as_ptr(),
-            units.len() as u32,
+            u32::try_from(units.len()).map_err(|_| io::ErrorKind::InvalidInput)?,
             &mut count,
             std::ptr::null(),
         )
@@ -144,3 +156,6 @@ fn split_surrogate_never_becomes_eof() {
     assert_eq!(&buf[..n], "🚀\n".as_bytes());
     assert!(reader.decode(&[0xdc00], &mut buf).is_err());
 }
+
+#[cfg(test)]
+mod tests;

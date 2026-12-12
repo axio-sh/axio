@@ -34,19 +34,22 @@ fn read(bytes: &mut [u8]) -> io::Result<usize> {
     io::stdin().lock().read(bytes)
 }
 
-pub(super) fn write(stderr: bool, bytes: &[u8]) -> io::Result<usize> {
-    // Bypass stdout's line buffer so shutdown cannot retry a cancelled write.
-    // Close only the duplicate, after this operation has completed.
-    let handle = if stderr {
-        io::stderr().as_handle().try_clone_to_owned()?
-    } else {
-        io::stdout().as_handle().try_clone_to_owned()?
-    };
-    if console::console(handle.as_raw_handle()) {
-        return console::write(handle.as_raw_handle(), bytes);
+impl super::Destination<'_> {
+    pub(super) fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        self.admit(|| {
+            // Cover handle queries too. A console send replaces this wake
+            // with a fresh one for each attempt, including short writes.
+            let handle = match self {
+                Self::Diagnostic(_) => io::stderr().as_handle().try_clone_to_owned()?,
+                Self::Output(_) => io::stdout().as_handle().try_clone_to_owned()?,
+            };
+            if console::console(handle.as_raw_handle()) {
+                return console::write(self, handle.as_raw_handle(), bytes);
+            }
+            synchronous(handle.as_raw_handle())?;
+            File::from(handle).write(bytes)
+        })
     }
-    synchronous(handle.as_raw_handle())?;
-    File::from(handle).write(bytes)
 }
 
 fn synchronous(handle: std::os::windows::io::RawHandle) -> io::Result<()> {

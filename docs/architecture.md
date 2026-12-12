@@ -59,8 +59,11 @@ leave nothing to flush at shutdown.
 - [Windows](../src/stdio/windows.rs) holds a real handle to the issuing
   thread and calls CancelSynchronousIo. Each console read returns to
   the stop check on an aborted operation. The CLI preserves console modes,
-  split UTF-16 pairs and Ctrl+Z input. It rejects redirected handles it
-  cannot verify as synchronous before transferring data.
+  split UTF-16 pairs and Ctrl+Z input. Console output tracks progress in
+  UTF-16 units. Each retry checks cancellation or the diagnostic deadline
+  before sending the remaining units, even after half a surrogate pair.
+  It rejects redirected handles it cannot verify as synchronous before
+  transferring data.
 
 Diagnostics have an independent 100 ms budget. A scoped timer requests
 cancellation at the deadline and joins before return. No second Ctrl+C
