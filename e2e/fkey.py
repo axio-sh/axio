@@ -4,6 +4,7 @@ from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
 seen, n = [], [0]
+streaming, sent_keys = threading.Event(), threading.Event()
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
     def log_message(self, *a): pass
@@ -17,8 +18,13 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if 'run it' in last:
             ev({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'function': {'name': 'Bash', 'arguments': json.dumps({'command': 'sleep 1.5; echo done'})}}]}, 'finish_reason': 'tool_calls'}]})
         elif 'slow reply' in last:
-            for w in ['thinking ', 'about ', 'it ']:
-                ev({'choices': [{'delta': {'content': w}}]}); time.sleep(0.5)
+            # Keep the stream open until both keys have reached the terminal.
+            for w in ['thinking', ' about', ' it']:
+                ev({'choices': [{'delta': {'content': w}}]})
+                if w == 'thinking':
+                    streaming.set()
+                    sent_keys.wait(5)
+                time.sleep(0.5)
             ev({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})
         else:
             ev({'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]})
@@ -42,10 +48,19 @@ s = out.decode(errors='replace')
 ok('queued notice shown after the command output', 'queued: use printf' in s and s.find('done') < s.find('queued: use printf'))
 ok('model got it with the tool results', any('while you were working:]\\nuse printf' in m for m in seen))
 mark = len(out)
-term.send(b'slow reply\r'); pump(0.4)
-term.send(b'\x1b[15~\x1b[Z'); pump(2.5)
+term.send(b'slow reply\r')
+deadline = time.monotonic() + 5
+while not streaming.is_set() and time.monotonic() < deadline:
+    pump(0.05)
+started = streaming.is_set()
+term.send(b'\x1b[15~\x1b[Z')
+sent_keys.set()
+pump(2.5)
 reply = displayed(out[mark:]).decode(errors='replace')
-ok('F5 and Shift-Tab do not stop a turn', 'thinking about it' in reply and 'stopped' not in out.decode(errors='replace'))
+finished = started and 'thinking about it' in reply and 'stopped' not in out.decode(errors='replace')
+ok('F5 and Shift-Tab do not stop a turn', finished)
+if not finished:
+    print('F5 stream started:', started, 'reply:', repr(reply[-550:]))
 term.send(b'and then?\r'); pump(1)
 ok('leftover became the next prompt', any(m.endswith('"and then?"}]}]') or '"and then?"' in m for m in seen[-1:]))
 term.send(b'\x04'); pump(0.5)

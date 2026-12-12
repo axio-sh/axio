@@ -1,5 +1,5 @@
 """Two saved sessions; axio -r lists both newest first and continues the chosen one."""
-import http.server, json, os, sys, threading, time
+import http.server, json, os, re, sys, threading, time
 from terminal import displayed, launch
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], os.path.abspath(sys.argv[2])
@@ -32,5 +32,11 @@ time.sleep(1.1)
 run([], [b'the newer task\r', b'\x04'])
 s = run(['-r'], [b'2\r', b'\x04'])
 ok = lambda name, v: print(('PASS ' if v else 'FAIL ') + name)
-ok('lists newest first', 0 <= s.find('the newer task') < s.find('the older task') and ' 1 ' in s and ' 2 ' in s)
+# ConPTY can move to column two instead of writing the left padding.
+listing = s.split('Continue which?')[0]
+rows = re.findall(r'(?<!\d)([12])\s+[^\r\n]*?(the (?:newer|older) task)', listing)
+ordered = rows == [('1', 'the newer task'), ('2', 'the older task')]
+ok('lists newest first', ordered)
+if not ordered:
+    print('session list:', repr(listing[-320:]))
 ok('continues the chosen session', '› the older task' in s.split('Continue which?')[1])
