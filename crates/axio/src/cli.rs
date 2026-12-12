@@ -176,7 +176,13 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("agents", &[], &[]),
     command("sessions", &[], &["--search"]),
-    command("mcp", &["list", "login", "logout"], &[]),
+    command(
+        "mcp",
+        &[
+            "add", "remove", "enable", "disable", "list", "login", "logout",
+        ],
+        &["--project", "--env"],
+    ),
     command("completions", &["bash", "zsh", "fish", "powershell"], &[]),
     command(
         "work",

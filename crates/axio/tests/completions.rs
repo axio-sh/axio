@@ -41,6 +41,19 @@ fn every_shells_completion_names_every_subcommand_from_the_table() {
     }
 }
 
+#[test]
+fn mcp_completions_cover_configuration_commands() {
+    let mcp = cli::COMMANDS.iter().find(|c| c.name == "mcp").unwrap();
+    for action in [
+        "add", "remove", "enable", "disable", "list", "login", "logout",
+    ] {
+        assert!(mcp.subcommands.contains(&action), "missing mcp {action}");
+    }
+    for flag in ["--project", "--env"] {
+        assert!(mcp.flags.contains(&flag), "missing mcp {flag}");
+    }
+}
+
 struct Home {
     root: PathBuf,
 }
@@ -248,7 +261,10 @@ fn each_command_flag_is_accepted_by_its_parser() {
         for flag in command.flags {
             let mut args = vec![command.name];
             match (command.name, *flag) {
-                ("plugin", "--project") => args.extend(["list", "--project"]),
+                ("plugin" | "mcp", "--project") => args.extend(["list", "--project"]),
+                ("mcp", "--env") => {
+                    args.extend(["add", "example", "--env", "TEST", "--", "example"])
+                }
                 ("export", "-s" | "--session" | "-o" | "--output") | ("acp", "--profile") => {
                     args.extend([*flag, "standard"]);
                 }
@@ -261,6 +277,13 @@ fn each_command_flag_is_accepted_by_its_parser() {
             };
             let run = home.run(&[], &args, extra);
             let all = text(&run);
+            if command.name == "mcp" {
+                assert!(
+                    run.status.success(),
+                    "axio {} failed:\n{all}",
+                    args.join(" ")
+                );
+            }
             assert!(
                 !all.contains("unknown option"),
                 "axio {} rejected {}:\n{all}",
