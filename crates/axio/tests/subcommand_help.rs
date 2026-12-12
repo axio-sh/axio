@@ -42,6 +42,8 @@ const COMMANDS: &[&[&str]] = &[
     &["mcp", "logout", "x"],
     &["work"],
     &["work", "--json", "fix it"],
+    &["sessions"],
+    &["sessions", "--search", "parser"],
 ];
 
 /// Programs axio can start. On `PATH` each is a script that leaves a mark,
