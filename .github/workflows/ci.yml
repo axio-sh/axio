@@ -5,12 +5,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Full branch head SHA for offline baselines (leave empty for routine CI)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ inputs.baseline_sha && 'performance' || 'ci' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ matrix.os == 'ubuntu-latest' && '0' || '1' }}
+          fetch-depth: ${{ (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '1' }}
 
       - name: Check repository privacy
         if: runner.os == 'Linux'
@@ -35,13 +40,15 @@ jobs:
           python3 -B .github/ci/privacy.py
 
       - name: Check formatting
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.baseline_sha
         run: cargo fmt --all -- --check
 
       - name: Lint
+        if: ${{ !inputs.baseline_sha }}
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test and check for leftover temporary files
+        if: ${{ !inputs.baseline_sha }}
         shell: python
         run: |
           import os
@@ -56,3 +63,10 @@ jobs:
               if leftovers:
                   raise SystemExit(f"Test run left {leftovers} temporary entries behind.")
               result.check_returncode()
+
+      - name: Measure offline baselines
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: python -B .github/ci/performance.py
