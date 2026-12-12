@@ -1,6 +1,7 @@
 use crate::changes::Log;
 use crate::compact;
 use crate::message::{Block, Message};
+use crate::tool_status::INTERRUPTED_BEFORE_RUN;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -24,7 +25,7 @@ impl Session {
             std::process::id()
         ));
         let mut session = Session::open(path)?;
-        session.write_line(&json!({
+        session.write_json(&json!({
             "type": "session",
             "version": 1,
             "cwd": cwd.display().to_string(),
@@ -45,7 +46,7 @@ impl Session {
     }
 
     pub fn append(&mut self, m: &Message) -> Result<(), String> {
-        self.write_line(&json!({"type": "message", "message": m}))
+        self.write_json(&json!({"type": "message", "message": m}))
     }
 
     /// The conversation goes back to its first `keep` messages, and with
@@ -55,11 +56,17 @@ impl Session {
         if files {
             line["files"] = true.into();
         }
-        self.write_line(&line)
+        self.write_json(&line)
     }
 
     pub fn compaction(&mut self, summary: &str) -> Result<(), String> {
-        self.write_line(&json!({"type": "compaction", "summary": summary}))
+        self.write_json(&json!({"type": "compaction", "summary": summary}))
+    }
+
+    fn write_json(&mut self, v: &Value) -> Result<(), String> {
+        #[cfg(feature = "ordered-json")]
+        let v = &crate::sorted_json(v);
+        self.write_line(v)
     }
 
     pub(crate) fn write_line(&mut self, v: &dyn std::fmt::Display) -> Result<(), String> {
@@ -189,7 +196,7 @@ fn close_open_calls(messages: &mut Vec<Message>, next: Option<&Message>) {
         .filter(|(id, _, _)| !answered.contains(id))
         .map(|(id, _, _)| Block::ToolResult {
             id: id.to_string(),
-            output: "interrupted before the tool ran".into(),
+            output: INTERRUPTED_BEFORE_RUN.into(),
             is_error: true,
         })
         .collect();
