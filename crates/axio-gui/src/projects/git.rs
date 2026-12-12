@@ -49,6 +49,7 @@ impl Default for GitLimits {
 pub struct ProcessGit {
     program: PathBuf,
     limits: GitLimits,
+    home: Option<PathBuf>,
 }
 
 impl ProcessGit {
@@ -56,6 +57,17 @@ impl ProcessGit {
         Self {
             program: PathBuf::from("git"),
             limits,
+            home: None,
+        }
+    }
+
+    /// Reads no system config, and takes `home` as the home folder, so
+    /// tests never see the person's own git config.
+    #[cfg(test)]
+    pub(crate) fn with_home(home: &Path) -> Self {
+        Self {
+            home: Some(home.to_path_buf()),
+            ..Self::default()
         }
     }
 }
@@ -114,6 +126,13 @@ impl Git for ProcessGit {
         }
         for (name, value) in FIXED {
             cmd.env(name, value);
+        }
+        if let Some(home) = &self.home {
+            cmd.env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+                .env("GIT_CONFIG_NOSYSTEM", "1");
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())

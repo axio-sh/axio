@@ -39,8 +39,8 @@ fn real(path: &Path) -> PathBuf {
     }
 }
 
-/// The real git, kept from the user's own config where it would change
-/// what these fixtures make.
+/// The real git, with a throwaway home and no system config, plus the
+/// settings these fixtures rely on.
 struct TestGit {
     inner: ProcessGit,
     hooks: String,
@@ -109,8 +109,10 @@ impl Fixture {
         let temp = Temp::new();
         let hooks = temp.0.join("no-hooks");
         fs::create_dir_all(&hooks).unwrap();
+        let home = temp.0.join("home");
+        fs::create_dir_all(&home).unwrap();
         let git = TestGit {
-            inner: ProcessGit::default(),
+            inner: ProcessGit::with_home(&home),
             hooks: format!("core.hooksPath={}", hooks.display()),
         };
         let a_root = make_repo(&git, &temp.0, "a");
