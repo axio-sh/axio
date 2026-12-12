@@ -11,6 +11,9 @@ pub mod turn;
 /// text could set the clipboard (OSC 52), hide or forge output, or move the
 /// cursor. axio's own colours are added after cleaning.
 pub fn clean(s: &str) -> String {
+    if s.bytes().all(|b| matches!(b, b' '..=b'~' | b'\n' | b'\t')) {
+        return s.to_owned();
+    }
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
