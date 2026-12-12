@@ -68,7 +68,10 @@ pub(super) fn monitor() -> impl FnOnce() + Send + 'static {
                 super::generate_interrupt();
                 return;
             }
-            assert!(Instant::now() < deadline, "no pending I/O on fixture thread");
+            assert!(
+                Instant::now() < deadline,
+                "no pending I/O on fixture thread"
+            );
             std::thread::yield_now();
         }
     }
