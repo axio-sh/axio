@@ -905,6 +905,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
         role_list,
         ..
     } = prepared;
+    term.live_speed = status_line.after_turn.is_none();
     let mut first_frame = true;
     loop {
         if prompt.is_empty() {
@@ -1070,6 +1071,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                 // Status line changes apply at once.
                 if let Ok(c) = settings::Settings::load(&home, project.as_deref()) {
                     status_line = c.status_line;
+                    term.live_speed = status_line.after_turn.is_none();
                 }
             }
             ("/rewind", _) => {
