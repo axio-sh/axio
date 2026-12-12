@@ -86,11 +86,12 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 
 ## Layout
 
-- `crates/axio-core/`: the harness without a front end: the turn loop, the tools and permissions, sub-agents, messages, sessions, settings, startup, the ACP and JSON protocols, the built-in modules, the providers, the credential store, MCP, and the roles and skills
+- `crates/axio-core/` implements the agent loop, tools, permissions, sub-agents, messages, sessions, settings, startup, ACP, JSON, built-ins, providers, credentials, MCP, roles and skills.
 - `crates/axio-dev/`: the `axd` binary, which builds and runs a dev copy of axio and updates itself on `--update`. Not a default member, so release builds leave it out
 - `crates/axio/src/main.rs`, `stdin.rs`: arguments, the commands, the `-p` or piped prompt from stdin, and the stdin and stdout `axio acp` and `-p` JSON run on
 - `crates/axio-core/src/workspace.rs`, `crates/axio/src/setup.rs`: opening a workspace (configuration sources, project trust, imports, the agent); the binary asks the startup questions and prints the notices
 - `crates/axio-gui/`: the GPUI app behind the `gui` feature (`axio gui`), checked by the `gui` workflow; `bench/gui.py` measures it
+- See `apps/ios/README.md` to build the SwiftUI demo with `xcodebuild` outside Cargo.
 - `crates/axio-tui/`: terminal front end behind the default `tui` feature. `crates/axio/src/text_print.rs` handles CLI-only text
 - `crates/axio-tui/src/run.rs`: the interactive loop, slash and `!` commands, the status lines
 - `crates/axio-tui/src/term.rs`, `editor.rs`: raw keys through termios, the prompt editor and its slash-command menu
@@ -125,8 +126,7 @@ start or respond, or heavier in memory than `main` past `bench/budgets.json`;
 
 ## Docs
 
-This repository's notes are in the Umbral vault (`~/umbral/vault`), not in
-this repository. Start at its component note, then the brand's home note:
+Read these notes in the Umbral vault in order.
 
 1. `~/umbral/vault/axio/components/axio-core/Axio harness.md`: what this
    repository is, where it runs and how it's released.
