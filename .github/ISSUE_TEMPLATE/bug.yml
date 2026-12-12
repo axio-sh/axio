@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a reproducible problem with Axio.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For sensitive reports, use the [security policy](https://github.com/axio-sh/axio/security/policy).
+        Use a small example with invented data. Omit personal paths, credentials and session logs.
+  - type: input
+    id: build
+    attributes:
+      label: Version or commit and platform
+      placeholder: "0.0.1, macOS on Apple silicon"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce this?
+      description: Include the shortest command or steps that show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true

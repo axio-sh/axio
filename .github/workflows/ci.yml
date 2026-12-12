@@ -25,20 +25,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.os == 'ubuntu-latest' && '0' || '1' }}
 
-      - name: Reject machine-local identities in Git history
+      - name: Check repository privacy
         if: runner.os == 'Linux'
-        shell: python
+        shell: bash
         run: |
-          import re
-          import subprocess
-
-          history = subprocess.check_output(
-              ["git", "log", "--format=%ae%n%ce%n%B", "HEAD"]
-          )
-          if re.search(rb"@[\w.-]+\.local\b", history, re.IGNORECASE):
-              raise SystemExit("Check author, committer and co-author addresses for local hostnames.")
+          python3 -B -m unittest discover -s .github/ci
+          python3 -B .github/ci/privacy.py
 
       - name: Check formatting
         if: runner.os == 'Linux'
