@@ -171,7 +171,8 @@ fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
         ("prefix", prefix),
         ("exit", end.reaped),
     ] {
-        writeln!(samples, "{name}.demo.{metric} {}", (time - start).as_nanos()).unwrap();
+        let ns = (time - start).as_nanos();
+        writeln!(samples, "{name}.demo.{metric} {ns}").unwrap();
     }
     #[cfg(unix)]
     let peak = end.peak;
