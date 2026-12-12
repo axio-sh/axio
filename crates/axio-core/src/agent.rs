@@ -374,13 +374,7 @@ impl Agent {
     /// servers that have connected so far.
     fn sync_held(&mut self) {
         let specs = self.mcp.specs.clone();
-        if self.held.len() == specs.len()
-            && self
-                .held
-                .iter()
-                .zip(&specs)
-                .all(|(a, b)| a.name == b.name && a.description == b.description)
-        {
+        if self.held == specs {
             return;
         }
         const MARK: &str = "\n\nThese MCP tools are not loaded yet.";
@@ -787,6 +781,11 @@ impl Agent {
             Some(s) if !lines.is_empty() => s.write_line(&lines),
             _ => Ok(()),
         }
+    }
+
+    /// How many files the latest turn wrote or edited, without copying them.
+    pub fn changed_file_count(&self) -> usize {
+        self.log().latest().len()
     }
 
     /// Compaction starts at 85% of the window, or AXIO_COMPACT_AT tokens.
@@ -1228,6 +1227,9 @@ impl Agent {
             // Servers that are still connecting are joined here, once, up to
             // the cap. Later rounds only take what has finished since.
             self.settle_mcp(ui, true);
+            if rounds == 0 && Arc::get_mut(&mut self.mcp).is_some_and(Mcp::refresh) {
+                self.sync_held();
+            }
             // A paused reply goes back as the last message, with nothing
             // after it.
             let resumed = std::mem::take(&mut resuming);
@@ -1517,6 +1519,12 @@ impl Agent {
     /// Files Write and Edit changed since message `at`.
     pub fn files_changed_since(&self, at: usize) -> Vec<PathBuf> {
         self.log().since(at).into_iter().map(|g| g.path).collect()
+    }
+
+    /// Drops /undo and /rewind file state. A fork is a new session, so it
+    /// must not put the parent's files back.
+    pub fn detach_edits(&mut self) {
+        *self.log_mut() = Default::default();
     }
 
     /// The files turn `at` (an index from `prompts`) changed, one row each,
@@ -2627,6 +2635,30 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_drops_the_parent_undo_and_rewind_log() {
+        let mut agent = Agent::new(
+            crate::provider::Model::parse("stub/test"),
+            PathBuf::from("/w"),
+            String::new(),
+        );
+        let dir = std::env::temp_dir().join(format!("axio-fork-undo-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("edited.txt");
+        std::fs::write(&path, "new").unwrap();
+        agent
+            .log_mut()
+            .record("edit", path.clone(), Some(b"old".to_vec()), false);
+        assert_eq!(agent.changed_file_count(), 1);
+        assert_eq!(agent.changed_files().len(), 1);
+        assert_eq!(agent.files_changed_since(0), vec![path]);
+        std::fs::remove_dir_all(dir).unwrap();
+        agent.detach_edits();
+        assert_eq!(agent.changed_file_count(), 0);
+        assert!(agent.changed_files().is_empty());
+        assert!(agent.files_changed_since(0).is_empty());
+    }
+
+    #[test]
     fn undo_restores_edited_files_and_removes_created_ones() {
         let dir = std::env::temp_dir().join(format!("axio-undo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3210,6 +3242,59 @@ mod tests {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn mcp_tool_list_changes_between_user_turns() {
+        let mut config = crate::mcp::Config::default();
+        config.add(
+            &json!({"mcpServers": {"stub": {
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
+                "env": {"AXIO_MCP_STUB": "1"}
+            }}}),
+            None,
+            std::path::Path::new("mcp.json"),
+        );
+        let old = "mcp__stub__echo";
+        let new = "mcp__stub__new";
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let mut agent = agent(move |req, _| {
+            let requests = requests.fetch_add(1, Ordering::Relaxed) + 1;
+            match requests {
+                1 | 2 => {
+                    assert!(req.system.contains(old));
+                    assert!(!req.system.contains(new));
+                    if requests == 2 {
+                        assert_eq!(results(req), ["changed"]);
+                    }
+                }
+                _ => {
+                    assert!(!req.system.contains(old), "{}", req.system);
+                    assert!(req.system.contains("mcp__stub__new: 1"), "{}", req.system);
+                    assert!(!offered(req).iter().any(|name| name == old));
+                }
+            }
+            if requests == 1 {
+                reply(
+                    vec![Block::ToolCall {
+                        id: "change".into(),
+                        name: old.into(),
+                        input: json!({"change": true}),
+                    }],
+                    Stop::ToolUse,
+                    1,
+                )
+            } else {
+                reply(vec![Block::Text { text: "ok".into() }], Stop::EndTurn, 1)
+            }
+        });
+        let mcp = Mcp::start(&config, &agent.cwd);
+        agent.set_tools(Modules::default(), mcp);
+        let mut ui = Log::default();
+        agent.prompt("change", &mut ui).unwrap();
+        agent.prompt("next", &mut ui).unwrap();
+        agent.prompt("again", &mut ui).unwrap();
     }
 
     #[test]

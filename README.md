@@ -35,6 +35,8 @@ git diff | axio -p "review this"
 axio -p --output-format json "list the TODOs"   # the answer as JSON, for a script
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
+axio --name "parser bug"  # name the session you are starting
+axio sessions --search parser
 axio export -o session.md # the last session here as Markdown, to read or pass on
 axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
@@ -212,6 +214,13 @@ read-only sub-agents are held to read-only by permission rules instead.
   `CLAUDE.md`) from the filesystem root down to the working directory.
 - **Sessions**: append-only JSONL under `~/.axio/agent/sessions/`, grouped by
   directory. `-c` continues the latest; `-s <file>` opens one.
+  `/name <title>` (or `--name` when you start) stores a title on the session
+  header, which older readers ignore. `-r`, `--resume` and `/resume` show
+  that title, or the first prompt when a session has none. `/sessions <text>`
+  and `axio sessions --search <text>` match the title and the first prompt,
+  ignoring case. `/fork` copies the session so far into a new file titled
+  `<title> (fork)` and continues there; `--fork <id>` does the same from a
+  saved session. The original file is left as it was.
   `axio export` prints a session as Markdown: what you and the agent said,
   and each tool call as one line. What came before a compaction is kept,
   and what a rewind took back is left out. It is the latest session in the
@@ -434,6 +443,11 @@ Grok keep MCP servers in TOML, which axio reads with a small built-in reader.
 
 ## Settings and trust
 
+Set `"hyperlinks": false` to turn off clickable links. Axio enables them
+when stdout is a terminal. Replies link only to web pages. Tool output can
+also link to non-executable text, source and image files inside the project.
+HTML, SVG, scripts and installers are excluded.
+
 `~/.axio/agent/settings.json` holds `model`, `effort` and `profile`, and
 `compactModel` (`fast`, `inherit` or a model) for the model that writes
 compaction summaries; it defaults to the main model.
@@ -598,7 +612,10 @@ Commands:
   a switch beside the effort level and not the top of the scale: while it
   is on, a request carries ultra in the level's place, and the level comes
   back when it goes off.
-- `/resume` picks a saved session from this directory to continue.
+- `/resume` picks a saved session from this directory to continue. A session
+  you named with `/name` is listed by that title; otherwise by its first
+  prompt. `/sessions <text>` lists the matches, and `/fork` continues in a
+  copy titled `<title> (fork)`.
 - Esc twice on an empty prompt (or `/rewind`) lists your messages in this
   session; choosing one cuts the conversation back to just before it and
   puts it in the prompt to edit and send again. When files were written or
@@ -616,13 +633,16 @@ Commands:
   their tokens.
   `/status` repeats it.
 - The line after each turn shows the output speed (output tokens a second,
-  timed from each reply's first token to its end) and the wait for the first
-  token; `/status` gives the session average.
+  timed from each reply's first token to its end), the wait for the first
+  token, and, unless you set `statusLine`, how many files the turn wrote
+  and `stopped` when the turn was stopped. `/status` gives the session
+  average. A `statusLine` you set is used as written: it does not gain
+  `files` or `stopped`.
 - Each item on both lines can be switched off: `/settings` → "Under the
   prompt" or "After each turn" (Enter switches an item, Esc saves; it
   applies at once), or in settings.json, where an empty list hides the line:
   `"statusLine": {"underPrompt": ["model", "context", "cost"], "afterTurn":
-  ["context", "output", "cache", "time", "speed", "first"]}`.
+  ["context", "output", "cache", "time", "speed", "first", "files", "stopped"]}`.
 - `/context` shows what fills the context window: a bar, then the system
   prompt, AGENTS.md, skills list, MCP guidance, built-in tools, the Agent
   tool, each MCP server's tools and the messages, with the free space and
@@ -653,8 +673,9 @@ Commands:
   or one of them; a file changed or replaced since the turn is refused and
   named; a file put back keeps its permissions but not its owner or
   group),
-  `/output` (the last tool call's full result), `/compact`, `/profile`,
-  `/session`, `/help`, `/quit`, plus plugin commands and skills.
+  `/output` (the last tool call's full result), `/compact`, `/name`,
+  `/sessions`, `/fork`, `/profile`, `/session`, `/help`, `/quit`, plus plugin
+  commands and skills.
 
 In both, Enter makes the choice the default for new sessions (saved as
 `"model"` and `"effort"` in `~/.axio/agent/settings.json`) and Ctrl-S uses it
@@ -764,6 +785,11 @@ matters.
   the rest of axio. The default, CLI-only and `axio work` builds never
   compile them. GPUI tracks the latest stable Rust, so that build needs Rust
   1.100 (`cargo +1.100.0 build --features gui`).
+
+Two workspace crates keep remote screens separate from the CLI.
+`axio-protocol` defines the wire messages. `axio-remote` uses them to
+manage client state and test reconnects against a fake server. Neither
+crate ships in the default binary.
 
 Axio started as a Rust CLI agent in 2026. This repository is a fresh start on
 that idea; the desktop app that grew out of it is Axio Atrium.
