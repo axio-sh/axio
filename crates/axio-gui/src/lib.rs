@@ -15,8 +15,6 @@
 //! and the parent and child always speak the same version of the child
 //! protocol. A `--features gui` build run as `axio gui` is its own helper.
 
-#[allow(dead_code)]
-mod acp;
 pub mod bench;
 pub mod components;
 pub mod theme;
@@ -25,6 +23,9 @@ mod window;
 
 use axio_core::session;
 use std::path::Path;
+
+#[allow(dead_code)]
+mod acp;
 
 pub const USAGE: &str = "Usage: axio gui [-s <session>] [--theme light|dark]
 
