@@ -1421,8 +1421,6 @@ pub mod stub {
     use super::*;
 
     pub fn serve() {
-        let stdin = std::io::stdin();
-        let mut out = std::io::stdout();
         let mut changed = false;
         let mut withhold_list = false;
         let mut lists = 0;
@@ -1436,6 +1434,8 @@ pub mod stub {
             )
             .unwrap();
         };
+        let stdin = std::io::stdin();
+        let mut out = std::io::stdout();
         for line in stdin.lock().lines() {
             let Ok(msg) = serde_json::from_str::<Value>(&line.unwrap()) else {
                 continue;
@@ -1579,25 +1579,6 @@ mod tests {
         }
     }
 
-    fn config() -> Config {
-        let exe = std::env::current_exe().unwrap();
-        let mut c = Config::default();
-        c.add(
-            &json!({"mcpServers": {
-                "stub server": {"command": exe.display().to_string(),
-                                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
-                                "env": {"AXIO_MCP_STUB": "1"}, "timeout": 2000},
-                "remote": {"type": "http", "url": "http://127.0.0.1:9/mcp"},
-                "old": {"type": "sse", "url": "http://127.0.0.1:9/sse"},
-                "off": {"command": "x", "disabled": true},
-                "missing": {"command": "/nonexistent/axio-mcp-server"}
-            }}),
-            None,
-            Path::new("mcp.json"),
-        );
-        c
-    }
-
     #[test]
     fn a_pending_relist_does_not_spend_another_turn_waiting() {
         let mut config = config();
@@ -1619,6 +1600,25 @@ mod tests {
         assert!(server.refresh(start + Duration::from_secs(2)).is_none());
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(mcp.owns(tool));
+    }
+
+    fn config() -> Config {
+        let exe = std::env::current_exe().unwrap();
+        let mut c = Config::default();
+        c.add(
+            &json!({"mcpServers": {
+                "stub server": {"command": exe.display().to_string(),
+                                "args": ["--exact", "mcp::tests::stub_server", "--nocapture", "--quiet", "--test-threads=1"],
+                                "env": {"AXIO_MCP_STUB": "1"}, "timeout": 2000},
+                "remote": {"type": "http", "url": "http://127.0.0.1:9/mcp"},
+                "old": {"type": "sse", "url": "http://127.0.0.1:9/sse"},
+                "off": {"command": "x", "disabled": true},
+                "missing": {"command": "/nonexistent/axio-mcp-server"}
+            }}),
+            None,
+            Path::new("mcp.json"),
+        );
+        c
     }
 
     #[test]
@@ -1850,12 +1850,14 @@ mod tests {
     /// the right Authorization header.
     fn http_server(token: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
         use std::io::Read as _;
+        let listed = Arc::new(AtomicBool::new(false));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                let listed = listed.clone();
                 let log = log.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1876,15 +1878,7 @@ mod tests {
                     let mut body = vec![0; len];
                     reader.read_exact(&mut body).unwrap();
                     let msg: Value = serde_json::from_slice(&body).unwrap();
-                    let earlier_lists = {
-                        let mut requests = log.lock().unwrap();
-                        let lists = requests
-                            .iter()
-                            .filter(|m| m["method"] == "tools/list")
-                            .count();
-                        requests.push(msg.clone());
-                        lists
-                    };
+                    log.lock().unwrap().push(msg.clone());
                     let mut out = stream;
                     let reply = |out: &mut std::net::TcpStream,
                                  status: &str,
@@ -1924,7 +1918,7 @@ mod tests {
                         ),
                         "tools/list" => {
                             let ping = json!({"jsonrpc": "2.0", "id": "srv-1", "method": "ping"});
-                            let name = if earlier_lists == 0 {
+                            let name = if !listed.swap(true, Ordering::Relaxed) {
                                 "add"
                             } else {
                                 "subtract"

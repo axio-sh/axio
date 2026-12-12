@@ -98,12 +98,25 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      audit: ${{ steps.deny.outcome }}
     steps: &check-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # rust-toolchain.toml pins the compiler; rustup installs it here.
       - run: rustup toolchain install
+      # An ordinary draft uses this runner for the dependency audit. Full
+      # runs keep the separate parallel job. Share both steps and their pin.
+      - &install-deny
+        if: &audit-here runner.os == 'Linux' && (github.job == 'supply-chain' || needs.changes.outputs.full == 'false')
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny@0.22.3
+      - &run-deny
+        id: deny
+        if: *audit-here
+        run: cargo deny --locked check
       # Restores the cache main saved; only main saves, so a pull request
       # cannot change what later runs restore.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -124,6 +137,9 @@ jobs:
       - run: cargo build -p axio --no-default-features --locked
       - run: cargo clippy -p axio --no-default-features --all-targets --locked -- -D warnings
       - run: cargo test -p axio --no-default-features --locked
+      - run: cargo clippy -p axio-core --features memory --all-targets --locked -- -D warnings
+      - run: "cargo test -p axio-core --features memory --locked --lib memory::"
+      - run: "cargo test -p axio-core --features memory --locked --doc memory::"
       - name: Check that CLI-only axio has no TUI dependency
         shell: bash
         run: |
@@ -171,7 +187,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: python3 e2e/golden_tui.py
+      # Most terminal scripts wait for PTY output. Bound concurrency
+      # independently of the runner's reported CPU count.
       - run: sh e2e/all.sh target/release/axio
+        env:
+          AXIO_E2E_JOBS: "6"
       # Deny-rule checker against the real bash on this runner.
       - run: cargo test --locked -p axio-core --lib -- --ignored allowed_lines_never_run_a_denied_program
       # CLI-only release build. Every check job builds and tests CLI-only axio
@@ -192,7 +212,7 @@ jobs:
 
   supply-chain:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     # What the dependency tree may contain: advisories, bans, licences and
     # sources. deny.toml says which; cargo deny says whether the tree keeps
     # to it.
@@ -203,13 +223,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # cargo-deny 0.22.3, from its own release, with the checksum checked.
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-deny@0.22.3
-      # rust-toolchain.toml pins the compiler; rustup installs it here.
       - run: rustup toolchain install
-      - run: cargo deny --locked check
+      - *install-deny
+      - *run-deny
+      # A job with skipped steps can report success. Require the audit itself.
+      - if: steps.deny.outcome != 'success'
+        run: exit 1
 
   # The one required check. It passes when every build job passed, or when
   # `changes` found a docs-only change and they were skipped, or found no
@@ -233,7 +252,12 @@ jobs:
           exit 1
       # The base branch's copy, so a pull request cannot rewrite the rule that
       # excuses its own macOS jobs.
-      - if: github.event_name == 'pull_request'
+      - if: >-
+          github.event_name == 'pull_request' &&
+          needs.changes.outputs.code == 'true' &&
+          needs.changes.outputs.full == 'true' &&
+          needs.changes.outputs.macos != 'false' &&
+          (needs.check-macos.result != 'success' || needs.terminal-macos.result != 'success')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -249,8 +273,10 @@ jobs:
           MACOS: ${{ needs.changes.outputs.macos }}
           FULL: ${{ needs.changes.outputs.full }}
           CHANGES: ${{ needs.changes.result }}
+          # A missing draft audit is a skipped check, even if the full job ran.
           RESULTS: >-
-            ${{ needs.check-ubuntu.result }} ${{ needs.supply-chain.result }}
+            ${{ needs.check-ubuntu.result }}
+            ${{ needs.changes.outputs.full == 'false' && (needs.check-ubuntu.outputs.audit || 'skipped') || needs.supply-chain.result }}
           FULL_RESULTS: >-
             ${{ needs.check-windows.result }} ${{ needs.terminal-ubuntu.result }}
           MACOS_RESULTS: >-
