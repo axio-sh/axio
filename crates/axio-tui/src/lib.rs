@@ -15,8 +15,7 @@ use std::path::{Path, PathBuf};
 // here is `axio_core::agent`.
 use axio_core::{
     agent, auth, authlog, background, chatgpt, child, compact, context, cost, mcp, message, oauth,
-    permissions, private, profile, provider, roles, session, settings, skills, subagent, tools,
-    workspace,
+    permissions, private, profile, provider, roles, session, settings, skills, tools, workspace,
 };
 
 mod editor;

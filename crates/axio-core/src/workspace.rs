@@ -71,6 +71,8 @@ pub enum Notice<'a> {
     Duplicate(&'a str),
     /// A permission rule that does not parse.
     InvalidRule(&'a str),
+    /// A legacy setting has no effect.
+    DeprecatedSetting(&'a str),
     SkippedHook(&'a str),
     SkippedMcp(&'a str),
     /// An MCP server that did not start, as the server said it.
@@ -411,6 +413,9 @@ pub fn prepare(
 ) -> Result<Opened, String> {
     let project = trusted_project(home, cwd, options, host)?;
     let config = settings::Settings::load(home, project.as_deref())?;
+    if config.subagents.parallel.is_some() {
+        host.notice(Notice::DeprecatedSetting("subagents.parallel"));
+    }
     let profile_name = options
         .profile
         .clone()

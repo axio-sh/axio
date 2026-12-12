@@ -114,7 +114,8 @@ pub struct Term {
     tool: Option<ToolCall>,
     /// The call shown above its permission question, header and change
     /// already printed, so that running it does not print them again.
-    previewed: Option<Value>,
+    previewed: Vec<String>,
+    tool_previewed: bool,
     /// Lines the user sent during this turn, not yet given to the model.
     queued: Vec<String>,
     /// Notes to print once the running tool's output is shown.
@@ -159,7 +160,8 @@ impl Term {
             last_frame: Instant::now(),
             frame: 0,
             tool: None,
-            previewed: None,
+            previewed: Vec::new(),
+            tool_previewed: false,
             last_output: None,
             queued: Vec::new(),
             held_notes: Vec::new(),
@@ -593,7 +595,7 @@ fn preview(name: &str, input: &Value, cwd: &Path, color: bool) -> Option<Vec<Str
 }
 
 impl Term {
-    fn asking(&mut self, name: &str, input: &Value) {
+    fn asking(&mut self, id: &str, name: &str, input: &Value) {
         self.flush_reads();
         let (name, input) = (&term::clean(name), &term::clean_value(input));
         let Some(lines) = preview(name, input, &self.cwd, self.color) else {
@@ -606,10 +608,10 @@ impl Term {
         for line in lines {
             eprintln!("  {line}");
         }
-        self.previewed = Some(input.clone());
+        self.previewed.push(id.into());
     }
 
-    fn tool_start(&mut self, name: &str, input: &Value) {
+    fn tool_start(&mut self, id: Option<&str>, name: &str, input: &Value) {
         let (name, input) = (term::clean(name), term::clean_value(input));
         let readonly = note_read(&name, 0, 0).is_some();
         if !readonly {
@@ -618,16 +620,19 @@ impl Term {
         self.writing = None;
         self.settle();
         let (title, detail) = tool_title(&name, &input, &self.cwd);
+        // Asked about and shown already: its header is above the question.
+        self.tool_previewed = id
+            .and_then(|id| self.previewed.iter().position(|call| call == id))
+            .map(|index| self.previewed.remove(index))
+            .is_some();
         if !readonly {
             self.shown(Shown::Tool);
-            // Asked about and shown already: its header is above the question.
-            if self.previewed.as_ref() != Some(&input) {
-                self.previewed = None;
-                eprintln!(
-                    "{}",
-                    turn::tool_header(&name, &title, &detail, turn_paint(self.color))
-                );
-            }
+        }
+        if !readonly && !self.tool_previewed {
+            eprintln!(
+                "{}",
+                turn::tool_header(&name, &title, &detail, turn_paint(self.color))
+            );
         }
         self.tool = Some(ToolCall::new(name, input, &self.cwd));
         let label = if detail.is_empty() {
@@ -694,7 +699,7 @@ impl Term {
         }
         let (title, detail) = tool_title(name, input, &self.cwd);
         // An edit shown above its question is not printed a second time.
-        let shown = self.previewed.take().is_some() && name == "Edit" && result.is_ok();
+        let shown = self.tool_previewed && name == "Edit" && result.is_ok();
         if !shown {
             for line in call.result_lines(&result, &self.cwd, turn_paint(self.color)) {
                 let line = if self.md.links {
@@ -758,6 +763,10 @@ impl Term {
 }
 
 impl FrontEnd for Term {
+    fn local_tool(&self, _: &str) -> bool {
+        true
+    }
+
     // Everything handed to these methods comes from outside axio and is
     // cleaned of terminal sequences before it is shown (see `term::clean`).
     fn event(&mut self, event: Event<'_>) {
@@ -803,8 +812,8 @@ impl FrontEnd for Term {
                 }
             }
             Event::Waiting(label) => self.spin(&term::clean(label)),
-            Event::PermissionPreview { name, input } => self.asking(name, input),
-            Event::ToolStart { name, input } => self.tool_start(name, input),
+            Event::PermissionPreview { id, name, input } => self.asking(id, name, input),
+            Event::ToolStart { id, name, input } => self.tool_start(id, name, input),
             Event::ToolEnd(result) => self.tool_end(result),
             Event::Stopped(stop) => self.stopped(stop),
             Event::Usage(usage) => self.usage(usage),
@@ -879,9 +888,6 @@ impl FrontEnd for Term {
             .with_hint("↑↓ move · Enter choose · Esc means no");
         let picked = crate::menu::pick(keys, picker, color);
         let answer = picked.map_or("No".to_string(), |i| options[i].clone());
-        if !answer.starts_with("Yes") {
-            self.previewed = None;
-        }
         eprintln!(
             "{} {question} {}",
             self.paint(YELLOW, "?"),

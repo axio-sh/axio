@@ -366,12 +366,6 @@ pub fn settings_rows(s: &crate::settings::Settings) -> Vec<Setting> {
             about: "use hooks, plugins and servers from Claude Code, Codex, Grok and Pi",
         },
         Setting {
-            path: &["subagents", "parallel"],
-            label: "Sub-agents at once",
-            value: num(sa.parallel, crate::subagent::PARALLEL),
-            about: "how many sub-agents may run at the same time",
-        },
-        Setting {
             path: &["subagents", "nesting"],
             label: "Sub-agent nesting",
             value: num(sa.nesting.map(|n| n as usize), 0),
@@ -657,7 +651,7 @@ mod tests {
         assert_eq!(value("Default model"), "anthropic/claude-opus-5-5");
         assert_eq!(value("Fast mode by default"), "on");
         assert_eq!(value("Effort"), "model default");
-        assert_eq!(value("Sub-agents at once"), "2");
+        assert!(!rows.iter().any(|r| r.path == ["subagents", "parallel"]));
         assert_eq!(value("Sub-agent nesting"), "0 (default)");
         assert_eq!(value("Compaction model"), "main model (default)");
         assert!(rows.iter().all(|r| !r.about.is_empty()));
