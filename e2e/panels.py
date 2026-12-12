@@ -1,5 +1,5 @@
 """/help, /mcp, /skills, /agents, /hooks, /plugins and /status in a terminal."""
-import http.server, json, os, pty, select, sys, threading, time
+import http.server, json, os, pty, select, subprocess, sys, threading, time
 import loopback  # noqa: F401  (skips a 35 s reverse lookup on macOS)
 BIN, HOME = sys.argv[1], sys.argv[2]
 PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'examples', 'plugins')
@@ -18,7 +18,9 @@ srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 def write(p, t):
     p = os.path.join(HOME, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'w').write(t)
-mcp_server = '''import json, sys
+mcp_server = '''import json, os, sys
+if os.environ.get('AXIO_PANELS_STUB_ENV') != 'fixture-marker':
+    raise SystemExit(1)
 for line in sys.stdin:
     m = json.loads(line)
     if 'id' not in m: continue
@@ -27,7 +29,6 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
 '''
 write('notes_mcp.py', mcp_server)
-write('mcp.json', json.dumps({'mcpServers': {'notes': {'command': 'python3', 'args': [os.path.join(HOME, 'notes_mcp.py')]}}}))
 write('skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Ship the current branch\nuser-invocable: true\n---\nDEPLOY-STEPS')
 write('skills/pdf/SKILL.md', '---\nname: pdf\ndescription: Read PDF files\n---\n')
 write('settings.json', json.dumps({'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': 'true'}]}]}}))
@@ -35,7 +36,11 @@ os.makedirs(os.path.join(HOME, 'plugins'), exist_ok=True)
 os.symlink(os.path.join(PLUGINS, 'guard'), os.path.join(HOME, 'plugins', 'guard'))
 os.makedirs(os.path.join(HOME, 'work'), exist_ok=True)
 env = dict(os.environ, AXIO_HOME=HOME, AXIO_MODEL='stub/m', STUB_BASE_URL=f'http://127.0.0.1:{srv.server_port}/v1',
-           STUB_API_KEY='k', NO_COLOR='1', TERM='xterm', COLUMNS='120')
+           STUB_API_KEY='k', NO_COLOR='1', TERM='xterm', COLUMNS='120',
+           AXIO_PANELS_STUB_ENV='fixture-marker')
+subprocess.run([BIN, 'mcp', 'add', 'notes', '--env', 'AXIO_PANELS_STUB_ENV',
+                '--', 'python3', os.path.join(HOME, 'notes_mcp.py')],
+               cwd=os.path.join(HOME, 'work'), env=env, check=True)
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(os.path.join(HOME, 'work')); os.execve(BIN, [BIN, '--no-session'], env)
