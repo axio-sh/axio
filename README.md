@@ -35,6 +35,8 @@ git diff | axio -p "review this"
 axio -p --output-format json "list the TODOs"   # the answer as JSON, for a script
 axio -c                   # continue the last session in this directory
 axio -r                   # pick one of this directory's recent sessions
+axio --name "parser bug"  # name the session you are starting
+axio sessions --search parser
 axio export -o session.md # the last session here as Markdown, to read or pass on
 axio update               # install the latest release (--check only looks)
 axio app                  # open the desktop app (macOS; in development, no download yet)
@@ -212,6 +214,13 @@ read-only sub-agents are held to read-only by permission rules instead.
   `CLAUDE.md`) from the filesystem root down to the working directory.
 - **Sessions**: append-only JSONL under `~/.axio/agent/sessions/`, grouped by
   directory. `-c` continues the latest; `-s <file>` opens one.
+  `/name <title>` (or `--name` when you start) stores a title on the session
+  header, which older readers ignore. `-r`, `--resume` and `/resume` show
+  that title, or the first prompt when a session has none. `/sessions <text>`
+  and `axio sessions --search <text>` match the title and the first prompt,
+  ignoring case. `/fork` copies the session so far into a new file titled
+  `<title> (fork)` and continues there; `--fork <id>` does the same from a
+  saved session. The original file is left as it was.
   `axio export` prints a session as Markdown: what you and the agent said,
   and each tool call as one line. What came before a compaction is kept,
   and what a rewind took back is left out. It is the latest session in the
@@ -601,7 +610,10 @@ Commands:
   a switch beside the effort level and not the top of the scale: while it
   is on, a request carries ultra in the level's place, and the level comes
   back when it goes off.
-- `/resume` picks a saved session from this directory to continue.
+- `/resume` picks a saved session from this directory to continue. A session
+  you named with `/name` is listed by that title; otherwise by its first
+  prompt. `/sessions <text>` lists the matches, and `/fork` continues in a
+  copy titled `<title> (fork)`.
 - Esc twice on an empty prompt (or `/rewind`) lists your messages in this
   session; choosing one cuts the conversation back to just before it and
   puts it in the prompt to edit and send again. When files were written or
@@ -655,8 +667,9 @@ Commands:
   source, `/plugins` what each plugin provides, and `/status` the model,
   profile, project, session, context and servers at a glance.
 - `/new`, `/undo` (put back the files the last turn wrote or edited),
-  `/output` (the last tool call's full result), `/compact`, `/profile`,
-  `/session`, `/help`, `/quit`, plus plugin commands and skills.
+  `/output` (the last tool call's full result), `/compact`, `/name`,
+  `/sessions`, `/fork`, `/profile`, `/session`, `/help`, `/quit`, plus plugin
+  commands and skills.
 
 In both, Enter makes the choice the default for new sessions (saved as
 `"model"` and `"effort"` in `~/.axio/agent/settings.json`) and Ctrl-S uses it
