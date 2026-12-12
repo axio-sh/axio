@@ -95,13 +95,17 @@ fn trial<T>(
     #[cfg(unix)]
     let (status, peak) = system::reap(guard.0.as_mut().unwrap());
     #[cfg(windows)]
-    let status = guard.0.as_mut().unwrap().wait().unwrap();
+    let mut child = guard.0.take().unwrap();
+    #[cfg(windows)]
+    let status = child.wait().unwrap();
     #[cfg(windows)]
     let ticks = system::counter().unwrap();
     let reaped = Instant::now();
-    let child = guard.0.take().unwrap();
     #[cfg(unix)]
-    drop(child);
+    {
+        // wait4 has consumed the exit status. Never signal that PID again.
+        guard.0 = None;
+    }
     if expired {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "fixture deadline"));
     }
@@ -139,17 +143,21 @@ fn launch(exe: &std::ffi::OsStr, flag: &str, expected: &[u8]) -> u128 {
 fn demo(exe: &std::ffi::OsStr, samples: &mut File) {
     let mut command = Command::new(exe);
     command.arg("demo");
-    let (times, end) = trial(command, WATCHDOG, |start, child, mut input, mut out, err| {
-        input.write_all(INPUT).unwrap();
-        let sent = Instant::now();
-        drop(input);
-        let byte = read_prefix(&mut out).unwrap();
-        let prefix = Instant::now();
-        assert!(!system::exited(child, false), "prefix arrived too late");
-        let suffix = io::read_to_string(out).unwrap();
-        let stderr = io::read_to_string(err).unwrap();
-        (start, sent, byte, prefix, suffix, stderr)
-    })
+    let (times, end) = trial(
+        command,
+        WATCHDOG,
+        |start, child, mut input, mut out, err| {
+            input.write_all(INPUT).unwrap();
+            let sent = Instant::now();
+            drop(input);
+            let byte = read_prefix(&mut out).unwrap();
+            let prefix = Instant::now();
+            assert!(!system::exited(child, false), "prefix arrived too late");
+            let suffix = io::read_to_string(out).unwrap();
+            let stderr = io::read_to_string(err).unwrap();
+            (start, sent, byte, prefix, suffix, stderr)
+        },
+    )
     .unwrap();
     let (start, sent, byte, prefix, suffix, stderr) = times;
     assert!(valid_demo(
@@ -374,14 +382,29 @@ fn deadline_reaps_a_stalled_fixture() {
 }
 
 #[test]
+fn observer_panic_releases_a_live_fixture() {
+    let error = std::panic::catch_unwind(|| {
+        let _ = trial(fixture("stall"), WATCHDOG, |_, _, _, out, _| {
+            let _out = after_banner(out);
+            panic!("observer failed");
+        });
+    })
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"observer failed"));
+}
+
+#[test]
 #[ignore = "explicit hosted release measurements only"]
 fn baseline() {
     match std::env::var(ROLE).as_deref() {
         Ok("gate") => gated_child(),
         Ok("growth") => growth_child(),
-        Ok("stall") => loop {
-            thread::park();
-        },
+        Ok("stall") => {
+            println!("\nbegin");
+            loop {
+                thread::park();
+            }
+        }
         Ok(_) => panic!("unexpected fixture role"),
         Err(_) => {}
     }

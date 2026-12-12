@@ -194,7 +194,10 @@ pub(super) fn terminate(child: &Child) {
 pub(super) fn terminate(child: &Child) {
     use windows_sys::Win32::System::Threading::TerminateProcess;
 
-    unsafe { TerminateProcess(child.as_raw_handle(), 1) };
+    if unsafe { TerminateProcess(child.as_raw_handle(), 1) } == 0 {
+        let error = io::Error::last_os_error();
+        assert!(exited(child, false), "could not stop fixture: {error}");
+    }
 }
 
 // Leave the PID owned until the watchdog is disarmed.
@@ -206,7 +209,10 @@ pub(super) fn exited(child: &Child, block: bool) -> bool {
         if unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } == 0 {
             return unsafe { info.si_pid() } != 0;
         }
-        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            io::Error::last_os_error().kind(),
+            io::ErrorKind::Interrupted
+        );
     }
 }
 
@@ -235,7 +241,10 @@ pub(super) fn reap(child: &mut Child) -> (std::process::ExitStatus, u64) {
         if result == pid {
             break;
         }
-        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            io::Error::last_os_error().kind(),
+            io::ErrorKind::Interrupted
+        );
     }
     let peak = unsafe { usage.assume_init() }.ru_maxrss as u64;
     #[cfg(target_os = "linux")]
