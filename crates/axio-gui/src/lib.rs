@@ -37,6 +37,10 @@ mod composer;
 
 pub mod transcript;
 mod usage;
+
+#[allow(dead_code)]
+mod git;
+
 mod window;
 
 // Window routing will consume these models.
