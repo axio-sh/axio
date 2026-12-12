@@ -880,8 +880,8 @@ def bench_tui(runs, samples, tokens):
         root = Path(raw).resolve()
         return {
             "first_frame": bench_first_frame(root, runs),
-            "first_frame_mcp": bench_configured_frame(root, runs),
             "first_frame_heavy": bench_heavy_frame(root, runs),
+            "first_frame_mcp": bench_configured_frame(root, runs),
             "typing_while_streaming": bench_typing(root, samples, tokens),
             "esc_to_stopped": bench_esc(root, max(5, runs // 2)),
         }
