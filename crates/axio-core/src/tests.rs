@@ -178,11 +178,13 @@ fn cancellation_wakes_an_already_parked_waiter() {
         let state = &turn.0;
         let outcome = state.outcome.lock().unwrap();
         scope.spawn(move || cancel.request());
-        let (outcome, timeout) = state
+        let start = Instant::now();
+        let (outcome, _) = state
             .changed
             .wait_timeout_while(outcome, WATCHDOG, |value| value.is_none())
             .unwrap();
-        assert!(!timeout.timed_out());
+        // The predicate can become false even if only the watchdog woke us.
+        assert!(start.elapsed() < WATCHDOG);
         assert_eq!(*outcome, Some(Err(Stop::Cancelled)));
     });
 }
