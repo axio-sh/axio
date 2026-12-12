@@ -111,7 +111,11 @@ pub fn blocks_from_stored(v: Value) -> Option<Vec<Block>> {
     let Value::Array(items) = v else {
         return None;
     };
-    items.into_iter().map(block).collect()
+    let mut blocks = Vec::with_capacity(items.len());
+    for b in items {
+        blocks.push(block(b)?);
+    }
+    Some(blocks)
 }
 
 fn take_string(obj: &mut serde_json::Map<String, Value>, key: &str) -> Option<String> {
@@ -169,6 +173,21 @@ mod tests {
             provider: "anthropic".into(),
             value,
         }
+    }
+
+    // A loaded 1,000-turn session holds every block list for the whole
+    // session, so spare capacity is resident memory (peak RSS, #288 review).
+    #[test]
+    fn a_stored_block_list_has_no_spare_capacity() {
+        let blocks = blocks_from_stored(json!([{"type": "text", "text": "hi"}])).unwrap();
+        assert_eq!(blocks.capacity(), blocks.len());
+        let three = json!([
+            {"type": "text", "text": "a"},
+            {"type": "text", "text": "b"},
+            {"type": "text", "text": "c"},
+        ]);
+        let blocks = blocks_from_stored(three).unwrap();
+        assert_eq!(blocks.capacity(), blocks.len());
     }
 
     #[test]
