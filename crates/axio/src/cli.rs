@@ -165,6 +165,11 @@ pub const COMMANDS: &[Command] = &[
         &["get", "set", "list", "path"],
         &["--project", "--force", "--json"],
     ),
+    command(
+        "setup",
+        &["sign-in", "model", "import", "profile", "theme", "pieces"],
+        &[],
+    ),
     command("app", &[], &[]),
     command_offered("gui", &[], &[], cfg!(feature = "gui")),
     command(
