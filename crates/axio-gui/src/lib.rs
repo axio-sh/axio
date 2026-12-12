@@ -15,6 +15,10 @@
 //! and the parent and child always speak the same version of the child
 //! protocol. A `--features gui` build run as `axio gui` is its own helper.
 
+// Not called at startup. The settings screen is a later slice, so this
+// stays unused until then; the model is still tested.
+#[allow(dead_code)]
+mod appearance;
 pub mod bench;
 pub mod components;
 pub mod theme;
