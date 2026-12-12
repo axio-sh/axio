@@ -1791,26 +1791,28 @@ mod tests {
             mcp.call_text("mcp__calc__add", &json!({"b": 3, "a": 2}), &mut || false),
             Ok("5".into())
         );
-        let bodies = seen.lock().unwrap();
-        let log: Vec<Value> = bodies
+        let log = seen.lock().unwrap();
+        let messages: Vec<Value> = log
             .iter()
             .map(|body| serde_json::from_str(body).unwrap())
             .collect();
         assert!(
-            log.iter()
+            messages
+                .iter()
                 .any(|m| m["id"] == "srv-1" && m.get("result").is_some()),
             "the server's ping was answered over a POST"
         );
         assert!(
-            log.iter()
+            messages
+                .iter()
                 .any(|m| m["method"] == "notifications/initialized")
         );
-        let call = log
+        let call = messages
             .iter()
             .position(|m| m["method"] == "tools/call")
             .unwrap();
         assert_eq!(
-            bodies[call],
+            log[call],
             r#"{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"a":2,"b":3},"name":"add"}}"#
         );
     }
