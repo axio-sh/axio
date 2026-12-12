@@ -1,0 +1,75 @@
+use std::io::{self, PipeReader, PipeWriter, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::null_mut;
+use std::time::Instant;
+use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeInfo, PIPE_SERVER_END, PeekNamedPipe};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThreadId, GetThreadIOPendingFlag, OpenThread, THREAD_QUERY_INFORMATION,
+};
+
+pub(super) fn fill(reader: &PipeReader, writer: &mut PipeWriter) {
+    let (mut flags, mut outbound, mut inbound) = (0, 0, 0);
+    let ok = unsafe {
+        GetNamedPipeInfo(
+            reader.as_raw_handle(),
+            &mut flags,
+            &mut outbound,
+            &mut inbound,
+            null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    // Pipe quotas are named from the server's point of view.
+    let quota = if flags & PIPE_SERVER_END != 0 {
+        inbound
+    } else {
+        outbound
+    };
+    assert_ne!(quota, 0);
+    writer.write_all(&vec![b'x'; quota as usize]).unwrap();
+    let mut available = 0;
+    let ok = unsafe {
+        PeekNamedPipe(
+            reader.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    assert_eq!(available, quota);
+}
+
+pub(super) fn redirect(writer: &PipeWriter, stderr: bool) {
+    let stream = if stderr {
+        STD_ERROR_HANDLE
+    } else {
+        STD_OUTPUT_HANDLE
+    };
+    // SetStdHandle borrows the handle. The fixture keeps the writer until exit.
+    let ok = unsafe { SetStdHandle(stream, writer.as_raw_handle()) };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+}
+
+pub(super) fn monitor() -> impl FnOnce() + Send + 'static {
+    let handle = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, GetCurrentThreadId()) };
+    assert!(!handle.is_null(), "{}", io::Error::last_os_error());
+    let issuer = unsafe { OwnedHandle::from_raw_handle(handle) };
+    move || {
+        let deadline = Instant::now() + super::WATCHDOG;
+        loop {
+            let mut pending = 0;
+            let ok = unsafe { GetThreadIOPendingFlag(issuer.as_raw_handle(), &mut pending) };
+            assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+            if pending != 0 {
+                super::generate_interrupt();
+                return;
+            }
+            assert!(Instant::now() < deadline, "no pending I/O on fixture thread");
+            std::thread::yield_now();
+        }
+    }
+}

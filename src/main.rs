@@ -22,13 +22,7 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--version" || flag == "-V" => {
             concat!("axio ", env!("CARGO_PKG_VERSION"))
         }
-        (Some(command), None) if command == "demo" => {
-            let prompt = match read_prompt(io::stdin().lock()) {
-                Ok(prompt) => prompt,
-                Err((code, message)) => return report(code, message).into(),
-            };
-            return run_turn(&prompt, demo, io::stdout().lock()).into();
-        }
+        (Some(command), None) if command == "demo" => return run_demo().into(),
         _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
     };
     match writeln!(io::stdout().lock(), "{text}") {
@@ -37,7 +31,20 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_demo() -> u8 {
+    let input = io::stdin().lock();
+    #[cfg(test)]
+    let input = io::BufReader::new(interrupt::Probe(input, 0));
+    let prompt = match read_prompt(input) {
+        Ok(prompt) => prompt,
+        Err((code, message)) => return report(code, message),
+    };
+    run_turn(&prompt, demo, io::stdout().lock())
+}
+
 fn report(code: u8, message: &str) -> u8 {
+    #[cfg(test)]
+    interrupt::enter(interrupt::Phase::Error);
     let _ = writeln!(io::stderr().lock(), "{message}");
     code
 }
@@ -101,6 +108,8 @@ fn run_turn(
 }
 
 fn write_fragment(output: &mut impl Write, text: &str) -> io::Result<()> {
+    #[cfg(test)]
+    interrupt::enter(interrupt::Phase::Output);
     output.write_all(text.as_bytes())?;
     output.flush()
 }

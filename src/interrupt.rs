@@ -40,11 +40,16 @@ fn run_child() -> ! {
 
 #[cfg(windows)]
 fn console_interrupt() -> u64 {
+    io::stdin().read_exact(&mut [0]).unwrap();
+    generate_interrupt()
+}
+
+#[cfg(windows)]
+fn generate_interrupt() -> u64 {
     use windows_sys::Win32::System::Console::{
         CTRL_C_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler,
     };
 
-    io::stdin().read_exact(&mut [0]).unwrap();
     let mut pid = 0;
     // CTRL_C_EVENT targets the entire console. Refuse to signal any other process.
     unsafe {
@@ -144,3 +149,8 @@ fn interrupt_after_first_fragment() {
 }
 
 mod performance;
+mod stdio;
+#[cfg(windows)]
+mod windows;
+
+pub(crate) use stdio::{Phase, Probe, enter};
