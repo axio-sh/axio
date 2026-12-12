@@ -4,9 +4,7 @@ use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE};
 
-#[cfg(test)]
 mod console;
-#[cfg(test)]
 pub(super) use console::Reader;
 
 pub(super) struct Target(OwnedHandle);
@@ -31,30 +29,26 @@ impl Target {
     }
 }
 
-pub(super) fn read(bytes: &mut [u8]) -> io::Result<usize> {
-    #[cfg(test)]
+fn read(bytes: &mut [u8]) -> io::Result<usize> {
     synchronous(io::stdin().as_raw_handle())?;
     io::stdin().lock().read(bytes)
 }
 
 pub(super) fn write(stderr: bool, bytes: &[u8]) -> io::Result<usize> {
-    // All CLI fragments are ASCII. Avoid stdout's line buffer and any implicit
-    // shutdown retry against a full pipe. Only the duplicate is ever closed.
+    // Bypass stdout's line buffer so shutdown cannot retry a cancelled write.
+    // Close only the duplicate, after this operation has completed.
     let handle = if stderr {
         io::stderr().as_handle().try_clone_to_owned()?
     } else {
         io::stdout().as_handle().try_clone_to_owned()?
     };
-    #[cfg(test)]
     if console::console(handle.as_raw_handle()) {
         return console::write(handle.as_raw_handle(), bytes);
     }
-    #[cfg(test)]
     synchronous(handle.as_raw_handle())?;
     File::from(handle).write(bytes)
 }
 
-#[cfg(test)]
 fn synchronous(handle: std::os::windows::io::RawHandle) -> io::Result<()> {
     use windows_sys::Wdk::Storage::FileSystem::{
         FILE_MODE_INFORMATION, FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT,

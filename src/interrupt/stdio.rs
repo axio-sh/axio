@@ -149,6 +149,8 @@ fn child(case: &str) -> ! {
     assert_eq!(flags(), before);
     if let Some(verify) = verify_terminal {
         verify();
+        #[cfg(windows)]
+        super::windows::verify_console_output();
     }
     process::exit(i32::from(code));
 }

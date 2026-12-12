@@ -79,3 +79,37 @@ pub(super) fn monitor(terminal: bool) -> impl FnOnce() + Send + 'static {
         }
     }
 }
+
+pub(super) fn verify_console_output() {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleMode, GetConsoleScreenBufferInfo,
+        ReadConsoleOutputCharacterW,
+    };
+
+    let output = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONOUT$")
+        .unwrap();
+    let handle = output.as_raw_handle();
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    let mut before = 0;
+    unsafe {
+        assert_ne!(GetConsoleMode(handle, &mut before), 0);
+        assert_ne!(GetConsoleScreenBufferInfo(handle, &mut info), 0);
+        assert_ne!(SetStdHandle(STD_OUTPUT_HANDLE, handle), 0);
+    }
+    let (turn, _) = axio_core::turn();
+    let token = turn.stop_token();
+    crate::write_fragment(&mut crate::stdio::Output(&token), "one").unwrap();
+    let (mut text, mut count, mut after) = ([0; 3], 0, 0);
+    unsafe {
+        let pos = info.dwCursorPosition;
+        let read = ReadConsoleOutputCharacterW(handle, text.as_mut_ptr(), 3, pos, &mut count);
+        assert_ne!(read, 0);
+        assert_ne!(GetConsoleMode(handle, &mut after), 0);
+    }
+    assert_eq!(count, 3);
+    assert_eq!(String::from_utf16(&text).unwrap(), "one");
+    assert_eq!(before, after);
+}
