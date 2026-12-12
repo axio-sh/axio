@@ -704,6 +704,7 @@ impl FrontEnd for Term {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axio_core::tool_status::BASH_EXIT_CODE_PREFIX;
     use serde_json::json;
 
     fn tool_lines(
@@ -1126,7 +1127,7 @@ mod tests {
             tool_lines(
                 "Bash",
                 &json!({}),
-                &Err("boom\n[exit code 1]".into()),
+                &Err(format!("boom\n{BASH_EXIT_CODE_PREFIX}1]")),
                 None,
                 false
             ),

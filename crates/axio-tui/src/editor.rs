@@ -366,7 +366,7 @@ impl Editor {
         match key {
             Key::Up => self.menu_selected = self.menu_selected.saturating_sub(1),
             Key::Down => self.menu_selected = (self.menu_selected + 1).min(menu.len() - 1),
-            Key::Ctrl('i') => self.set(&format!("/{name} ")),
+            Key::Ctrl('i') | Key::Tab => self.set(&format!("/{name} ")),
             Key::Esc => self.menu_closed = true,
             Key::Enter => {
                 self.set(&format!("/{name}"));
@@ -431,7 +431,7 @@ impl Editor {
                     return Outcome::Submit("/rewind".into());
                 }
             }
-            Key::Ctrl('i') => self.complete(),
+            Key::Ctrl('i') | Key::Tab => self.complete(),
             Key::Ctrl('o') if self.buf.is_empty() => return Outcome::Submit("/output".into()),
             Key::BackTab => return Outcome::CycleMode,
             Key::Char(c) => self.insert(&c.to_string()),
