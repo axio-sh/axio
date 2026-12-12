@@ -8,7 +8,9 @@ With trees it builds each in its own fresh release target, then measures.
 The runtime measures run in rounds, base and head alternating
 (A B, B A, ...), so drift on the machine falls on both. Prints a markdown
 table, appends it to $GITHUB_STEP_SUMMARY when set, and exits 1 only when a
-blocking measure is over budget. Python 3.9+ standard library only.
+blocking measure is over budget. With --ratchet, a size over its held value
+in bench/ratchet.json exits 1 before the timed rounds, which then cannot
+change the verdict. Python 3.9+ standard library only.
 """
 import argparse
 import fnmatch
@@ -22,6 +24,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ratchet  # noqa: E402
 import run as bench  # noqa: E402
 
 BUDGETS = Path(__file__).resolve().parent / "budgets.json"
@@ -128,9 +131,18 @@ def measure_round(exe, into, a):
                 add(into, f"memory.{name}.{k}", mem[name][k]["samples"])
 
 
+def sizes(exe):
+    return {"size.release_bytes": [exe.stat().st_size]}
+
+
+def over_held(measures, head):
+    """ratchet.py's verdict on the measures taken so far: the rows that fail."""
+    rows = ratchet.check({k: m for k, m in measures.items() if k in head}, head)
+    return [r for r in rows if r["status"] == "fail"]
+
+
 def measure(base_exe, head_exe, a):
-    base = {"size.release_bytes": [base_exe.stat().st_size]}
-    head = {"size.release_bytes": [head_exe.stat().st_size]}
+    base, head = sizes(base_exe), sizes(head_exe)
     for r in range(a.rounds):
         order = [(base_exe, base, "base"), (head_exe, head, "head")]
         for exe, into, name in order if r % 2 == 0 else reversed(order):
@@ -143,6 +155,16 @@ def measure(base_exe, head_exe, a):
             add(base, "tui.idle_wakeups", [base_idle])
             add(head, "tui.idle_wakeups", [head_idle])
     return base, head
+
+
+def compare_binaries(base_exe, head_exe, a):
+    identical = base_exe.read_bytes() == head_exe.read_bytes()
+    if a.ratchet:
+        over = over_held(json.loads(a.ratchet.read_text())["measures"], sizes(head_exe))
+        if over:
+            return sizes(base_exe), sizes(head_exe), identical, over
+    base, head = measure(base_exe, head_exe, a)
+    return base, head, identical, []
 
 
 def cargo_release(tree, target):
@@ -167,8 +189,9 @@ def measure_trees(base_tree, head_tree, target, a):
         head_clean = cargo_release(head_tree, head_target)
         base_exe = base_target / "release" / f"axio{bench.EXE}"
         head_exe = head_target / "release" / f"axio{bench.EXE}"
-        identical = base_exe.read_bytes() == head_exe.read_bytes()
-        base, head = measure(base_exe, head_exe, a)
+        base, head, identical, over = compare_binaries(base_exe, head_exe, a)
+        if over:
+            return base, head, identical, over
         if a.clean_release:
             add(base, "build.clean_release", [base_clean])
             add(head, "build.clean_release", [head_clean])
@@ -178,7 +201,7 @@ def measure_trees(base_tree, head_tree, target, a):
                 elapsed = bench.release_rebuild(tree, {**os.environ, "CARGO_TARGET_DIR": str(dest)}, i)
                 add(into, "incremental.cli/release", [elapsed])
                 bench.log(f"edited build {i + 1}/{a.build_runs} {label}: {elapsed:.1f}s")
-        return base, head, identical
+        return base, head, identical, over
 
 
 def from_report(path):
@@ -219,6 +242,7 @@ def main(argv=None):
     ap.add_argument("--esc-runs", type=int, default=5, help="Esc-to-stopped samples per round")
     ap.add_argument("--session-turns", type=int, default=1000, help="turns in the long session")
     ap.add_argument("--budgets", type=Path, default=BUDGETS)
+    ap.add_argument("--ratchet", type=Path, help="bench/ratchet.json: a size over held fails before the rounds")
     ap.add_argument("--out", type=Path, help="also write the samples as JSON")
     a = ap.parse_args(argv)
     if a.build_runs < 0 or a.idle_seconds < 0:
@@ -227,6 +251,7 @@ def main(argv=None):
         ap.error("--build-runs and --clean-release require --base-tree and --head-tree")
     rules = load_rules(a.budgets)
     notes = []
+    stopped = None
     if a.base_report or a.head_report:
         if not (a.base_report and a.head_report):
             ap.error("--base-report and --head-report go together")
@@ -234,18 +259,23 @@ def main(argv=None):
     else:
         if a.base_tree and a.head_tree:
             target = (a.target_dir or a.head_tree / "target").resolve()
-            base, head, identical = measure_trees(a.base_tree.resolve(), a.head_tree.resolve(), target, a)
+            base, head, identical, over = measure_trees(a.base_tree.resolve(), a.head_tree.resolve(), target, a)
         else:
             if not (a.base and a.head):
                 ap.error("give --base and --head, --base-tree and --head-tree, or two reports")
             for exe in (a.base, a.head):
                 if not exe.is_file() or exe.name != f"axio{bench.EXE}":
                     ap.error(f"{exe}: not a file named axio{bench.EXE}")
-            identical = a.base.read_bytes() == a.head.read_bytes()
-            base, head = measure(a.base.resolve(), a.head.resolve(), a)
+            base, head, identical, over = compare_binaries(a.base.resolve(), a.head.resolve(), a)
         if identical:
             notes.append("Base and head are the same binary, byte for byte.")
-        if not bench.HAS_PTY:
+        if over:
+            stopped = "size over held"
+            for r in over:
+                notes.append(f"**`{r['key']}` is over held** in bench/ratchet.json: head "
+                             f"{ratchet.fmt(r['head'], r['unit'])}, held {ratchet.fmt(r['held'], r['unit'])}. "
+                             "The timed rounds did not run.")
+        elif not bench.HAS_PTY:
             notes.append("Skipped print, tui and memory: they need POSIX selectable pipes or a pseudo-terminal.")
     rows = compare(rules, base, head)
     text = table(rows, notes)
@@ -254,8 +284,11 @@ def main(argv=None):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write("## Speed and size: head against base\n\n" + text)
     if a.out:
-        a.out.write_text(json.dumps({"base": base, "head": head, "rows": rows}, indent=2) + "\n")
-    return 1 if any(r["status"] == "fail" for r in rows) else 0
+        report = {"base": base, "head": head, "rows": rows}
+        if stopped:
+            report["stopped"] = stopped
+        a.out.write_text(json.dumps(report, indent=2) + "\n")
+    return 1 if stopped or any(r["status"] == "fail" for r in rows) else 0
 
 
 if __name__ == "__main__":

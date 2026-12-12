@@ -93,6 +93,88 @@ class Report(unittest.TestCase):
         self.assertIn("**FAIL: over**", text)
 
 
+class StopsOverTheSizeRatchet(unittest.TestCase):
+    """A size over bench/ratchet.json fails before the timed rounds."""
+
+    def run_main(self, held, rounds_ran):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            exes = []
+            for name, size in (("base", 1000), ("head", 2000)):
+                exe = d / name / f"axio{compare.bench.EXE}"
+                exe.parent.mkdir()
+                exe.write_bytes(bytes([len(name)]) * size)
+                exes.append(str(exe))
+            (d / "budgets.json").write_text(json.dumps({"compare": {"measures": RULES}}))
+            (d / "ratchet.json").write_text(json.dumps({"schema": 1, "measures": {
+                "size.release_bytes": {"unit": "bytes", "held": held, "slack": 0, "source": "bench"},
+                "memory.idle_rss": {"unit": "MiB", "held": 4.0, "slack": 0.25, "source": "bench"},
+            }}))
+            out, summary = io.StringIO(), d / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                    mock.patch("sys.stdout", out), \
+                    mock.patch.object(run, "bench_idle_wakeups", return_value=(0, 0)), \
+                    mock.patch.object(compare, "measure_round", side_effect=lambda *a: rounds_ran.append(a)):
+                code = compare.main(["--base", exes[0], "--head", exes[1], "--rounds", "1",
+                                     "--budgets", str(d / "budgets.json"), "--ratchet", str(d / "ratchet.json"),
+                                     "--out", str(d / "compare.json")])
+            return code, out.getvalue(), summary.read_text(), json.loads((d / "compare.json").read_text())
+
+    def test_a_size_over_held_stops_before_the_rounds(self):
+        rounds = []
+        code, text, summary, report = self.run_main(held=1500, rounds_ran=rounds)
+        self.assertEqual(code, 1)
+        self.assertEqual(rounds, [])
+        # The size row keeps today's format, base bytes to head bytes with the bucket.
+        self.assertIn("| `size.release_bytes` | block | 1,000 B (1) | 2,000 B (1) | +1,000 B (+100.0%) |", text)
+        self.assertIn("over held", text)
+        self.assertIn(text.strip(), summary)
+        self.assertEqual(report["stopped"], "size over held")
+        self.assertEqual(report["head"], {"size.release_bytes": [2000]})
+
+    def test_a_size_within_held_runs_the_rounds(self):
+        rounds = []
+        _, _, _, report = self.run_main(held=2000, rounds_ran=rounds)
+        self.assertEqual(len(rounds), 2)  # base and head, one round
+        self.assertNotIn("stopped", report)
+
+    def test_tree_size_check_precedes_rounds_and_rebuilds(self):
+        def build(tree, target):
+            exe = target / "release" / f"axio{run.EXE}"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"x" * 2000)
+            return 1.0
+
+        for held in (1999, 2000):
+            with self.subTest(held=held), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                limit, out = root / "ratchet.json", root / "compare.json"
+                limit.write_text(json.dumps({"measures": {
+                    "size.release_bytes": {"unit": "bytes", "held": held, "slack": 0, "source": "bench"},
+                }}))
+                with mock.patch.object(compare, "cargo_release", side_effect=build), \
+                     mock.patch.object(compare, "measure_round") as sample, \
+                     mock.patch.object(run, "bench_idle_wakeups", return_value=(0, 0)) as idle, \
+                     mock.patch.object(run, "release_rebuild", return_value=1.0) as edit, \
+                     mock.patch("sys.stdout"):
+                    code = compare.main(["--base-tree", str(root / "base"), "--head-tree", str(root / "head"),
+                                         "--rounds", "1", "--build-runs", "4", "--ratchet", str(limit),
+                                         "--out", str(out)])
+                report = json.loads(out.read_text())
+                if held < 2000:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(report["stopped"], "size over held")
+                    self.assertEqual(report["head"], {"size.release_bytes": [2000]})
+                    sample.assert_not_called()
+                    idle.assert_not_called()
+                    edit.assert_not_called()
+                else:
+                    self.assertEqual(code, 0)
+                    self.assertNotIn("stopped", report)
+                    self.assertEqual(sample.call_count, 2)
+                    self.assertEqual(edit.call_count, 8)
+
+
 class Budgets(unittest.TestCase):
     def test_existing_compare_rules_keep_their_level_and_slack(self):
         rules = compare.load_rules()
@@ -330,12 +412,13 @@ class Measurements(unittest.TestCase):
                 exe.write_text(tree.name)
                 return 9.0 if tree == base else 10.0
 
-            args = SimpleNamespace(clean_release=True, build_runs=0)
+            args = SimpleNamespace(clean_release=True, build_runs=0, ratchet=None)
             with mock.patch("compare.subprocess.check_output", return_value="x86_64-unknown-linux-gnu\n"), \
                  mock.patch("compare.subprocess.run") as fetch, \
                  mock.patch.object(compare, "cargo_release", side_effect=build) as prime, \
                  mock.patch.object(compare, "measure", return_value=({}, {})):
-                a, b, _ = compare.measure_trees(base, head, root / "target", args)
+                a, b, _, over = compare.measure_trees(base, head, root / "target", args)
+            self.assertEqual(over, [])
             self.assertEqual(prime.call_count, 2)
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual(fetch.call_args.args[0],

@@ -256,7 +256,10 @@ down:
   baseline. The head's median may not pass `held + slack`; the slack covers
   the runner's noise (about 0.2 MiB between two runs of one build). Timings
   are not held: they vary between hosted runners far more than a ratchet
-  could bear, so they stay fenced by the comparison alone.
+  could bear, so they stay fenced by the comparison alone. The size is known
+  as soon as the head is built, so `compare.py --ratchet bench/ratchet.json`
+  fails a size over `held` there, before the timed rounds; `ratchet.py` then
+  judges only the measures taken.
 - **Per-turn overhead** is the system prompt plus the tool list that every
   request carries, for the built-in `minimal` and `standard` profiles in an
   empty project, at four bytes a token (as `/context` and compaction
