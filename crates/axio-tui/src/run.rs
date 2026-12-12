@@ -1019,6 +1019,7 @@ pub fn run(launch: crate::Launch) -> Result<(), String> {
                         false
                     }
                 };
+                term.flush_reads();
                 let line = turn_line(
                     &term,
                     &agent,
