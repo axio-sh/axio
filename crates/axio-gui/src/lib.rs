@@ -30,6 +30,9 @@ mod window;
 use axio_core::session;
 use std::path::Path;
 
+#[allow(dead_code)]
+mod acp;
+
 pub const USAGE: &str = "Usage: axio gui [-s <session>] [--theme light|dark]
 
 Opens a saved session in the desktop app, read-only: by its file or its id,
