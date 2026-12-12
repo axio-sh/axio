@@ -19,6 +19,7 @@
 // stays unused until then; the model is still tested.
 #[allow(dead_code)]
 mod appearance;
+pub mod diff;
 pub mod highlight;
 
 pub mod bench;
