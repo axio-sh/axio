@@ -806,26 +806,35 @@ mod tests {
     fn a_file_link_opens_exactly_the_file_that_was_checked() {
         // Daybreak P1: the link was rebuilt from the shown text with only
         // spaces escaped, so `run.command#note` opened `run.command`.
-        let dir = std::env::temp_dir().join(format!("axio-osc-uri-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("axio-osc-uri-50%-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["notes#1.txt", "q?x=1.md", "50%.md", "café.md"] {
+        for name in ["notes#1.txt", "q=x.md", "50%.md", "café.md"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
-        let root = dir.canonicalize().unwrap().display().to_string();
+        let root = file_uri(&dir.canonicalize().unwrap()).unwrap();
+        assert!(root.ends_with(&format!("/axio-osc-uri-50%25-{}", std::process::id())));
         let target = |shown: &str| {
             let out = linkify(&format!("./{shown}"), &dir);
             let start = out.find("\u{1b}]8;;").expect(shown) + 5;
             out[start..start + out[start..].find('\u{1b}').unwrap()].to_string()
         };
-        assert_eq!(
-            target("notes#1.txt"),
-            format!("file://{root}/notes%231.txt")
-        );
-        assert_eq!(target("q?x=1.md"), format!("file://{root}/q%3Fx%3D1.md"));
-        assert_eq!(target("50%.md"), format!("file://{root}/50%25.md"));
-        assert_eq!(target("café.md"), format!("file://{root}/caf%C3%A9.md"));
+        assert_eq!(target("notes#1.txt"), format!("{root}/notes%231.txt"));
+        assert_eq!(target("q=x.md"), format!("{root}/q%3Dx.md"));
+        assert_eq!(target("50%.md"), format!("{root}/50%25.md"));
+        assert_eq!(target("café.md"), format!("{root}/caf%C3%A9.md"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Windows cannot create a filename containing '?'. Exercise the encoder
+    // directly with a known path, independent of the temporary directory.
+    #[test]
+    fn file_uri_keeps_question_marks_in_the_filename() {
+        #[cfg(unix)]
+        let (path, uri) = ("/a b/q?x=1.md", "file:///a%20b/q%3Fx%3D1.md");
+        #[cfg(not(unix))]
+        let (path, uri) = (r"\\?\C:\a b\q?x=1.md", "file:///C:/a%20b/q%3Fx%3D1.md");
+        assert_eq!(file_uri(std::path::Path::new(path)).as_deref(), Some(uri));
     }
 
     #[test]
@@ -871,7 +880,7 @@ mod tests {
 
     #[test]
     fn tool_text_links_a_url_and_an_existing_path() {
-        let dir = std::env::temp_dir().join(format!("axio-osc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("axio-osc-50%-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("notes.txt");
@@ -883,8 +892,8 @@ mod tests {
             .replace("\u{1b}]8;;https://x.dev/a\u{1b}\\", "")
             .replace("\u{1b}]8;;\u{1b}\\", "");
         // The link names the resolved path that was checked.
-        let real = file.canonicalize().unwrap().display().to_string();
-        let visible = visible.replace(&format!("\u{1b}]8;;file://{real}\u{1b}\\"), "");
+        let real = file_uri(&file.canonicalize().unwrap()).unwrap();
+        let visible = visible.replace(&format!("\u{1b}]8;;{real}\u{1b}\\"), "");
         assert_eq!(visible, line);
         assert!(out.contains("\u{1b}]8;;https://x.dev/a\u{1b}\\"), "{out:?}");
         assert!(out.contains("\u{1b}]8;;file://"), "{out:?}");
