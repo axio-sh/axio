@@ -6,8 +6,10 @@ name: bench
 # Clean build times are reported on main, nightly, and for build-input changes.
 # New wall-time rows warn. Idle wakeups, the existing runtime budgets, and
 # bench/ratchet.json still gate the job.
+# Drafts run when marked ready or labelled full-ci.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "*.md"
       - "docs/**"
@@ -41,6 +43,10 @@ jobs:
     # Linux only: it runs every measure (the terminal ones need a pty, which
     # Windows lacks), and one job keeps the queue short. Hosted runners are
     # free for this public repository, macOS included.
+    if: >-
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
