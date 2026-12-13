@@ -182,7 +182,7 @@ impl Turn {
 /// error. The provider bounds each item's size, because Core keeps the
 /// content of open items to report it on completion.
 pub struct Stream<'a> {
-    state: &'a State,
+    state: &'a Arc<State>,
     emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
     open: Vec<(ItemId, Item)>,
     /// Completed items, kept only for the transcript of a turn with tools,
@@ -194,7 +194,7 @@ pub struct Stream<'a> {
 
 impl<'a> Stream<'a> {
     fn new(
-        state: &'a State,
+        state: &'a Arc<State>,
         emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
         next: u32,
         keep: bool,
@@ -212,6 +212,13 @@ impl<'a> Stream<'a> {
     /// Observe a stop between input chunks without emitting text or replacing a wake.
     pub fn check(&self) -> Result<(), Stop> {
         self.state.check()
+    }
+
+    /// Lets a provider that blocks on I/O register a wake for cancellation.
+    /// The sink may register its own wake while it writes, which replaces
+    /// the provider's, so register again before each blocking call.
+    pub fn stop_token(&self) -> StopToken {
+        StopToken(Arc::downgrade(self.state))
     }
 
     /// Offers one event and records an output failure if the sink rejects it.

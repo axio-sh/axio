@@ -6,8 +6,8 @@ turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
 wire encoding and decoding, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
-the HTTPS transport, the built-in file tools, the session store, the
-process door and the shell tool. The
+the HTTPS transport, the Responses provider, the built-in file tools,
+the session store, the process door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
 terminal renderer. All five packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
@@ -56,20 +56,31 @@ does not run tools yet.
 
 ## Offline Responses codec
 
-The adapter supports a narrow subset of the
-[Responses stream](https://developers.openai.com/api/reference/resources/responses/streaming-events).
-It has no endpoint, HTTP client, credential source or user command.
-`request` encodes one nonblank UTF-8 prompt with streaming enabled,
-storage disabled and a 1,024-token output limit. The caller must approve
-the model. Model and response identifiers are nonempty, at most 256
-visible ASCII bytes. Even at six escaped bytes per input byte, the
-65,536-byte prompt, model and fixed JSON envelope fit within 512 KiB.
+The adapter supports a subset of the
+[Responses stream](https://developers.openai.com/api/reference/resources/responses/streaming-events)
+without I/O. It has no endpoint, HTTP client or credential source; the
+[provider](#responses-provider) supplies those. Model, response, item
+and call identifiers are nonempty, at most 256 visible ASCII bytes.
 
-`decode` replays already available byte slices inside a synchronous
-Core provider. It checks for a stop before reading another chunk, during
-long chunks and at complete events. A blocked iterator cannot be
-interrupted by these checks. A future transport must own its wake,
-timeouts and shutdown separately.
+**Requests.** `encode` takes the model, an optional prompt cache key,
+an output token limit and whether to ask for reasoning, the tool
+declarations and the transcript: user text, assistant messages,
+reasoning to replay, function calls and their outputs. Streaming is on
+and storage is off. Tools are function definitions with their JSON
+parameters and strict mode off, because Core checks arguments itself.
+Asking for reasoning adds reasoning summaries and the encrypted
+reasoning content that later requests send back. Settings and tools
+come before the input, so each request of a turn begins with the bytes
+of the one before, up to its last input item. Invalid names, ids or
+settings are refused before encoding, and the body is capped at 16 MiB
+as it is written. The older `request` still encodes one nonblank prompt
+of at most 65,536 bytes with a 1,024-token output limit.
+
+**Decoding.** A `Decoder` takes the body one chunk at a time inside a
+Core provider and writes into Core's `Stream`. It checks for a stop
+during long chunks and before each event, and returns the reply at the
+terminal event without reading further. `decode` replays chunks that
+are already available the same way.
 
 - The [SSE framer](../crates/axio-openai/src/sse.rs) accepts a single
   initial BOM, LF, CR and CRLF, comments and joined data lines. It
@@ -78,28 +89,46 @@ timeouts and shutdown separately.
   optional LF counts only against the 4 MiB consumed body limit.
 - The [event reducer](../crates/axio-openai/src/events.rs) checks
   consecutive sequence numbers, matching event names when present,
-  response and item identities, indexes and ordered transitions. It
-  accepts one optional opaque reasoning item, then one assistant
-  message with one output text part. Reasoning is never printed.
+  response and item identities, indexes and ordered transitions within
+  each item. A reply has up to 64 output items, added at consecutive
+  output indexes. Their events may interleave and they may finish in
+  any order. Each item becomes a Core item when it is added:
+  - reasoning, whose summary parts stream as one Core reasoning text
+    joined by blank lines. Its encrypted content stays opaque and is
+    returned with the reply for replay;
+  - an assistant message with one output text part. A refusal part
+    ends the reply as a refusal;
+  - a function call, whose arguments stream as Core tool call deltas.
   Reject unsupported actions and unknown events. Ignore additive fields.
-- Each admitted text delta goes directly to the fallible consumer.
-  Bound cumulative output at 256 KiB. Compare repeated snapshots by
-  byte count and an incremental, non-cryptographic fingerprint. This
-  detects ordinary discrepancies without retaining or replaying a
-  transcript. It cannot prove equality against a deliberate collision.
-  Each snapshot still has to fit inside its own frame.
-- Stop at the first valid `response.completed` with meaningful output.
-  Do not read ahead for connection close. Optional usage is provisional
-  until Core accepts the turn. Cached and reasoning tokens are subsets.
-  Refusal, incomplete output, provider failure, invalid data and early
-  EOF are distinct errors. They contain no raw payloads. Already
-  delivered text cannot be withdrawn. Core still decides any race
-  with cancellation or output failure.
+- Each admitted delta goes directly to the fallible consumer. Bound the
+  cumulative text, arguments and summaries at 256 KiB. Compare each
+  repeated snapshot (the done events, each finished item and the
+  completed response's output) by byte count and an incremental 64-bit
+  FNV-1a fingerprint. This detects ordinary discrepancies without
+  retaining a transcript. It cannot prove equality against a deliberate
+  collision. Each snapshot still has to fit inside its own frame.
+- Stop at the first valid `response.completed` whose items all
+  finished, with at least one message or call and meaningful text in
+  each message. Do not read ahead for connection close. The reply
+  carries optional usage and the reasoning to replay, in start order.
+  Usage is provisional until Core accepts the turn. Cached and
+  reasoning tokens are subsets. Refusal, incomplete output, provider
+  failure, invalid data, limits and early EOF are distinct errors. They
+  contain no raw payloads. Already delivered text cannot be withdrawn,
+  and an item still open after an error is Core's to complete. Core
+  still decides any race with cancellation or output failure.
 
-The [offline tests](../crates/axio-openai/src/tests.rs) split a synthetic
-stream at every byte boundary, exercise simultaneous failures and check
-exact and excessive byte counts. Transport and terminal safety for
-untrusted output must be verified before any real provider is connected.
+The decoder writes Core items directly rather than its own event types.
+Core's `Stream` is already a provider-neutral sink of item starts,
+deltas and completions with stop checks, and the codec's tests drive
+it through Core turns.
+
+The [offline tests](../crates/axio-openai/src/tests.rs) split synthetic
+streams at every byte boundary, exercise simultaneous failures and check
+exact and excessive byte counts. The [stream fixtures](../crates/axio-openai/tests/fixtures/README.md)
+cover text, reasoning, one and several tool calls, an error event and an
+incomplete reply; [item tests](../crates/axio-openai/src/tests/items.rs)
+decode each one at many chunk sizes and reorder and corrupt them.
 
 ## HTTPS transport
 
@@ -126,6 +155,54 @@ names the TLS library, so the Linux backend can change after
 measurement. The [tests](../crates/axio-runtime/src/tests.rs) run
 loopback servers with a synthetic certificate authority and cancel
 every phase.
+
+## Responses provider
+
+[`Responses`](../crates/axio-runtime/src/provider/mod.rs) in the runtime
+is a provider for `Turn::run_steps`. For each step it maps the turn's
+transcript to the codec's input, sends one POST with `Runtime::fetch`
+and feeds each body chunk to a decoder, so items reach Core as they
+arrive. It returns at the terminal event and drops the response, which
+closes the connection. Usage per reply is kept on the provider, since
+Core has no place for it yet. The CLI does not offer it yet.
+
+- **Cancellation.** Core's stop token is bridged to the request's
+  `Cancel`. The provider registers the wake before fetching and before
+  each chunk, because a sink that blocks registers its own wake while it
+  writes. Interrupting the turn cancels lookup, connect, the handshake,
+  the wait for the head or the body read, and the turn ends cancelled
+  rather than failed.
+- **Reasoning replay.** With reasoning on, each reply's encrypted
+  reasoning is kept for the rest of the turn. A later request sends the
+  n-th reasoning item of the transcript back with its encrypted content
+  only if it is the n-th one decoded and its text is unchanged.
+  Otherwise it is left out. Step 1 starts a new turn.
+- **Credentials.** `Key::from_env` reads `OPENAI_API_KEY`, which only
+  this provider reads. A key must be visible ASCII, cannot be printed
+  and travels only in the authorization header to the configured
+  endpoint. The endpoint defaults to the official one and can name a
+  compatible server. It must use HTTPS, or plain HTTP to a loopback
+  address or `localhost`. Redirects are reported, never followed.
+- **Failures.** A step that fails ends the turn with `Stop::Provider`,
+  and `failure` says why: a missing key or refused endpoint, a request
+  that cannot be encoded, a transport failure by kind and phase, a
+  redirect, an error status, a success without an event stream, a
+  refusal, an incomplete reply, a failure the stream reported, a
+  protocol break, a size limit or a body that ended early. An error
+  status is classified as authentication, rate limit, quota, context
+  length, invalid request, overload, server error or other, from the
+  status and the error's structured code in the first 16 KiB of the
+  body. The message text is never read, and nothing reported holds the
+  body or the key.
+
+The [tests](../crates/axio-runtime/src/provider/tests.rs) run a loopback
+server that replays the synthetic streams in small chunks. One runs the
+file tools through three requests (read, edit, answer) and checks every
+request's headers and body, the reasoning replay and the byte-stable
+prefix. Others cancel during lookup, while waiting for the head and
+while reading the body, refuse a redirect and unsafe endpoints, classify
+each failure and check that no failure or debug output shows the key.
+No test reads the environment's key or leaves loopback.
 
 ## File tools
 

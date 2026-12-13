@@ -46,6 +46,7 @@ pub mod files;
 mod lookup;
 mod mailbox;
 pub mod process;
+pub mod provider;
 pub mod session;
 pub mod shell;
 mod tls;

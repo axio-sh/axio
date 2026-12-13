@@ -1,0 +1,69 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_edit","object":"response","created_at":1765700000,"status":"in_progress","model":"fixture-model","output":[],"usage":null},"sequence_number":0}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_edit","object":"response","created_at":1765700000,"status":"in_progress","model":"fixture-model","output":[],"usage":null},"sequence_number":1}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_edit","type":"reasoning","summary":[]},"sequence_number":2}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","item_id":"rs_edit","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""},"sequence_number":3}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_edit","output_index":0,"summary_index":0,"delta":"Changing ","sequence_number":4}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_edit","output_index":0,"summary_index":0,"delta":"one to two.","sequence_number":5}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","item_id":"rs_edit","output_index":0,"summary_index":0,"text":"Changing one to two.","sequence_number":6}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","item_id":"rs_edit","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"Changing one to two."},"sequence_number":7}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_edit","type":"reasoning","summary":[{"type":"summary_text","text":"Changing one to two."}],"encrypted_content":"synthetic-encrypted-reasoning-3"},"sequence_number":8}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_edit","type":"message","status":"in_progress","content":[],"role":"assistant"},"sequence_number":9}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","item_id":"msg_edit","output_index":1,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""},"sequence_number":10}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_edit","output_index":1,"content_index":0,"delta":"Editing ","logprobs":[],"sequence_number":11}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_edit","output_index":1,"content_index":0,"delta":"notes.txt.","logprobs":[],"sequence_number":12}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","item_id":"msg_edit","output_index":1,"content_index":0,"text":"Editing notes.txt.","logprobs":[],"sequence_number":13}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","item_id":"msg_edit","output_index":1,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"Editing notes.txt."},"sequence_number":14}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_edit","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Editing notes.txt."}],"role":"assistant"},"sequence_number":15}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":2,"item":{"id":"fc_edit","type":"function_call","status":"in_progress","arguments":"","call_id":"call_edit","name":"edit_file"},"sequence_number":16}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_edit","output_index":2,"delta":"{\"path\":\"notes.txt\",","sequence_number":17}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_edit","output_index":2,"delta":"\"old_text\":\"one\",","sequence_number":18}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_edit","output_index":2,"delta":"\"new_text\":\"two\"}","sequence_number":19}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_edit","output_index":2,"arguments":"{\"path\":\"notes.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}","sequence_number":20}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":2,"item":{"id":"fc_edit","type":"function_call","status":"completed","arguments":"{\"path\":\"notes.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}","call_id":"call_edit","name":"edit_file"},"sequence_number":21}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_edit","object":"response","created_at":1765700000,"status":"completed","model":"fixture-model","output":[{"id":"rs_edit","type":"reasoning","summary":[{"type":"summary_text","text":"Changing one to two."}],"encrypted_content":"synthetic-encrypted-reasoning-3"},{"id":"msg_edit","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Editing notes.txt."}],"role":"assistant"},{"id":"fc_edit","type":"function_call","status":"completed","arguments":"{\"path\":\"notes.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}","call_id":"call_edit","name":"edit_file"}],"usage":{"input_tokens":420,"input_tokens_details":{"cached_tokens":310},"output_tokens":52,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":472}},"sequence_number":22}
+

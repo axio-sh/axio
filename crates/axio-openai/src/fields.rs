@@ -1,7 +1,6 @@
 //! Decoding constraints shared by event fields and terminal snapshots.
 
 use std::borrow::Cow;
-use std::hash::{DefaultHasher, Hasher};
 use std::marker::PhantomData;
 
 use serde::de::value::MapAccessDeserializer;
@@ -39,16 +38,37 @@ where
     Ok(Option::<Object<T>>::deserialize(deserializer)?.map(|v| v.0))
 }
 
-// At most one opaque reasoning item and one assistant message. Bound
-// the collection before deserializing any additional items.
-pub(super) fn snapshot<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+/// The most output items in one reply, and the most summary parts in one
+/// reasoning item.
+pub(super) const ITEM_LIMIT: usize = 64;
+
+pub(super) fn outputs<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    struct Snapshot<T>(PhantomData<T>);
+    bounded::<ITEM_LIMIT, _, _>(deserializer)
+}
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Snapshot<T> {
+// A message has one content part. Two leave room to reject the second
+// after it is read.
+pub(super) fn content<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    bounded::<2, _, _>(deserializer)
+}
+
+// Bound the collection before deserializing any additional items.
+fn bounded<'de, const N: usize, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Snapshot<const N: usize, T>(PhantomData<T>);
+
+    impl<'de, const N: usize, T: Deserialize<'de>> Visitor<'de> for Snapshot<N, T> {
         type Value = Vec<T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,10 +77,14 @@ where
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut items = Vec::new();
-            while items.len() < 2 {
+            while items.len() < N {
                 let Some(Object(item)) = seq.next_element()? else {
                     return Ok(items);
                 };
+                // Most snapshots hold one item; grow normally after that.
+                if items.capacity() == 0 {
+                    items.reserve_exact(1);
+                }
                 items.push(item);
             }
             if seq.next_element::<de::IgnoredAny>()?.is_some() {
@@ -70,29 +94,33 @@ where
         }
     }
 
-    deserializer.deserialize_seq(Snapshot(PhantomData))
+    deserializer.deserialize_seq(Snapshot::<N, T>(PhantomData))
 }
 
 // Compare repeated snapshots without storing the transcript. This detects
-// inconsistencies, not forgery. Feed identical units regardless of delta splits.
-#[derive(Default)]
+// inconsistencies, not forgery. Feed identical units regardless of delta
+// splits. A 64-bit FNV-1a digest keeps every snapshot record small.
+#[derive(PartialEq)]
 pub(super) struct Text {
     pub(super) bytes: usize,
-    digest: DefaultHasher,
+    digest: u64,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            digest: 0xcbf2_9ce4_8422_2325,
+        }
+    }
 }
 
 impl Text {
     pub(super) fn append(&mut self, value: &str) {
         self.bytes += value.len();
         for byte in value.bytes() {
-            self.digest.write_u8(byte);
+            self.digest = (self.digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
-    }
-}
-
-impl PartialEq for Text {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes && self.digest.finish() == other.digest.finish()
     }
 }
 
@@ -106,3 +134,7 @@ impl<'de> Deserialize<'de> for Text {
         Ok(text)
     }
 }
+
+/// A string field that borrows from the frame unless it has escapes.
+#[derive(serde::Deserialize)]
+pub(super) struct Str<'a>(#[serde(borrow)] pub(super) Cow<'a, str>);
