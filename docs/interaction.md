@@ -440,8 +440,8 @@ are p95 over at least 30 runs.
 
 ## Open questions
 
-1. **Replay emulator.** Write a minimal one, or take a development
-   dependency, which needs approval.
+1. **Replay emulator.** Settled: tests use `vt100` as a development-only
+   dependency ([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator)).
 2. **Partial approval.** Can one approval accept some hunks of an edit?
 3. **Warm-up.** Should typing the first prompt open the connection early?
 4. **Guard window.** Is 300 ms right? Measure with real typing.

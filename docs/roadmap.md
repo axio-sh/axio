@@ -257,8 +257,9 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-Proposed in order. Number 1 is merged. Numbers 2, 5 and 9 can start
-now, as can the measurement track. These ten reach the start of
+Proposed in order. Numbers 1, 2, 3, 5 and 8 are merged, with the
+size ledger and allocation counters. Number 4 is in progress, and
+number 9 can start now. These ten reach the start of
 Stage 05. Stage 07 then needs session resume, instructions, basic
 compaction, a second provider, the scenario fixture and removal of
 `demo`.
@@ -273,5 +274,5 @@ compaction, a second provider, the scenario fixture and removal of
 | 6 | `feat(cli): run headless tasks with approvals and json events` | `axio ask` runs scripted multi-step tasks | 3, 4 | Exit codes unchanged |
 | 7 | `feat(providers): stream responses from the first approved provider` | First live answer | 5, 6, spending cap | Links the codec into the CLI |
 | 8 | `feat(session): record sessions as checksummed append-only logs` | Headless runs can be resumed | 2 | Fault injection |
-| 9 | `feat(term): render an inline transcript with replayable fixtures` | Renderer verified on recorded streams | 1 | Development dependency for a terminal emulator in tests |
+| 9 | `feat(term): render an inline transcript with replayable fixtures` | Renderer verified on recorded streams | 1 | Development dependency for a terminal emulator in tests ([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator)) |
 | 10 | `feat(term): add an interactive prompt with interrupts and diff approval` | `axio` opens an interactive session | 6, 9 | Starts Stage 05 |
