@@ -159,6 +159,8 @@ pub(crate) mod theme {
     pub const OUTPUT: Style = Style::PLAIN;
     pub const NOTICE: Style = Style::PLAIN.dim();
     pub const FOLD: Style = Style::PLAIN.dim();
+    pub const HINT: Style = Style::PLAIN.dim();
+    pub const PLACEHOLDER: Style = Style::PLAIN.dim();
 }
 
 #[cfg(test)]

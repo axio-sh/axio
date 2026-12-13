@@ -61,9 +61,11 @@ dependencies = [
 name = "axio-term"
 version = "0.0.1"
 dependencies = [
+ "libc",
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+ "windows-sys",
 ]
 
 [[package]]

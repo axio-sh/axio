@@ -443,3 +443,207 @@ fn every_style_is_closed_at_line_ends_and_frame_ends() {
         "the failure style was used"
     );
 }
+
+/// The emulator's screen rows and cursor after `bytes`.
+fn screen(bytes: &[u8], size: Size) -> (Vec<String>, (u16, u16)) {
+    let rows = NonZeroU16::new(size.rows).unwrap();
+    let cols = NonZeroU16::new(size.cols).unwrap();
+    let mut parser = vt100::Parser::new(rows, cols, 0);
+    parser.process(bytes);
+    let screen = parser.screen();
+    let mut lines: Vec<String> = screen.rows(0, size.cols).collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    (lines, screen.cursor_position())
+}
+
+#[test]
+fn the_cursor_rests_at_the_edit_point_between_frames() {
+    let mut transcript = Transcript::new();
+    let read = transcript.activity("Reading 6 files");
+    let mut inline = Inline::new(size(30, 10), Capabilities::default());
+    let editor = [
+        Span::new("› ", Style::PLAIN),
+        Span::new("漢字 ok", Style::PLAIN),
+    ];
+    let status = [Span::new("idle", Style::PLAIN.dim())];
+    inline.set_footer(&[&editor, &status]);
+    inline.set_cursor(Some(Cursor { row: 0, column: 6 }));
+    let mut out = draw(&mut inline, &mut transcript);
+    assert_eq!(
+        screen(&out, inline.size()),
+        (
+            vec![
+                "• Reading 6 files".into(),
+                "› 漢字 ok".into(),
+                "idle".into()
+            ],
+            (1, 6)
+        )
+    );
+
+    // Moving the cursor alone writes only cursor movement.
+    inline.set_cursor(Some(Cursor { row: 0, column: 2 }));
+    let frame = draw(&mut inline, &mut transcript);
+    assert!(
+        frame
+            .iter()
+            .all(|&byte| byte != b' ' && !byte.is_ascii_lowercase())
+    );
+    out.extend(frame);
+    assert_eq!(screen(&out, inline.size()).1, (1, 2));
+    assert!(draw(&mut inline, &mut transcript).is_empty());
+
+    // A change above the footer returns to it afterwards.
+    transcript.set_title(read, "Reading 7 files");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(
+        screen(&out, inline.size()),
+        (
+            vec![
+                "• Reading 7 files".into(),
+                "› 漢字 ok".into(),
+                "idle".into()
+            ],
+            (1, 2)
+        )
+    );
+
+    // Committed lines go above the live region; the cursor follows it.
+    transcript.finish(read, Outcome::Done);
+    let text = transcript.text();
+    transcript.append(text, "one\ntwo\nthr");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(
+        screen(&out, inline.size()),
+        (
+            vec![
+                "• Reading 7 files".into(),
+                "one".into(),
+                "two".into(),
+                "thr".into(),
+                "› 漢字 ok".into(),
+                "idle".into()
+            ],
+            (4, 2)
+        )
+    );
+
+    // Without a cursor it rests at the start of the live region again.
+    inline.set_cursor(None);
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(screen(&out, inline.size()).1, (3, 0));
+}
+
+#[test]
+fn a_cursor_in_a_folded_footer_row_rests_at_the_region_start() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(30, 4), Capabilities::default());
+    let rows: Vec<[Span; 1]> = ["a", "b", "c"]
+        .iter()
+        .map(|text| [Span::new(text, Style::PLAIN)])
+        .collect();
+    let rows: Vec<&[Span]> = rows.iter().map(|row| &row[..]).collect();
+    inline.set_footer(&rows);
+    inline.set_cursor(Some(Cursor { row: 2, column: 1 }));
+    let out = draw(&mut inline, &mut transcript);
+    assert_eq!(
+        screen(&out, inline.size()),
+        (vec!["b".into(), "c".into()], (1, 1))
+    );
+    inline.set_cursor(Some(Cursor { row: 0, column: 1 }));
+    let mut all = out;
+    all.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(screen(&all, inline.size()).1, (0, 0));
+    // A column past the edge stays on the last one.
+    inline.set_cursor(Some(Cursor { row: 1, column: 99 }));
+    all.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(screen(&all, inline.size()).1, (0, 29));
+}
+
+#[test]
+fn a_resize_with_the_cursor_in_the_footer_never_moves_above_the_region() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let mut out = b"$ earlier shell output\r\n".to_vec();
+    let text = transcript.text();
+    transcript.append(text, "streaming answer");
+    let editor = [Span::new("› draft", Style::PLAIN)];
+    inline.set_footer(&[&editor]);
+    inline.set_cursor(Some(Cursor { row: 0, column: 7 }));
+    out.extend(draw(&mut inline, &mut transcript));
+
+    inline.resize(size(30, 10));
+    let frame = draw(&mut inline, &mut transcript);
+    assert!(frame.starts_with(b"\x1b[A\r\r\x1b[J"), "{frame:?}");
+    out.extend(frame);
+    let narrow = Size { cols: 30, rows: 10 };
+    assert_eq!(
+        screen(&out, narrow),
+        (
+            vec![
+                "$ earlier shell output".into(),
+                "streaming answer".into(),
+                "› draft".into()
+            ],
+            (2, 7)
+        )
+    );
+}
+
+#[test]
+fn leaving_erases_the_live_region_and_the_next_draw_starts_again() {
+    let mut transcript = Transcript::new();
+    transcript.prompt("committed");
+    let read = transcript.activity("Reading 6 files");
+    let mut inline = Inline::new(size(30, 10), Capabilities::default());
+    let editor = [Span::new("› draft", Style::PLAIN)];
+    inline.set_footer(&[&editor]);
+    inline.set_cursor(Some(Cursor { row: 0, column: 7 }));
+    let mut out = draw(&mut inline, &mut transcript);
+
+    inline.leave();
+    assert!(inline.is_pending());
+    assert!(inline.flush(&mut out).unwrap());
+    assert_eq!(
+        screen(&out, inline.size()),
+        (vec!["› committed".into()], (1, 0))
+    );
+    assert!(inline.flush(&mut out).unwrap(), "nothing more to send");
+
+    // The shell prints while Axio is suspended; then it draws again.
+    out.extend(b"[1]+ Stopped\r\n$ fg\r\n");
+    transcript.set_title(read, "Reading 7 files");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(
+        screen(&out, inline.size()),
+        (
+            vec![
+                "› committed".into(),
+                "[1]+ Stopped".into(),
+                "$ fg".into(),
+                "• Reading 7 files".into(),
+                "› draft".into()
+            ],
+            (4, 7)
+        )
+    );
+}
+
+#[test]
+fn plain_mode_ignores_the_cursor_and_leaving() {
+    let caps = Capabilities {
+        plain: true,
+        ..Capabilities::default()
+    };
+    let mut transcript = Transcript::new();
+    transcript.prompt("Fix the build");
+    let mut inline = Inline::new(size(40, 10), caps);
+    inline.set_cursor(Some(Cursor { row: 0, column: 4 }));
+    let out = draw(&mut inline, &mut transcript);
+    assert_eq!(out, b"\xe2\x80\xba Fix the build\n");
+    inline.leave();
+    assert!(!inline.is_pending());
+    assert!(draw(&mut inline, &mut transcript).is_empty());
+}

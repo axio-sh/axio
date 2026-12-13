@@ -7,20 +7,34 @@
 //! region at the bottom is redrawn, by changed cells. Text from models and
 //! tools is made terminal-safe when it enters the transcript.
 //!
-//! The package depends on no other Axio package. It reads no input and
-//! changes no terminal mode beyond those a frame sets and resets itself:
-//! raw mode, key decoding, the prompt editor and restoring the terminal
-//! belong to the host, which places its own rows below the transcript
-//! with [`Inline::set_footer`].
+//! [`Terminal`] puts the terminal into raw mode with bracketed paste, and
+//! enables enhanced keys only when the terminal confirms it. It restores
+//! every mode on exit, error, panic and termination signals. [`Decoder`]
+//! turns the bytes the terminal sends into key, paste and reply events.
+//! [`Editor`] holds the multi-line prompt and draws it as rows for the
+//! footer, and [`Control`] decides what Ctrl+C, Esc, Ctrl+D and Enter mean
+//! in each state. The host owns the loop: it reads input, feeds events to
+//! [`Control`], acts on the [`Command`]s that come out and places the
+//! editor's rows below the transcript with [`Inline::set_footer`].
+//!
+//! The package depends on no other Axio package.
 
+mod control;
+mod editor;
 mod inline;
+mod input;
 mod sanitize;
 mod style;
+mod terminal;
 mod text;
 mod transcript;
 
-pub use inline::{Drawn, Inline, Size};
+pub use control::{Command, Control, Work};
+pub use editor::{Editor, View};
+pub use inline::{Cursor, Drawn, Inline, Size};
+pub use input::{Decoder, ESCAPE_TIMEOUT, Event, Key, KeyCode, Modifiers, Reply};
 pub use sanitize::{Sanitizer, sanitize};
 pub use style::{Capabilities, Colour, Colours, Style};
+pub use terminal::Terminal;
 pub use text::{Span, cluster_width, width};
 pub use transcript::{BlockId, Notice, Outcome, Transcript};
