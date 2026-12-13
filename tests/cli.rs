@@ -1,11 +1,29 @@
 use std::io::{Write, pipe};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// A new child holds copies of this process's descriptors until it runs
+/// its program. Tests start children while holding this lock, so a test
+/// that closes a pipe's reader under it knows no other child kept a copy.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+fn spawning() -> MutexGuard<'static, ()> {
+    SPAWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn start(command: &mut Command) -> Child {
+    let _spawning = spawning();
+    command.spawn().expect("start axio")
+}
 
 fn axio(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_axio"))
-        .args(args)
-        .output()
-        .expect("start axio")
+    let child = start(
+        Command::new(env!("CARGO_BIN_EXE_axio"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    child.wait_with_output().expect("wait for axio")
 }
 
 #[test]
@@ -44,13 +62,13 @@ fn unsupported_input_fails_without_echoing_it() {
 }
 
 fn demo(input: &[u8], stdout: Stdio) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_axio"))
-        .arg("demo")
-        .stdin(Stdio::piped())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start demo");
+    let mut child = start(
+        Command::new(env!("CARGO_BIN_EXE_axio"))
+            .arg("demo")
+            .stdin(Stdio::piped())
+            .stdout(stdout)
+            .stderr(Stdio::piped()),
+    );
     let sent = child.stdin.take().unwrap().write_all(input);
     let output = child.wait_with_output().expect("wait for demo");
     sent.expect("send prompt");
@@ -77,8 +95,12 @@ fn demo_rejects_a_truncated_character_without_echoing_the_prompt() {
 
 #[test]
 fn demo_stops_quietly_on_a_closed_pipe() {
-    let (reader, writer) = pipe().unwrap();
-    drop(reader);
+    let writer = {
+        let _spawning = spawning();
+        let (reader, writer) = pipe().unwrap();
+        drop(reader);
+        writer
+    };
     let output = demo(b"sample\n", writer.into());
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty());
