@@ -139,10 +139,12 @@ workflow reads repository contents and requires no provider credentials.
 
 Verification is [tiered](docs/decisions.md#4--verification-weight).
 Routine CI runs for every change. The
-[size ledger](docs/performance.md#how-these-are-measured) runs for every
-pull request, and allocation counters will once they exist. Give a
-reason in the PR for an executable that grows by more than 50 KB; growth
-above 5% fails until an owner adds the `size-approved` label.
+[size ledger](docs/performance.md#how-these-are-measured) and allocation
+counters run for every pull request. Give a reason in the PR for an
+executable that grows by more than 50 KB; growth above 5% fails until an
+owner adds the `size-approved` label. An allocation count or byte total
+that rises above 5% for any workload fails until an owner adds the
+`allocations-approved` label.
 Performance jobs run only when a measured path changes, and a full
 hosted record is made when a stage completes. Record new performance results as rows in the
 [ledger](docs/performance.md#ledger).
