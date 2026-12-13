@@ -50,7 +50,9 @@ fn no_arguments_and_help_show_the_same_usage() {
     let help = axio(&["--help"]);
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("--version"));
+    let usage = String::from_utf8_lossy(&help.stdout);
+    assert!(usage.contains("--version"));
+    assert!(usage.contains("0 success, 1 failure, 2 usage or input error, 130 interrupted"));
     assert_eq!(axio(&[]), help);
     assert_eq!(axio(&["-h"]), help);
     assert_eq!(axio(&["ask", "--help"]), help);

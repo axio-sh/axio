@@ -110,11 +110,18 @@ permission modes keep working names until the first terminal release.
   4. The codes are listed in the help output or the reference
      documentation.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds on
-  main. Evidence: `tests/cli.rs` (`demo_streams_counts_for_only_the_first_line`
-  for 0, `demo_stops_quietly_on_a_closed_pipe` for 1,
-  `unsupported_input_fails_without_echoing_it` for 2) and
-  `src/interrupt.rs` (`interrupt_after_first_fragment` for 130).
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 and 4
+  hold for `demo` and `axio ask`. Evidence: `tests/cli.rs`
+  (`demo_streams_counts_for_only_the_first_line` and
+  `ask_runs_a_task_that_its_rules_allow` for 0,
+  `demo_stops_quietly_on_a_closed_pipe` and
+  `ask_stops_quietly_on_a_closed_pipe` for 1,
+  `unsupported_input_fails_without_echoing_it` and
+  `ask_refuses_unusable_prompts_without_echoing_them` for 2,
+  `interrupting_a_command_stops_its_process_tree_and_still_reports` for
+  130, and `no_arguments_and_help_show_the_same_usage` for the codes in
+  the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
+  for 130).
   · **Docs.** [Interruption](../architecture.md#interruption)
 
 ## AUT-003 · Several prompts in one invocation

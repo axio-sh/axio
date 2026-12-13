@@ -87,10 +87,11 @@ I/O thread carries it out. See the
 - **Stage.** 04 · **Status.** Partially implemented: statements 1, 2
   and 4 hold for Core's step machine, `Turn::run_steps`, driven by a
   scripted provider and a scripted executor. Statement 3 holds for
-  completed, interrupted and failed turns; refusal arrives with
-  approvals. The runtime that carries out Core's requests is separate
-  work, and the CLI does not run tools yet. Evidence:
-  `crates/axio-core/src/tests/steps.rs`
+  completed, interrupted and failed turns. A refused call is answered
+  as not run and the turn continues, so no turn ends as refused yet.
+  `axio ask` runs these turns with the runtime's file and shell tools,
+  and the Responses provider carries their requests over the transport.
+  Evidence: `crates/axio-core/src/tests/steps.rs`
   `each_request_holds_every_earlier_result_in_order`,
   `a_reply_without_tool_calls_ends_the_turn_after_one_request` and
   `a_stop_during_a_reply_answers_its_calls_without_running_them` ·
