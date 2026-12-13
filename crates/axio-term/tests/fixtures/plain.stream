@@ -1,0 +1,21 @@
+# Plain mode for screen readers and logs (TUI-062, interaction scenario
+# 17). Each change prints once as a new line, with no counters, cursor
+# movement or escape sequences.
+size 60 16
+caps plain
+shell "$ axio --plain\n"
+footer "read-only · ctx 12%"
+prompt p "Run the tests"
+activity r "Reading 6 files"
+title r "Reading 6 files · 1 s"
+title r "Read 6 files · 1,240 lines"
+finish r
+output o "Running cargo test"
+lines o 1 3 "test case_{n} ... ok\n"
+append o "test result: FAILED. 3 passed; 1 failed"
+title o "Ran cargo test · failed in 4.2 s"
+fail o
+notice n failure "1 test failed."
+text t
+chunks t 7 "The failing test expects a trailing line feed.\nAdding one fixes it."
+finish t

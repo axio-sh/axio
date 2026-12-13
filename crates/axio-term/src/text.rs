@@ -1,0 +1,385 @@
+//! Display width and layout by grapheme cluster.
+//!
+//! Widths come from the Unicode East Asian width and emoji presentation
+//! tables, measured per extended grapheme cluster, so combining marks,
+//! variation selectors and ZWJ sequences take the width of the cluster
+//! they belong to. Layout never splits a cluster.
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::style::Style;
+
+/// Tab stops are every eight columns from the start of a line.
+const TAB_STOP: usize = 8;
+
+/// A cluster longer than this many bytes is shown as U+FFFD. The longest
+/// emoji sequences are about 35 bytes; longer clusters are stacks of
+/// combining marks that would draw outside their cell.
+const MAX_CLUSTER: usize = 64;
+
+/// The cells a grapheme cluster takes up: 0, 1 or 2.
+pub fn cluster_width(cluster: &str) -> usize {
+    cluster.width().min(2)
+}
+
+/// The cells a line of text takes up, without tabs or controls.
+pub fn width(text: &str) -> usize {
+    text.graphemes(true).map(cluster_width).sum()
+}
+
+/// Styled text: one piece of a line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Span<'a> {
+    pub text: &'a str,
+    pub style: Style,
+}
+
+impl<'a> Span<'a> {
+    pub fn new(text: &'a str, style: Style) -> Self {
+        Span { text, style }
+    }
+}
+
+/// Calls `visit` with each cluster of a line that takes up space, its
+/// width and its style, until it returns false. Tabs become spaces to the
+/// next stop and zero-width clusters are skipped.
+pub(crate) fn clusters<'a>(
+    spans: &[Span<'a>],
+    mut visit: impl FnMut(&'a str, usize, Style) -> bool,
+) {
+    let mut column = 0;
+    for span in spans {
+        for cluster in span.text.graphemes(true) {
+            if cluster == "\t" {
+                let spaces = TAB_STOP - column % TAB_STOP;
+                for _ in 0..spaces {
+                    if !visit(" ", 1, span.style) {
+                        return;
+                    }
+                }
+                column += spaces;
+                continue;
+            }
+            let (cluster, width) = if cluster.len() > MAX_CLUSTER {
+                ("\u{fffd}", 1)
+            } else {
+                (cluster, cluster_width(cluster))
+            };
+            if width == 0 {
+                continue;
+            }
+            if !visit(cluster, width, span.style) {
+                return;
+            }
+            column += width;
+        }
+    }
+}
+
+/// One row of cells. A wide cluster takes two cells: the cluster, then a
+/// continuation cell with no text.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Row {
+    text: String,
+    cells: Vec<Cell>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Cell {
+    start: u32,
+    len: u32,
+    /// 1 or 2 for a cluster, 0 for the continuation of a wide one.
+    width: u8,
+    style: Style,
+}
+
+impl Row {
+    /// The cells the row takes up.
+    pub fn width(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// The row's text.
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn push(&mut self, cluster: &str, width: usize, style: Style) {
+        let start = self.text.len() as u32;
+        self.text.push_str(cluster);
+        let len = cluster.len() as u32;
+        self.cells.push(Cell {
+            start,
+            len,
+            width: width as u8,
+            style,
+        });
+        if width == 2 {
+            self.cells.push(Cell {
+                start: start + len,
+                len: 0,
+                width: 0,
+                style,
+            });
+        }
+    }
+
+    /// Removes the cells from `column` on, which must start a cluster.
+    fn truncate(&mut self, column: usize) {
+        if let Some(cell) = self.cells.get(column) {
+            self.text.truncate(cell.start as usize);
+            self.cells.truncate(column);
+        }
+    }
+
+    /// Removes trailing spaces.
+    fn trim_end(&mut self) {
+        while self.cells.last().is_some_and(|cell| cell.width == 1) && self.text.ends_with(' ') {
+            self.truncate(self.cells.len() - 1);
+        }
+    }
+
+    pub(crate) fn push_spaces(&mut self, count: usize) {
+        for _ in 0..count {
+            self.push(" ", 1, Style::PLAIN);
+        }
+    }
+
+    /// The cluster at a cell, its width (0 for a continuation) and style.
+    pub(crate) fn cell(&self, column: usize) -> (&str, usize, Style) {
+        let cell = self.cells[column];
+        let text = &self.text[cell.start as usize..(cell.start + cell.len) as usize];
+        (text, usize::from(cell.width), cell.style)
+    }
+
+    /// Whether a cell shows the same thing in both rows.
+    pub(crate) fn same_cell(&self, other: &Row, column: usize) -> bool {
+        column < self.cells.len()
+            && column < other.cells.len()
+            && self.cell(column) == other.cell(column)
+    }
+}
+
+/// Lays out a line as rows at most `width` cells wide. It breaks after
+/// spaces where it can and between clusters where it must, and drops the
+/// spaces at a break. Rows after the first start with `indent` spaces.
+pub(crate) fn wrap(spans: &[Span], width: usize, indent: usize, rows: &mut Vec<Row>) {
+    let width = width.max(1);
+    let indent = if indent < width { indent } else { 0 };
+    let mut row = Row::default();
+    // The cell where the current word starts, if a space precedes it on
+    // this row, so the row can break there.
+    let mut word = None;
+    // Spaces at the start of a row after a break are dropped.
+    let mut skip_spaces = false;
+    let mut first = true;
+    clusters(spans, |cluster, cells, style| {
+        let space = cluster == " ";
+        if space && skip_spaces {
+            return true;
+        }
+        skip_spaces = false;
+        if row.width() + cells > width {
+            let mut next = Row::default();
+            next.push_spaces(indent);
+            if space {
+                skip_spaces = true;
+            } else if let Some(start) = word.take() {
+                for column in start..row.width() {
+                    let (text, cells, style) = row.cell(column);
+                    if cells > 0 {
+                        next.push(text, cells, style);
+                    }
+                }
+                row.truncate(start);
+            }
+            row.trim_end();
+            rows.push(std::mem::replace(&mut row, next));
+            first = false;
+            if space {
+                return true;
+            }
+            if row.width() + cells > width {
+                // Only a wide cluster with no room beside the indent gets here.
+                row.push("\u{fffd}", 1, style);
+                return true;
+            }
+        }
+        if space {
+            word = None;
+        } else if word.is_none() && row.width() > if first { 0 } else { indent } {
+            let before = row.width() - 1;
+            if row.cell(before).0 == " " {
+                word = Some(row.width());
+            }
+        }
+        row.push(cluster, cells, style);
+        true
+    });
+    rows.push(row);
+}
+
+/// Lays out a line as one row at most `width` cells wide, ending in `…`
+/// when it does not fit.
+pub(crate) fn truncate(spans: &[Span], width: usize) -> Row {
+    let mut row = Row::default();
+    let mut over = false;
+    clusters(spans, |cluster, cells, style| {
+        if row.width() + cells > width {
+            over = true;
+            return false;
+        }
+        row.push(cluster, cells, style);
+        true
+    });
+    if over && width > 0 {
+        let mut style = Style::PLAIN;
+        while row.width() > width - 1 {
+            let mut last = row.width() - 1;
+            if row.cell(last).1 == 0 {
+                last -= 1;
+            }
+            style = row.cell(last).2;
+            row.truncate(last);
+        }
+        if let Some(last) = row.width().checked_sub(1) {
+            style = row.cell(last).2;
+        }
+        row.push("…", 1, style);
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(text: &str) -> [Span<'_>; 1] {
+        [Span::new(text, Style::PLAIN)]
+    }
+
+    fn wrapped(text: &str, width: usize, indent: usize) -> Vec<String> {
+        let mut rows = Vec::new();
+        wrap(&plain(text), width, indent, &mut rows);
+        for row in &rows {
+            assert!(row.width() <= width, "{row:?} is wider than {width}");
+        }
+        rows.iter().map(|row| row.text().to_owned()).collect()
+    }
+
+    #[test]
+    fn clusters_take_their_unicode_width() {
+        assert_eq!(width("abc"), 3);
+        assert_eq!(width("漢字"), 4);
+        assert_eq!(width("e\u{301}"), 1, "combining acute accent");
+        assert_eq!(width("\u{1f600}"), 2, "emoji");
+        assert_eq!(
+            width("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"),
+            2,
+            "ZWJ family"
+        );
+        assert_eq!(width("\u{1f1ef}\u{1f1f5}"), 2, "regional indicator flag");
+        assert_eq!(cluster_width("\u{200b}"), 0, "zero-width space");
+    }
+
+    #[test]
+    fn rows_record_wide_clusters_as_two_cells() {
+        let mut row = Row::default();
+        row.push("漢", 2, Style::PLAIN);
+        row.push("a", 1, Style::PLAIN.bold());
+        assert_eq!(row.width(), 3);
+        assert_eq!(row.cell(0), ("漢", 2, Style::PLAIN));
+        assert_eq!(row.cell(1), ("", 0, Style::PLAIN));
+        assert_eq!(row.cell(2), ("a", 1, Style::PLAIN.bold()));
+        assert_eq!(row.text(), "漢a");
+    }
+
+    #[test]
+    fn tabs_expand_to_stops_and_zero_width_clusters_are_skipped() {
+        let mut seen = String::new();
+        clusters(&plain("a\tb\u{200b}c\t"), |cluster, _, _| {
+            seen.push_str(cluster);
+            true
+        });
+        assert_eq!(seen, "a       bc      ");
+    }
+
+    #[test]
+    fn overlong_clusters_become_a_replacement_character() {
+        let zalgo = format!("a{}", "\u{301}".repeat(40));
+        let mut seen = Vec::new();
+        clusters(&plain(&zalgo), |cluster, width, _| {
+            seen.push((cluster.to_owned(), width));
+            true
+        });
+        assert_eq!(seen, [("\u{fffd}".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn wrapping_breaks_after_spaces_and_drops_them() {
+        assert_eq!(
+            wrapped("the quick brown fox jumps", 10, 0),
+            ["the quick", "brown fox", "jumps"]
+        );
+        assert_eq!(wrapped("", 10, 0), [""]);
+        assert_eq!(wrapped("  indented", 20, 0), ["  indented"]);
+    }
+
+    #[test]
+    fn long_words_break_between_clusters() {
+        assert_eq!(
+            wrapped("src/a/very/long/path/name.rs", 10, 0),
+            ["src/a/very", "/long/path", "/name.rs"]
+        );
+        // A word too long for any row starts on its own row, then breaks.
+        assert_eq!(
+            wrapped("ab 漢字漢字漢字", 5, 0),
+            ["ab", "漢字", "漢字", "漢字"]
+        );
+    }
+
+    #[test]
+    fn wide_clusters_never_split_at_the_edge() {
+        // Five columns hold two wide clusters; the third moves down.
+        assert_eq!(wrapped("漢字漢字", 5, 0), ["漢字", "漢字"]);
+        assert_eq!(
+            wrapped("e\u{301}e\u{301}e\u{301}", 2, 0),
+            ["e\u{301}e\u{301}", "e\u{301}"]
+        );
+    }
+
+    #[test]
+    fn continuation_rows_are_indented() {
+        assert_eq!(
+            wrapped("one two three four", 9, 2),
+            ["one two", "  three", "  four"]
+        );
+    }
+
+    #[test]
+    fn truncation_ends_in_an_ellipsis_on_a_cluster_boundary() {
+        let row = truncate(&plain("Reading 6 files"), 40);
+        assert_eq!(row.text(), "Reading 6 files");
+        let row = truncate(&plain("Reading 6 files"), 10);
+        assert_eq!(row.text(), "Reading 6…");
+        assert_eq!(row.width(), 10);
+        // A wide cluster that would cross the limit is dropped whole.
+        let row = truncate(&plain("ab漢字"), 4);
+        assert_eq!(row.text(), "ab…");
+        assert_eq!(row.width(), 3);
+        assert_eq!(truncate(&plain("abc"), 0).width(), 0);
+    }
+
+    #[test]
+    fn the_ellipsis_keeps_the_style_it_cuts() {
+        let spans = [
+            Span::new("ok ", Style::PLAIN),
+            Span::new("failure", Style::PLAIN.bold()),
+        ];
+        let row = truncate(&spans, 6);
+        assert_eq!(row.text(), "ok fa…");
+        assert_eq!(row.cell(5), ("…", 1, Style::PLAIN.bold()));
+    }
+}

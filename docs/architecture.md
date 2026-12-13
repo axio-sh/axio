@@ -7,11 +7,12 @@ turn, provider invocation, cancellation and outcome. The separate
 wire encoding and decoding, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
 the HTTPS transport, the built-in file tools, the session store, the
-process door and the shell tool. All four packages are private and
-share one lockfile. Core depends only on `serde_json`, to check tool
-arguments.
-The CLI does not depend on the codec or the runtime yet. This page
-records what is built. The [target architecture](target-architecture.md)
+process door and the shell tool. The
+[axio-term](../crates/axio-term/src/lib.rs) package owns the inline
+terminal renderer. All five packages are private and share one
+lockfile. Core depends only on `serde_json`, to check tool arguments.
+The CLI does not depend on the codec, the runtime or the renderer yet.
+This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
 ## Data flow
@@ -364,6 +365,108 @@ Tests that start children run in their own binary: on Unix a child
 holds copies of the parent's open files until it runs its program, and
 a copy of a locked session log would make the session tests see the
 log as locked.
+
+## Inline renderer
+
+[axio-term](../crates/axio-term/src/lib.rs) draws a transcript inline,
+in the terminal's normal screen. It depends on `unicode-width` and
+`unicode-segmentation`
+([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator))
+and on no other Axio package, and nothing links it yet. A host
+translates its events into a `Transcript`: the user's prompt, assistant
+text as it streams, activity rows, tool results and notices. Text is
+made terminal-safe as it arrives, so the transcript holds nothing
+untrusted.
+
+**Scrollback first.** `Inline::draw` writes finished lines once, in
+transcript order, as logical lines with autowrap on, so the terminal
+keeps them in its scrollback and reflows them. Streaming text commits
+each line when its line feed arrives. Other blocks commit when they
+end, and a block waits until every block before it is committed. What
+remains is the live region: unfinished text, running activity rows, the
+last five lines of a running tool's output and any rows the host adds
+below with `set_footer`, such as a status line. It never takes more than
+half the window, and older rows fold into a count such as
+`… 214 more lines`. Committed blocks leave memory, so a frame costs what
+the live region costs.
+
+**Frames.** The live region is kept as rows of cells, one per column,
+with a wide cluster in two. A frame compares each row with what the
+terminal shows and writes only the cells that changed, using relative
+cursor movement, with autowrap off while it draws. A frame with no
+change writes nothing. When the host reports that the terminal supports
+it, each frame is enclosed in synchronized output (mode 2026). Between
+frames the cursor rests at the start of the live region. The renderer
+writes text, carriage returns, line feeds, SGR, cursor up, down and to a
+column, erase to the end of the line, erase below, and modes 7 and 2026,
+and nothing else. It never erases the screen or scrollback, so it cannot
+touch a committed row or the shell's earlier output. It assumes the
+cursor starts at the beginning of an empty line.
+
+**Resize.** After `resize`, the next frame erases below the cursor and
+redraws the live region at the new size. Committed rows are left to the
+terminal's own reflow. Because the cursor rests at the top of the live
+region, the redraw starts on the right row whether or not the terminal
+rewrapped the rows below it.
+
+**Slow terminals.** The host passes a nonblocking writer. `draw` sends
+what the writer accepts and keeps the rest of the frame. Until that is
+sent, later draws only continue sending, so changes made in the meantime
+coalesce into the next frame instead of queueing. A frame carries at
+most 64 KiB of committed lines, and a larger burst continues in the
+next frame, so no committed line is dropped.
+
+**Text.** Width is measured per extended grapheme cluster, at most two
+cells, so combining marks, variation selectors and ZWJ sequences take
+the width of their cluster. Rows of the live region wrap after spaces or
+between clusters, never inside one. Activity rows end in `…` when they
+do not fit, and the `…` takes the style it cuts. Tabs expand to stops
+every eight columns, zero-width clusters are dropped, and a cluster over
+64 bytes, a stack of combining marks, shows as U+FFFD. Grapheme cluster
+mode (2027) and disputed emoji widths
+([open question 7](interaction.md#open-questions)) are not settled.
+
+**Untrusted text.** The sanitizer removes escape sequences as ECMA-48
+defines them, whether ESC or a C1 control introduces them, even when a
+sequence is split across deltas. It drops every other control except
+line feed and tab. A carriage return at the start of a line or before a
+line feed is dropped, and any other becomes a line feed. A control
+string ends at its terminator, at CAN or SUB, or at a line feed, so an
+unterminated one hides at most the rest of its line. Bidirectional
+controls show as `<U+202E>` and similar.
+
+**Colour and plain mode.** `Capabilities::from_env` reads `TERM` and
+`NO_COLOR`. The theme names only the eight base palette colours, so it
+follows the user's scheme. A non-empty `NO_COLOR` leaves bold, dim,
+underline and reverse, and failures carry a `✗` mark, so colour never
+carries meaning alone. `TERM=dumb`, or the host's flag, selects plain
+mode: each committed line and each running row prints once, ending in a
+line feed, with no escape sequence. Later changes to a running row's
+sentence, such as elapsed time, are not printed. Plain mode relies on
+the terminal driver to turn a line feed into a new line.
+
+**Not built here.** Key input, raw mode, the prompt editor, signals,
+terminal queries for synchronized output and colours, mode 2027 and
+restoring the terminal belong to the interactive prompt. Markdown,
+diffs, folding finished output and paced reveal are later work.
+
+**Verification.** Unit tests cover the [sanitizer](../crates/axio-term/src/sanitize.rs),
+[width and layout](../crates/axio-term/src/text.rs) and the
+[renderer](../crates/axio-term/src/inline/tests.rs). The
+[replay test](../crates/axio-term/tests/replay.rs) plays recorded
+streams from [fixtures](../crates/axio-term/tests/fixtures/README.md)
+through the renderer and the `vt100` emulator, a development-only
+dependency, and compares the screens and scrollback with golden files.
+Each fixture runs with and without synchronized output, and, unless it
+resizes or uses plain mode, through a writer that accepts 7 bytes per
+frame. Each run checks that the renderer wrote only its own sequences,
+that the emulator saw no title, clipboard or bell, and that output from
+before launch is unchanged. Golden files change only by an explicit
+step that refuses to run in CI. The emulator truncates rows when the
+window narrows and measures each code point on its own, so real reflow
+and ZWJ widths in the live region still need pseudo-terminal scripts on
+hosted runners. The [allocation workloads](../crates/axio-term/tests/allocations.rs)
+`inline-render-60` and `inline-render-1000` join CI's counters.
 
 ## Interruption
 

@@ -1,0 +1,26 @@
+# Resizing mid-stream (interaction scenario 11). Shell output from before
+# launch stays intact, every transcript line appears exactly once and
+# only the live region is redrawn at the new size. Lines stay narrower
+# than 40 columns because the emulator truncates rows on narrowing
+# rather than reflowing them.
+size 80 20
+shell-lines 1 30 "shell line {n}: earlier output\n"
+prompt p "Watch the log while I resize"
+text t
+lines t 1 8 "Streamed line {n} at 80 columns\n"
+append t "A partial line, still open"
+activity a "Running the log watcher over every file in the workspace"
+resize 60 20
+lines t 9 16 "\nStreamed line {n} at 60 columns"
+snapshot
+resize 200 20
+lines t 17 24 "\nStreamed line {n} at 200 columns"
+resize 40 20
+lines t 25 32 "\nStreamed line {n} at 40 columns"
+snapshot
+resize 40 10
+append t "\nThe window is now shorter"
+snapshot
+finish t
+title a "Ran the log watcher"
+finish a

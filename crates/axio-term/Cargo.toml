@@ -1,0 +1,14 @@
+[package]
+name = "axio-term"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+vt100 = "0.18.1"

@@ -1,0 +1,445 @@
+use std::io::{self, Write};
+use std::num::NonZeroU16;
+
+use super::*;
+use crate::style::{Capabilities, Colours};
+use crate::transcript::{Notice, Outcome, Transcript};
+
+fn size(cols: u16, rows: u16) -> Size {
+    Size { cols, rows }
+}
+
+fn draw(inline: &mut Inline, transcript: &mut Transcript) -> Vec<u8> {
+    let mut out = Vec::new();
+    let drawn = inline.draw(transcript, &mut out).unwrap();
+    assert_ne!(drawn, Drawn::Pending);
+    assert_eq!(drawn == Drawn::Unchanged, out.is_empty());
+    out
+}
+
+fn count(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
+/// The emulator's screen and scrollback, oldest first, after `bytes`.
+fn emulate(bytes: &[u8], size: Size) -> Vec<String> {
+    let rows = NonZeroU16::new(size.rows).unwrap();
+    let cols = NonZeroU16::new(size.cols).unwrap();
+    let mut parser = vt100::Parser::new(rows, cols, 10_000);
+    parser.process(bytes);
+    let screen = parser.screen_mut();
+    screen.set_scrollback(usize::MAX);
+    let back = screen.scrollback();
+    let mut lines = Vec::new();
+    for offset in (1..=back).rev() {
+        screen.set_scrollback(offset);
+        lines.push(screen.rows(0, size.cols).next().unwrap());
+    }
+    screen.set_scrollback(0);
+    lines.extend(screen.rows(0, size.cols));
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Accepts `room` bytes, then reports that it would block.
+struct Slow {
+    written: Vec<u8>,
+    room: usize,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.room == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let count = bytes.len().min(self.room);
+        self.room -= count;
+        self.written.extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn one_changed_cell_writes_only_that_cell_and_cursor_movement() {
+    let mut transcript = Transcript::new();
+    let first = transcript.activity("Reading 6 files");
+    let second = transcript.activity("Searching for main");
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    draw(&mut inline, &mut transcript);
+
+    transcript.set_title(first, "Reading 7 files");
+    assert_eq!(
+        draw(&mut inline, &mut transcript),
+        b"\x1b[?7l\x1b[11G7\r\x1b[?7h"
+    );
+
+    transcript.set_title(second, "Searching for mail");
+    assert_eq!(
+        draw(&mut inline, &mut transcript),
+        b"\x1b[?7l\x1b[B\x1b[20Gl\x1b[A\r\x1b[?7h"
+    );
+}
+
+#[test]
+fn an_unchanged_transcript_writes_nothing() {
+    let mut transcript = Transcript::new();
+    transcript.prompt("Fix the build");
+    let text = transcript.text();
+    transcript.append(text, "Looking");
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    assert!(!draw(&mut inline, &mut transcript).is_empty());
+    assert!(draw(&mut inline, &mut transcript).is_empty());
+    assert!(draw(&mut inline, &mut transcript).is_empty());
+}
+
+#[test]
+fn frames_are_synchronized_only_when_the_terminal_supports_it() {
+    for supported in [false, true] {
+        let caps = Capabilities {
+            synchronized_output: supported,
+            ..Capabilities::default()
+        };
+        let mut transcript = Transcript::new();
+        let read = transcript.activity("Reading 6 files");
+        let mut inline = Inline::new(size(40, 10), caps);
+        let mut frames = vec![draw(&mut inline, &mut transcript)];
+        transcript.set_title(read, "Read 6 files");
+        transcript.finish(read, Outcome::Done);
+        frames.push(draw(&mut inline, &mut transcript));
+        assert!(
+            draw(&mut inline, &mut transcript).is_empty(),
+            "no empty brackets"
+        );
+        for frame in frames {
+            assert_eq!(frame.starts_with(b"\x1b[?2026h"), supported);
+            assert_eq!(frame.ends_with(b"\x1b[?2026l"), supported);
+            assert_eq!(count(&frame, b"\x1b[?2026"), if supported { 2 } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn finished_lines_are_committed_once_in_order() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let mut out = Vec::new();
+    transcript.prompt("Fix the build");
+    let text = transcript.text();
+    transcript.append(text, "First line\nSecond");
+    out.extend(draw(&mut inline, &mut transcript));
+    let read = transcript.activity("Reading 6 files");
+    transcript.append(text, " line\nThird line");
+    out.extend(draw(&mut inline, &mut transcript));
+    transcript.finish(text, Outcome::Done);
+    out.extend(draw(&mut inline, &mut transcript));
+    transcript.set_title(read, "Read 6 files");
+    transcript.finish(read, Outcome::Done);
+    out.extend(draw(&mut inline, &mut transcript));
+    assert!(transcript.is_empty());
+    assert_eq!(
+        emulate(&out, inline.size()),
+        [
+            "› Fix the build",
+            "First line",
+            "Second line",
+            "Third line",
+            "• Read 6 files"
+        ]
+    );
+}
+
+#[test]
+fn the_live_region_folds_to_half_the_window() {
+    let mut transcript = Transcript::new();
+    let first = transcript.activity("Running cargo test");
+    let text = transcript.text();
+    transcript.append(
+        text,
+        &(1..=12).map(|n| format!("line {n}\n")).collect::<String>(),
+    );
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let out = draw(&mut inline, &mut transcript);
+    let screen = emulate(&out, inline.size());
+    assert_eq!(
+        screen,
+        ["… 9 more lines", "line 9", "line 10", "line 11", "line 12"]
+    );
+
+    // The rows fold back in once the activity finishes and the text commits.
+    transcript.finish(first, Outcome::Done);
+    let mut all = out;
+    all.extend(draw(&mut inline, &mut transcript));
+    let mut expected = vec!["• Running cargo test".to_owned()];
+    expected.extend((1..=12).map(|n| format!("line {n}")));
+    assert_eq!(emulate(&all, inline.size()), expected);
+}
+
+#[test]
+fn the_footer_stays_at_the_bottom_of_the_live_region() {
+    let mut transcript = Transcript::new();
+    let text = transcript.text();
+    transcript.append(text, "streaming");
+    let mut inline = Inline::new(size(30, 6), Capabilities::default());
+    let status = [Span::new("read-only · ctx 38%", Style::PLAIN.dim())];
+    inline.set_footer(&[&status]);
+    let mut out = draw(&mut inline, &mut transcript);
+    assert_eq!(
+        emulate(&out, inline.size()),
+        ["streaming", "read-only · ctx 38%"]
+    );
+
+    transcript.append(
+        text,
+        " a very long line that wraps over several rows of the live region",
+    );
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(
+        emulate(&out, inline.size()),
+        [
+            "… 2 more lines",
+            "of the live region",
+            "read-only · ctx 38%"
+        ]
+    );
+}
+
+#[test]
+fn resizing_redraws_only_the_live_region() {
+    let mut transcript = Transcript::new();
+    transcript.prompt("Explain the build");
+    let read = transcript.activity("Reading 6 files");
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    draw(&mut inline, &mut transcript);
+
+    inline.resize(size(20, 10));
+    let frame = draw(&mut inline, &mut transcript);
+    assert!(frame.starts_with(b"\r\x1b[J"), "{frame:?}");
+    assert_eq!(
+        count(&frame, b"Explain"),
+        0,
+        "committed rows are not written again"
+    );
+    assert_eq!(count(&frame, b"Reading 6 files"), 1);
+    for forbidden in [&b"\x1b[2J"[..], b"\x1b[3J", b"\x1b[1J", b"\x1bc", b"\x1b[H"] {
+        assert_eq!(count(&frame, forbidden), 0);
+    }
+
+    inline.resize(size(20, 10));
+    assert!(
+        draw(&mut inline, &mut transcript).is_empty(),
+        "same size, no redraw"
+    );
+    transcript.finish(read, Outcome::Done);
+    assert_eq!(
+        count(&draw(&mut inline, &mut transcript), b"Reading 6 files"),
+        1
+    );
+}
+
+#[test]
+fn a_slow_writer_coalesces_frames_and_keeps_every_committed_line() {
+    let lines: Vec<String> = (1..=40)
+        .map(|n| format!("line {n} of the answer\n"))
+        .collect();
+
+    let mut fast = Vec::new();
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let text = transcript.text();
+    for line in &lines {
+        transcript.append(text, line);
+        fast.extend(draw(&mut inline, &mut transcript));
+    }
+    transcript.finish(text, Outcome::Done);
+    fast.extend(draw(&mut inline, &mut transcript));
+
+    let mut slow = Slow {
+        written: Vec::new(),
+        room: 10,
+    };
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let text = transcript.text();
+    let mut frames = 0;
+    for (index, line) in lines.iter().enumerate() {
+        transcript.append(text, line);
+        let before = slow.written.len();
+        let drawn = inline.draw(&mut transcript, &mut slow).unwrap();
+        if index == 0 {
+            assert_eq!(drawn, Drawn::Pending);
+            assert!(inline.is_pending());
+        } else {
+            assert_eq!(
+                drawn,
+                Drawn::Pending,
+                "no new frame while the writer is behind"
+            );
+            assert_eq!(slow.written.len(), before);
+        }
+        if index == 19 {
+            // The terminal catches up once, mid-stream.
+            slow.room = usize::MAX;
+            assert_eq!(
+                inline.draw(&mut transcript, &mut slow).unwrap(),
+                Drawn::Frame
+            );
+            frames += 1;
+            slow.room = 0;
+        }
+    }
+    transcript.finish(text, Outcome::Done);
+    slow.room = usize::MAX;
+    while inline.draw(&mut transcript, &mut slow).unwrap() != Drawn::Unchanged {
+        frames += 1;
+    }
+    assert!(frames <= 3, "{frames} frames for 40 updates");
+    assert!(slow.written.len() < fast.len());
+    assert_eq!(
+        emulate(&slow.written, inline.size()),
+        emulate(&fast, inline.size())
+    );
+}
+
+#[test]
+fn plain_mode_prints_each_change_once_without_escape_sequences() {
+    let caps = Capabilities {
+        plain: true,
+        ..Capabilities::default()
+    };
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), caps);
+    let mut out = Vec::new();
+    transcript.prompt("Fix the build");
+    let read = transcript.activity("Reading 6 files");
+    out.extend(draw(&mut inline, &mut transcript));
+    transcript.set_title(read, "Reading 6 files · 2 s");
+    assert!(draw(&mut inline, &mut transcript).is_empty(), "no counters");
+    transcript.set_title(read, "Read 6 files");
+    transcript.finish(read, Outcome::Done);
+    let test = transcript.output("Running cargo test");
+    transcript.append(test, "test result: FAILED");
+    out.extend(draw(&mut inline, &mut transcript));
+    transcript.set_title(test, "Ran cargo test · failed in 4.2 s");
+    transcript.finish(test, Outcome::Failed);
+    let text = transcript.text();
+    transcript.append(text, "The test \x1b[31mfails\x1b[0m.\nI will look");
+    out.extend(draw(&mut inline, &mut transcript));
+    transcript.finish(text, Outcome::Done);
+    out.extend(draw(&mut inline, &mut transcript));
+
+    assert!(!out.contains(&0x1b), "{:?}", String::from_utf8_lossy(&out));
+    assert!(!out.contains(&b'\r'));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "› Fix the build\n\
+         • Reading 6 files\n\
+         • Read 6 files\n\
+         • Running cargo test\n\
+         ✗ Ran cargo test · failed in 4.2 s\n  \
+         test result: FAILED\n\
+         The test fails.\n\
+         I will look\n"
+    );
+}
+
+#[test]
+fn without_colour_only_attributes_are_written() {
+    let caps = Capabilities {
+        colours: Colours::None,
+        ..Capabilities::default()
+    };
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), caps);
+    transcript.prompt("Fix the build");
+    transcript.notice(Notice::Failure, "Network unreachable.");
+    let read = transcript.activity("Reading 6 files");
+    let mut out = draw(&mut inline, &mut transcript);
+    transcript.finish(read, Outcome::Failed);
+    out.extend(draw(&mut inline, &mut transcript));
+    assert!(count(&out, b"\x1b[0;1m") > 0, "bold stays");
+    assert_eq!(count(&out, b";3"), 0, "no colour parameter");
+    assert!(
+        count(&out, "✗ Network".as_bytes()) == 1,
+        "the mark carries the meaning"
+    );
+}
+
+#[test]
+fn fold_counts_read_as_words() {
+    assert_eq!(fold(1), "… 1 more line");
+    assert_eq!(fold(214), "… 214 more lines");
+    assert_eq!(fold(1_240), "… 1,240 more lines");
+    assert_eq!(fold(1_000_000), "… 1,000,000 more lines");
+}
+
+#[test]
+fn tails_skip_the_empty_piece_after_a_final_line_feed() {
+    let collect = |text, count| {
+        let (skip, lines) = tail(text, count);
+        (skip, lines.collect::<Vec<_>>())
+    };
+    assert_eq!(collect("", 5), (0, vec![]));
+    assert_eq!(collect("a\n", 5), (0, vec!["a"]));
+    assert_eq!(collect("a\nb\nc", 2), (1, vec!["b", "c"]));
+    assert_eq!(collect("a\nb\nc\n", 1), (2, vec!["c"]));
+    assert_eq!(collect("a\n\nc", 5), (0, vec!["a", "", "c"]));
+}
+
+/// Fails if a line ends, or the output ends, with a style still set.
+fn assert_styles_closed(bytes: &[u8]) {
+    let mut open = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"\x1b[") {
+            let end = index
+                + bytes[index..]
+                    .iter()
+                    .position(|b| b.is_ascii_alphabetic())
+                    .unwrap();
+            if bytes[end] == b'm' {
+                open = &bytes[index..=end] != b"\x1b[0m";
+            }
+            index = end + 1;
+            continue;
+        }
+        if bytes[index] == b'\n' {
+            assert!(
+                !open,
+                "a style is open at a line end: {:?}",
+                String::from_utf8_lossy(&bytes[..=index])
+            );
+        }
+        index += 1;
+    }
+    assert!(!open, "a style is open at the end of the output");
+}
+
+#[test]
+fn every_style_is_closed_at_line_ends_and_frame_ends() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), Capabilities::default());
+    let mut out = Vec::new();
+    transcript.prompt("Fix the build");
+    let test = transcript.output("Running cargo test with a sentence too long for one row");
+    transcript.append(test, "test case_1 ... ok\n");
+    transcript.notice(Notice::Failure, "Network unreachable.");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_styles_closed(&out);
+    transcript.finish(test, Outcome::Failed);
+    let frame = draw(&mut inline, &mut transcript);
+    assert_styles_closed(&frame);
+    out.extend(frame);
+    assert!(
+        count(&out, b"\x1b[0;1;31m") > 0,
+        "the failure style was used"
+    );
+}

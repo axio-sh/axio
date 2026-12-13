@@ -9,18 +9,18 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| TUI-001 | Inline, scrollback-first interface | ✓ | 05 | Planned |
+| TUI-001 | Inline, scrollback-first interface | ✓ | 05 | Partially implemented |
 | TUI-002 | Full-screen transcript mode |  | 13 | Deferred |
-| TUI-003 | Differential rendering with synchronized output |  | 05 | Planned |
-| TUI-004 | Cached rendering of finished blocks |  | 05 | Planned |
+| TUI-003 | Differential rendering with synchronized output |  | 05 | Partially implemented |
+| TUI-004 | Cached rendering of finished blocks |  | 05 | Partially implemented |
 | TUI-005 | Event-driven frame pacing |  | 05 | Planned |
-| TUI-006 | Rendering never blocks on a slow terminal |  | 05 | Planned |
+| TUI-006 | Rendering never blocks on a slow terminal |  | 05 | Partially implemented |
 | TUI-007 | Bounded in-memory transcript |  | 07 | Planned |
 | TUI-008 | Paced streaming reveal |  | 05 | Planned |
-| TUI-009 | Resize without touching scrollback | ✓ | 05 | Planned |
+| TUI-009 | Resize without touching scrollback | ✓ | 05 | Partially implemented |
 | TUI-010 | Redraw and clear recovery |  | 13 | Research required |
 | TUI-011 | Terminal restoration on every exit path | ✓ | 05 | Planned |
-| TUI-012 | Unicode width handling | ✓ | 05 | Planned |
+| TUI-012 | Unicode width handling | ✓ | 05 | Partially implemented |
 | TUI-013 | Enhanced keyboard protocols | ✓ | 05 | Planned |
 | TUI-014 | Input method support |  | 05 | Planned |
 | TUI-015 | Suspend and resume |  | 05 | Planned |
@@ -66,11 +66,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-055 | Integrations for specific terminals and multiplexers |  | 13 | Deferred |
 | TUI-056 | Theme files and picker |  | 13 | Planned |
 | TUI-057 | Colours follow the terminal palette | ✓ | 05 | Planned |
-| TUI-058 | Colour capability handling | ✓ | 05 | Planned |
+| TUI-058 | Colour capability handling | ✓ | 05 | Partially implemented |
 | TUI-059 | Inline images in the transcript |  | 13 | Planned |
 | TUI-060 | Terminal setup guidance |  | 12 | Planned |
 | TUI-061 | Stray input never answers a prompt | ✓ | 05 | Planned |
-| TUI-062 | Plain mode for screen readers and logs |  | 05 | Planned |
+| TUI-062 | Plain mode for screen readers and logs |  | 05 | Partially implemented |
 | TUI-063 | Activity rows for auxiliary model calls |  | 08 | Planned |
 
 ## TUI-001 · Inline, scrollback-first interface
@@ -96,7 +96,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   4. The live region never exceeds half the window height.
 - **Verification.** Replay against golden screen and scrollback
   (interaction scenarios 3 and 11); PTY script.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 4
+  hold for the `axio-term` renderer under replay. Nothing links it yet,
+  so the CLI has no interactive mode, and no pseudo-terminal script
+  exists. Evidence: `crates/axio-term/tests/replay.rs` (`streaming`, `tools`,
+  `resize`, which check every fixture's earlier shell output and the
+  sequences written), `crates/axio-term/src/inline/tests.rs`
+  (`finished_lines_are_committed_once_in_order`,
+  `the_live_region_folds_to_half_the_window`,
+  `resizing_redraws_only_the_live_region`). · **Docs.** [Surfaces](../interaction.md#surfaces),
+  [Inline renderer](../architecture.md#inline-renderer)
 
 ## TUI-002 · Full-screen transcript mode
 
@@ -133,7 +142,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      terminal reports support, and in none otherwise.
   3. Golden screens are identical with and without synchronized output.
 - **Verification.** Unit test of the frame differ; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3
+  hold for the inline live region, where each frame also turns autowrap
+  off and on. Full-screen views are not built, and the host's query for
+  synchronized output comes with the interactive prompt. Evidence:
+  `crates/axio-term/src/inline/tests.rs`
+  (`one_changed_cell_writes_only_that_cell_and_cursor_movement`,
+  `frames_are_synchronized_only_when_the_terminal_supports_it`) and
+  `crates/axio-term/tests/replay.rs`, which replays every fixture with and without
+  synchronized output. · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-004 · Cached rendering of finished blocks
 
@@ -148,7 +165,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Frame time with 10,000 finished lines stays within 16 ms p95
      (interaction scenario 16).
 - **Verification.** Unit test with allocation counts; hosted benchmark.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Main risks as the product grows](../performance.md#main-risks-as-the-product-grows)
+- **Stage.** 05 · **Status.** Partially implemented: statement 1 holds
+  for the inline renderer, which writes a finished block into scrollback
+  once and never renders it again. The detail view and the hosted
+  benchmark for statement 2 do not exist. Evidence:
+  `crates/axio-term/tests/allocations.rs`
+  (`redrawing_an_unchanged_live_region_allocates_the_same_each_frame`,
+  and the `inline-render-60` and `inline-render-1000` workloads). ·
+  **Docs.** [Main risks as the product grows](../performance.md#main-risks-as-the-product-grows)
 
 ## TUI-005 · Event-driven frame pacing
 
@@ -182,7 +206,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. The final frame shows every typed character.
   3. No committed row is lost.
 - **Verification.** PTY script (interaction scenario 12).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statement 3 holds
+  for the renderer. It keeps at most one unsent frame, carrying at most
+  64 KiB of committed lines, and coalesces changes while the writer is
+  behind. Key input, and so statements 1 and 2, come with the
+  interactive prompt. Evidence: `crates/axio-term/src/inline/tests.rs`
+  (`a_slow_writer_coalesces_frames_and_keeps_every_committed_line`) and
+  `crates/axio-term/tests/replay.rs`, which replays each fixture that does not resize
+  through a writer that accepts 7 bytes per frame. · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-007 · Bounded in-memory transcript
 
@@ -234,7 +265,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. No erase-scrollback sequence is written.
   3. Everything works at 40 columns and 10 rows.
 - **Verification.** Replay (interaction scenario 11).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Resize](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3
+  hold for the renderer under replay, down to 40 columns and 10 rows.
+  The emulator truncates rows instead of reflowing them, so reflow on
+  real terminals still needs a pseudo-terminal script. Resize events,
+  settling and the smallest layout of the editor come with the
+  interactive prompt. Evidence: `crates/axio-term/tests/replay.rs` (`resize`) and
+  `crates/axio-term/src/inline/tests.rs` (`resizing_redraws_only_the_live_region`).
+  · **Docs.** [Resize](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-010 · Redraw and clear recovery
 
@@ -296,7 +334,17 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. No grapheme cluster is split and every style is closed.
   3. The cursor sits at the expected cell.
 - **Verification.** Unit test; replay (interaction scenario 18).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Unicode width](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3
+  hold for the renderer. The emulator measures each code point on its
+  own, so ZWJ sequences in the live region are covered by unit tests
+  only. Mode 2027 is the host's to request. Evidence:
+  `crates/axio-term/src/text.rs` (`clusters_take_their_unicode_width`,
+  `wide_clusters_never_split_at_the_edge`,
+  `truncation_ends_in_an_ellipsis_on_a_cluster_boundary`,
+  `the_ellipsis_keeps_the_style_it_cuts`), `crates/axio-term/src/inline/tests.rs`
+  (`every_style_is_closed_at_line_ends_and_frame_ends`) and
+  `crates/axio-term/tests/replay.rs` (`wide`, whose golden file records the cursor).
+  · **Docs.** [Unicode width](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-013 · Enhanced keyboard protocols
 
@@ -1054,7 +1102,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A colour-scheme notification switches between light and dark
      without restart.
 - **Verification.** Unit test of contrast; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Planned. The `axio-term` theme names only
+  the eight base palette colours, so it already takes the user's colours,
+  but the queries, the light and dark choice and the contrast checks are
+  not built. · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-058 · Colour capability handling
 
@@ -1071,7 +1122,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. With `TERM=dumb`, no cursor movement is written.
   3. On a 256-colour terminal, no truecolour sequence is written.
 - **Verification.** Replay (interaction scenario 17); manual check.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: for the renderer,
+  statements 2 and 3 hold, and statement 1 holds except for diff signs,
+  since diffs are not built. The renderer never writes more than the
+  eight base colours. Detecting unreadable colours needs the colour
+  queries. Evidence: `crates/axio-term/src/style.rs`
+  (`environment_selects_colours_and_plain_mode`), `crates/axio-term/src/inline/tests.rs`
+  (`without_colour_only_attributes_are_written`) and `crates/axio-term/tests/replay.rs`
+  (`no_colour`, `plain`). · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-059 · Inline images in the transcript
 
@@ -1141,7 +1199,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. Approvals can be answered by number.
 - **Verification.** Replay (interaction scenario 17); manual check with
   a screen reader.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Plain mode](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statement 1 holds
+  for the renderer, and statement 2 for a failed command and other
+  activity rows. Edits, approvals and the `--plain` flag are not built.
+  Evidence: `crates/axio-term/src/inline/tests.rs`
+  (`plain_mode_prints_each_change_once_without_escape_sequences`) and
+  `crates/axio-term/tests/replay.rs` (`plain`). · **Docs.** [Plain mode](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-063 · Activity rows for auxiliary model calls
 

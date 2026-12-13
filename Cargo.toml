@@ -9,7 +9,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace]
-members = ["crates/axio-core", "crates/axio-openai", "crates/axio-runtime"]
+members = ["crates/axio-core", "crates/axio-openai", "crates/axio-runtime", "crates/axio-term"]
 resolver = "3"
 
 [dependencies]

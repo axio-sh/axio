@@ -1,0 +1,126 @@
+== snapshot 1
+screen 60x20, cursor 18,0
+|shell line 30: earlier output
+|› Watch the log while I resize
+|Streamed line 1 at 80 columns
+|Streamed line 2 at 80 columns
+|Streamed line 3 at 80 columns
+|Streamed line 4 at 80 columns
+|Streamed line 5 at 80 columns
+|Streamed line 6 at 80 columns
+|Streamed line 7 at 80 columns
+|Streamed line 8 at 80 columns
+|A partial line, still open
+|Streamed line 9 at 60 columns
+|Streamed line 10 at 60 columns
+|Streamed line 11 at 60 columns
+|Streamed line 12 at 60 columns
+|Streamed line 13 at 60 columns
+|Streamed line 14 at 60 columns
+|Streamed line 15 at 60 columns
+|Streamed line 16 at 60 columns
+|• Running the log watcher over every file in the workspace
+== snapshot 2
+screen 40x20, cursor 18,0
+|Streamed line 14 at 60 columns
+|Streamed line 15 at 60 columns
+|Streamed line 16 at 60 columns
+|Streamed line 17 at 200 columns
+|Streamed line 18 at 200 columns
+|Streamed line 19 at 200 columns
+|Streamed line 20 at 200 columns
+|Streamed line 21 at 200 columns
+|Streamed line 22 at 200 columns
+|Streamed line 23 at 200 columns
+|Streamed line 24 at 200 columns
+|Streamed line 25 at 40 columns
+|Streamed line 26 at 40 columns
+|Streamed line 27 at 40 columns
+|Streamed line 28 at 40 columns
+|Streamed line 29 at 40 columns
+|Streamed line 30 at 40 columns
+|Streamed line 31 at 40 columns
+|Streamed line 32 at 40 columns
+|• Running the log watcher over every fi…
+== snapshot 3
+screen 40x10, cursor 8,0
+|Streamed line 25 at 40 columns
+|Streamed line 26 at 40 columns
+|Streamed line 27 at 40 columns
+|Streamed line 28 at 40 columns
+|Streamed line 29 at 40 columns
+|Streamed line 30 at 40 columns
+|Streamed line 31 at 40 columns
+|Streamed line 32 at 40 columns
+|The window is now shorter
+|• Running the log watcher over every fi…
+== final
+scrollback 57
+|shell line 1: earlier output
+|shell line 2: earlier output
+|shell line 3: earlier output
+|shell line 4: earlier output
+|shell line 5: earlier output
+|shell line 6: earlier output
+|shell line 7: earlier output
+|shell line 8: earlier output
+|shell line 9: earlier output
+|shell line 10: earlier output
+|shell line 11: earlier output
+|shell line 12: earlier output
+|shell line 13: earlier output
+|shell line 14: earlier output
+|shell line 15: earlier output
+|shell line 16: earlier output
+|shell line 17: earlier output
+|shell line 18: earlier output
+|shell line 19: earlier output
+|shell line 20: earlier output
+|shell line 21: earlier output
+|shell line 22: earlier output
+|shell line 23: earlier output
+|shell line 24: earlier output
+|shell line 25: earlier output
+|shell line 26: earlier output
+|shell line 27: earlier output
+|shell line 28: earlier output
+|shell line 29: earlier output
+|shell line 30: earlier output
+|› Watch the log while I resize
+|Streamed line 1 at 80 columns
+|Streamed line 2 at 80 columns
+|Streamed line 3 at 80 columns
+|Streamed line 4 at 80 columns
+|Streamed line 5 at 80 columns
+|Streamed line 6 at 80 columns
+|Streamed line 7 at 80 columns
+|Streamed line 8 at 80 columns
+|A partial line, still open
+|Streamed line 9 at 60 columns
+|Streamed line 10 at 60 columns
+|Streamed line 11 at 60 columns
+|Streamed line 12 at 60 columns
+|Streamed line 13 at 60 columns
+|Streamed line 14 at 60 columns
+|Streamed line 15 at 60 columns
+|Streamed line 16 at 60 columns
+|Streamed line 17 at 200 columns
+|Streamed line 18 at 200 columns
+|Streamed line 19 at 200 columns
+|Streamed line 20 at 200 columns
+|Streamed line 21 at 200 columns
+|Streamed line 22 at 200 columns
+|Streamed line 23 at 200 columns
+|Streamed line 24 at 200 columns
+|Streamed line 25 at 40 columns
+screen 40x10, cursor 9,0
+|Streamed line 26 at 40 columns
+|Streamed line 27 at 40 columns
+|Streamed line 28 at 40 columns
+|Streamed line 29 at 40 columns
+|Streamed line 30 at 40 columns
+|Streamed line 31 at 40 columns
+|Streamed line 32 at 40 columns
+|The window is now shorter
+|• Ran the log watcher
+|

@@ -1,0 +1,16 @@
+# NO_COLOR (TUI-058, interaction scenario 17). Bold, dim and the marks
+# stay; no colour is written.
+size 60 12
+caps no-colour
+shell "$ NO_COLOR=1 axio\n"
+prompt p "Run the tests"
+output o "Running cargo test"
+lines o 1 3 "test case_{n} ... ok\n"
+append o "test result: FAILED. 3 passed; 1 failed"
+title o "Ran cargo test · failed in 4.2 s"
+fail o
+notice n failure "1 test failed."
+notice i info "Retrying in 8 s (2nd try): rate limited"
+text t
+append t "The failing test expects a trailing line feed.\n"
+finish t
