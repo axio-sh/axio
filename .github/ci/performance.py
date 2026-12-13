@@ -14,7 +14,7 @@ from time import perf_counter
 SETUP = "e58f5b0aee023b8b3f91299a0b7d0fe418f500cd"
 # Pin inputs by Git object so the reviewed tree remains runnable after squash.
 INPUTS = {
-    "Cargo.toml": "b70ff807c168d41965b296ddc2195bbeceb7650a",
+    "Cargo.toml": "86ac0ce2494df9c6916ecc498fa0d6d18f8b4d51",
     "Cargo.lock": "5c5419a0df4f4f14864808b998f7484ea3542a74",
     "crates": "776f051f6f2c830399a408a4389bc8e93a1a07d9",
     "src": "cdc8514db37f177034e84af1f5eb223588152b55",

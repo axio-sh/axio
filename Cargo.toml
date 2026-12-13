@@ -37,3 +37,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+# Size-optimised shipping profile. The size ledger in CI measures it on
+# every pull request; routine builds keep the default profiles.
+[profile.ship]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

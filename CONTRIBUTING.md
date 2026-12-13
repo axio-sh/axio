@@ -138,10 +138,13 @@ show the failing regression on the draft before pushing its fix. The CI
 workflow reads repository contents and requires no provider credentials.
 
 Verification is [tiered](docs/decisions.md#4--verification-weight).
-Routine CI runs for every change. The size ledger and allocation
-counters run for every pull request once they exist. Performance jobs
-run only when a measured path changes, and a full hosted record is made
-when a stage completes. Record new performance results as rows in the
+Routine CI runs for every change. The
+[size ledger](docs/performance.md#how-these-are-measured) runs for every
+pull request, and allocation counters will once they exist. Give a
+reason in the PR for an executable that grows by more than 50 KB; growth
+above 5% fails until an owner adds the `size-approved` label.
+Performance jobs run only when a measured path changes, and a full
+hosted record is made when a stage completes. Record new performance results as rows in the
 [ledger](docs/performance.md#ledger).
 
 Live provider runs are manual and stay within the owner's monthly

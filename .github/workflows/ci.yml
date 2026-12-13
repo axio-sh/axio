@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Label changes rerun CI so the size-approved label takes effect.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -30,7 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '1' }}
+          # Depth 2 keeps the first parent, which the size ledger builds as the base.
+          fetch-depth: ${{ (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
 
       - name: Check repository privacy
         if: runner.os == 'Linux'
@@ -63,6 +66,10 @@ jobs:
               if leftovers:
                   raise SystemExit(f"Test run left {leftovers} temporary entries behind.")
               result.check_returncode()
+
+      - name: Record executable sizes
+        if: ${{ !inputs.baseline_sha }}
+        run: python -B .github/ci/size.py
 
       - name: Measure offline baselines
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha

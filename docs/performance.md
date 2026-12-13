@@ -3,8 +3,8 @@
 Correctness and cleanup are mandatory. The
 [targets for the agent](#targets-for-the-agent) were adopted on
 14 December 2026 ([decision 5](decisions.md#5--performance-targets)).
-Once the size ledger and allocation counters exist, they gate pull
-requests as described under [how these are measured](#how-these-are-measured).
+The size ledger gates pull requests, and allocation counters will once
+they exist, as described under [how these are measured](#how-these-are-measured).
 Timing targets guide work, and wall time blocks only large regressions.
 
 ## Targets for the agent
@@ -59,6 +59,17 @@ guards only the offline core. Values are starting / stretch.
 - **A size ledger.** Every pull request records stripped size per
   executable against its base. An increase above 50 KB needs a reason in
   the pull request, and an increase above 5% needs owner approval.
+  [CI](../.github/ci/size.py) builds each workspace executable with the
+  `ship` profile in the root manifest: opt-level `z`, fat LTO, one
+  codegen unit and stripped symbols. It builds the head, then the first
+  parent as the base, with the head's toolchain and one target directory.
+  For a pull request the first parent is the base branch. A base that
+  predates the profile gets the head's settings. Each platform's job
+  summary shows the profile, both sizes and the difference in bytes and
+  percent. It flags an increase above 50,000 bytes. On a pull request,
+  an increase above 5% or a new executable fails the job until an owner
+  adds the `size-approved` label, which runs CI again. Pushes to `main`
+  and manual runs report without failing. Offline baseline runs skip it.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
