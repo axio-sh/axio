@@ -1,13 +1,13 @@
 ## What changed and why?
 
-<!-- Describe one problem and the behaviour after this change. Link the issue if relevant. -->
+<!-- Explain the problem, the change and its effect. Link the issue if relevant. -->
 
 ## How to verify
 
-<!-- Give a minimal example or point to a regression test. Mention any gaps in coverage. -->
+<!-- Give a command or example and the expected result. List checks run, results and gaps. -->
 
 ## Risks
 
-<!-- Note any changes to defaults, permissions, dependencies or compatibility. Remove this section if irrelevant. -->
+<!-- Flag changes to defaults, permissions, dependencies or compatibility and any migration steps. Remove if irrelevant. -->
 
 <!-- Review files and commit metadata for personal information before submitting. -->
