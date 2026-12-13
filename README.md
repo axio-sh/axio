@@ -46,6 +46,9 @@ and a private [offline Responses codec](docs/architecture.md#offline-responses-c
 The codec is tested separately and is not linked into the CLI.
 GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
+The [development setup](CONTRIBUTING.md#development-setup) covers
+prerequisites, the optional `just` helpers, local checks, worktrees and
+T3 Code.
 
 Contributions are welcome. Start with a [bug report](https://github.com/axio-sh/axio/issues/new/choose),
 a documentation improvement or a small fix. For larger changes, discuss
