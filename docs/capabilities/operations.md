@@ -158,7 +158,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`),
   `src/tests.rs` (`scripted_tool_calls_are_named_but_not_run`) and
   `crates/axio-openai/src/tests.rs`
-  (`escaped_unicode_and_additive_fields_survive_every_split`). · **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
+  (`escaped_unicode_and_additive_fields_survive_every_split`).
+  Statement 4 is partly met: the transport's loopback server in
+  `crates/axio-runtime/src/tests/server.rs` serves chunked bodies over
+  plain HTTP and private-authority TLS and stalls at each phase, but
+  speaks no wire format yet. · **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
 
 ## OPS-006 · Terminal end-to-end suite
 
