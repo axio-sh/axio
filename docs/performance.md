@@ -3,8 +3,8 @@
 Correctness and cleanup are mandatory. The
 [targets for the agent](#targets-for-the-agent) were adopted on
 14 December 2026 ([decision 5](decisions.md#5--performance-targets)).
-The size ledger gates pull requests, and allocation counters will once
-they exist, as described under [how these are measured](#how-these-are-measured).
+The size ledger and allocation counters gate pull requests, as described
+under [how these are measured](#how-these-are-measured).
 Timing targets guide work, and wall time blocks only large regressions.
 
 ## Targets for the agent
@@ -71,6 +71,32 @@ guards only the offline core. Values are starting / stretch.
   adds the `size-approved` label, which runs CI again. Pushes to `main`
   and manual runs report without failing. Offline baseline runs skip it.
   The step took 6 to 10 s per platform when it was introduced.
+- **Allocation counters.** Every pull request counts allocation requests
+  and requested bytes for fixed synthetic workloads against its base. A
+  Core turn's scripted provider streams 60 and 1,000 text deltas, and the
+  Responses decoder reads a stream of 60 and 1,000 text deltas into a
+  turn. Both sinks discard the output. [CI](../.github/ci/allocations.py)
+  runs each crate's `allocations` integration test with the test
+  profile, reusing the routine test build. The test binary's global
+  allocator counts only on the measuring thread. A reallocation counts as
+  one request for its whole new size. Each workload runs once to warm up,
+  then three times with identical counts, and two head processes must
+  agree. The base is the first parent in a temporary worktree with the
+  head's workload files copied over it, so both revisions run the same
+  workload against their own library code. It builds in its own target
+  directory. A base that cannot compile the head's workloads is reported
+  without a comparison. Counts differ by platform, since the standard
+  library allocates differently on each. Each platform's job summary
+  shows both counts and the difference, and flags any increase. On a
+  pull request, an increase above 5% in allocations or bytes for any
+  workload fails the job until an owner adds the `allocations-approved`
+  label, which runs CI again. Pushes to `main` and manual runs report
+  without failing, and offline baseline runs skip it. The counts are
+  exact, so the threshold is not a noise margin. It lets a small fixed
+  cost pass with a flag, while a cost per delta moves the 1,000-delta
+  workloads far past 5%, as an extra allocation per delta does by more
+  than 1,000%. The release profile gave the same counts locally. Request
+  building and transcript rendering join the workloads when they exist.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |

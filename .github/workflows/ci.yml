@@ -2,7 +2,8 @@ name: CI
 
 on:
   pull_request:
-    # Label changes rerun CI so the size-approved label takes effect.
+    # Label changes rerun CI so the size-approved and allocations-approved
+    # labels take effect.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
@@ -51,6 +52,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test and check for leftover temporary files
+        id: tests
         if: ${{ !inputs.baseline_sha }}
         shell: python
         run: |
@@ -70,6 +72,11 @@ jobs:
       - name: Record executable sizes
         if: ${{ !inputs.baseline_sha }}
         run: python -B .github/ci/size.py
+
+      # Runs even when the size ledger fails, so each gate reports on its own.
+      - name: Count allocations
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: python -B .github/ci/allocations.py
 
       - name: Measure offline baselines
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha
