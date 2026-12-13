@@ -4,12 +4,13 @@ The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
-wire encoding and decoding. All three packages are private and share
-one lockfile. Core depends only on `serde_json`, to check tool
-arguments. The CLI does not depend on the codec. This page records what
-is built. The
-[target architecture](target-architecture.md) describes the proposed
-direction.
+wire encoding and decoding, and
+[axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread
+and the HTTPS transport. All four packages are private and share one
+lockfile. Core depends only on `serde_json`, to check tool arguments.
+The CLI does not depend on the codec or the runtime yet. This page
+records what is built. The [target architecture](target-architecture.md)
+describes the proposed direction.
 
 ## Data flow
 
@@ -96,6 +97,32 @@ The [offline tests](../crates/axio-openai/src/tests.rs) split a synthetic
 stream at every byte boundary, exercise simultaneous failures and check
 exact and excessive byte counts. Transport and terminal safety for
 untrusted output must be verified before any real provider is connected.
+
+## HTTPS transport
+
+The runtime starts one `axio-io` thread with a current-thread Tokio
+runtime. `fetch` sends one HTTP/1.1 request over TCP or the platform's
+TLS and blocks the caller until the response head. The caller then
+reads the body one chunk at a time, and the connection holds one chunk
+for it, so a slow reader slows the connection instead of filling
+memory. Redirects are never followed. Each exchange owns its
+connection, so ending it closes the connection, and nothing it starts
+outlives it except a name lookup.
+
+A `Cancel` ends an exchange in any phase: lookup, connect, handshake,
+waiting for the head, reading the body or waiting for the reader. The
+caller returns once the cancellation is recorded, and the I/O thread
+drops the connection on its next turn. Dropping a response does the
+same. Name lookup uses the platform resolver on a thread of its own,
+because some platforms cannot interrupt it. A cancelled lookup's answer
+is discarded, and `shutdown` joins lookup threads within its grace
+period or hands back those still running. Connecting, including lookup
+and the handshake, has 10 seconds, the response head 30 seconds after
+that, and each silence between body frames 30 seconds. Only `tls.rs`
+names the TLS library, so the Linux backend can change after
+measurement. The [tests](../crates/axio-runtime/src/tests.rs) run
+loopback servers with a synthetic certificate authority and cancel
+every phase.
 
 ## Interruption
 
