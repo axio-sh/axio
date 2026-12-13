@@ -95,7 +95,10 @@ see [target architecture](../target-architecture.md#distribution).
   root `Cargo.toml` is the size-optimised shipping profile, and OPS-023
   reports its stripped size for every pull request on three platforms
   ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline
-  exists yet, so neither statement holds. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  exists yet, so neither statement holds. The `stream` example in
+  `crates/axio-runtime`, which links the HTTPS transport, measured
+  624,032 bytes with that profile on macOS arm64, against 286,272 bytes
+  for a matched program without it. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## DST-004 · Install from the Rust package registry
 

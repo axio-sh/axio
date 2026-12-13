@@ -42,7 +42,7 @@ I/O thread carries it out. See the
 | RUN-031 | Guard against crash loops |  | 06 | Planned |
 | RUN-032 | Ask when automatic recovery stops |  | 05 | Planned |
 | RUN-033 | Retry transient provider errors | ✓ | 03 | Planned |
-| RUN-034 | Request deadlines and stall detection | ✓ | 03 | Planned |
+| RUN-034 | Request deadlines and stall detection | ✓ | 03 | Partially implemented |
 | RUN-035 | Resend after a content-filter block |  | 13 | Deferred |
 | RUN-036 | Nudge after an empty reply |  | 13 | Deferred |
 | RUN-037 | Continue after an output-limit cut |  | 08 | Planned |
@@ -612,7 +612,14 @@ I/O thread carries it out. See the
   `src/interrupt.rs`
   `interrupt_after_first_fragment`; `src/interrupt/stdio.rs`
   `partial_input`, `full_stdout` and
-  `interrupt_terminal_without_another_key_or_mode_change` ·
+  `interrupt_terminal_without_another_key_or_mode_change`. The HTTPS
+  part of statement 3 holds for the standalone transport, which no turn
+  uses yet: `crates/axio-runtime/src/tests.rs`
+  `cancellation_during_lookup_leaves_only_the_resolver_call`,
+  `cancellation_during_connect`, `cancellation_during_the_tls_handshake`,
+  `cancellation_while_waiting_for_the_response_head`,
+  `cancellation_after_a_partial_frame` and
+  `cancellation_while_the_reader_stops_reading` ·
   **Docs.** [Interruption](../architecture.md#interruption)
 
 ## RUN-027 · Orderly close on termination signals
@@ -761,7 +768,11 @@ I/O thread carries it out. See the
      uses under 1% of a core.
   3. Defaults are documented and can be changed in settings.
 - **Verification.** Scripted provider fixture; hosted benchmark
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+- **Stage.** 03 · **Status.** Partially implemented: statement 1 holds
+  for the standalone transport. Its connect, response and idle
+  deadlines, 10, 30 and 30 s by default, end a stalled request with a
+  timeout in the network class: `crates/axio-runtime/src/tests.rs`
+  `each_deadline_ends_the_request_as_a_network_failure` · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 
 ## RUN-035 · Resend after a content-filter block
 
