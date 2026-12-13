@@ -232,6 +232,25 @@ fn only_the_live_registration_wakes_once_outside_the_mutex() {
 }
 
 #[test]
+fn a_blocking_provider_registers_its_wake_through_the_stream() {
+    let (turn, cancel) = turn();
+    let (send, recv) = mpsc::channel();
+    let result = turn.run(
+        "sample",
+        |_, stream| {
+            let token = stream.stop_token();
+            let _wake = token.register(move || send.send(()).unwrap())?;
+            cancel.request();
+            recv.recv_timeout(WATCHDOG).unwrap();
+            assert!(token.register(|| unreachable!()).is_err());
+            stream.check()
+        },
+        |_| unreachable!(),
+    );
+    assert_eq!(result, Err(Stop::Cancelled));
+}
+
+#[test]
 fn unwind_drops_the_registration_and_releases_its_resources() {
     let (turn, cancel) = turn();
     let token = turn.stop_token();
