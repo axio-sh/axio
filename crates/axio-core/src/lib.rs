@@ -4,15 +4,26 @@ use std::time::Instant;
 
 mod item;
 pub mod script;
+mod step;
+mod tool;
 
-pub use item::{Event, Item, ItemId, Kind};
+pub use item::{Event, Item, ItemId, Kind, Reason, Status};
+pub use step::{Batch, Call, Ended, Request, STEP_LIMIT};
+pub use tool::{Effect, Tool};
 
+/// Why a turn ended early. The first stop recorded wins.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stop {
     Cancelled,
     Input,
     Provider,
     Output,
+    /// The turn sent as many requests as its step limit allows and the
+    /// last reply still called tools.
+    StepLimit,
+    /// The host's tool executor failed, or returned without answering
+    /// every call in its batch.
+    Tool,
 }
 
 type Wake = dyn Fn() + Send + Sync;
@@ -141,13 +152,7 @@ impl Turn {
         mut emit: impl FnMut(Event<'_>) -> io::Result<()>,
     ) -> Result<(), Stop> {
         self.0.check()?;
-        let mut stream = Stream {
-            state: &self.0,
-            emit: &mut emit,
-            open: Vec::new(),
-            next: 1,
-            message: None,
-        };
+        let mut stream = Stream::new(&self.0, &mut emit, 1, false);
         let mut result = stream.offer(Event::TurnStarted);
         if result.is_ok() {
             result = provider(prompt, &mut stream);
@@ -180,11 +185,30 @@ pub struct Stream<'a> {
     state: &'a State,
     emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
     open: Vec<(ItemId, Item)>,
+    /// Completed items, kept only for the transcript of a turn with tools,
+    /// so a plain turn holds nothing once an item completes.
+    done: Option<Vec<(ItemId, Item)>>,
     next: u32,
     message: Option<ItemId>,
 }
 
-impl Stream<'_> {
+impl<'a> Stream<'a> {
+    fn new(
+        state: &'a State,
+        emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
+        next: u32,
+        keep: bool,
+    ) -> Self {
+        Stream {
+            state,
+            emit,
+            open: Vec::new(),
+            done: keep.then(Vec::new),
+            next,
+            message: None,
+        }
+    }
+
     /// Observe a stop between input chunks without emitting text or replacing a wake.
     pub fn check(&self) -> Result<(), Stop> {
         self.state.check()
@@ -243,11 +267,15 @@ impl Stream<'_> {
         if self.message == Some(id) {
             self.message = None;
         }
-        self.offer(Event::ItemCompleted {
+        let result = self.offer(Event::ItemCompleted {
             id,
             item: &item,
             stop: None,
-        })
+        });
+        if let Some(done) = &mut self.done {
+            done.push((id, item));
+        }
+        result
     }
 
     /// Appends to the open assistant message, starting one if none is open.

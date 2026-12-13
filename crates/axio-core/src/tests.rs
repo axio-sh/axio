@@ -5,7 +5,10 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const WATCHDOG: Duration = Duration::from_secs(5);
+mod steps;
+mod tools;
+
+pub(crate) const WATCHDOG: Duration = Duration::from_secs(5);
 
 #[test]
 fn pre_cancelled_turn_never_calls_the_provider() {
@@ -269,9 +272,10 @@ fn simultaneous_completion_and_cancellation_agree_on_one_result() {
     }
 }
 
-fn describe(event: Event<'_>) -> String {
+pub(crate) fn describe(event: Event<'_>) -> String {
     match event {
         Event::TurnStarted => "turn started".into(),
+        Event::StepStarted { step } => format!("step {step}"),
         Event::ItemStarted { id, item } => format!("{} started {item:?}", id.get()),
         Event::ItemDelta { id, kind, delta } => format!("{} {kind:?} {delta:?}", id.get()),
         Event::ItemCompleted { id, item, stop } => {

@@ -9,17 +9,17 @@ I/O thread carries it out. See the
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| RUN-001 | Run a turn with tool calls | ✓ | 04 | In progress |
-| RUN-002 | Turn step limit |  | 04 | Planned |
+| RUN-001 | Run a turn with tool calls | ✓ | 04 | Partially implemented |
+| RUN-002 | Turn step limit |  | 04 | Partially implemented |
 | RUN-003 | Streaming assistant output | ✓ | 03 | Partially implemented |
 | RUN-004 | Incremental tool-argument parsing |  | 13 | Deferred |
 | RUN-005 | Normalised stop reasons and terminal errors | ✓ | 03 | Partially implemented |
 | RUN-006 | Typed lifecycle events |  | 04 | Partially implemented |
 | RUN-007 | Separate turn-ended and settled signals |  | 04 | Planned |
 | RUN-008 | Parallel tool calls within a reply |  | 04 | Planned |
-| RUN-009 | Safe ordering of mutating tool calls | ✓ | 04 | Planned |
-| RUN-010 | Truncated tool calls are never run | ✓ | 04 | Planned |
-| RUN-011 | Tool argument validation | ✓ | 04 | Planned |
+| RUN-009 | Safe ordering of mutating tool calls | ✓ | 04 | Partially implemented |
+| RUN-010 | Truncated tool calls are never run | ✓ | 04 | Partially implemented |
+| RUN-011 | Tool argument validation | ✓ | 04 | Partially implemented |
 | RUN-012 | Repair of near-miss tool arguments |  | 08 | Planned |
 | RUN-013 | Structured tool results |  | 13 | Deferred |
 | RUN-014 | Tools that end the turn |  | 13 | Deferred |
@@ -36,7 +36,7 @@ I/O thread carries it out. See the
 | RUN-025 | Undelivered messages survive a crash |  | 06 | Planned |
 | RUN-026 | Cancel a running turn | ✓ | 03 | Partially implemented |
 | RUN-027 | Orderly close on termination signals | ✓ | 06 | Planned |
-| RUN-028 | Valid transcript after interruption | ✓ | 04 | Planned |
+| RUN-028 | Valid transcript after interruption | ✓ | 04 | Partially implemented |
 | RUN-029 | Continue an interrupted turn | ✓ | 06 | Planned |
 | RUN-030 | No blind rerun of tools with unknown outcome | ✓ | 06 | Planned |
 | RUN-031 | Guard against crash loops |  | 06 | Planned |
@@ -84,14 +84,16 @@ I/O thread carries it out. See the
      failed with a class, or refused.
   4. The step machine is tested without I/O, threads or a real clock.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** In progress. Core represents a tool call
-  as an item with its call id, name and complete arguments, and the
-  scripted provider returns tool calls. Tools are not run and a turn
-  makes one request, so no statement holds yet. Evidence:
-  `crates/axio-core/src/tests.rs`
-  `items_start_before_deltas_and_complete_once_before_the_outcome` and
-  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`;
-  `src/tests.rs` `scripted_tool_calls_are_named_but_not_run` ·
+- **Stage.** 04 · **Status.** Partially implemented: statements 1, 2
+  and 4 hold for Core's step machine, `Turn::run_steps`, driven by a
+  scripted provider and a scripted executor. Statement 3 holds for
+  completed, interrupted and failed turns; refusal arrives with
+  approvals. The runtime that carries out Core's requests is separate
+  work, and the CLI does not run tools yet. Evidence:
+  `crates/axio-core/src/tests/steps.rs`
+  `each_request_holds_every_earlier_result_in_order`,
+  `a_reply_without_tool_calls_ends_the_turn_after_one_request` and
+  `a_stop_during_a_reply_answers_its_calls_without_running_them` ·
   **Docs.** [Execution model](../target-architecture.md#execution-model)
 
 ## RUN-002 · Turn step limit
@@ -112,7 +114,16 @@ I/O thread carries it out. See the
   3. A headless run that reaches the limit reports it in its events and
      exits with a failure status.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 04 · **Status.** Partially implemented: statement 1 holds
+  in Core. A turn that reaches its limit ends with `Stop::StepLimit`,
+  reports the number of requests sent, and answers the last reply's
+  calls with a step-limit result instead of running them. Core's
+  default, `STEP_LIMIT`, is 50. Settings, a per-run limit, continuing
+  with a new allowance and statement 3 wait for headless tasks.
+  Evidence: `crates/axio-core/src/tests/steps.rs`
+  `the_step_limit_ends_a_turn_that_keeps_calling_tools` and
+  `a_zero_step_limit_sends_no_request` ·
+  **Docs.** [Execution model](../target-architecture.md#execution-model)
 
 ## RUN-003 · Streaming assistant output
 
@@ -281,7 +292,18 @@ I/O thread carries it out. See the
      results and never start.
   4. Stopping one running call lets the remaining calls run.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statement 3 holds
+  in Core. Core's planner gives each call declared as mutating a batch
+  of its own, in reply order, and lets adjacent read-only calls share
+  one; the executor decides how to run a batch. Statement 2 follows
+  once shell commands are declared mutating. Serialising by canonical
+  path and stopping one call wait for the file and shell tools.
+  Evidence: `crates/axio-core/src/tests/steps.rs`
+  `mutating_calls_run_alone_in_reply_order_and_reads_share_a_batch` and
+  `cancelling_during_a_batch_answers_every_call_and_starts_no_other`;
+  `crates/axio-core/src/tests/tools.rs`
+  `planning_batches_adjacent_reads_and_isolates_each_mutation` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## RUN-010 · Truncated tool calls are never run
 
@@ -298,7 +320,16 @@ I/O thread carries it out. See the
   2. The failure result names the cut and suggests a smaller call.
   3. The session records the cut call and its failure result.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold in Core, where a tool call still open when its reply ends was
+  cut off. The turn's transcript records the cut call and its result;
+  storing it in a session waits for sessions, and mapping each wire
+  format's output-limit ending waits for the runtime. Evidence:
+  `crates/axio-core/src/tests/steps.rs`
+  `a_call_cut_off_with_its_reply_is_answered_without_running`;
+  `crates/axio-core/src/tests/tools.rs`
+  `planning_batches_adjacent_reads_and_isolates_each_mutation` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## RUN-011 · Tool argument validation
 
@@ -316,7 +347,21 @@ I/O thread carries it out. See the
   2. Valid arguments reach the tool unchanged.
   3. The user is never asked to approve a call that fails validation.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold in Core. A declaration's parameters use a small subset of JSON
+  Schema: an object, its properties with basic JSON types, required
+  names and an optional ban on other properties. A declaration that
+  asks for more is refused rather than partly checked. Every call in a
+  reply is validated before any is handed to the executor; statement 3
+  follows when approvals are added after validation. Evidence:
+  `crates/axio-core/src/tests/tools.rs`
+  `validation_names_each_invalid_field_by_its_pointer`,
+  `declarations_outside_the_checked_subset_are_refused` and
+  `an_invalid_call_echoes_a_bounded_copy_of_its_arguments`;
+  `crates/axio-core/src/tests/steps.rs`
+  `invalid_and_unknown_calls_are_explained_to_the_model_without_running`
+  and `valid_arguments_reach_the_executor_unchanged` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## RUN-012 · Repair of near-miss tool arguments
 
@@ -656,7 +701,18 @@ I/O thread carries it out. See the
   2. Unanswered calls found on resume get the same marker.
   3. The synthetic results are recorded as Axio's, not the tool's.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 04 · **Status.** Partially implemented: statement 3 holds
+  in Core, whose result status separates the tool's output from
+  results Axio writes. Statement 1 holds within a turn: however a turn
+  ends, each call in its transcript is followed by exactly one result,
+  marked interrupted if it was running and not run otherwise, and a
+  scripted check that rejects unanswered calls accepts it. Carrying
+  the transcript into the next turn's request, and statement 2, wait
+  for sessions. Evidence: `crates/axio-core/src/tests/steps.rs`
+  `cancelling_during_a_batch_answers_every_call_and_starts_no_other`,
+  `cancellation_wakes_an_executor_through_the_stop_token`,
+  `an_output_failure_still_answers_every_call_once` and
+  `an_executor_that_leaves_a_call_unanswered_fails_the_turn` · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## RUN-029 · Continue an interrupted turn
 
