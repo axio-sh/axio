@@ -19,6 +19,82 @@ is in progress. Use a Conventional Commit title such as
 `fix(cli): explain unsupported arguments`. Describe how a reviewer can
 verify the change and flag any compatibility risks.
 
+## Development setup
+
+You need Git. The [GitHub CLI](https://cli.github.com), signed in with
+`gh auth login`, shows pull requests and their checks. Local checks need
+[rustup](https://rustup.rs) with the toolchain pinned in
+[rust-toolchain.toml](rust-toolchain.toml), including rustfmt and clippy.
+
+[just](https://just.systems) is optional. The [Justfile](Justfile) holds
+shortcuts, tested with just 1.59. Each recipe prints the `git`, `gh` or
+[script](scripts) command it runs, so you can run that directly. Only
+`check` builds; the others only read.
+`doctor` hides account details. `review` masks standard Git email fields.
+Check commit subjects and trailers for personal details before sharing.
+
+| Command | Shows | Exit status |
+| --- | --- | --- |
+| `just` | The available recipes | 0 |
+| `just doctor` | Tool versions, GitHub sign-in and whether the commit email is a no-reply address | 1 only without Git |
+| `just status` | This checkout, its branch and local changes | Git's |
+| `just review [base]` | Commits, names, trailers and files changed since the branch split from the base (default `main`) | Git's |
+| `just worktrees` | Every worktree of the repository | Git's |
+| `just check` | Formatting, lint and tests for the whole workspace, stopping at the first failure | The failing command's |
+| `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
+| `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
+
+### Worktrees
+
+Work on each branch in its own worktree so other checkouts stay untouched:
+
+```sh
+git fetch origin
+git worktree add --no-track -b fix-help ../axio-fix-help origin/main
+```
+
+A new worktree needs no setup. After the branch merges,
+`git worktree remove ../axio-fix-help` deletes it. Git refuses if it has
+changes.
+
+### Local checks
+
+`just check` runs the formatting, lint and test commands from CI in
+order, with the pinned toolchain, and stops at the first failure:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+It exits with the failing command's status. It never rewrites files or
+installs a toolchain; run `cargo fmt --all` yourself to apply formatting.
+It uses at most four build jobs and test threads, and builds into the
+checkout's ignored `target` directory, so each worktree keeps its own
+build cache.
+
+Local checks are fast feedback on one platform. GitHub Actions remains
+authoritative: it runs on Linux, macOS and Windows, checks privacy and
+catches leftover temporary files. CI runs for each pull request
+revision and each push to `main`, and `just pr` shows the latest
+checks. Uncommitted work has no hosted result. [Merging](#merging) lists
+what must pass.
+
+### T3 Code
+
+[t3.json](t3.json) starts new T3 Code threads in their own worktree and
+declares six actions for these recipes. In the thread details
+panel, open the project actions menu. Under **From t3.json**, select
+each action you want to import. Actions run in the thread's checkout
+and use `just -f Justfile` to avoid picking up a parent directory's
+justfile. None runs automatically.
+
+Imported actions are copies, so later changes to `t3.json` do not
+update them. The menu offers an entry only while no imported action
+shares its name or command. To update an action, delete the old copy
+in its editor, then import the entry again.
+
 ## Before pushing
 
 Review `git diff --cached` and the author and committer shown by
@@ -35,10 +111,11 @@ and common home paths. It also flags tracked files matching the root
 
 ## Verification
 
-GitHub Actions checks formatting, lint and tests on hosted runners.
-Lint and test commands must include `--workspace` so the engine’s tests
-run alongside the root CLI tests. Keep local work to editing, reviewing
-diffs and Git operations. For behaviour changes,
+GitHub Actions checks formatting, lint and tests on hosted runners and
+is authoritative for merging. Lint and test commands must include
+`--workspace` so the engine’s tests run alongside the root CLI tests.
+Run [local checks](#local-checks) for fast feedback before pushing.
+Keep benchmarks and release builds on hosted runners. For behaviour changes,
 show the failing regression on the draft before pushing its fix. The CI
 workflow reads repository contents and requires no provider credentials.
 

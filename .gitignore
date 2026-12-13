@@ -18,9 +18,11 @@ auth.json
 .npmrc
 .envrc
 
-# Local editor state and operating system crash reports
+# Local editor and agent state, and operating system crash reports
 .idea/
 .vscode/
+.claude/settings.local.json
+CLAUDE.local.md
 *.swp
 *.dmp
 *.crash

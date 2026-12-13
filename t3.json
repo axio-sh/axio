@@ -1,0 +1,36 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Status",
+      "command": "just -f Justfile status",
+      "icon": "play"
+    },
+    {
+      "name": "Review changes",
+      "command": "just -f Justfile review",
+      "icon": "lint"
+    },
+    {
+      "name": "Local checks",
+      "command": "just -f Justfile check",
+      "icon": "test"
+    },
+    {
+      "name": "Pull request",
+      "command": "just -f Justfile pr",
+      "icon": "play"
+    },
+    {
+      "name": "Worktrees",
+      "command": "just -f Justfile worktrees",
+      "icon": "play"
+    },
+    {
+      "name": "Doctor",
+      "command": "just -f Justfile doctor",
+      "icon": "configure"
+    }
+  ]
+}
