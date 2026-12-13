@@ -100,8 +100,8 @@ impl Ledger {
             fs::create_dir_all(parent)
                 .map_err(|error| io(shown, "create the folder of", &error))?;
         }
-        let temp =
-            Temp::create(parent).map_err(|error| io(shown, "create a file beside", &error))?;
+        let temp = Temp::create(parent, target.current.is_some())
+            .map_err(|error| io(shown, "create a file beside", &error))?;
         temp.fill(bytes, target.current.as_ref().map(|c| &c.permissions))
             .map_err(|error| io(shown, "write", &error))?;
         #[cfg(test)]
@@ -309,8 +309,20 @@ struct Temp {
 }
 
 impl Temp {
-    fn create(folder: &Path) -> io::Result<Temp> {
+    /// A temporary file replacing an existing one starts readable only by
+    /// its owner, because its permissions are copied only after it is
+    /// written. A new file gets the default permissions.
+    fn create(folder: &Path, replacing: bool) -> io::Result<Temp> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(
+            &mut options,
+            if replacing { 0o600 } else { 0o666 },
+        );
+        #[cfg(not(unix))]
+        let _ = replacing;
         loop {
             let name = format!(
                 ".axio-{}-{}.tmp",
@@ -318,7 +330,7 @@ impl Temp {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
             let path = folder.join(name);
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match options.open(&path) {
                 Ok(file) => {
                     return Ok(Temp {
                         path,
@@ -377,5 +389,27 @@ pub(super) mod tests {
         if let Some(fault) = FAULT.with(|slot| slot.borrow_mut().take()) {
             fault();
         }
+    }
+
+    /// The new content of a private file must not be readable by others
+    /// while it is being written, before the file's permissions are copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_for_an_existing_file_starts_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!(
+            "axio-ledger-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let temp = super::Temp::create(&folder, true).unwrap();
+        let mode = std::fs::metadata(&temp.path).unwrap().permissions().mode();
+        drop(temp);
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(mode & 0o077, 0, "mode {mode:o}");
     }
 }
