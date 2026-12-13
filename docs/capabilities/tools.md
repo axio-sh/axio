@@ -22,14 +22,14 @@ the target architecture.
 | TOOL-011 | File search by glob | ✓ | 04 | Planned |
 | TOOL-012 | Search file contents | ✓ | 04 | Planned |
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
-| TOOL-014 | Shell command execution | ✓ | 04 | Planned |
-| TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Planned |
+| TOOL-014 | Shell command execution | ✓ | 04 | Partially implemented |
+| TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Implemented |
 | TOOL-016 | Background and long-running processes | ✓ | 07 | Planned |
 | TOOL-017 | Notices for silent long commands |  | 13 | Planned |
 | TOOL-018 | Steering backgrounds a running command |  | 13 | Deferred |
 | TOOL-019 | Agent-driven interactive terminals |  | 13 | Planned |
 | TOOL-020 | Shell profile handling |  | 04 | Planned |
-| TOOL-021 | Agent markers in the child environment |  | 04 | Planned |
+| TOOL-021 | Agent markers in the child environment |  | 04 | Partially implemented |
 | TOOL-022 | PowerShell tool for Windows |  | 13 | Planned |
 | TOOL-023 | Command rewrite before spawn |  | 10 | Planned |
 | TOOL-024 | Search the web |  | 09 | Planned |
@@ -366,6 +366,11 @@ the target architecture.
   output budget. The full output is stored as a session blob with a
   handle the model can read in ranges.
 - **Scope.** One command at a time unless policy declares it read-only.
+  On Unix the command runs with `/bin/bash -c` where bash is installed,
+  because models write bash syntax, and `/bin/sh -c` elsewhere. On
+  Windows it runs with the default command interpreter that `ComSpec`
+  names, as `cmd.exe /d /s /c "…"`, until TOOL-022 adds PowerShell.
+  Neither reads startup files; TOOL-020 adds the login environment.
 - **Depends on.** RUN-001, RUN-018, SEC-023
 - **Acceptance.**
   1. A command's exit status, duration and output are in the result.
@@ -376,7 +381,20 @@ the target architecture.
   4. The command starts in the session's working directory.
 - **Verification.** Unit test; scripted provider fixture; hosted
   benchmark
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Targets for the agent](../performance.md#targets-for-the-agent)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 4
+  hold, statement 3 holds in a test on each CI platform, and statement 2
+  holds without the handle. The tool in `crates/axio-runtime/src/shell`
+  runs through `Turn::run_steps` and returns the exit code, signal,
+  timeout or cancellation, the elapsed time and the output's head and
+  tail with a hint on what was cut. Its full output is not kept, and the
+  CLI does not offer the tool yet. Evidence:
+  `crates/axio-runtime/src/shell/tests.rs`
+  `a_turn_sees_the_exit_status_duration_and_output`,
+  `commands_start_in_the_session_directory`,
+  `long_output_keeps_its_start_and_end_with_a_hint` and
+  `shell_overhead_stays_within_budget` ·
+  **Docs.** [Targets for the agent](../performance.md#targets-for-the-agent),
+  [Process door and shell tool](../architecture.md#process-door-and-shell-tool)
 
 ## TOOL-015 · Shell timeouts and process-group kill
 
@@ -384,8 +402,10 @@ the target architecture.
   behind.
 - **Behaviour.** Commands have a default timeout that a call can change
   within limits. On timeout or cancellation, the whole process group
-  (job object on Windows) is signalled, then killed if it has not exited
-  after 3 seconds. The result says what happened.
+  is signalled, then killed if it has not exited after 3 seconds. On
+  Windows the job object is terminated at once, because a process tree
+  without a shared console cannot receive a request to stop. The result
+  says what happened.
 - **Scope.** Every process started through the process door.
 - **Depends on.** TOOL-014, RUN-026
 - **Acceptance.**
@@ -395,7 +415,23 @@ the target architecture.
      from its group is alive 3 seconds later.
   3. Every cooperating child is reaped within 500 ms of the interrupt.
 - **Verification.** Unit test; scripted provider fixture; PTY script
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+- **Stage.** 04 · **Status.** Implemented, without the PTY script: the
+  process door in `crates/axio-runtime/src/process` gives every child a
+  process group (a job object on Windows) and ends it after a timeout,
+  a cancellation, a normal exit and shutdown. The tests build each tree
+  from a shell, a background process and a foreground one, and check
+  that every process is gone. Evidence:
+  `crates/axio-runtime/src/process/tests.rs`
+  `a_timeout_stops_the_whole_tree_and_says_so`,
+  `cancelling_returns_at_once_and_ends_the_whole_tree`,
+  `a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace`
+  (Unix), `processes_left_in_the_background_end_with_the_command` and
+  `shutdown_ends_what_a_cancelled_call_left_running`;
+  `crates/axio-runtime/src/shell/tests.rs`
+  `a_timeout_out_of_bounds_is_refused_and_one_within_applies` and
+  `cancelling_the_turn_stops_the_command_and_its_tree` ·
+  **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation),
+  [Process door and shell tool](../architecture.md#process-door-and-shell-tool)
 
 ## TOOL-016 · Background and long-running processes
 
@@ -499,7 +535,13 @@ the target architecture.
      id.
   3. No credential appears in the variables Axio adds.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+- **Stage.** 04 · **Status.** Partially implemented: statement 3 holds,
+  and statement 1 holds without the session id, which waits for
+  sessions. The shell tool sets `AXIO=1` (a working name) in every
+  command's environment and adds nothing else. Evidence:
+  `crates/axio-runtime/src/shell/tests.rs`
+  `commands_see_the_marker_but_not_withheld_credentials` ·
+  **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 
 ## TOOL-022 · PowerShell tool for Windows
 

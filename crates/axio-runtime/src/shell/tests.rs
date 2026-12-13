@@ -319,3 +319,50 @@ fn shell_overhead_stays_within_budget() {
     assert!(added < Duration::from_millis(60), "added {added:?}");
     finish(runtime);
 }
+
+#[test]
+fn two_commands_in_one_reply_run_one_at_a_time() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let shell = shell(&scratch);
+    let call = |id: &str| Step::ToolCall {
+        call_id: id.into(),
+        name: NAME.into(),
+        arguments: command(&format!("echo {id}")),
+    };
+    let replies = [
+        vec![call("first"), call("second")],
+        vec![Step::Text("done".into())],
+    ];
+    let mut batches = Vec::new();
+    let (turn, _cancel) = turn();
+    let ended = turn.run_steps(
+        "sample",
+        &[shell.tool()],
+        3,
+        |request, stream| script::play(&replies[request.step as usize - 1], stream),
+        |batch| {
+            batches.push(batch.calls().len());
+            (0..batch.calls().len())
+                .try_for_each(|index| shell.answer(&runtime, batch, index, &Cancel::new()))
+        },
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(batches, [1, 1]);
+    let outputs: Vec<_> = ended
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult { status, output, .. } => Some((*status, output.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs.len(), 2);
+    assert!(
+        outputs[0].1.contains("first") && outputs[1].1.contains("second"),
+        "{outputs:?}"
+    );
+    assert!(outputs.iter().all(|(status, _)| *status == Status::Done));
+    finish(runtime);
+}

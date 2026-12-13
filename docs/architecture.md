@@ -6,9 +6,10 @@ turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
 wire encoding and decoding, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
-the HTTPS transport, the built-in file tools and the session store. All
-four packages are private and share one lockfile. Core depends only on
-`serde_json`, to check tool arguments.
+the HTTPS transport, the built-in file tools, the session store, the
+process door and the shell tool. All four packages are private and
+share one lockfile. Core depends only on `serde_json`, to check tool
+arguments.
 The CLI does not depend on the codec or the runtime yet. This page
 records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
@@ -295,6 +296,70 @@ system had accepted, is not simulated. Reading 1,000 turns (7,000
 records, 1 MB) took 7.5 ms in a local release build, against the
 Stage 06 resume target of 50 ms. A hosted measurement is still to be
 recorded.
+
+## Process door and shell tool
+
+Every child process starts through the
+[process door](../crates/axio-runtime/src/process/mod.rs). Its caller
+names the program, arguments, working directory and the complete
+environment; nothing is inherited from Axio. Standard input is empty.
+The I/O thread starts and owns the child, reads standard output and
+error as they arrive into one capture, and enforces a timeout of
+120 seconds unless the caller sets another. The capture keeps the
+first and last half of a byte cap and a line cap, so memory stays
+bounded however much a child writes, and never splits a character.
+
+- [Unix](../crates/axio-runtime/src/process/unix.rs): the child calls
+  `setsid` before it executes, so it and everything it starts share a
+  new process group and have no controlling terminal. A command that
+  prompts on the terminal fails instead of stopping, and cannot write
+  over Axio's display.
+- [Windows](../crates/axio-runtime/src/process/windows.rs): the child
+  starts suspended and without a window, joins a job object that kills
+  every process in it when its handle closes, and only then runs. Its
+  descendants are born in the job and cannot leave it. The tree has a
+  hidden console of its own, so Ctrl+C in Axio's console does not reach
+  it. Tokio reads Windows child pipes on its blocking pool; those reads
+  end once the job is terminated.
+
+However a child ends (it exits, runs past its timeout, its caller
+cancels or the runtime shuts down), the I/O thread ends what remains of
+its group or job before reporting. On Unix it sends SIGTERM and SIGCONT
+to the group and waits up to 3 seconds for the child to exit, its
+output to close and the group to empty, then sends SIGKILL. Windows has
+no request to stop that a tree without a shared console can receive, so
+the job is terminated at once. Processes a command leaves in the
+background end the same way when it exits, so nothing it started
+outlives its result. A cancelled caller returns at once with the output
+so far while the I/O thread finishes the cleanup. Shutdown cuts the
+grace to 250 ms and waits for every cleanup. A missed deadline is
+reported in the outcome, and a child that does not exit after SIGKILL
+stays owned, so shutdown hands back the I/O thread in `Lingering`
+rather than detaching it. On Unix a descendant that starts a session or
+group of its own leaves the group and is not ended; containment will
+close that gap.
+
+The [shell tool](../crates/axio-runtime/src/shell/mod.rs) declares a
+mutating `shell` tool that takes a command line and an optional timeout
+from 1 to 600 seconds, and answers a call in a `Turn::run_steps` batch.
+It runs `/bin/bash -c` where bash is installed and `/bin/sh -c`
+elsewhere, and `cmd.exe /d /s /c "…"` from `ComSpec` on Windows. Neither
+reads startup files. Turn cancellation, through the batch's stop token,
+and the host's `Cancel` both stop the command. The result gives the
+exit code, signal, timeout or cancellation, the elapsed time and the
+output, with the number of lines and bytes cut from the middle and how
+to narrow the command. Any exit code but 0 makes a failed result.
+Commands get Axio's environment without its provider credentials
+(`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
+by name, and with `AXIO=1`. The full output is not kept yet, and the
+CLI does not offer the tool yet.
+
+The [door tests](../crates/axio-runtime/src/process/tests.rs) build
+process trees from the test binary itself, whose helper records its
+process id, and check on each platform that every process is gone after
+a timeout, a cancellation, a normal exit that leaves a background
+process and shutdown. The [shell tests](../crates/axio-runtime/src/shell/tests.rs)
+drive the tool through `Turn::run_steps` with Core's scripted provider.
 
 ## Interruption
 

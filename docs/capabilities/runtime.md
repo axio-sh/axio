@@ -26,7 +26,7 @@ I/O thread carries it out. See the
 | RUN-015 | Nested tool calls |  | 14 | Deferred |
 | RUN-016 | Live tool progress | ✓ | 04 | Planned |
 | RUN-017 | Tool set changes during a session |  | 10 | Planned |
-| RUN-018 | Bounded tool output with full-result retrieval | ✓ | 04 | Planned |
+| RUN-018 | Bounded tool output with full-result retrieval | ✓ | 04 | Partially implemented |
 | RUN-019 | Image budget per request |  | 08 | Planned |
 | RUN-020 | Output limit fitted to remaining context |  | 08 | Planned |
 | RUN-021 | Images and text-only models |  | 08 | Planned |
@@ -295,14 +295,17 @@ I/O thread carries it out. See the
 - **Stage.** 04 · **Status.** Partially implemented: statement 3 holds
   in Core. Core's planner gives each call declared as mutating a batch
   of its own, in reply order, and lets adjacent read-only calls share
-  one; the executor decides how to run a batch. Statement 2 follows
-  once shell commands are declared mutating. Serialising by canonical
-  path and stopping one call wait for the file and shell tools.
+  one; the executor decides how to run a batch. Statement 2 holds: the
+  shell tool is declared mutating, so its calls run one at a time.
+  Serialising by canonical path (statement 1) and stopping one call
+  (statement 4) are not done yet.
   Evidence: `crates/axio-core/src/tests/steps.rs`
   `mutating_calls_run_alone_in_reply_order_and_reads_share_a_batch` and
   `cancelling_during_a_batch_answers_every_call_and_starts_no_other`;
   `crates/axio-core/src/tests/tools.rs`
-  `planning_batches_adjacent_reads_and_isolates_each_mutation` ·
+  `planning_batches_adjacent_reads_and_isolates_each_mutation`;
+  `crates/axio-runtime/src/shell/tests.rs`
+  `two_commands_in_one_reply_run_one_at_a_time` ·
   **Docs.** [Tools](../target-architecture.md#tools)
 
 ## RUN-010 · Truncated tool calls are never run
@@ -496,7 +499,23 @@ I/O thread carries it out. See the
      budget.
   4. Output captured before an interruption is kept.
 - **Verification.** Unit test; scripted provider fixture; hosted benchmark
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented for shell commands:
+  the process door keeps the first and last half of a byte cap and a
+  line cap, so memory stays within the caps however much a child
+  writes, and the shell tool adds a hint on what was cut. A command
+  cancelled by its host returns the output read so far. Not yet done:
+  the handle to the full output (statement 2), a measured 100 MB run
+  and the output of a call interrupted by turn cancellation, which Core
+  records as interrupted without it. Evidence:
+  `crates/axio-runtime/src/process/tests.rs`
+  `the_byte_cap_bounds_memory_however_much_is_written`,
+  `the_line_cap_keeps_whole_lines_from_each_end`,
+  `a_cut_never_splits_a_character` and
+  `output_past_the_limits_keeps_its_start_and_its_end`;
+  `crates/axio-runtime/src/shell/tests.rs`
+  `long_output_keeps_its_start_and_end_with_a_hint` and
+  `cancelling_the_scope_reports_the_output_so_far` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## RUN-019 · Image budget per request
 
@@ -664,7 +683,10 @@ I/O thread carries it out. See the
   `cancellation_during_connect`, `cancellation_during_the_tls_handshake`,
   `cancellation_while_waiting_for_the_response_head`,
   `cancellation_after_a_partial_frame` and
-  `cancellation_while_the_reader_stops_reading` ·
+  `cancellation_while_the_reader_stops_reading`. The child process part
+  of statement 3 holds for shell commands, which no CLI turn runs yet:
+  `crates/axio-runtime/src/shell/tests.rs`
+  `cancelling_the_turn_stops_the_command_and_its_tree` ·
   **Docs.** [Interruption](../architecture.md#interruption)
 
 ## RUN-027 · Orderly close on termination signals
