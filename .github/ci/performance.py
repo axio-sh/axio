@@ -14,8 +14,9 @@ from time import perf_counter
 SETUP = "e58f5b0aee023b8b3f91299a0b7d0fe418f500cd"
 # Pin inputs by Git object so the reviewed tree remains runnable after squash.
 INPUTS = {
-    "Cargo.toml": "2b6612900cfe76d547228445bc5f8de254857124",
-    "crates": "cfbcfbac4a16a3a29c29872de27f6cb429ec961b",
+    "Cargo.toml": "b70ff807c168d41965b296ddc2195bbeceb7650a",
+    "Cargo.lock": "5c5419a0df4f4f14864808b998f7484ea3542a74",
+    "crates": "776f051f6f2c830399a408a4389bc8e93a1a07d9",
     "src": "cdc8514db37f177034e84af1f5eb223588152b55",
 }
 
@@ -212,7 +213,7 @@ def main():
     head = command("git", "rev-parse", "HEAD")
     if any(os.environ[key] != head for key in ("BASELINE_SHA", "GITHUB_SHA", "WORKFLOW_SHA")):
         raise SystemExit("Expected source, dispatch and workflow to match the checked-out SHA")
-    command("git", "diff", "--quiet", SETUP, "--", "rust-toolchain.toml", "Cargo.lock")
+    command("git", "diff", "--quiet", SETUP, "--", "rust-toolchain.toml")
     for path, expected in INPUTS.items():
         if command("git", "rev-parse", f"HEAD:{path}") != expected:
             raise SystemExit(f"Unexpected change to measured input {path}")
