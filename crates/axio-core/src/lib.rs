@@ -2,6 +2,11 @@ use std::io;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 
+mod item;
+pub mod script;
+
+pub use item::{Event, Item, ItemId, Kind};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stop {
     Cancelled,
@@ -27,6 +32,11 @@ struct State {
 impl State {
     fn check(&self) -> Result<(), Stop> {
         self.outcome.lock().unwrap().result.unwrap_or(Ok(()))
+    }
+
+    /// Records a failure unless an earlier result won, returning the winner.
+    fn fail(&self, stop: Stop) -> Stop {
+        self.finish(Err(stop)).err().unwrap_or(stop)
     }
 
     fn finish(&self, result: Result<(), Stop>) -> Result<(), Stop> {
@@ -100,26 +110,78 @@ impl Turn {
         self.0.finish(Err(Stop::Input)).unwrap_err()
     }
 
-    /// Runs the provider and sink on this thread. The first terminal result wins.
+    /// Runs the provider and text sink on this thread. The sink receives
+    /// only assistant message deltas. The first terminal result wins.
     pub fn run(
         self,
         prompt: &str,
         provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
         mut emit: impl FnMut(&str) -> io::Result<()>,
     ) -> Result<(), Stop> {
+        self.run_events(prompt, provider, |event| match event {
+            Event::ItemDelta {
+                kind: Kind::Message,
+                delta,
+                ..
+            } => emit(delta),
+            _ => Ok(()),
+        })
+    }
+
+    /// Runs the provider on this thread and reports every event to the sink.
+    /// The first terminal result wins. A turn stopped before it starts
+    /// reports no events. Otherwise, once the outcome is recorded, each item
+    /// still open is completed with that stop and `TurnEnded` follows. These
+    /// last events are offered once, even after a sink failure, and their
+    /// errors are ignored because the outcome is already decided.
+    pub fn run_events(
+        self,
+        prompt: &str,
+        provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
+        mut emit: impl FnMut(Event<'_>) -> io::Result<()>,
+    ) -> Result<(), Stop> {
         self.0.check()?;
         let mut stream = Stream {
             state: &self.0,
             emit: &mut emit,
+            open: Vec::new(),
+            next: 1,
+            message: None,
         };
-        let result = provider(prompt, &mut stream);
-        self.0.finish(result)
+        let mut result = stream.offer(Event::TurnStarted);
+        if result.is_ok() {
+            result = provider(prompt, &mut stream);
+        }
+        // Success requires every open item to be delivered as completed.
+        while result.is_ok()
+            && let Some(&(id, _)) = stream.open.first()
+        {
+            result = stream.complete(id);
+        }
+        let outcome = self.0.finish(result);
+        for (id, item) in std::mem::take(&mut stream.open) {
+            let stop = outcome.err();
+            let _ = (stream.emit)(Event::ItemCompleted {
+                id,
+                item: &item,
+                stop,
+            });
+        }
+        let _ = (stream.emit)(Event::TurnEnded { outcome });
+        outcome
     }
 }
 
+/// The provider's handle to its turn. Items must be started before their
+/// deltas and completed at most once; misuse fails the turn as a provider
+/// error. The provider bounds each item's size, because Core keeps the
+/// content of open items to report it on completion.
 pub struct Stream<'a> {
     state: &'a State,
-    emit: &'a mut dyn FnMut(&str) -> io::Result<()>,
+    emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
+    open: Vec<(ItemId, Item)>,
+    next: u32,
+    message: Option<ItemId>,
 }
 
 impl Stream<'_> {
@@ -128,13 +190,77 @@ impl Stream<'_> {
         self.state.check()
     }
 
-    /// Waits for the sink to consume this entire chunk before returning.
-    pub fn text(&mut self, text: &str) -> Result<(), Stop> {
-        self.state.check()?;
-        if (self.emit)(text).is_err() {
-            return self.state.finish(Err(Stop::Output));
+    /// Offers one event and records an output failure if the sink rejects it.
+    fn offer(&mut self, event: Event<'_>) -> Result<(), Stop> {
+        if (self.emit)(event).is_err() {
+            return Err(self.state.fail(Stop::Output));
         }
         self.state.check()
+    }
+
+    fn open_index(&self, id: ItemId) -> Result<usize, Stop> {
+        self.open
+            .iter()
+            .position(|(open, _)| *open == id)
+            .ok_or_else(|| self.state.fail(Stop::Provider))
+    }
+
+    /// Starts an item. Its current content, usually empty, is reported as
+    /// the starting state.
+    pub fn start(&mut self, item: Item) -> Result<ItemId, Stop> {
+        self.state.check()?;
+        let id = ItemId(self.next);
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| self.state.fail(Stop::Provider))?;
+        self.open.push((id, item));
+        let (_, item) = self.open.last().unwrap();
+        if (self.emit)(Event::ItemStarted { id, item }).is_err() {
+            return Err(self.state.fail(Stop::Output));
+        }
+        self.state.check().map(|()| id)
+    }
+
+    /// Waits for the sink to consume this entire delta before returning.
+    pub fn delta(&mut self, id: ItemId, delta: &str) -> Result<(), Stop> {
+        self.state.check()?;
+        let index = self.open_index(id)?;
+        let kind = self.open[index].1.kind();
+        if (self.emit)(Event::ItemDelta { id, kind, delta }).is_err() {
+            return Err(self.state.fail(Stop::Output));
+        }
+        // Keep accepted text even if a stop arrived while it was written.
+        self.open[index].1.content_mut().push_str(delta);
+        self.state.check()
+    }
+
+    /// Reports the item's final content. Later use of its id is misuse.
+    pub fn complete(&mut self, id: ItemId) -> Result<(), Stop> {
+        self.state.check()?;
+        let index = self.open_index(id)?;
+        let (id, item) = self.open.remove(index);
+        if self.message == Some(id) {
+            self.message = None;
+        }
+        self.offer(Event::ItemCompleted {
+            id,
+            item: &item,
+            stop: None,
+        })
+    }
+
+    /// Appends to the open assistant message, starting one if none is open.
+    /// Waits for the sink to consume this entire chunk before returning.
+    pub fn text(&mut self, text: &str) -> Result<(), Stop> {
+        let id = match self.message {
+            Some(id) => id,
+            None => {
+                let id = self.start(Item::message())?;
+                *self.message.insert(id)
+            }
+        };
+        self.delta(id, text)
     }
 
     /// Waits for a deadline or a terminal result. None sets no deadline.

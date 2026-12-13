@@ -148,9 +148,15 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      controlled timing.
 - **Verification.** Unit test; scripted provider fixture.
 - **Stage.** 03 · **Status.** Partially implemented. Statements 1 and 2
-  hold: `crates/axio-core/src/tests.rs`
+  hold, and statement 3 holds for tool calls and reasoning. The scripted
+  provider in `crates/axio-core/src/script.rs` does not report usage
+  yet. Evidence: `crates/axio-core/src/tests.rs`
   (`cancellation_interrupts_a_provider_wait`,
-  `output_failure_survives_provider_retries_and_cancellation`) and
+  `output_failure_survives_provider_retries_and_cancellation`,
+  `cancellation_interrupts_a_scripted_pause`,
+  `a_scripted_failure_keeps_the_partial_message`,
+  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`),
+  `src/tests.rs` (`scripted_tool_calls_are_named_but_not_run`) and
   `crates/axio-openai/src/tests.rs`
   (`escaped_unicode_and_additive_fields_survive_every_split`). · **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
 

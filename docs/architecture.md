@@ -17,13 +17,16 @@ direction.
    one bounded UTF-8 line, including the extra read for a possible CRLF
    at the 65,536-byte limit. Reject invalid input before provider entry.
 2. Core calls the provider synchronously with a borrowed prompt. The
-   provider sends valid text through `Stream::text`. The CLI writes each
-   fragment in full and flushes it before returning.
-3. The demo provider waits on the turn's condition variable between
-   the two counts. Cancellation wakes it. The one-second pause makes
-   streaming visible and is excluded from Axio overhead.
+   provider starts items and sends their deltas through `Stream`, and
+   Core reports each as an event keyed by item id. The CLI writes each
+   assistant message delta in full and flushes it before returning.
+3. The demo runs the [scripted provider](../crates/axio-core/src/script.rs).
+   It waits on the turn's condition variable between the two counts.
+   Cancellation wakes it. The one-second pause makes streaming visible
+   and is excluded from Axio overhead.
 4. The caller receives one result after the provider returns. Core
-   creates no workers, queues or transcript. A slow writer holds up the
+   creates no workers or queues. It keeps the content of open items until
+   they complete and nothing after the turn. A slow writer holds up the
    provider, so pending fragments cannot accumulate.
 
 ## Offline Responses codec
