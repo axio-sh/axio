@@ -39,6 +39,7 @@ mod exchange;
 pub mod files;
 mod lookup;
 mod mailbox;
+pub mod session;
 mod tls;
 
 pub use cancel::Cancel;

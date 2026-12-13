@@ -1,0 +1,534 @@
+//! Session logs: one append-only log of checksummed, sequenced records per
+//! session, written by a single locked writer.
+//!
+//! A log is line-delimited JSON. Each line is one record with a sequence
+//! number, a parent link, a kind, a body and a CRC-32C checksum, and the
+//! first record is a header that carries the format version. The session
+//! log section of `docs/architecture.md` documents the format well enough
+//! to read a log without Axio.
+//!
+//! [`Store::create`] and [`Store::open`] return a [`Writer`] that holds an
+//! exclusive lock on the session until it is dropped. [`Writer::commit`]
+//! syncs everything written so far before it returns, and
+//! [`Writer::record`] commits at each step boundary of a Core turn and
+//! before tools run. Opening repairs a torn final record, refuses damage
+//! before it without changing the file, and refuses to write to a log in a
+//! newer format, which [`Store::read`] can still read.
+
+use std::fmt;
+use std::fs::{File, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use axio_core::{Event, Item, ItemId, Status, Stop};
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod fault;
+mod format;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use format::Entry;
+use storage::Access;
+
+/// The format version this build writes. A log whose header names a
+/// higher version opens read-only.
+pub const FORMAT: u32 = 1;
+
+/// The environment variable that moves all of Axio's user data into one
+/// directory. A working name.
+pub const DIR_VARIABLE: &str = "AXIO_DIR";
+
+/// The first record of every log.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Header {
+    pub format: u32,
+    pub id: String,
+    /// Milliseconds since the Unix epoch.
+    pub created: u64,
+    /// The workspace the session was created in.
+    pub workspace: String,
+}
+
+/// One record after the header.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Record {
+    pub seq: u64,
+    /// The record this one follows. Within one branch it is the previous
+    /// record.
+    pub parent: Option<u64>,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Body {
+    /// The user's prompt for a turn.
+    Prompt { text: String },
+    /// A finished item, in transcript order.
+    Item(Item),
+    /// The turn stopped early for this reason.
+    Interrupted(Stop),
+    /// Every earlier record was synced before anything after this one was
+    /// written.
+    Commit,
+    /// A record this build does not understand, written by a newer Axio.
+    Unknown { kind: String },
+}
+
+/// The records of one log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Log {
+    pub header: Header,
+    pub records: Vec<Record>,
+    /// How many leading records the last commit covers. Later records
+    /// belong to a step that may not have finished.
+    pub committed: usize,
+    /// Bytes of a torn final record: ignored by [`Store::read`] and
+    /// removed by [`Store::open`].
+    pub torn: u64,
+    /// The first damaged line. Only [`Store::read`] returns a log with
+    /// damage; it holds the records before it.
+    pub damage: Option<Damage>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Damage {
+    /// The damaged line, counting from 1.
+    pub line: u64,
+    /// The line's byte offset in the file.
+    pub offset: u64,
+    pub problem: &'static str,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    Io(io::Error),
+    /// Another writer holds the session's lock.
+    Locked,
+    /// The log was written in a newer format and cannot be appended to.
+    ReadOnly {
+        format: u32,
+    },
+    /// A complete record failed its checks. The file was not changed.
+    Damaged(Damage),
+    /// An earlier write or sync failed. Reopen the session to repair it.
+    Failed,
+    /// The item has a kind or status this format cannot record.
+    Unsupported,
+    /// Session ids use ASCII letters, digits, `-` and `_`.
+    InvalidId,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(error) => write!(f, "session storage failed: {error}"),
+            Error::Locked => f.write_str("the session is open for writing in another process"),
+            Error::ReadOnly { format } => write!(
+                f,
+                "the session uses format {format}, newer than this version's {FORMAT}, \
+                 so it opens read-only"
+            ),
+            Error::Damaged(damage) => write!(
+                f,
+                "the session log is damaged at line {} (byte {}): {}",
+                damage.line, damage.offset, damage.problem
+            ),
+            Error::Failed => {
+                f.write_str("an earlier session write failed; reopen the session to repair it")
+            }
+            Error::Unsupported => f.write_str("the session format cannot record this item"),
+            Error::InvalidId => f.write_str("the session id is not valid"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Error::Io(error)
+    }
+}
+
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Io(error) => error,
+            other => io::Error::other(other),
+        }
+    }
+}
+
+/// A directory of session logs. Nothing is created until a session is.
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+    /// Tests of process death skip real syncs, which it cannot observe.
+    #[cfg(test)]
+    volatile: bool,
+}
+
+/// Where the writer's bytes go. Tests substitute a faulty layer.
+enum Out {
+    File(File),
+    #[cfg(test)]
+    Fault(fault::Faulty),
+}
+
+impl Out {
+    fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let written = match self {
+                Out::File(file) => file.write(bytes),
+                #[cfg(test)]
+                Out::Fault(faulty) => faulty.write(bytes),
+            };
+            match written {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => bytes = &bytes[n..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        match self {
+            Out::File(file) => file.sync_data(),
+            #[cfg(test)]
+            Out::Fault(faulty) => faulty.sync(),
+        }
+    }
+}
+
+/// The only writer of one session. Dropping it releases the lock.
+pub struct Writer {
+    id: String,
+    out: Out,
+    _lock: File,
+    next: u64,
+    /// Records written since the last commit.
+    pending: bool,
+    failed: bool,
+    /// Items completed since the last durability point, kept until then
+    /// so they can be written in transcript order.
+    done: Vec<(ItemId, Item)>,
+    line: Vec<u8>,
+}
+
+impl fmt::Debug for Writer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer")
+            .field("id", &self.id)
+            .field("next", &self.next)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// A store in `dir`, which is created privately with the first session.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            #[cfg(test)]
+            volatile: false,
+        }
+    }
+
+    fn durable(&self) -> bool {
+        #[cfg(test)]
+        if self.volatile {
+            return false;
+        }
+        true
+    }
+
+    fn output(&self, file: File) -> Out {
+        #[cfg(test)]
+        if self.volatile {
+            return Out::Fault(fault::Faulty::new(
+                file,
+                fault::Fault::None,
+                fault::Journal::default(),
+            ));
+        }
+        Out::File(file)
+    }
+
+    /// The store at the default location for this platform and environment.
+    pub fn locate() -> io::Result<Self> {
+        storage::locate(&|name| std::env::var_os(name)).map(Self::new)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path(&self, id: &str, extension: &str) -> Result<PathBuf, Error> {
+        if !storage::valid_id(id) {
+            return Err(Error::InvalidId);
+        }
+        Ok(self.dir.join(format!("{id}.{extension}")))
+    }
+
+    fn lock(&self, id: &str) -> Result<File, Error> {
+        let file = storage::open(&self.path(id, "lock")?, Access::Lock)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(Error::Locked),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Starts a new session and returns its writer once the header is
+    /// durable.
+    pub fn create(&self, workspace: &str) -> Result<Writer, Error> {
+        self.create_with(&storage::new_id(), workspace, |file| self.output(file))
+    }
+
+    fn create_with(
+        &self,
+        id: &str,
+        workspace: &str,
+        out: impl FnOnce(File) -> Out,
+    ) -> Result<Writer, Error> {
+        let path = self.path(id, "jsonl")?;
+        storage::directory(&self.dir, true)?;
+        let lock = self.lock(id)?;
+        let file = storage::open(&path, Access::New)?;
+        let header = Header {
+            format: FORMAT,
+            id: id.into(),
+            created: storage::now_millis(),
+            workspace: workspace.into(),
+        };
+        let mut writer = Writer {
+            id: id.into(),
+            out: out(file),
+            _lock: lock,
+            next: 0,
+            pending: false,
+            failed: false,
+            done: Vec::new(),
+            line: Vec::new(),
+        };
+        writer.append(&Entry::Header(&header))?;
+        writer.sync()?;
+        if self.durable() {
+            storage::sync_directory(&self.dir)?;
+        }
+        Ok(writer)
+    }
+
+    /// Opens a session for writing: takes the lock, verifies every record
+    /// and removes a torn final record. Damage before the final record, or
+    /// a newer format, is reported without changing the file.
+    pub fn open(&self, id: &str) -> Result<(Log, Writer), Error> {
+        let path = self.path(id, "jsonl")?;
+        storage::directory(&self.dir, false)?;
+        let mut file = storage::open(&path, Access::Existing)?;
+        let lock = self.lock(id)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let (log, valid) = Self::log(&bytes)?;
+        if log.header.format > FORMAT {
+            return Err(Error::ReadOnly {
+                format: log.header.format,
+            });
+        }
+        if let Some(damage) = log.damage {
+            return Err(Error::Damaged(damage));
+        }
+        if log.torn > 0 {
+            file.set_len(valid)?;
+            if self.durable() {
+                file.sync_data()?;
+            }
+        }
+        file.seek(SeekFrom::Start(valid))?;
+        let writer = Writer {
+            id: id.into(),
+            out: self.output(file),
+            _lock: lock,
+            next: log.records.len() as u64 + 1,
+            pending: log.committed < log.records.len(),
+            failed: false,
+            done: Vec::new(),
+            line: Vec::new(),
+        };
+        Ok((log, writer))
+    }
+
+    /// Reads a session without the lock and without changing it. A torn
+    /// final record is ignored, and damage ends the records early.
+    pub fn read(&self, id: &str) -> Result<Log, Error> {
+        let path = self.path(id, "jsonl")?;
+        storage::directory(&self.dir, false)?;
+        let mut bytes = Vec::new();
+        storage::open(&path, Access::Read)?.read_to_end(&mut bytes)?;
+        Self::log(&bytes).map(|(log, _)| log)
+    }
+
+    /// The log and the length of its verified lines.
+    fn log(bytes: &[u8]) -> Result<(Log, u64), Error> {
+        let parsed = format::parse(bytes);
+        let Some(header) = parsed.header else {
+            return Err(Error::Damaged(parsed.damage.unwrap_or(Damage {
+                line: 1,
+                offset: 0,
+                problem: "the log has no complete session header",
+            })));
+        };
+        let log = Log {
+            header,
+            records: parsed.records,
+            committed: parsed.committed,
+            torn: parsed.torn,
+            damage: parsed.damage,
+        };
+        Ok((log, parsed.valid))
+    }
+
+    /// A store whose syncs are recorded but not performed.
+    #[cfg(test)]
+    fn volatile(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            volatile: true,
+            ..Self::new(dir)
+        }
+    }
+
+    #[cfg(test)]
+    fn create_faulty(
+        &self,
+        id: &str,
+        fault: fault::Fault,
+        journal: fault::Journal,
+    ) -> Result<Writer, Error> {
+        self.create_with(id, "/w", |file| {
+            Out::Fault(fault::Faulty::new(file, fault, journal))
+        })
+    }
+}
+
+impl Writer {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Appends one record. A failed write leaves at most a torn final
+    /// record, so the writer refuses everything after it.
+    fn append(&mut self, entry: &Entry<'_>) -> Result<u64, Error> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        let seq = self.next;
+        format::encode(seq, seq.checked_sub(1), entry, &mut self.line)?;
+        if let Err(error) = self.out.write_all(&self.line) {
+            self.failed = true;
+            return Err(error.into());
+        }
+        self.next += 1;
+        self.pending = true;
+        Ok(seq)
+    }
+
+    fn sync(&mut self) -> Result<(), Error> {
+        if let Err(error) = self.out.sync() {
+            self.failed = true;
+            return Err(error.into());
+        }
+        self.pending = false;
+        Ok(())
+    }
+
+    /// Appends the user's prompt and returns its sequence number.
+    pub fn prompt(&mut self, text: &str) -> Result<u64, Error> {
+        self.append(&Entry::Prompt(text))
+    }
+
+    /// Appends a finished item and returns its sequence number.
+    pub fn item(&mut self, item: &Item) -> Result<u64, Error> {
+        self.append(&Entry::Item(item))
+    }
+
+    /// Records that the turn stopped early.
+    pub fn interrupted(&mut self, stop: Stop) -> Result<u64, Error> {
+        self.append(&Entry::Interrupted(stop))
+    }
+
+    /// Makes every record written so far durable. It appends a commit
+    /// record and syncs the file, and does nothing when no record has been
+    /// written since the last commit. If it fails, the records may or may
+    /// not survive a power loss, and the writer accepts nothing more.
+    pub fn commit(&mut self) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        if !self.pending {
+            return Ok(());
+        }
+        self.append(&Entry::Commit)?;
+        self.sync()
+    }
+
+    /// Records one event of a Core turn. Items are written in transcript
+    /// order, and a commit precedes each request and each batch of tool
+    /// calls, so a step is durable before the next one starts and a call
+    /// is durable before it runs. The turn's end appends an interruption
+    /// marker when it stopped early, then commits. Core ignores errors
+    /// from the final events, so a host checks [`Writer::commit`] after
+    /// the turn.
+    pub fn record(&mut self, event: Event<'_>) -> Result<(), Error> {
+        match event {
+            Event::ItemCompleted { id, item, .. } => {
+                self.done.push((id, item.clone()));
+                Ok(())
+            }
+            Event::StepStarted { .. }
+            | Event::ItemStarted {
+                item:
+                    Item::ToolResult {
+                        status: Status::Running,
+                        ..
+                    },
+                ..
+            } => {
+                self.flush()?;
+                self.commit()
+            }
+            Event::TurnEnded { outcome } => {
+                self.flush()?;
+                if let Err(stop) = outcome {
+                    self.interrupted(stop)?;
+                }
+                self.commit()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes the completed items in start order, which is transcript
+    /// order. Core finishes items in any order within a step.
+    fn flush(&mut self) -> Result<(), Error> {
+        self.done.sort_by_key(|(id, _)| *id);
+        for (_, item) in std::mem::take(&mut self.done) {
+            self.item(&item)?;
+        }
+        Ok(())
+    }
+}
