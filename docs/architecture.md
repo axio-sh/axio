@@ -2,9 +2,11 @@
 
 The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
-turn, provider invocation, cancellation and outcome. Both packages
-are private and share one lockfile. Keeping separate manifests lets a
-headless caller build Core without a terminal or signal dependency.
+turn, provider invocation, cancellation and outcome. The separate
+[axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
+wire encoding and decoding. All three packages are private and share
+one lockfile. Core has no dependencies. The CLI does not depend on
+the codec or its JSON libraries.
 
 ## Data flow
 
@@ -21,6 +23,53 @@ headless caller build Core without a terminal or signal dependency.
 4. The caller receives one result after the provider returns. Core
    creates no workers, queues or transcript. A slow writer holds up the
    provider, so pending fragments cannot accumulate.
+
+## Offline Responses codec
+
+The adapter supports a narrow subset of the
+[Responses stream](https://developers.openai.com/api/reference/resources/responses/streaming-events).
+It has no endpoint, HTTP client, credential source or user command.
+`request` encodes one nonblank UTF-8 prompt with streaming enabled,
+storage disabled and a 1,024-token output limit. The caller must approve
+the model. Model and response identifiers are nonempty, at most 256
+visible ASCII bytes. Even at six escaped bytes per input byte, the
+65,536-byte prompt, model and fixed JSON envelope fit within 512 KiB.
+
+`decode` replays already available byte slices inside a synchronous
+Core provider. It checks for a stop before reading another chunk, during
+long chunks and at complete events. A blocked iterator cannot be
+interrupted by these checks. A future transport must own its wake,
+timeouts and shutdown separately.
+
+- The [SSE framer](../crates/axio-openai/src/sse.rs) accepts a single
+  initial BOM, LF, CR and CRLF, comments and joined data lines. It
+  validates UTF-8 even on ignored lines. Limit each frame to 256 KiB
+  including ignored input. A blank CR dispatches immediately. Its
+  optional LF counts only against the 4 MiB consumed body limit.
+- The [event reducer](../crates/axio-openai/src/events.rs) checks
+  consecutive sequence numbers, matching event names when present,
+  response and item identities, indexes and ordered transitions. It
+  accepts one optional opaque reasoning item, then one assistant
+  message with one output text part. Reasoning is never printed.
+  Reject unsupported actions and unknown events. Ignore additive fields.
+- Each admitted text delta goes directly to the fallible consumer.
+  Bound cumulative output at 256 KiB. Compare repeated snapshots by
+  byte count and an incremental, non-cryptographic fingerprint. This
+  detects ordinary discrepancies without retaining or replaying a
+  transcript. It cannot prove equality against a deliberate collision.
+  Each snapshot still has to fit inside its own frame.
+- Stop at the first valid `response.completed` with meaningful output.
+  Do not read ahead for connection close. Optional usage is provisional
+  until Core accepts the turn. Cached and reasoning tokens are subsets.
+  Refusal, incomplete output, provider failure, invalid data and early
+  EOF are distinct errors. They contain no raw payloads. Already
+  delivered text cannot be withdrawn. Core still decides any race
+  with cancellation or output failure.
+
+The [offline tests](../crates/axio-openai/src/tests.rs) split a synthetic
+stream at every byte boundary, exercise simultaneous failures and check
+exact and excessive byte counts. Transport and terminal safety for
+untrusted output must be verified before any real provider is connected.
 
 ## Interruption
 
