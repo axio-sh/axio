@@ -1,0 +1,170 @@
+== snapshot 1
+screen 60x16, cursor 3,0
+|$ axio
+|› Run the tests and fix the failure
+|• Read 6 files · 1,240 lines
+|• Running cargo test
+|  test case_117 ... ok
+|  test case_118 ... ok
+|  test case_119 ... ok
+|  test case_120 ... ok
+|  test case_121 ... FAILED
+|read-only · ctx 12%
+|
+|
+|
+|
+|
+|
+== snapshot 2
+screen 60x16, cursor 13,0
+|  test case_111 ... ok
+|  test case_112 ... ok
+|  test case_113 ... ok
+|  test case_114 ... ok
+|  test case_115 ... ok
+|  test case_116 ... ok
+|  test case_117 ... ok
+|  test case_118 ... ok
+|  test case_119 ... ok
+|  test case_120 ... ok
+|  test case_121 ... FAILED
+|  test result: FAILED. 120 passed; 1 failed
+|✗ 1 test failed. The answer below explains why.
+|• Editing src/case.rs
+|The failing test expects a trailing line feed,
+|read-only · ctx 12%
+== final
+scrollback 115
+|$ axio
+|› Run the tests and fix the failure
+|• Read 6 files · 1,240 lines
+|✗ Ran cargo test · failed in 4.2 s
+|  test case_1 ... ok
+|  test case_2 ... ok
+|  test case_3 ... ok
+|  test case_4 ... ok
+|  test case_5 ... ok
+|  test case_6 ... ok
+|  test case_7 ... ok
+|  test case_8 ... ok
+|  test case_9 ... ok
+|  test case_10 ... ok
+|  test case_11 ... ok
+|  test case_12 ... ok
+|  test case_13 ... ok
+|  test case_14 ... ok
+|  test case_15 ... ok
+|  test case_16 ... ok
+|  test case_17 ... ok
+|  test case_18 ... ok
+|  test case_19 ... ok
+|  test case_20 ... ok
+|  test case_21 ... ok
+|  test case_22 ... ok
+|  test case_23 ... ok
+|  test case_24 ... ok
+|  test case_25 ... ok
+|  test case_26 ... ok
+|  test case_27 ... ok
+|  test case_28 ... ok
+|  test case_29 ... ok
+|  test case_30 ... ok
+|  test case_31 ... ok
+|  test case_32 ... ok
+|  test case_33 ... ok
+|  test case_34 ... ok
+|  test case_35 ... ok
+|  test case_36 ... ok
+|  test case_37 ... ok
+|  test case_38 ... ok
+|  test case_39 ... ok
+|  test case_40 ... ok
+|  test case_41 ... ok
+|  test case_42 ... ok
+|  test case_43 ... ok
+|  test case_44 ... ok
+|  test case_45 ... ok
+|  test case_46 ... ok
+|  test case_47 ... ok
+|  test case_48 ... ok
+|  test case_49 ... ok
+|  test case_50 ... ok
+|  test case_51 ... ok
+|  test case_52 ... ok
+|  test case_53 ... ok
+|  test case_54 ... ok
+|  test case_55 ... ok
+|  test case_56 ... ok
+|  test case_57 ... ok
+|  test case_58 ... ok
+|  test case_59 ... ok
+|  test case_60 ... ok
+|  test case_61 ... ok
+|  test case_62 ... ok
+|  test case_63 ... ok
+|  test case_64 ... ok
+|  test case_65 ... ok
+|  test case_66 ... ok
+|  test case_67 ... ok
+|  test case_68 ... ok
+|  test case_69 ... ok
+|  test case_70 ... ok
+|  test case_71 ... ok
+|  test case_72 ... ok
+|  test case_73 ... ok
+|  test case_74 ... ok
+|  test case_75 ... ok
+|  test case_76 ... ok
+|  test case_77 ... ok
+|  test case_78 ... ok
+|  test case_79 ... ok
+|  test case_80 ... ok
+|  test case_81 ... ok
+|  test case_82 ... ok
+|  test case_83 ... ok
+|  test case_84 ... ok
+|  test case_85 ... ok
+|  test case_86 ... ok
+|  test case_87 ... ok
+|  test case_88 ... ok
+|  test case_89 ... ok
+|  test case_90 ... ok
+|  test case_91 ... ok
+|  test case_92 ... ok
+|  test case_93 ... ok
+|  test case_94 ... ok
+|  test case_95 ... ok
+|  test case_96 ... ok
+|  test case_97 ... ok
+|  test case_98 ... ok
+|  test case_99 ... ok
+|  test case_100 ... ok
+|  test case_101 ... ok
+|  test case_102 ... ok
+|  test case_103 ... ok
+|  test case_104 ... ok
+|  test case_105 ... ok
+|  test case_106 ... ok
+|  test case_107 ... ok
+|  test case_108 ... ok
+|  test case_109 ... ok
+|  test case_110 ... ok
+|  test case_111 ... ok
+screen 60x16, cursor 15,0
+|  test case_112 ... ok
+|  test case_113 ... ok
+|  test case_114 ... ok
+|  test case_115 ... ok
+|  test case_116 ... ok
+|  test case_117 ... ok
+|  test case_118 ... ok
+|  test case_119 ... ok
+|  test case_120 ... ok
+|  test case_121 ... FAILED
+|  test result: FAILED. 120 passed; 1 failed
+|✗ 1 test failed. The answer below explains why.
+|• Edited src/case.rs +1 -1
+|The failing test expects a trailing line feed,
+|so the fix adds one before the file is written.
+|

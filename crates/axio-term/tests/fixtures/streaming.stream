@@ -1,0 +1,13 @@
+# A long answer streamed in 30-byte pieces (interaction scenario 3, at a
+# smaller scale). Finished lines enter scrollback once, in order, while
+# the unfinished line stays in the live region.
+size 80 24
+shell "$ axio\n"
+prompt p "Explain how the build works"
+text t
+chunks t 30 "# How the build works\n\nThe workspace has three steps:\n\n- resolve the dependency graph from the lockfile;\n- compile each crate once, in dependency order;\n- link the executable with the ship profile.\n\n```sh\ncargo build --locked --profile ship\n```\n\n"
+snapshot
+lines t 1 120 "Line {n}: crate number {n} compiles after the crates it depends on.\n" 30
+append t "The last line has no line feed until the answer ends"
+snapshot
+finish t

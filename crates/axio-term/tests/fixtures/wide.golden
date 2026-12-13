@@ -1,0 +1,44 @@
+== snapshot 1
+screen 40x12, cursor 8,0
+|$ axio
+|› 東京の天気と café のメモをまとめて
+|漢字かな交じり文は一文字が二つ分の幅を取
+|ります。
+|Combining marks: été, ñ, å and ö each ta
+|ke one cell.
+|Emoji take two cells: 😀🚀🌍 and a famil
+|y 👨‍👩‍👧 is one cluster.
+|Still streaming:
+|漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字
+|and ééé
+|• Reading src/a/very/long/path/that/doe…
+== snapshot 2
+screen 40x12, cursor 10,0
+|$ axio
+|› 東京の天気と café のメモをまとめて
+|漢字かな交じり文は一文字が二つ分の幅を取
+|ります。
+|Combining marks: été, ñ, å and ö each ta
+|ke one cell.
+|Emoji take two cells: 😀🚀🌍 and a famil
+|y 👨‍👩‍👧 is one cluster.
+|Still streaming: 漢字漢字漢字漢字漢字漢
+|字漢字漢字漢字漢字 and ééé done.
+|• Reading src/a/very/long/path/that/doe…
+|
+== final
+scrollback 1
+|$ axio
+screen 40x12, cursor 11,0
+|› 東京の天気と café のメモをまとめて
+|漢字かな交じり文は一文字が二つ分の幅を取
+|ります。
+|Combining marks: été, ñ, å and ö each ta
+|ke one cell.
+|Emoji take two cells: 😀🚀🌍 and a famil
+|y 👨‍👩‍👧 is one cluster.
+|Still streaming: 漢字漢字漢字漢字漢字漢
+|字漢字漢字漢字漢字 and ééé done.
+|• Read src/a/very/long/path/that/does/no
+|t/fit/in/forty/columns/main.rs
+|

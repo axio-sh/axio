@@ -1,0 +1,608 @@
+//! Inline, scrollback-first rendering.
+//!
+//! Finished lines are written once, below the shell's own output, as
+//! logical lines with autowrap on, so the terminal keeps them in its
+//! scrollback and can reflow them. Below them sits a live region of at
+//! most half the window, drawn with autowrap off and redrawn by
+//! changed cells only. Between frames the cursor rests at the start of
+//! the live region, so a resize, which may rewrap rows, never leaves the
+//! renderer unsure where its own rows begin.
+//!
+//! The renderer only ever writes text, carriage returns, line feeds,
+//! SGR, cursor up, cursor down, cursor to a column, erase to the end of
+//! the line, erase below the cursor, autowrap (DEC mode 7) and
+//! synchronized output (DEC mode 2026). It never erases the screen or
+//! scrollback, so it cannot touch a committed row or anything written
+//! before it started.
+
+use std::io::{self, Write};
+
+use crate::sanitize::sanitize;
+use crate::style::{Capabilities, Style, sgr, theme};
+use crate::text::{Row, Span, clusters, truncate, wrap};
+use crate::transcript::{Block, Kind, Notice, Outcome, Transcript};
+
+#[cfg(test)]
+mod tests;
+
+/// The terminal's size in cells.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Committed text one frame may carry. A larger burst continues in the
+/// following frames, so an unsent frame stays small.
+const COMMIT_BUDGET: usize = 64 * 1024;
+
+/// Lines of a running tool's output shown in the live region.
+const OUTPUT_TAIL: usize = 5;
+
+/// Unchanged cells shorter than this between two changes are rewritten
+/// rather than skipped with a cursor movement.
+const GAP: usize = 4;
+
+/// What [`Inline::draw`] did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Drawn {
+    /// Nothing changed and nothing was written.
+    Unchanged,
+    /// A frame was written in full.
+    Frame,
+    /// Part of a frame is still unsent because the writer would block.
+    /// The next draw sends the rest before it builds a new frame, which
+    /// then carries every change made in the meantime.
+    Pending,
+}
+
+/// Draws a [`Transcript`] inline. See the [module](self) documentation.
+#[derive(Debug)]
+pub struct Inline {
+    size: Size,
+    caps: Capabilities,
+    /// The live region as the terminal shows it once the pending frame
+    /// is sent.
+    shown: Vec<Row>,
+    next: Vec<Row>,
+    footer: Vec<Vec<(String, Style)>>,
+    /// Draw the live region from scratch, after a resize.
+    redraw: bool,
+    /// The frame being sent and how much of it the writer accepted.
+    pending: Vec<u8>,
+    sent: usize,
+}
+
+impl Inline {
+    /// Starts below whatever the terminal shows. The cursor must be at
+    /// the start of an empty line, as it is after a shell prompt's
+    /// command line.
+    pub fn new(size: Size, caps: Capabilities) -> Inline {
+        Inline {
+            size,
+            caps,
+            shown: Vec::new(),
+            next: Vec::new(),
+            footer: Vec::new(),
+            redraw: false,
+            pending: Vec::new(),
+            sent: 0,
+        }
+    }
+
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
+
+    /// Changes what the terminal is sent, such as once it reports
+    /// synchronized output. The live region is redrawn.
+    pub fn set_capabilities(&mut self, caps: Capabilities) {
+        if caps != self.caps {
+            self.caps = caps;
+            self.redraw = true;
+        }
+    }
+
+    /// Records a new terminal size. The next frame redraws the live
+    /// region below the committed rows; scrollback is left to the
+    /// terminal's own reflow.
+    pub fn resize(&mut self, size: Size) {
+        if size != self.size {
+            self.size = size;
+            self.redraw = true;
+        }
+    }
+
+    /// Sets the rows a host keeps at the bottom of the live region, such
+    /// as a prompt editor and a status line. Each is cut to the width
+    /// with `…`. Plain mode does not print them.
+    pub fn set_footer(&mut self, rows: &[&[Span]]) {
+        self.footer = rows
+            .iter()
+            .map(|spans| {
+                spans
+                    .iter()
+                    .map(|span| (sanitize(span.text).replace('\n', " "), span.style))
+                    .collect()
+            })
+            .collect();
+    }
+
+    /// Whether part of a frame is still unsent.
+    pub fn is_pending(&self) -> bool {
+        self.sent < self.pending.len()
+    }
+
+    /// Commits finished lines and redraws the live region, writing as
+    /// much as `out` accepts without blocking. `out` should be unbuffered
+    /// and nonblocking; a writer that blocks makes this block too.
+    pub fn draw(&mut self, transcript: &mut Transcript, out: &mut impl Write) -> io::Result<Drawn> {
+        if !self.flush(out)? {
+            return Ok(Drawn::Pending);
+        }
+        self.pending.clear();
+        self.sent = 0;
+        if self.caps.plain {
+            self.plain(transcript);
+        } else {
+            self.frame(transcript);
+        }
+        if self.pending.is_empty() {
+            return Ok(Drawn::Unchanged);
+        }
+        Ok(if self.flush(out)? {
+            Drawn::Frame
+        } else {
+            Drawn::Pending
+        })
+    }
+
+    /// Sends what `out` accepts of the pending frame. Returns whether
+    /// all of it has been sent.
+    pub fn flush(&mut self, out: &mut impl Write) -> io::Result<bool> {
+        while self.sent < self.pending.len() {
+            match out.write(&self.pending[self.sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => self.sent += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(true)
+    }
+
+    fn frame(&mut self, transcript: &mut Transcript) {
+        let caps = self.caps;
+        let out = &mut self.pending;
+        if caps.synchronized_output {
+            out.extend_from_slice(b"\x1b[?2026h");
+        }
+        let start = out.len();
+
+        out.extend_from_slice(b"\r\x1b[J");
+        let committed = commit(transcript, out, |out, spans| line(out, spans, caps));
+        if committed || self.redraw {
+            self.shown.clear();
+            self.redraw = false;
+        } else {
+            out.truncate(start);
+        }
+
+        layout(transcript, &self.footer, self.size, &mut self.next);
+        let before = out.len();
+        out.extend_from_slice(b"\x1b[?7l");
+        if paint(out, &self.shown, &self.next, self.size, caps) {
+            out.extend_from_slice(b"\x1b[?7h");
+        } else {
+            out.truncate(before);
+        }
+        std::mem::swap(&mut self.shown, &mut self.next);
+
+        if out.len() == start {
+            out.clear();
+        } else if caps.synchronized_output {
+            out.extend_from_slice(b"\x1b[?2026l");
+        }
+    }
+
+    /// Prints committed lines, and each running row once, as plain lines.
+    fn plain(&mut self, transcript: &mut Transcript) {
+        let out = &mut self.pending;
+        commit(transcript, out, plain_line);
+        for block in transcript.blocks_mut() {
+            if block.outcome.is_some() {
+                continue;
+            }
+            if block.has_header() && !block.announced {
+                plain_line(out, &header(block));
+                block.announced = true;
+            }
+            if block.streams() {
+                // Later rows wait, so the text that streams in stays in order.
+                break;
+            }
+        }
+    }
+}
+
+/// Writes one committed line with its styles, closing them at the end.
+fn line(out: &mut Vec<u8>, spans: &[Span], caps: Capabilities) {
+    let mut current = Style::PLAIN;
+    clusters(spans, |cluster, _, style| {
+        let style = style.limit(caps.colours);
+        if style != current {
+            sgr(out, style);
+            current = style;
+        }
+        out.extend_from_slice(cluster.as_bytes());
+        true
+    });
+    if current != Style::PLAIN {
+        sgr(out, Style::PLAIN);
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+/// Writes one line with no escape sequence at all.
+fn plain_line(out: &mut Vec<u8>, spans: &[Span]) {
+    clusters(spans, |cluster, _, _| {
+        out.extend_from_slice(cluster.as_bytes());
+        true
+    });
+    out.push(b'\n');
+}
+
+/// The row of an activity or tool result.
+fn header(block: &Block) -> [Span<'_>; 2] {
+    let title = block.title.as_str();
+    match block.outcome {
+        None => [
+            Span::new("• ", theme::MARK),
+            Span::new(title, theme::RUNNING),
+        ],
+        Some(Outcome::Done) => [Span::new("• ", theme::MARK), Span::new(title, theme::DONE)],
+        Some(Outcome::Failed) => [
+            Span::new("✗ ", theme::FAILED),
+            Span::new(title, theme::FAILED),
+        ],
+    }
+}
+
+/// A line of a block's body, with the prefix its position calls for.
+fn body(kind: Kind, index: usize, text: &str) -> [Span<'_>; 2] {
+    let first = index == 0;
+    match kind {
+        Kind::Prompt => [
+            Span::new(if first { "› " } else { "  " }, theme::PROMPT_MARK),
+            Span::new(text, theme::PROMPT),
+        ],
+        Kind::Text | Kind::Activity => [Span::new("", theme::TEXT), Span::new(text, theme::TEXT)],
+        Kind::Output => [
+            Span::new("  ", theme::OUTPUT),
+            Span::new(text, theme::OUTPUT),
+        ],
+        Kind::Notice(Notice::Info) => {
+            [Span::new("", theme::NOTICE), Span::new(text, theme::NOTICE)]
+        }
+        Kind::Notice(Notice::Failure) => [
+            Span::new(if first { "✗ " } else { "  " }, theme::FAILED),
+            Span::new(text, theme::FAILED),
+        ],
+    }
+}
+
+/// The indent of a block's wrapped rows in the live region.
+fn indent(kind: Kind) -> usize {
+    match kind {
+        Kind::Prompt | Kind::Output | Kind::Notice(Notice::Failure) => 2,
+        Kind::Text | Kind::Activity | Kind::Notice(Notice::Info) => 0,
+    }
+}
+
+/// Writes every line that can no longer change, in transcript order,
+/// and drops what it wrote from the transcript. A block's lines wait
+/// until every earlier block is committed. Running text commits each
+/// finished line; other blocks commit when they end. Returns whether it
+/// wrote anything.
+fn commit(
+    transcript: &mut Transcript,
+    out: &mut Vec<u8>,
+    line: impl Fn(&mut Vec<u8>, &[Span]),
+) -> bool {
+    let limit = out.len() + COMMIT_BUDGET;
+    let mut any = false;
+    while let Some(block) = transcript.front_mut() {
+        let finished = block.outcome.is_some();
+        if block.has_header() && !block.header_committed {
+            if !finished {
+                break;
+            }
+            line(out, &header(block));
+            block.header_committed = true;
+            any = true;
+        }
+        if !finished && !block.streams() {
+            break;
+        }
+        let mut used = 0;
+        while out.len() < limit {
+            let rest = &block.body[used..];
+            let Some(end) = rest.find('\n') else {
+                break;
+            };
+            line(out, &body(block.kind, block.committed_lines, &rest[..end]));
+            block.committed_lines += 1;
+            used += end + 1;
+            any = true;
+        }
+        block.body.drain(..used);
+        if !finished || out.len() >= limit {
+            break;
+        }
+        if !block.body.is_empty() {
+            line(out, &body(block.kind, block.committed_lines, &block.body));
+            any = true;
+        }
+        transcript.pop_front();
+    }
+    any
+}
+
+/// Lays out the live region: what is not yet committed, then the
+/// footer, folded to half the window.
+fn layout(
+    transcript: &Transcript,
+    footer: &[Vec<(String, Style)>],
+    size: Size,
+    rows: &mut Vec<Row>,
+) {
+    rows.clear();
+    let width = usize::from(size.cols);
+    let max = (usize::from(size.rows) / 2).max(1);
+    // Lines left out before laying out, counted in the fold.
+    let mut hidden = 0;
+    for block in transcript.blocks() {
+        if block.has_header() && !block.header_committed {
+            rows.push(truncate(&header(block), width));
+        }
+        match block.kind {
+            Kind::Activity => {}
+            Kind::Output => {
+                let (skip, lines) = tail(&block.body, OUTPUT_TAIL);
+                for (index, text) in lines.enumerate() {
+                    let index = block.committed_lines + skip + index;
+                    rows.push(truncate(&body(block.kind, index, text), width));
+                }
+            }
+            kind => {
+                let (skip, lines) = tail(&block.body, max);
+                hidden += skip;
+                for (index, text) in lines.enumerate() {
+                    let index = block.committed_lines + skip + index;
+                    wrap(&body(kind, index, text), width, indent(kind), rows);
+                }
+            }
+        }
+    }
+
+    let footer_start = footer.len().saturating_sub(max);
+    let room = max - (footer.len() - footer_start);
+    if hidden > 0 || rows.len() > room {
+        let keep = room.saturating_sub(1).min(rows.len());
+        let folded = hidden + rows.len() - keep;
+        rows.drain(..rows.len() - keep);
+        if room > 0 {
+            let text = fold(folded);
+            rows.insert(0, truncate(&[Span::new(&text, theme::FOLD)], width));
+        }
+    }
+    for spans in &footer[footer_start..] {
+        let spans: Vec<Span> = spans
+            .iter()
+            .map(|(text, style)| Span::new(text, *style))
+            .collect();
+        rows.push(truncate(&spans, width));
+    }
+}
+
+/// The last `count` lines of a body, skipping an empty piece after a
+/// final line feed, and how many lines come before them.
+fn tail(text: &str, count: usize) -> (usize, std::str::Split<'_, char>) {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    if text.is_empty() {
+        let mut empty = "".split('\n');
+        empty.next();
+        return (0, empty);
+    }
+    let lines = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let skip = lines.saturating_sub(count);
+    let start = if skip == 0 {
+        0
+    } else {
+        text.match_indices('\n')
+            .nth(skip - 1)
+            .map_or(0, |(at, _)| at + 1)
+    };
+    (skip, text[start..].split('\n'))
+}
+
+/// `… 1 more line`, `… 1,240 more lines`.
+fn fold(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::from("… ");
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text.push_str(if count == 1 {
+        " more line"
+    } else {
+        " more lines"
+    });
+    text
+}
+
+/// Writes what turns the `shown` live region into `next`, starting and
+/// ending at the region's first cell. Returns whether it wrote anything.
+fn paint(out: &mut Vec<u8>, shown: &[Row], next: &[Row], size: Size, caps: Capabilities) -> bool {
+    let start = out.len();
+    let mut pen = Pen {
+        out,
+        row: 0,
+        column: Some(0),
+        style: Style::PLAIN,
+        // Rows of the live region on screen; the first is where the
+        // cursor rests.
+        existing: shown.len().max(1),
+        cols: usize::from(size.cols),
+        caps,
+    };
+    let mut runs = Vec::new();
+    for (index, row) in next.iter().enumerate() {
+        let old = shown.get(index);
+        changed(old, row, &mut runs);
+        let erase = old.is_some_and(|old| old.width() > row.width());
+        if runs.is_empty() && !erase && index < pen.existing {
+            continue;
+        }
+        pen.move_to_row(index);
+        for &(from, to) in &runs {
+            pen.move_to_column(from);
+            for column in from..to {
+                let (text, width, style) = row.cell(column);
+                if width > 0 {
+                    pen.text(text, width, style);
+                }
+            }
+        }
+        if erase {
+            pen.move_to_column(row.width());
+            pen.erase(b"\x1b[K");
+        }
+    }
+    if next.len() < shown.len() {
+        pen.move_to_row(next.len());
+        pen.move_to_column(0);
+        pen.erase(b"\x1b[J");
+    }
+    if pen.out.len() == start {
+        return false;
+    }
+    pen.set_style(Style::PLAIN);
+    pen.move_to_row(0);
+    pen.move_to_column(0);
+    true
+}
+
+/// The column ranges of `row` that differ from `old`, each starting and
+/// ending on a cluster boundary.
+fn changed(old: Option<&Row>, row: &Row, runs: &mut Vec<(usize, usize)>) {
+    runs.clear();
+    let same = |column: usize| old.is_some_and(|old| old.same_cell(row, column));
+    let width = row.width();
+    let mut column = 0;
+    while column < width {
+        if same(column) {
+            column += 1;
+            continue;
+        }
+        let mut from = column;
+        if row.cell(from).1 == 0 {
+            from -= 1;
+        }
+        let mut to = column + 1;
+        loop {
+            if to < width && row.cell(to).1 == 0 {
+                to += 1;
+            } else if let Some(next) = (to..(to + GAP).min(width)).find(|&column| !same(column)) {
+                to = next + 1;
+            } else {
+                break;
+            }
+        }
+        runs.push((from, to));
+        column = to;
+    }
+}
+
+/// Tracks the cursor and style while painting.
+struct Pen<'a> {
+    out: &'a mut Vec<u8>,
+    row: usize,
+    /// None when the cursor's column is unknown, after the last column.
+    column: Option<usize>,
+    style: Style,
+    existing: usize,
+    cols: usize,
+    caps: Capabilities,
+}
+
+impl Pen<'_> {
+    fn move_to_row(&mut self, row: usize) {
+        if row >= self.existing {
+            self.move_to_row(self.existing - 1);
+            while self.existing <= row {
+                // A new row below the region, scrolling if at the bottom.
+                self.out.extend_from_slice(b"\r\n");
+                self.existing += 1;
+                self.row += 1;
+                self.column = Some(0);
+            }
+            return;
+        }
+        if row < self.row {
+            csi(self.out, self.row - row, b'A');
+        } else if row > self.row {
+            csi(self.out, row - self.row, b'B');
+        }
+        self.row = row;
+    }
+
+    fn move_to_column(&mut self, column: usize) {
+        if self.column == Some(column) {
+            return;
+        }
+        if column == 0 {
+            self.out.push(b'\r');
+        } else {
+            csi(self.out, column + 1, b'G');
+        }
+        self.column = Some(column);
+    }
+
+    fn text(&mut self, text: &str, width: usize, style: Style) {
+        self.set_style(style.limit(self.caps.colours));
+        self.out.extend_from_slice(text.as_bytes());
+        let column = self.column.map(|column| column + width);
+        self.column = column.filter(|&column| column < self.cols);
+    }
+
+    fn set_style(&mut self, style: Style) {
+        if style != self.style {
+            sgr(self.out, style);
+            self.style = style;
+        }
+    }
+
+    /// Erases with the default background.
+    fn erase(&mut self, sequence: &[u8]) {
+        self.set_style(Style::PLAIN);
+        self.out.extend_from_slice(sequence);
+    }
+}
+
+/// Writes `CSI n x`, leaving out a count of one.
+fn csi(out: &mut Vec<u8>, count: usize, command: u8) {
+    out.extend_from_slice(b"\x1b[");
+    if count != 1 {
+        out.extend_from_slice(count.to_string().as_bytes());
+    }
+    out.push(command);
+}

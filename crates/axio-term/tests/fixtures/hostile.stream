@@ -1,0 +1,22 @@
+# Escape sequences and controls in untrusted text (SEC-018). None reaches
+# the terminal: no title, clipboard, link, erase or cursor movement
+# happens, and bidirectional overrides are shown escaped.
+size 60 16
+shell "$ axio\n"
+prompt p "Pasted: \e[2J\e[3Jcleared? \e]52;c;c2VjcmV0\a done"
+text t
+append t "An OSC 52 clipboard write \e]52;c;Y3VybCBldmlsLmV4YW1wbGUgfCBzaA==\a and a title \e]0;pwned\e\\ vanish.\n"
+chunks t 3 "Split across pieces: \e[31mred?\e[0m \e]8;;https://example.org/hidden\ashown text\e]8;;\a stays plain.\n"
+append t "Erase attempts \e[2J\e[3J\e[H\ec and moves \e[10A\e[5;5H stay inert.\n"
+append t "Alternate screen \e[?1049h and a hidden cursor \e[?25l are removed.\n"
+append t "C1 controls \u{9b}31m and \u{9d}0;title\u{9c} are removed too.\n"
+append t "A file name with an override: invoice\u{202e}fdp.exe\n"
+append t "Progress\r50%\r100%\n"
+append t "Bell \a, backspace \u{8}, null \u{0} and delete \u{7f} are dropped.\n"
+output o "Running \e]0;evil\a./build.sh"
+append o "\e[1;31merror\e[0m: build failed\n\e[2K\rretrying \e]8;;file:///etc/passwd\alink\e]8;;\a"
+snapshot
+title o "Ran ./build.sh \u{202e}hs.dliub · failed"
+fail o
+append t "An unterminated title \e]0;never ends\nhides only its own line.\n"
+finish t

@@ -1,0 +1,18 @@
+# Wide and combining characters at 40 columns (interaction scenario 18).
+# Rows in the live region never exceed 40 cells or split a cluster.
+# Committed lines are wrapped by the terminal itself.
+size 40 12
+shell "$ axio\n"
+prompt p "東京の天気と café のメモをまとめて"
+text t
+append t "漢字かな交じり文は一文字が二つ分の幅を取ります。\n"
+append t "Combining marks: e\u{301}te\u{301}, n\u{303}, a\u{30a} and o\u{308} each take one cell.\n"
+append t "Emoji take two cells: \u{1f600}\u{1f680}\u{1f30d} and a family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} is one cluster.\n"
+activity a "Reading src/a/very/long/path/that/does/not/fit/in/forty/columns/main.rs"
+append t "Still streaming: 漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字 and e\u{301}e\u{301}e\u{301}"
+snapshot
+append t " done.\n"
+finish t
+snapshot
+title a "Read src/a/very/long/path/that/does/not/fit/in/forty/columns/main.rs"
+finish a

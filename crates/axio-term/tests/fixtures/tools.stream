@@ -1,0 +1,29 @@
+# Activity rows and a long tool result. A running command shows its last
+# five lines; its whole output commits when it ends. Rows wait behind
+# earlier blocks so scrollback stays in transcript order.
+size 60 16
+shell "$ axio\n"
+footer "read-only · ctx 12%"
+prompt p "Run the tests and fix the failure"
+activity r "Reading 6 files"
+title r "Reading 6 files · 1 s"
+title r "Read 6 files · 1,240 lines"
+finish r
+output o "Running cargo test"
+lines o 1 120 "test case_{n} ... ok\n"
+append o "test case_121 ... FAILED\n"
+snapshot
+title o "Ran cargo test · failed in 4.2 s"
+append o "test result: FAILED. 120 passed; 1 failed"
+fail o
+notice n failure "1 test failed. The answer below explains why."
+activity e "Editing src/case.rs"
+text t
+append t "The failing test expects a trailing line feed,\n"
+snapshot
+title e "Edited src/case.rs +1 -1"
+finish e
+append t "so the fix adds one before the file is written.\n"
+footer "read-only · ctx 14%"
+finish t
+footer

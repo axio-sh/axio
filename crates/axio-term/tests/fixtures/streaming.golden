@@ -1,0 +1,191 @@
+== snapshot 1
+screen 80x24, cursor 14,0
+|$ axio
+|› Explain how the build works
+|# How the build works
+|
+|The workspace has three steps:
+|
+|- resolve the dependency graph from the lockfile;
+|- compile each crate once, in dependency order;
+|- link the executable with the ship profile.
+|
+|```sh
+|cargo build --locked --profile ship
+|```
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+== snapshot 2
+screen 80x24, cursor 23,0
+|Line 98: crate number 98 compiles after the crates it depends on.
+|Line 99: crate number 99 compiles after the crates it depends on.
+|Line 100: crate number 100 compiles after the crates it depends on.
+|Line 101: crate number 101 compiles after the crates it depends on.
+|Line 102: crate number 102 compiles after the crates it depends on.
+|Line 103: crate number 103 compiles after the crates it depends on.
+|Line 104: crate number 104 compiles after the crates it depends on.
+|Line 105: crate number 105 compiles after the crates it depends on.
+|Line 106: crate number 106 compiles after the crates it depends on.
+|Line 107: crate number 107 compiles after the crates it depends on.
+|Line 108: crate number 108 compiles after the crates it depends on.
+|Line 109: crate number 109 compiles after the crates it depends on.
+|Line 110: crate number 110 compiles after the crates it depends on.
+|Line 111: crate number 111 compiles after the crates it depends on.
+|Line 112: crate number 112 compiles after the crates it depends on.
+|Line 113: crate number 113 compiles after the crates it depends on.
+|Line 114: crate number 114 compiles after the crates it depends on.
+|Line 115: crate number 115 compiles after the crates it depends on.
+|Line 116: crate number 116 compiles after the crates it depends on.
+|Line 117: crate number 117 compiles after the crates it depends on.
+|Line 118: crate number 118 compiles after the crates it depends on.
+|Line 119: crate number 119 compiles after the crates it depends on.
+|Line 120: crate number 120 compiles after the crates it depends on.
+|The last line has no line feed until the answer ends
+== final
+scrollback 112
+|$ axio
+|› Explain how the build works
+|# How the build works
+|
+|The workspace has three steps:
+|
+|- resolve the dependency graph from the lockfile;
+|- compile each crate once, in dependency order;
+|- link the executable with the ship profile.
+|
+|```sh
+|cargo build --locked --profile ship
+|```
+|
+|Line 1: crate number 1 compiles after the crates it depends on.
+|Line 2: crate number 2 compiles after the crates it depends on.
+|Line 3: crate number 3 compiles after the crates it depends on.
+|Line 4: crate number 4 compiles after the crates it depends on.
+|Line 5: crate number 5 compiles after the crates it depends on.
+|Line 6: crate number 6 compiles after the crates it depends on.
+|Line 7: crate number 7 compiles after the crates it depends on.
+|Line 8: crate number 8 compiles after the crates it depends on.
+|Line 9: crate number 9 compiles after the crates it depends on.
+|Line 10: crate number 10 compiles after the crates it depends on.
+|Line 11: crate number 11 compiles after the crates it depends on.
+|Line 12: crate number 12 compiles after the crates it depends on.
+|Line 13: crate number 13 compiles after the crates it depends on.
+|Line 14: crate number 14 compiles after the crates it depends on.
+|Line 15: crate number 15 compiles after the crates it depends on.
+|Line 16: crate number 16 compiles after the crates it depends on.
+|Line 17: crate number 17 compiles after the crates it depends on.
+|Line 18: crate number 18 compiles after the crates it depends on.
+|Line 19: crate number 19 compiles after the crates it depends on.
+|Line 20: crate number 20 compiles after the crates it depends on.
+|Line 21: crate number 21 compiles after the crates it depends on.
+|Line 22: crate number 22 compiles after the crates it depends on.
+|Line 23: crate number 23 compiles after the crates it depends on.
+|Line 24: crate number 24 compiles after the crates it depends on.
+|Line 25: crate number 25 compiles after the crates it depends on.
+|Line 26: crate number 26 compiles after the crates it depends on.
+|Line 27: crate number 27 compiles after the crates it depends on.
+|Line 28: crate number 28 compiles after the crates it depends on.
+|Line 29: crate number 29 compiles after the crates it depends on.
+|Line 30: crate number 30 compiles after the crates it depends on.
+|Line 31: crate number 31 compiles after the crates it depends on.
+|Line 32: crate number 32 compiles after the crates it depends on.
+|Line 33: crate number 33 compiles after the crates it depends on.
+|Line 34: crate number 34 compiles after the crates it depends on.
+|Line 35: crate number 35 compiles after the crates it depends on.
+|Line 36: crate number 36 compiles after the crates it depends on.
+|Line 37: crate number 37 compiles after the crates it depends on.
+|Line 38: crate number 38 compiles after the crates it depends on.
+|Line 39: crate number 39 compiles after the crates it depends on.
+|Line 40: crate number 40 compiles after the crates it depends on.
+|Line 41: crate number 41 compiles after the crates it depends on.
+|Line 42: crate number 42 compiles after the crates it depends on.
+|Line 43: crate number 43 compiles after the crates it depends on.
+|Line 44: crate number 44 compiles after the crates it depends on.
+|Line 45: crate number 45 compiles after the crates it depends on.
+|Line 46: crate number 46 compiles after the crates it depends on.
+|Line 47: crate number 47 compiles after the crates it depends on.
+|Line 48: crate number 48 compiles after the crates it depends on.
+|Line 49: crate number 49 compiles after the crates it depends on.
+|Line 50: crate number 50 compiles after the crates it depends on.
+|Line 51: crate number 51 compiles after the crates it depends on.
+|Line 52: crate number 52 compiles after the crates it depends on.
+|Line 53: crate number 53 compiles after the crates it depends on.
+|Line 54: crate number 54 compiles after the crates it depends on.
+|Line 55: crate number 55 compiles after the crates it depends on.
+|Line 56: crate number 56 compiles after the crates it depends on.
+|Line 57: crate number 57 compiles after the crates it depends on.
+|Line 58: crate number 58 compiles after the crates it depends on.
+|Line 59: crate number 59 compiles after the crates it depends on.
+|Line 60: crate number 60 compiles after the crates it depends on.
+|Line 61: crate number 61 compiles after the crates it depends on.
+|Line 62: crate number 62 compiles after the crates it depends on.
+|Line 63: crate number 63 compiles after the crates it depends on.
+|Line 64: crate number 64 compiles after the crates it depends on.
+|Line 65: crate number 65 compiles after the crates it depends on.
+|Line 66: crate number 66 compiles after the crates it depends on.
+|Line 67: crate number 67 compiles after the crates it depends on.
+|Line 68: crate number 68 compiles after the crates it depends on.
+|Line 69: crate number 69 compiles after the crates it depends on.
+|Line 70: crate number 70 compiles after the crates it depends on.
+|Line 71: crate number 71 compiles after the crates it depends on.
+|Line 72: crate number 72 compiles after the crates it depends on.
+|Line 73: crate number 73 compiles after the crates it depends on.
+|Line 74: crate number 74 compiles after the crates it depends on.
+|Line 75: crate number 75 compiles after the crates it depends on.
+|Line 76: crate number 76 compiles after the crates it depends on.
+|Line 77: crate number 77 compiles after the crates it depends on.
+|Line 78: crate number 78 compiles after the crates it depends on.
+|Line 79: crate number 79 compiles after the crates it depends on.
+|Line 80: crate number 80 compiles after the crates it depends on.
+|Line 81: crate number 81 compiles after the crates it depends on.
+|Line 82: crate number 82 compiles after the crates it depends on.
+|Line 83: crate number 83 compiles after the crates it depends on.
+|Line 84: crate number 84 compiles after the crates it depends on.
+|Line 85: crate number 85 compiles after the crates it depends on.
+|Line 86: crate number 86 compiles after the crates it depends on.
+|Line 87: crate number 87 compiles after the crates it depends on.
+|Line 88: crate number 88 compiles after the crates it depends on.
+|Line 89: crate number 89 compiles after the crates it depends on.
+|Line 90: crate number 90 compiles after the crates it depends on.
+|Line 91: crate number 91 compiles after the crates it depends on.
+|Line 92: crate number 92 compiles after the crates it depends on.
+|Line 93: crate number 93 compiles after the crates it depends on.
+|Line 94: crate number 94 compiles after the crates it depends on.
+|Line 95: crate number 95 compiles after the crates it depends on.
+|Line 96: crate number 96 compiles after the crates it depends on.
+|Line 97: crate number 97 compiles after the crates it depends on.
+|Line 98: crate number 98 compiles after the crates it depends on.
+screen 80x24, cursor 23,0
+|Line 99: crate number 99 compiles after the crates it depends on.
+|Line 100: crate number 100 compiles after the crates it depends on.
+|Line 101: crate number 101 compiles after the crates it depends on.
+|Line 102: crate number 102 compiles after the crates it depends on.
+|Line 103: crate number 103 compiles after the crates it depends on.
+|Line 104: crate number 104 compiles after the crates it depends on.
+|Line 105: crate number 105 compiles after the crates it depends on.
+|Line 106: crate number 106 compiles after the crates it depends on.
+|Line 107: crate number 107 compiles after the crates it depends on.
+|Line 108: crate number 108 compiles after the crates it depends on.
+|Line 109: crate number 109 compiles after the crates it depends on.
+|Line 110: crate number 110 compiles after the crates it depends on.
+|Line 111: crate number 111 compiles after the crates it depends on.
+|Line 112: crate number 112 compiles after the crates it depends on.
+|Line 113: crate number 113 compiles after the crates it depends on.
+|Line 114: crate number 114 compiles after the crates it depends on.
+|Line 115: crate number 115 compiles after the crates it depends on.
+|Line 116: crate number 116 compiles after the crates it depends on.
+|Line 117: crate number 117 compiles after the crates it depends on.
+|Line 118: crate number 118 compiles after the crates it depends on.
+|Line 119: crate number 119 compiles after the crates it depends on.
+|Line 120: crate number 120 compiles after the crates it depends on.
+|The last line has no line feed until the answer ends
+|

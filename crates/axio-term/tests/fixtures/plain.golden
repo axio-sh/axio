@@ -1,0 +1,19 @@
+== final
+scrollback 0
+screen 60x16, cursor 13,0
+|$ axio --plain
+|› Run the tests
+|• Reading 6 files
+|• Read 6 files · 1,240 lines
+|• Running cargo test
+|✗ Ran cargo test · failed in 4.2 s
+|  test case_1 ... ok
+|  test case_2 ... ok
+|  test case_3 ... ok
+|  test result: FAILED. 3 passed; 1 failed
+|✗ 1 test failed.
+|The failing test expects a trailing line feed.
+|Adding one fixes it.
+|
+|
+|

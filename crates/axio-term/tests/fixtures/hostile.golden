@@ -1,0 +1,39 @@
+== snapshot 1
+screen 60x16, cursor 12,0
+|$ axio
+|› Pasted: cleared?  done
+|An OSC 52 clipboard write  and a title  vanish.
+|Split across pieces: red? shown text stays plain.
+|Erase attempts  and moves  stay inert.
+|Alternate screen  and a hidden cursor  are removed.
+|C1 controls  and  are removed too.
+|A file name with an override: invoice<U+202E>fdp.exe
+|Progress
+|50%
+|100%
+|Bell , backspace , null  and delete  are dropped.
+|• Running ./build.sh
+|  error: build failed
+|  retrying link
+|
+== final
+scrollback 2
+|$ axio
+|› Pasted: cleared?  done
+screen 60x16, cursor 15,0
+|An OSC 52 clipboard write  and a title  vanish.
+|Split across pieces: red? shown text stays plain.
+|Erase attempts  and moves  stay inert.
+|Alternate screen  and a hidden cursor  are removed.
+|C1 controls  and  are removed too.
+|A file name with an override: invoice<U+202E>fdp.exe
+|Progress
+|50%
+|100%
+|Bell , backspace , null  and delete  are dropped.
+|An unterminated title
+|hides only its own line.
+|✗ Ran ./build.sh <U+202E>hs.dliub · failed
+|  error: build failed
+|  retrying link
+|
