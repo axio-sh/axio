@@ -29,6 +29,7 @@ evidence behind them.
 | 14 | [Repository visibility](#14--repository-visibility) | Decided | Stage 07 |
 | 15 | [Earlier executables](#15--earlier-executables) | Decided | Development now, Stage 12 |
 | 16 | [Agent Client Protocol version](#16--agent-client-protocol-version) | Decided | Stage 10 |
+| 17 | [Terminal text tables and test emulator](#17--terminal-text-tables-and-test-emulator) | Decided | Pull requests 9 and 10 |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -58,10 +59,10 @@ size-optimised and 2.82 MB in an ordinary release. The resolver accounted
 for about 1.7 MB of that. If Linux needs rustls with AWS-LC, the Linux
 budget is raised and the ledger says why.
 
-**Still needs approval.** Any crate outside this set, including the
-Unicode tables for `axio-term` and a terminal emulator for tests
-([interaction open question 1](interaction.md#open-questions)). Every
-addition is recorded in the size ledger.
+**Still needs approval.** Any crate outside this set.
+[Decision 17](#17--terminal-text-tables-and-test-emulator) adds the
+Unicode tables for `axio-term` and a terminal emulator for its tests.
+Every addition is recorded in the size ledger.
 
 ## 2 · First provider and live testing
 
@@ -238,3 +239,17 @@ notes.
 
 **Decision.** Implement version 1 first. Shape Axio's events so that
 version 2 needs no engine change.
+
+## 17 · Terminal text tables and test emulator
+
+**Decision.** `axio-term` may use `unicode-width` for display width and
+`unicode-segmentation` for grapheme clusters. It may also use `vt100` as
+a development-only dependency, to replay recorded output against golden
+screens in tests. `vt100` never ships in an executable. Each crate is
+recorded in the size ledger when it is added.
+
+**Changes.** Roadmap pull request 9 can start, and
+[interaction open question 1](interaction.md#open-questions) is settled.
+
+**Still open.** Disputed emoji widths
+([interaction open question 7](interaction.md#open-questions)).
