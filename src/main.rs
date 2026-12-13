@@ -1,8 +1,9 @@
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use axio_core::{Stop, Stream, Turn};
+use axio_core::script::{self, Step};
+use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 
 mod stdio;
 
@@ -56,7 +57,12 @@ fn run_demo() -> u8 {
             };
         }
     };
-    run_turn(turn, &prompt, demo, |text| stdio::output(&token, text))
+    run_turn(
+        turn,
+        &prompt,
+        |prompt, stream| script::play(&demo(prompt), stream),
+        |text| stdio::output(&token, text),
+    )
 }
 
 fn report(code: u8, message: &str) -> u8 {
@@ -91,10 +97,12 @@ fn read_prompt(input: impl BufRead) -> Result<String, (u8, &'static str)> {
     Ok(prompt)
 }
 
-fn demo(prompt: &str, stream: &mut Stream<'_>) -> Result<(), Stop> {
-    stream.text(&format!("bytes={}", prompt.len()))?;
-    stream.wait_until(Some(Instant::now() + Duration::from_secs(1)))?;
-    stream.text(&format!(" words={}\n", prompt.split_whitespace().count()))
+fn demo(prompt: &str) -> Vec<Step> {
+    vec![
+        Step::Text(format!("bytes={}", prompt.len())),
+        Step::Pause(Duration::from_secs(1)),
+        Step::Text(format!(" words={}\n", prompt.split_whitespace().count())),
+    ]
 }
 
 fn run_turn(
@@ -103,12 +111,13 @@ fn run_turn(
     provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
     mut output: impl FnMut(&str) -> io::Result<()>,
 ) -> u8 {
-    let mut broken_pipe = false;
-    let result = turn.run(prompt, provider, |text| {
-        output(text).inspect_err(|error| {
-            broken_pipe = error.kind() == io::ErrorKind::BrokenPipe;
+    let mut failure = None;
+    let result = turn.run_events(prompt, provider, |event| {
+        render(event, &mut output).inspect_err(|error| {
+            failure.get_or_insert(error.kind());
         })
     });
+    let broken_pipe = failure == Some(io::ErrorKind::BrokenPipe);
     match result {
         Ok(()) => 0,
         Err(Stop::Cancelled) => report(130, "Interrupted."),
@@ -116,6 +125,24 @@ fn run_turn(
         Err(Stop::Provider) => report(1, "Provider failed."),
         Err(Stop::Output) if broken_pipe => 1,
         Err(Stop::Output) => report(1, "Could not write the response."),
+    }
+}
+
+/// Writes assistant text as it streams. Tools do not run yet, so a
+/// completed call is only named.
+fn render(event: Event<'_>, output: &mut impl FnMut(&str) -> io::Result<()>) -> io::Result<()> {
+    match event {
+        Event::ItemDelta {
+            kind: Kind::Message,
+            delta,
+            ..
+        } => output(delta),
+        Event::ItemCompleted {
+            item: Item::ToolCall { name, .. },
+            stop: None,
+            ..
+        } => output(&format!("[tool call {name} not run]\n")),
+        _ => Ok(()),
     }
 }
 

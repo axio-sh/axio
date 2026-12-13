@@ -9,12 +9,12 @@ I/O thread carries it out. See the
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| RUN-001 | Run a turn with tool calls | ✓ | 04 | Planned |
+| RUN-001 | Run a turn with tool calls | ✓ | 04 | In progress |
 | RUN-002 | Turn step limit |  | 04 | Planned |
 | RUN-003 | Streaming assistant output | ✓ | 03 | Partially implemented |
 | RUN-004 | Incremental tool-argument parsing |  | 13 | Deferred |
 | RUN-005 | Normalised stop reasons and terminal errors | ✓ | 03 | Partially implemented |
-| RUN-006 | Typed lifecycle events |  | 04 | Planned |
+| RUN-006 | Typed lifecycle events |  | 04 | Partially implemented |
 | RUN-007 | Separate turn-ended and settled signals |  | 04 | Planned |
 | RUN-008 | Parallel tool calls within a reply |  | 04 | Planned |
 | RUN-009 | Safe ordering of mutating tool calls | ✓ | 04 | Planned |
@@ -84,7 +84,15 @@ I/O thread carries it out. See the
      failed with a class, or refused.
   4. The step machine is tested without I/O, threads or a real clock.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 04 · **Status.** In progress. Core represents a tool call
+  as an item with its call id, name and complete arguments, and the
+  scripted provider returns tool calls. Tools are not run and a turn
+  makes one request, so no statement holds yet. Evidence:
+  `crates/axio-core/src/tests.rs`
+  `items_start_before_deltas_and_complete_once_before_the_outcome` and
+  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`;
+  `src/tests.rs` `scripted_tool_calls_are_named_but_not_run` ·
+  **Docs.** [Execution model](../target-architecture.md#execution-model)
 
 ## RUN-002 · Turn step limit
 
@@ -125,9 +133,10 @@ I/O thread carries it out. See the
   4. The completed item replaces the partial one in the session and in
      events, and the terminal shows no duplicate text.
 - **Verification.** Unit test; scripted provider fixture; PTY script
-- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold for the offline turn. Evidence: `crates/axio-core/src/tests.rs`
-  `blocked_output_holds_up_the_provider_but_allows_cancellation`;
+- **Stage.** 03 · **Status.** Partially implemented: statements 1, 2
+  and 3 hold for the offline turn. Evidence: `crates/axio-core/src/tests.rs`
+  `blocked_output_holds_up_the_provider_but_allows_cancellation` and
+  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`;
   `src/tests.rs` `provider_failure_preserves_only_the_flushed_prefix`;
   `tests/cli.rs` `demo_streams_counts_for_only_the_first_line`;
   `crates/axio-openai/src/tests.rs`
@@ -175,10 +184,15 @@ I/O thread carries it out. See the
      reported before the end.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold for the offline Responses codec. Evidence:
+  hold for the offline Responses codec. Statement 4 holds for partial
+  text: Core completes an open item with the text accepted before the
+  stop. Usage is not reported yet. Evidence:
   `crates/axio-openai/src/tests.rs`
   `preserves_a_flushed_prefix_on_unsuccessful_endings` and
-  `refuses_early_completion_and_malformed_content` ·
+  `refuses_early_completion_and_malformed_content`;
+  `crates/axio-core/src/tests.rs`
+  `a_scripted_failure_keeps_the_partial_message` and
+  `cancellation_completes_open_items_with_their_partial_content` ·
   **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
 
 ## RUN-006 · Typed lifecycle events
@@ -198,7 +212,16 @@ I/O thread carries it out. See the
   3. A consumer that ignores unknown item kinds still receives every
      other event unchanged.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold for items and the turn outcome in Core's in-process events. Step
+  and tool execution events arrive with the step machine, and statement
+  3 with the serialised event stream. Evidence:
+  `crates/axio-core/src/tests.rs`
+  `items_start_before_deltas_and_complete_once_before_the_outcome`,
+  `cancellation_completes_open_items_with_their_partial_content`,
+  `output_failure_still_offers_each_completion_and_the_outcome_once` and
+  `misuse_of_item_ids_fails_the_turn_as_a_provider_error` ·
+  **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
 
 ## RUN-007 · Separate turn-ended and settled signals
 
@@ -583,8 +606,10 @@ I/O thread carries it out. See the
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
   hold on main. Evidence: `crates/axio-core/src/tests.rs`
   `cancellation_before_wait_is_sticky_and_beats_either_provider_result`,
-  `late_cancellation_cannot_replace_a_completed_result` and
-  `cancellation_interrupts_a_provider_wait`; `src/interrupt.rs`
+  `late_cancellation_cannot_replace_a_completed_result`,
+  `cancellation_interrupts_a_provider_wait` and
+  `cancellation_completes_open_items_with_their_partial_content`;
+  `src/interrupt.rs`
   `interrupt_after_first_fragment`; `src/interrupt/stdio.rs`
   `partial_input`, `full_stdout` and
   `interrupt_terminal_without_another_key_or_mode_change` ·

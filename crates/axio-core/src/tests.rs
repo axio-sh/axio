@@ -1,4 +1,5 @@
-use super::{Cancel, Stop, turn};
+use super::script::{self, Step};
+use super::{Cancel, Event, Item, Stop, turn};
 use std::io;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
@@ -266,4 +267,279 @@ fn simultaneous_completion_and_cancellation_agree_on_one_result() {
         assert!(result == outcome || result == Err(Stop::Cancelled));
         assert_eq!(state.outcome.lock().unwrap().result, Some(result));
     }
+}
+
+fn describe(event: Event<'_>) -> String {
+    match event {
+        Event::TurnStarted => "turn started".into(),
+        Event::ItemStarted { id, item } => format!("{} started {item:?}", id.get()),
+        Event::ItemDelta { id, kind, delta } => format!("{} {kind:?} {delta:?}", id.get()),
+        Event::ItemCompleted { id, item, stop } => {
+            format!("{} completed {item:?} {stop:?}", id.get())
+        }
+        Event::TurnEnded { outcome } => format!("turn ended {outcome:?}"),
+    }
+}
+
+fn message(text: &str) -> Item {
+    Item::Message { text: text.into() }
+}
+
+fn call(arguments: &str) -> Item {
+    Item::ToolCall {
+        call_id: "call-1".into(),
+        name: "read_file".into(),
+        arguments: arguments.into(),
+    }
+}
+
+#[test]
+fn items_start_before_deltas_and_complete_once_before_the_outcome() {
+    let (turn, _cancel) = turn();
+    let mut events = Vec::new();
+    let result = turn.run_events(
+        "sample",
+        |_, stream| {
+            stream.text("Let me ")?;
+            stream.text("look.")?;
+            let id = stream.start(Item::tool_call("call-1", "read_file"))?;
+            stream.delta(id, "{\"path\":")?;
+            stream.delta(id, "\"a.txt\"}")?;
+            stream.complete(id)?;
+            stream.text("Done.")
+        },
+        |event| {
+            events.push(describe(event));
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+    let expected = [
+        "turn started".to_string(),
+        format!("1 started {:?}", message("")),
+        "1 Message \"Let me \"".into(),
+        "1 Message \"look.\"".into(),
+        format!("2 started {:?}", call("")),
+        "2 ToolCall \"{\\\"path\\\":\"".into(),
+        "2 ToolCall \"\\\"a.txt\\\"}\"".into(),
+        format!("2 completed {:?} None", call("{\"path\":\"a.txt\"}")),
+        "1 Message \"Done.\"".into(),
+        format!("1 completed {:?} None", message("Let me look.Done.")),
+        "turn ended Ok(())".into(),
+    ];
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn a_turn_stopped_before_it_starts_reports_no_events() {
+    let (turn, cancel) = turn();
+    cancel.request();
+    let result = turn.run_events("sample", |_, _| unreachable!(), |_| unreachable!());
+    assert_eq!(result, Err(Stop::Cancelled));
+}
+
+#[test]
+fn cancellation_completes_open_items_with_their_partial_content() {
+    let (turn, cancel) = turn();
+    let mut events = Vec::new();
+    let result = turn.run_events(
+        "sample",
+        |_, stream| {
+            stream.text("partial")?;
+            let id = stream.start(Item::tool_call("call-1", "read_file"))?;
+            stream.delta(id, "{")?;
+            cancel.request();
+            assert_eq!(stream.delta(id, "}"), Err(Stop::Cancelled));
+            assert_eq!(stream.complete(id), Err(Stop::Cancelled));
+            Ok(())
+        },
+        |event| {
+            events.push(describe(event));
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err(Stop::Cancelled));
+    assert_eq!(
+        events[events.len() - 3..],
+        [
+            format!("1 completed {:?} Some(Cancelled)", message("partial")),
+            format!("2 completed {:?} Some(Cancelled)", call("{")),
+            "turn ended Err(Cancelled)".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn output_failure_still_offers_each_completion_and_the_outcome_once() {
+    let (turn, _cancel) = turn();
+    let mut events = Vec::new();
+    let result = turn.run_events(
+        "sample",
+        |_, stream| {
+            assert_eq!(stream.text("lost"), Err(Stop::Output));
+            assert_eq!(stream.text("late"), Err(Stop::Output));
+            assert_eq!(stream.start(Item::reasoning()), Err(Stop::Output));
+            Ok(())
+        },
+        |event| {
+            let failed = matches!(event, Event::ItemDelta { .. });
+            events.push(describe(event));
+            if failed {
+                Err(io::ErrorKind::BrokenPipe.into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert_eq!(result, Err(Stop::Output));
+    assert_eq!(
+        events,
+        [
+            "turn started".to_string(),
+            format!("1 started {:?}", message("")),
+            "1 Message \"lost\"".into(),
+            format!("1 completed {:?} Some(Output)", message("")),
+            "turn ended Err(Output)".into(),
+        ]
+    );
+}
+
+#[test]
+fn misuse_of_item_ids_fails_the_turn_as_a_provider_error() {
+    for misuse in 0..2 {
+        let (turn, _cancel) = turn();
+        let mut ended = Vec::new();
+        let result = turn.run_events(
+            "sample",
+            |_, stream| {
+                let id = stream.start(Item::reasoning())?;
+                stream.complete(id)?;
+                let late = if misuse == 0 {
+                    stream.delta(id, "late")
+                } else {
+                    stream.complete(id)
+                };
+                assert_eq!(late, Err(Stop::Provider));
+                Ok(())
+            },
+            |event| {
+                if let Event::TurnEnded { outcome } = event {
+                    ended.push(outcome);
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Stop::Provider));
+        assert_eq!(ended, [Err(Stop::Provider)]);
+    }
+}
+
+#[test]
+fn the_text_adapter_receives_only_assistant_text() {
+    let (turn, _cancel) = turn();
+    let mut output = String::new();
+    let steps = [
+        Step::Reasoning("hidden".into()),
+        Step::Text("shown".into()),
+        Step::ToolCall {
+            call_id: "call-1".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        },
+        Step::Text(" again".into()),
+    ];
+    let result = turn.run(
+        "sample",
+        |_, stream| script::play(&steps, stream),
+        |text| {
+            output.push_str(text);
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "shown again");
+}
+
+#[test]
+fn a_script_returns_text_reasoning_and_tool_calls_as_separate_items() {
+    let (turn, _cancel) = turn();
+    let mut completed = Vec::new();
+    let steps = [
+        Step::Text("one ".into()),
+        Step::Pause(Duration::ZERO),
+        Step::Text("two".into()),
+        Step::Reasoning("why".into()),
+        Step::ToolCall {
+            call_id: "call-1".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        },
+        Step::Text("three".into()),
+    ];
+    let result = turn.run_events(
+        "sample",
+        |_, stream| script::play(&steps, stream),
+        |event| {
+            if let Event::ItemCompleted { id, item, stop } = event {
+                completed.push((id.get(), item.clone(), stop));
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        completed,
+        [
+            (1, message("one two"), None),
+            (2, Item::Reasoning { text: "why".into() }, None),
+            (3, call("{}"), None),
+            (4, message("three"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_scripted_failure_keeps_the_partial_message() {
+    let (turn, _cancel) = turn();
+    let mut completed = Vec::new();
+    let steps = [
+        Step::Text("prefix".into()),
+        Step::Fail,
+        Step::Text("never".into()),
+    ];
+    let result = turn.run_events(
+        "sample",
+        |_, stream| script::play(&steps, stream),
+        |event| {
+            if let Event::ItemCompleted { item, stop, .. } = event {
+                completed.push((item.clone(), stop));
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err(Stop::Provider));
+    assert_eq!(completed, [(message("prefix"), Some(Stop::Provider))]);
+}
+
+#[test]
+fn cancellation_interrupts_a_scripted_pause() {
+    let (turn, cancel) = turn();
+    let (entered, ready) = mpsc::channel();
+    let steps = [Step::Text("first".into()), Step::Pause(WATCHDOG)];
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let start = Instant::now();
+            let result = turn.run(
+                "sample",
+                |_, stream| script::play(&steps, stream),
+                |_| entered.send(()).map_err(io::Error::other),
+            );
+            (result, start.elapsed())
+        });
+        ready.recv_timeout(WATCHDOG).unwrap();
+        cancel.request();
+        let (result, elapsed) = worker.join().unwrap();
+        assert_eq!(result, Err(Stop::Cancelled));
+        assert!(elapsed < WATCHDOG);
+    });
 }
