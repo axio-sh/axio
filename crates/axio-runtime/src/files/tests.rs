@@ -503,6 +503,24 @@ fn a_read_guards_an_edit_whatever_the_spelling_of_the_name() {
     assert_eq!(scratch.get("Notes.txt"), b"two\n");
 }
 
+#[test]
+fn hard_links_are_refused_for_changes_on_every_platform() {
+    let scratch = Scratch::new();
+    scratch.put("a.txt", "one\n");
+    fs::hard_link(scratch.path("a.txt"), scratch.path("hard.txt")).unwrap();
+    let mut files = scratch.files();
+    read(&mut files, "hard.txt");
+    assert_eq!(
+        class_of(edit(&mut files, "hard.txt", "one", "two")),
+        Class::Link
+    );
+    read(&mut files, "a.txt");
+    assert_eq!(class_of(write(&mut files, "a.txt", "two")), Class::Link);
+    assert_eq!(scratch.get("a.txt"), b"one\n");
+    assert_eq!(scratch.get("hard.txt"), b"one\n");
+    scratch.assert_only(&["a.txt", "hard.txt"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn symbolic_and_hard_links_are_refused_for_changes() {
