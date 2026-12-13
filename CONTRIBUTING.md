@@ -13,11 +13,22 @@ the same review process.
   scope before building it.
 - For a sensitive issue, follow the [private reporting guide](SECURITY.md).
 
-Base a short-lived branch on current `main`. Keep one outcome per PR,
-including its tests and documentation. Start with a draft while the work
-is in progress. Use a Conventional Commit title such as
-`fix(cli): explain unsupported arguments`. Describe how a reviewer can
-verify the change and flag any compatibility risks.
+## Pull requests
+
+Start a short-lived branch from current `main` and open a PR against
+`main`. Keep each PR focused on one outcome, including its tests and
+documentation. Split unrelated changes into separate PRs. Use a draft
+while work is in progress.
+
+Use a Conventional Commit title such as `fix(cli): explain unsupported arguments`.
+Keep it within 72 characters and use a lowercase imperative subject
+without a trailing period. The title becomes the squash commit subject.
+
+Use the [PR template](.github/pull_request_template.md) to explain what
+changed and why. Give a reviewer a way to reproduce the result. List the
+checks you ran, their results and any gaps. Flag compatibility risks or
+required migration steps. Request review when the diff is ready and
+local checks pass.
 
 ## Development setup
 
@@ -46,16 +57,18 @@ Check commit subjects and trailers for personal details before sharing.
 
 ### Worktrees
 
-Work on each branch in its own worktree so other checkouts stay untouched:
+Use the worktree your tool created for the task. If you need to create
+one manually, start from the latest remote branch.
 
 ```sh
 git fetch origin
 git worktree add --no-track -b fix-help ../axio-fix-help origin/main
 ```
 
-A new worktree needs no setup. After the branch merges,
-`git worktree remove ../axio-fix-help` deletes it. Git refuses if it has
-changes.
+A new worktree needs no setup. Let the tool that created it handle
+cleanup. For a manual worktree, follow the [merge checks](#merging)
+and confirm no one is using it and no local work remains, including
+ignored files, before running `git worktree remove ../axio-fix-help`.
 
 ### Local checks
 

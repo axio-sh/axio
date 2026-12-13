@@ -11,10 +11,24 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
   pinned toolchain. GitHub Actions remains authoritative for
   cross-platform verification and merging, so inspect its results for
   the exact commit. Keep benchmarks and release builds on hosted runners.
-- `just` lists helpers for status, review, local checks, worktrees and
-  pull requests, described in the
-  [development setup](CONTRIBUTING.md#development-setup).
 - Use synthetic inputs and clean up resources on every exit path. Keep
   personal identifiers and machine paths out of files and commit metadata.
 - Get approval before adding runtime dependencies or calling live providers.
-- Commit, push, merge, tag or publish only within the owner's authorization.
+
+## Orchestration and pull requests
+
+- For solo work, reuse the assigned worktree or start a branch from
+  current `main`. Own the change through verification and handoff.
+- For coordinated work, the orchestrator assigns each agent a scope,
+  base revision and expected checks. Give concurrent writers separate
+  worktrees. Sequence overlapping edits and keep reviews read-only.
+- Each agent hands back its branch and commit or pending diff, check
+  results, blockers and next step. Keep worktrees available until the
+  handoff is complete and the work is recoverable.
+- The orchestrator reviews and integrates related changes on one branch,
+  runs `just check` on the combined result and owns the PR and final
+  handoff. Share the PR link when open. Use one PR per outcome, even
+  when several agents contribute.
+- Use a [pull request](CONTRIBUTING.md#pull-requests) for changes to
+  `main`. Never push directly to `main`. Commit, push, open a PR, merge,
+  tag or publish only with the owner's authorization.
