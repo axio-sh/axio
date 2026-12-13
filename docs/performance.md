@@ -1,29 +1,20 @@
 # Performance
 
-Correctness and cleanup are mandatory. The timing, memory and size goals
-guide experiments. They do not gate merges.
+Correctness and cleanup are mandatory. The
+[targets for the agent](#targets-for-the-agent) were adopted on
+14 December 2026 ([decision 5](decisions.md#5--performance-targets)).
+Once the size ledger and allocation counters exist, they gate pull
+requests as described under [how these are measured](#how-these-are-measured).
+Timing targets guide work, and wall time blocks only large regressions.
 
-| Measurement | Starting target | Stretch target |
-| --- | ---: | ---: |
-| Linux and macOS launch to first output, p95 | 20 ms | 2 ms |
-| Windows launch to first output, p95 | 50 ms | 5 ms |
-| First useful event to completed flush, p95 | 5 ms | 0.1 ms |
-| Signal to reaped process during a silent wait, p95 | 100 ms | 10 ms |
-| CPU during 30 seconds of silence, one core | < 1% | < 0.1% |
-| Peak resident memory or working set | 16 MiB | 4 MiB |
-| Stripped release executable | 5 MiB | 512 KiB |
-| Retained growth across 100 turns | 1 MiB | 64 KiB |
-| Leftover children, listeners and temporary files | 0 | 0 |
-| Routine CI execution per platform | 120 s | 45 s |
+## Targets for the agent
 
-## Proposed targets for the agent
-
-**Status · Proposal.** The table above was written for one offline turn.
-A full agent adds HTTPS, a terminal interface, tools and long sessions,
-and some of the goals above no longer measure the right thing. The 512 KiB
-executable stretch, for example, is below the smallest HTTPS stack
-measured in [Stage 03.2](stage-03-2-dependencies.md). These revisions
-take effect when the owner approves them. Values are starting / stretch.
+A full agent adds HTTPS, a terminal interface, tools and long sessions.
+These targets replace the [earlier targets](#earlier-targets), which were
+written for one offline turn and no longer measure the right thing. The
+512 KiB executable stretch, for example, is below the smallest HTTPS
+stack measured in [Stage 03.2](stage-03-2-dependencies.md), so it now
+guards only the offline core. Values are starting / stretch.
 
 | Measurement | Applies to | Target |
 | --- | --- | ---: |
@@ -88,6 +79,37 @@ take effect when the owner approves them. Values are starting / stretch.
 | Tool servers and their schemas | Start on first use, defer schemas behind search, cap schema bytes |
 | Idle wakeups | Event-driven loops; animation stops when nothing changes or the terminal loses focus |
 | TLS and name lookup on every request | One keep-alive pool per session; connect while the user types |
+
+## Ledger
+
+New results are rows here, not prose sections
+([decision 4](decisions.md#4--verification-weight)). Each row links the
+hosted run and the commit it measured. Records made before the ledger
+keep their sections below.
+
+| Date (UTC) | Change | Head | Hosted run | Result |
+| --- | --- | --- | --- | --- |
+| 12 December 2026 | Baseline | `6f3f403` | [49028171463](https://github.com/axio-sh/axio/actions/runs/49028171463/attempts/1) | [Baseline](#baseline--12-december-2026-utc) |
+| 12 December 2026 | Interruptible stdio | `050f7dd` | [49032277610](https://github.com/axio-sh/axio/actions/runs/49032277610/attempts/1) | [Interruptible stdio](#interruptible-stdio--12-december-2026-utc) |
+| 13 December 2026 | Offline Responses codec | `ab1dd22` | [49050517395](https://github.com/axio-sh/axio/actions/runs/49050517395) | [Stage 03.3](#stage-033--offline-responses-codec) |
+
+## Earlier targets
+
+These targets were written for one offline turn. The records below were
+measured against them.
+
+| Measurement | Starting target | Stretch target |
+| --- | ---: | ---: |
+| Linux and macOS launch to first output, p95 | 20 ms | 2 ms |
+| Windows launch to first output, p95 | 50 ms | 5 ms |
+| First useful event to completed flush, p95 | 5 ms | 0.1 ms |
+| Signal to reaped process during a silent wait, p95 | 100 ms | 10 ms |
+| CPU during 30 seconds of silence, one core | < 1% | < 0.1% |
+| Peak resident memory or working set | 16 MiB | 4 MiB |
+| Stripped release executable | 5 MiB | 512 KiB |
+| Retained growth across 100 turns | 1 MiB | 64 KiB |
+| Leftover children, listeners and temporary files | 0 | 0 |
+| Routine CI execution per platform | 120 s | 45 s |
 
 ## Baseline · 12 December 2026 UTC
 

@@ -5,7 +5,7 @@ performance budgets and benchmarks, local traces and crash records. Axio
 sends no telemetry (SEC-025). Diagnostics stay on the machine, are
 opt-in and redact credentials and prompt content; `axio doctor` is
 CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
-[proposed performance targets](../performance.md#proposed-targets-for-the-agent).
+[performance targets](../performance.md#targets-for-the-agent).
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
@@ -336,7 +336,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Stage.** 05 · **Status.** Partially implemented. Statement 1 holds
   for help and version on dispatched runs: `launch` in
   `src/interrupt/performance.rs` (test `baseline`), run by
-  `.github/ci/performance.py`. · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+  `.github/ci/performance.py`. · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## OPS-017 · Launch phase timings
 
@@ -433,7 +433,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. Retained growth from turn 200 to 300 stays within 1 MiB.
   3. Memory after 1,000 turns stays within 32 MiB.
 - **Verification.** Hosted benchmark.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## OPS-022 · Shell command overhead budget
 
@@ -480,7 +480,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   1. Reconsider when a reproducible, published method exists that others
      can rerun.
 - **Verification.** Manual check.
-- **Stage.** 13 · **Status.** Deferred · **Docs.** [Performance](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Performance](../performance.md#targets-for-the-agent)
 
 ## OPS-025 · Local diagnostic trace
 

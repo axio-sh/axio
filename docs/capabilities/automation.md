@@ -8,9 +8,9 @@ under [Commands and events](../target-architecture.md#commands-and-events)
 in the target architecture. Headless behaviour is described under
 [Surfaces](../interaction.md#surfaces).
 
-`axio ask` and `--json` are working names. The final names of the
-headless command, its flags and the permission modes are an
-[open question](../interaction.md#open-questions).
+`axio ask`, `--json`, `axio rpc` and `axio acp` are settled by
+[decision 7](../decisions.md#7--command-names). Other flags and the
+permission modes keep working names until the first terminal release.
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
@@ -383,7 +383,8 @@ headless command, its flags and the permission modes are an
   authentication, session create and load, prompts with streamed updates,
   cancellation, commands and setup errors. Later protocol versions and
   session list, resume, fork and close follow as the protocol defines
-  them.
+  them. Axio's events are shaped so that version 2 needs no engine
+  change ([decision 16](../decisions.md#16--agent-client-protocol-version)).
 - **Scope.** Version 1 first.
 - **Depends on.** RUN-001, SES-001, AUT-008
 - **Acceptance.**

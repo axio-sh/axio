@@ -219,7 +219,7 @@ router is set out in
   3. It meets the local command launch budget of 20 ms at p95 on Linux
      and macOS.
 - **Verification.** Unit test; hosted benchmark
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## PRV-009 · Switch model mid-session
 

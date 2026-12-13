@@ -63,7 +63,7 @@ third-party code never runs inside the engine; see
 | EXT-054 | Bundled optional extensions | | 13 | Deferred |
 | EXT-055 | Agent profiles | | 11 | Planned |
 | EXT-056 | File change triggers | | 13 | Deferred |
-| EXT-057 | Import settings from other tools | | 13 | Deferred |
+| EXT-057 | Import instructions and skills from other tools | | 13 | Planned |
 | EXT-058 | External subcommands | | 13 | Deferred |
 | EXT-059 | Extension processes | | 10 | Planned |
 | EXT-060 | Contained hooks and extensions | | 10 | Planned |
@@ -366,7 +366,7 @@ third-party code never runs inside the engine; see
   3. After the restart limit, calls fail with an error naming the server
      and its last exit status, and the session continues.
 - **Verification.** Unit test; hosted benchmark.
-- **Stage.** 10 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## EXT-018 · Shared tool server process
 
@@ -964,19 +964,26 @@ third-party code never runs inside the engine; see
 - **Verification.** Manual check.
 - **Stage.** 13 · **Status.** Deferred · **Docs.** [Context](../target-architecture.md#context)
 
-## EXT-057 · Import settings from other tools
+## EXT-057 · Import instructions and skills from other tools
 
-- **Need.** Users moving to Axio have hooks, servers and skills set up
-  elsewhere.
-- **Behaviour.** Deferred. Axio reads the open formats directly: Agent
-  Skills and `AGENTS.md`. Converting other tools' settings waits for
-  demand.
-- **Scope.** —
-- **Depends on.** EXT-026
+- **Need.** Users moving to Axio have instruction files and skills set
+  up for other tools.
+- **Behaviour.** Axio reads the open formats directly: Agent Skills and
+  `AGENTS.md`. On explicit request, it copies other tools' instruction
+  files and skill folders into Axio's own locations. It never reads them
+  automatically and never writes to other tools' files.
+- **Scope.** Instruction files and skill folders. Hooks and tool-server
+  definitions use Axio's documented formats.
+- **Depends on.** EXT-001, CTX-005, SEC-016
 - **Acceptance.**
-  1. Reconsider when users report that manual copying is a barrier.
-- **Verification.** Manual check.
-- **Stage.** 13 · **Status.** Deferred · **Docs.** [Extensions](../target-architecture.md#extensions)
+  1. Without an import request, no file outside Axio's locations and
+     the project's `AGENTS.md` files is read as instructions.
+  2. An import copies the selected files and leaves the originals'
+     bytes and modification times unchanged.
+  3. Imported project files take effect only after the project is
+     trusted.
+- **Verification.** Command test.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Files from other tools](../decisions.md#10--files-from-other-tools)
 
 ## EXT-058 · External subcommands
 

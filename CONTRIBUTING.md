@@ -55,6 +55,11 @@ Check commit subjects and trailers for personal details before sharing.
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
 
+Run the CLI with `cargo run` or from `target/`. Do not run
+`cargo install --path .`, which would replace an `axio` or `ax` installed
+by an earlier release
+([decision 15](docs/decisions.md#15--earlier-executables)).
+
 ### Worktrees
 
 Use the worktree your tool created for the task. If you need to create
@@ -131,6 +136,17 @@ Run [local checks](#local-checks) for fast feedback before pushing.
 Keep benchmarks and release builds on hosted runners. For behaviour changes,
 show the failing regression on the draft before pushing its fix. The CI
 workflow reads repository contents and requires no provider credentials.
+
+Verification is [tiered](docs/decisions.md#4--verification-weight).
+Routine CI runs for every change. The size ledger and allocation
+counters run for every pull request once they exist. Performance jobs
+run only when a measured path changes, and a full hosted record is made
+when a stage completes. Record new performance results as rows in the
+[ledger](docs/performance.md#ledger).
+
+Live provider runs are manual and stay within the owner's monthly
+spending cap. Run them locally, or start a manually dispatched workflow
+that uses a repository secret. Routine CI never calls a live provider.
 
 Tests own their temporary files, listeners and child processes. Clean
 them up on success, failure and early return. Use a private temporary

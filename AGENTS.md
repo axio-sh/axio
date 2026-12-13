@@ -13,7 +13,9 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
   the exact commit. Keep benchmarks and release builds on hosted runners.
 - Use synthetic inputs and clean up resources on every exit path. Keep
   personal identifiers and machine paths out of files and commit metadata.
-- Get approval before adding runtime dependencies or calling live providers.
+- Get approval before adding runtime dependencies outside the
+  [approved set](docs/decisions.md#1--foundation-dependencies-and-size-budget)
+  or calling live providers.
 - Plan against the [capability specification](docs/capabilities/README.md)
   and [target architecture](docs/target-architecture.md). A change to a
   capability's behaviour updates its status and evidence in the same PR.
