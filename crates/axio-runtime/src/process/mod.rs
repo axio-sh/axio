@@ -608,4 +608,4 @@ impl<'a, F: Future> Once<'a, F> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

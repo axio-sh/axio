@@ -354,12 +354,16 @@ Commands get Axio's environment without its provider credentials
 by name, and with `AXIO=1`. The full output is not kept yet, and the
 CLI does not offer the tool yet.
 
-The [door tests](../crates/axio-runtime/src/process/tests.rs) build
+The [door tests](../crates/axio-runtime/tests/children/door.rs) build
 process trees from the test binary itself, whose helper records its
 process id, and check on each platform that every process is gone after
 a timeout, a cancellation, a normal exit that leaves a background
-process and shutdown. The [shell tests](../crates/axio-runtime/src/shell/tests.rs)
+process and shutdown. The [shell tests](../crates/axio-runtime/tests/children/shell.rs)
 drive the tool through `Turn::run_steps` with Core's scripted provider.
+Tests that start children run in their own binary: on Unix a child
+holds copies of the parent's open files until it runs its program, and
+a copy of a locked session log would make the session tests see the
+log as locked.
 
 ## Interruption
 

@@ -111,6 +111,11 @@ impl Shell {
         self
     }
 
+    /// The shell that runs each command.
+    pub fn interpreter(&self) -> &std::path::Path {
+        std::path::Path::new(&self.program)
+    }
+
     /// The declaration to offer the model.
     pub fn tool(&self) -> Tool {
         let program = std::path::Path::new(&self.program);
@@ -293,6 +298,3 @@ fn same_name(name: &OsStr, other: &str) -> bool {
         name == other
     }
 }
-
-#[cfg(test)]
-mod tests;

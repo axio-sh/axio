@@ -388,7 +388,7 @@ the target architecture.
   timeout or cancellation, the elapsed time and the output's head and
   tail with a hint on what was cut. Its full output is not kept, and the
   CLI does not offer the tool yet. Evidence:
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `a_turn_sees_the_exit_status_duration_and_output`,
   `commands_start_in_the_session_directory`,
   `long_output_keeps_its_start_and_end_with_a_hint` and
@@ -421,13 +421,13 @@ the target architecture.
   a cancellation, a normal exit and shutdown. The tests build each tree
   from a shell, a background process and a foreground one, and check
   that every process is gone. Evidence:
-  `crates/axio-runtime/src/process/tests.rs`
+  `crates/axio-runtime/tests/children/door.rs`
   `a_timeout_stops_the_whole_tree_and_says_so`,
   `cancelling_returns_at_once_and_ends_the_whole_tree`,
   `a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace`
   (Unix), `processes_left_in_the_background_end_with_the_command` and
   `shutdown_ends_what_a_cancelled_call_left_running`;
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `a_timeout_out_of_bounds_is_refused_and_one_within_applies` and
   `cancelling_the_turn_stops_the_command_and_its_tree` ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation),
@@ -539,7 +539,7 @@ the target architecture.
   and statement 1 holds without the session id, which waits for
   sessions. The shell tool sets `AXIO=1` (a working name) in every
   command's environment and adds nothing else. Evidence:
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `commands_see_the_marker_but_not_withheld_credentials` ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 

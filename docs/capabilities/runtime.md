@@ -304,7 +304,7 @@ I/O thread carries it out. See the
   `cancelling_during_a_batch_answers_every_call_and_starts_no_other`;
   `crates/axio-core/src/tests/tools.rs`
   `planning_batches_adjacent_reads_and_isolates_each_mutation`;
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `two_commands_in_one_reply_run_one_at_a_time` ·
   **Docs.** [Tools](../target-architecture.md#tools)
 
@@ -509,10 +509,11 @@ I/O thread carries it out. See the
   records as interrupted without it. Evidence:
   `crates/axio-runtime/src/process/tests.rs`
   `the_byte_cap_bounds_memory_however_much_is_written`,
-  `the_line_cap_keeps_whole_lines_from_each_end`,
-  `a_cut_never_splits_a_character` and
+  `the_line_cap_keeps_whole_lines_from_each_end` and
+  `a_cut_never_splits_a_character`;
+  `crates/axio-runtime/tests/children/door.rs`
   `output_past_the_limits_keeps_its_start_and_its_end`;
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `long_output_keeps_its_start_and_end_with_a_hint` and
   `cancelling_the_scope_reports_the_output_so_far` ·
   **Docs.** [Tools](../target-architecture.md#tools)
@@ -685,7 +686,7 @@ I/O thread carries it out. See the
   `cancellation_after_a_partial_frame` and
   `cancellation_while_the_reader_stops_reading`. The child process part
   of statement 3 holds for shell commands, which no CLI turn runs yet:
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `cancelling_the_turn_stops_the_command_and_its_tree` ·
   **Docs.** [Interruption](../architecture.md#interruption)
 

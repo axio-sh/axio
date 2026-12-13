@@ -7,16 +7,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use axio_core::script::{self, Step};
-use axio_core::{Ended, Item, Status, Stop, turn};
+use axio_core::{Effect, Ended, Item, Status, Stop, turn};
+use axio_runtime::process::Limits;
+use axio_runtime::shell::{Environment, NAME, Shell};
+use axio_runtime::{Cancel, Runtime};
 use serde_json::json;
 
-use super::*;
-use crate::Config;
-use crate::process::tests::{BUDGET, REAPED, Scratch, base_env, finish, gone_within, helper, tree};
-
-fn runtime() -> Runtime {
-    Runtime::start(Config::default()).unwrap()
-}
+use crate::common::{
+    BUDGET, REAPED, Scratch, base_env, finish, gone_within, helper, runtime, tree,
+};
 
 fn shell(scratch: &Scratch) -> Shell {
     let vars = base_env().into_iter().chain([scratch.env()]);
@@ -285,7 +284,7 @@ fn shell_overhead_stays_within_budget() {
     let direct = median(
         (0..RUNS)
             .map(|_| {
-                let mut command = std::process::Command::new(&shell.program);
+                let mut command = std::process::Command::new(shell.interpreter());
                 #[cfg(unix)]
                 command.arg("-c").arg("exit 0");
                 #[cfg(windows)]
@@ -294,7 +293,7 @@ fn shell_overhead_stays_within_budget() {
                 let output = command
                     .current_dir(scratch.path())
                     .env_clear()
-                    .envs(shell.env.iter().map(|(name, value)| (name, value)))
+                    .envs(base_env())
                     .stdin(std::process::Stdio::null())
                     .output()
                     .unwrap();

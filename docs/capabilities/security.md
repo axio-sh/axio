@@ -494,9 +494,9 @@ in the target architecture. The user-facing behaviour is in
   without `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, the variables of
   the first two providers, unless the host allows one by name.
   Statement 3 waits for approvals. Evidence:
-  `crates/axio-runtime/src/process/tests.rs`
+  `crates/axio-runtime/tests/children/door.rs`
   `a_child_runs_in_its_directory_with_only_the_variables_given`;
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `commands_see_the_marker_but_not_withheld_credentials` ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 

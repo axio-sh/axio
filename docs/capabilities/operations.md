@@ -477,7 +477,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   of 2.4 ms through the tool against 1.5 ms direct, 0.9 ms added.
   Statements 2 and 3 wait for TOOL-020 and containment, and the hosted
   benchmark is not recorded yet. Evidence:
-  `crates/axio-runtime/src/shell/tests.rs`
+  `crates/axio-runtime/tests/children/shell.rs`
   `shell_overhead_stays_within_budget` ·
   **Docs.** [Roadmap stage 04](../roadmap.md#04--agent-loop)
 
