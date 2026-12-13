@@ -9,7 +9,7 @@ see [target architecture](../target-architecture.md#distribution).
 | --- | --- | :---: | --- | --- |
 | DST-001 | Script installer | ✓ | 12 | Planned |
 | DST-002 | One standalone executable | ✓ | 12 | Planned |
-| DST-003 | Executable size budget | | 03 | Planned |
+| DST-003 | Executable size budget | | 03 | In progress |
 | DST-004 | Install from the Rust package registry | | 12 | Planned |
 | DST-005 | Nix package | | 13 | Planned |
 | DST-006 | Homebrew formula | | 13 | Planned |
@@ -91,7 +91,11 @@ see [target architecture](../target-architecture.md#distribution).
   2. A release over its starting budget fails until the budget is
      changed with owner approval.
 - **Verification.** Hosted benchmark.
-- **Stage.** 03 · **Status.** Planned · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+- **Stage.** 03 · **Status.** In progress. The `ship` profile in the
+  root `Cargo.toml` is the size-optimised shipping profile, and OPS-023
+  reports its stripped size for every pull request on three platforms
+  ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline
+  exists yet, so neither statement holds. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## DST-004 · Install from the Rust package registry
 

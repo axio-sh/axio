@@ -31,7 +31,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-020 | Paired base and head comparison | | 03 | Partially implemented |
 | OPS-021 | Memory budgets for long work | | 04 | Planned |
 | OPS-022 | Shell command overhead budget | | 04 | Planned |
-| OPS-023 | Size and resource ledger | | 03 | Planned |
+| OPS-023 | Size and resource ledger | | 03 | Partially implemented |
 | OPS-024 | Comparative benchmarks | | 13 | Deferred |
 | OPS-025 | Local diagnostic trace | | 12 | Planned |
 | OPS-026 | Debug log | | 12 | Planned |
@@ -471,7 +471,15 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. An increase above 50 KB without a stated reason fails.
   3. Each new dependency records its measured increment.
 - **Verification.** Hosted benchmark.
-- **Stage.** 03 · **Status.** Planned · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+- **Stage.** 03 · **Status.** Partially implemented. Statement 1
+  holds: step `Record executable sizes` in `.github/workflows/ci.yml`
+  runs `.github/ci/size.py` on three platforms and writes base and head
+  stripped bytes per executable to each job summary. Tests in
+  `.github/ci/test_size.py` cover the comparison and thresholds. An
+  increase above 5% fails a pull request without the `size-approved`
+  label. An increase above 50 KB is flagged, but a missing reason does
+  not fail, so statement 2 does not hold. Dependencies and held counters
+  are not recorded yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-024 · Comparative benchmarks
 
