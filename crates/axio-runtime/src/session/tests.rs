@@ -1,0 +1,923 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axio_core::script::{self, Step};
+use axio_core::{Effect, Item, Reason, Status, Stop, Tool};
+
+use super::fault::{Fault, Journal, Op};
+use super::format::crc32c;
+use super::{Body, Error, FORMAT, Log, Record, Store, Writer, storage};
+
+/// A private directory removed on drop, whatever the test's outcome.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "axio-session-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        Scratch(path)
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.0.join("sessions"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn log_path(store: &Store, id: &str) -> PathBuf {
+    store.dir().join(format!("{id}.jsonl"))
+}
+
+fn result(call_id: &str, status: Status, output: &str) -> Item {
+    Item::ToolResult {
+        call_id: call_id.into(),
+        status,
+        output: output.into(),
+    }
+}
+
+fn call(call_id: &str, name: &str, arguments: &str) -> Item {
+    Item::ToolCall {
+        call_id: call_id.into(),
+        name: name.into(),
+        arguments: arguments.into(),
+    }
+}
+
+/// One item of every kind and every tool result status.
+fn every_item() -> Vec<Item> {
+    vec![
+        Item::Message {
+            text: "Line one\nline \"two\" ✓".into(),
+        },
+        Item::Reasoning {
+            text: "thinking".into(),
+        },
+        call("c1", "read_file", r#"{"path":"a.txt"}"#),
+        result("c1", Status::Running, ""),
+        result("c1", Status::Done, "contents"),
+        result("c1", Status::Failed, "no such file"),
+        result("c1", Status::Interrupted, "may have partly run"),
+        result("c1", Status::NotRun(Reason::Truncated), "cut off"),
+        result("c1", Status::NotRun(Reason::Unknown), "unknown tool"),
+        result("c1", Status::NotRun(Reason::Invalid), "bad arguments"),
+        result(
+            "c1",
+            Status::NotRun(Reason::Stopped(Stop::StepLimit)),
+            "limit",
+        ),
+    ]
+}
+
+fn items(log: &Log) -> Vec<Item> {
+    log.records
+        .iter()
+        .filter_map(|record| match &record.body {
+            Body::Item(item) => Some(item.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Builds a line by the documented rule, independently of the writer.
+fn line(seq: u64, parent: Option<u64>, kind: &str, body: &str) -> String {
+    let parent = parent.map_or("null".to_string(), |parent| parent.to_string());
+    let content = format!(r#"{{"seq":{seq},"parent":{parent},"kind":"{kind}","body":{body}"#);
+    let crc = crc32c(content.as_bytes());
+    format!("{content},\"crc\":\"{crc:08x}\"}}\n")
+}
+
+fn header(format: u32, id: &str) -> String {
+    line(
+        0,
+        None,
+        "session",
+        &format!(r#"{{"format":{format},"id":"{id}","created":0,"workspace":"/w"}}"#),
+    )
+}
+
+#[test]
+fn crc32c_matches_the_standard_check_value() {
+    assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+    assert_eq!(crc32c(b""), 0);
+}
+
+#[test]
+fn records_of_every_kind_survive_a_reopen() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    assert_eq!(writer.prompt("Fix the \"bug\"\n").unwrap(), 1);
+    for item in every_item() {
+        writer.item(&item).unwrap();
+    }
+    writer.interrupted(Stop::Cancelled).unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.header.format, FORMAT);
+    assert_eq!(log.header.id, id);
+    assert_eq!(log.header.workspace, "/work/project");
+    assert_eq!(
+        log.records[0].body,
+        Body::Prompt {
+            text: "Fix the \"bug\"\n".into()
+        }
+    );
+    assert_eq!(items(&log), every_item());
+    let count = log.records.len();
+    assert_eq!(
+        log.records[count - 2].body,
+        Body::Interrupted(Stop::Cancelled)
+    );
+    assert_eq!(log.records[count - 1].body, Body::Commit);
+    assert_eq!(log.committed, count);
+    assert_eq!((log.torn, log.damage), (0, None));
+    for (index, record) in log.records.iter().enumerate() {
+        assert_eq!(record.seq, index as u64 + 1);
+        assert_eq!(record.parent, Some(index as u64));
+    }
+
+    let (opened, _writer) = store.open(&id).unwrap();
+    assert_eq!(opened, log);
+}
+
+#[test]
+fn every_line_is_json_with_a_checksum_a_reader_can_verify() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    writer.prompt("hello").unwrap();
+    for item in every_item() {
+        writer.item(&item).unwrap();
+    }
+    writer.commit().unwrap();
+    let bytes = fs::read(log_path(&store, writer.id())).unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.ends_with('\n'));
+    for (seq, line) in text.lines().enumerate() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["seq"], seq as u64);
+        let (content, crc) = line.split_at(line.len() - 18);
+        assert_eq!(
+            crc,
+            format!(",\"crc\":\"{:08x}\"}}", crc32c(content.as_bytes()))
+        );
+        assert_eq!(value["crc"], crc[8..16]);
+    }
+    let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(first["kind"], "session");
+    assert_eq!(first["parent"], serde_json::Value::Null);
+    assert_eq!(first["body"]["format"], FORMAT);
+}
+
+#[test]
+fn a_second_writer_is_refused_until_the_first_is_dropped() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    writer.prompt("one").unwrap();
+    writer.commit().unwrap();
+
+    assert!(matches!(store.open(&id), Err(Error::Locked)));
+    assert!(Error::Locked.to_string().contains("another process"));
+    assert_eq!(store.read(&id).unwrap().records.len(), 2);
+
+    drop(writer);
+    let (log, mut writer) = store.open(&id).unwrap();
+    assert_eq!(log.records.len(), 2);
+    assert_eq!(writer.prompt("two").unwrap(), 3);
+}
+
+#[test]
+fn a_torn_final_record_is_removed_at_every_byte_offset() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    writer.prompt("one").unwrap();
+    writer.commit().unwrap();
+    writer.item(&every_item()[0]).unwrap();
+    let full = fs::read(log_path(&store, writer.id())).unwrap();
+    let reference = store.read(writer.id()).unwrap();
+    drop(writer);
+    let last = full[..full.len() - 1]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .unwrap()
+        + 1;
+
+    for cut in last..full.len() {
+        let id = format!("torn{cut}");
+        fs::write(log_path(&store, &id), &full[..cut]).unwrap();
+        let read = store.read(&id).unwrap();
+        assert_eq!(read.torn, (cut - last) as u64);
+        assert_eq!(fs::read(log_path(&store, &id)).unwrap(), &full[..cut]);
+
+        let (log, mut writer) = store.open(&id).unwrap();
+        assert_eq!(
+            log.records,
+            reference.records[..reference.records.len() - 1]
+        );
+        assert_eq!(log.committed, 2);
+        assert_eq!(log.torn, (cut - last) as u64);
+        assert_eq!(fs::read(log_path(&store, &id)).unwrap(), &full[..last]);
+        writer.prompt("again").unwrap();
+        writer.commit().unwrap();
+        drop(writer);
+        let log = store.read(&id).unwrap();
+        assert_eq!(log.records.len(), 4);
+        assert_eq!((log.torn, log.damage), (0, None));
+    }
+}
+
+#[test]
+fn damage_before_the_tail_is_reported_and_changes_nothing() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    fs::create_dir(store.dir()).unwrap();
+    let mut good = header(1, "d").into_bytes();
+    good.extend(line(1, Some(0), "prompt", r#"{"text":"one"}"#).bytes());
+    good.extend(line(2, Some(1), "prompt", r#"{"text":"two"}"#).bytes());
+    good.extend(line(3, Some(2), "commit", "{}").bytes());
+
+    let damaged = |from: &str, to: &str| {
+        let text = String::from_utf8(good.clone()).unwrap();
+        let mut bytes = text.replacen(from, to, 1).into_bytes();
+        // A torn tail after damage is left alone too.
+        bytes.extend_from_slice(br#"{"seq":4"#);
+        bytes
+    };
+    let cases = [
+        (damaged("two", "twx"), 3, "checksum"),
+        (damaged(r#""seq":2"#, r#""seq":7"#), 3, "checksum"),
+        (damaged("commit", "commiT"), 4, "checksum"),
+        (
+            {
+                let mut bytes = header(1, "d").into_bytes();
+                bytes.extend(line(2, Some(1), "prompt", r#"{"text":"x"}"#).bytes());
+                bytes
+            },
+            2,
+            "sequence",
+        ),
+        (
+            {
+                let mut bytes = header(1, "d").into_bytes();
+                bytes.extend(line(1, Some(1), "prompt", r#"{"text":"x"}"#).bytes());
+                bytes
+            },
+            2,
+            "parent",
+        ),
+        (
+            {
+                let mut bytes = header(1, "d").into_bytes();
+                bytes.extend(line(1, Some(0), "item", r#"{"type":"message"}"#).bytes());
+                bytes
+            },
+            2,
+            "malformed",
+        ),
+        (b"not json\n".to_vec(), 1, "checksum"),
+    ];
+    for (index, (bytes, line, problem)) in cases.into_iter().enumerate() {
+        let id = format!("damaged{index}");
+        let path = log_path(&store, &id);
+        fs::write(&path, &bytes).unwrap();
+        match store.open(&id) {
+            Err(Error::Damaged(damage)) => {
+                assert_eq!(damage.line, line, "case {index}");
+                assert!(damage.problem.contains(problem), "case {index}: {damage:?}");
+                assert!(
+                    Error::Damaged(damage)
+                        .to_string()
+                        .contains(&format!("line {line}"))
+                );
+            }
+            other => panic!("case {index}: {other:?}"),
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes, "case {index}");
+        match store.read(&id) {
+            Ok(log) => {
+                assert_eq!(log.damage.map(|damage| damage.line), Some(line));
+                assert_eq!(log.records.len() as u64, line - 2);
+            }
+            Err(Error::Damaged(damage)) => assert_eq!((damage.line, line), (1, 1)),
+            Err(other) => panic!("case {index}: {other:?}"),
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes, "case {index}");
+    }
+}
+
+#[test]
+fn a_newer_format_opens_read_only_and_unchanged() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    fs::create_dir(store.dir()).unwrap();
+    let mut bytes = header(FORMAT + 1, "newer").into_bytes();
+    bytes.extend(line(1, Some(0), "prompt", r#"{"text":"hi","lang":"en"}"#).bytes());
+    bytes.extend(line(2, Some(0), "label", r#"{"name":"start"}"#).bytes());
+    bytes.extend_from_slice(br#"{"seq":3,"#);
+    let path = log_path(&store, "newer");
+    fs::write(&path, &bytes).unwrap();
+
+    match store.open("newer") {
+        Err(Error::ReadOnly { format }) => assert_eq!(format, FORMAT + 1),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let log = store.read("newer").unwrap();
+    assert_eq!(log.header.format, FORMAT + 1);
+    assert_eq!(
+        log.records,
+        [
+            Record {
+                seq: 1,
+                parent: Some(0),
+                body: Body::Prompt { text: "hi".into() },
+            },
+            Record {
+                seq: 2,
+                parent: Some(0),
+                body: Body::Unknown {
+                    kind: "label".into()
+                },
+            },
+        ]
+    );
+    assert_eq!(log.torn, 9);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn unknown_kinds_open_as_placeholders_and_the_log_stays_writable() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    fs::create_dir(store.dir()).unwrap();
+    let mut bytes = header(FORMAT, "unknown").into_bytes();
+    bytes.extend(line(1, Some(0), "label", r#"{"name":"x"}"#).bytes());
+    bytes.extend(line(2, Some(1), "item", r#"{"type":"image","data":"…"}"#).bytes());
+    bytes.extend(
+        line(
+            3,
+            Some(2),
+            "item",
+            r#"{"type":"tool_result","call_id":"c","status":"queued","output":""}"#,
+        )
+        .bytes(),
+    );
+    bytes.extend(line(4, Some(3), "interrupted", r#"{"stop":"eclipse"}"#).bytes());
+    fs::write(log_path(&store, "unknown"), &bytes).unwrap();
+
+    let (log, mut writer) = store.open("unknown").unwrap();
+    let kinds: Vec<_> = log
+        .records
+        .iter()
+        .map(|record| match &record.body {
+            Body::Unknown { kind } => kind.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["label", "item", "item", "interrupted"]);
+    assert_eq!(log.committed, 0);
+    assert_eq!(writer.prompt("next").unwrap(), 5);
+    writer.commit().unwrap();
+    drop(writer);
+    let log = store.read("unknown").unwrap();
+    assert_eq!(log.records.len(), 6);
+    assert_eq!(log.committed, 6);
+}
+
+/// What a scripted session asks the writer to do.
+enum Act {
+    Prompt(&'static str),
+    Item(Item),
+    Interrupted(Stop),
+    Commit,
+}
+
+fn acts() -> Vec<Act> {
+    vec![
+        Act::Prompt("list the files"),
+        Act::Item(Item::Reasoning {
+            text: "look first".into(),
+        }),
+        Act::Item(call("c1", "list", "{}")),
+        Act::Commit,
+        Act::Item(result("c1", Status::Done, "a.txt\nb.txt")),
+        Act::Item(Item::Message {
+            text: "Two files.".into(),
+        }),
+        Act::Commit,
+        Act::Prompt("delete them"),
+        Act::Item(call("c2", "delete", r#"{"path":"a.txt"}"#)),
+        Act::Commit,
+        Act::Item(result("c2", Status::Interrupted, "may have partly run")),
+        Act::Interrupted(Stop::Cancelled),
+        Act::Commit,
+    ]
+}
+
+/// Plays the acts until one fails. Returns the records the writer
+/// acknowledged and how many of them an acknowledged commit covers.
+fn play(writer: &mut Writer) -> (usize, usize) {
+    let (mut acked, mut committed) = (0, 0);
+    for act in acts() {
+        let commit = matches!(act, Act::Commit);
+        let outcome = match act {
+            Act::Prompt(text) => writer.prompt(text).map(drop),
+            Act::Item(item) => writer.item(&item).map(drop),
+            Act::Interrupted(stop) => writer.interrupted(stop).map(drop),
+            Act::Commit => writer.commit(),
+        };
+        if outcome.is_err() {
+            assert!(matches!(writer.prompt("later"), Err(Error::Failed)));
+            assert!(matches!(writer.commit(), Err(Error::Failed)));
+            break;
+        }
+        acked += 1;
+        if commit {
+            committed = acked;
+        }
+    }
+    (acked, committed)
+}
+
+/// Content after the header, whose id differs between runs.
+fn after_header(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(0, |end| end + 1)..]
+}
+
+/// Checks that a repaired log accepts and keeps a new record.
+fn continue_after_repair(store: &Store, id: &str, mut writer: Writer, records: usize) {
+    writer.prompt("resumed").unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let log = store.read(id).unwrap();
+    assert_eq!(log.records.len(), records + 2, "{id}");
+    assert_eq!(
+        (log.torn, log.damage, log.committed),
+        (0, None, records + 2)
+    );
+}
+
+#[test]
+fn a_fault_at_every_write_and_byte_leaves_exactly_the_written_records() {
+    let scratch = Scratch::new();
+    let store = Store::volatile(scratch.0.join("sessions"));
+    let journal = Journal::default();
+    let mut writer = store
+        .create_faulty("ref-0000-0000", Fault::None, journal.clone())
+        .unwrap();
+    assert_eq!(play(&mut writer), (acts().len(), acts().len()));
+    drop(writer);
+    let reference = store.read("ref-0000-0000").unwrap();
+    let reference_bytes = fs::read(log_path(&store, "ref-0000-0000")).unwrap();
+    let ops = journal.lock().unwrap().clone();
+    let writes: Vec<usize> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Write(size) => Some(*size),
+            Op::Sync => None,
+        })
+        .collect();
+    let syncs = ops.len() - writes.len();
+    assert_eq!(writes.len(), reference.records.len() + 1);
+    assert_eq!(syncs, 5);
+
+    let mut runs = 0;
+    for (call, &size) in writes.iter().enumerate() {
+        for keep in 0..size {
+            runs += 1;
+            let id = format!("w{call:03}-{keep:08}");
+            let fault = Fault::Write { call, keep };
+            let created = store.create_faulty(&id, fault, Journal::default());
+            let path = log_path(&store, &id);
+            let Ok(mut writer) = created else {
+                assert_eq!(call, 0);
+                // The header never became whole, so there is no session.
+                assert!(matches!(store.open(&id), Err(Error::Damaged(_))), "{id}");
+                assert!(matches!(store.read(&id), Err(Error::Damaged(_))), "{id}");
+                assert_eq!(fs::metadata(&path).unwrap().len(), keep as u64);
+                continue;
+            };
+            let (acked, committed) = play(&mut writer);
+            drop(writer);
+            assert_eq!(acked, call - 1, "{id}");
+
+            let (log, writer) = store.open(&id).unwrap();
+            assert_eq!(log.records, reference.records[..acked], "{id}");
+            assert_eq!(log.committed, committed, "{id}");
+            assert_eq!(log.torn, keep as u64, "{id}");
+            let bytes = fs::read(&path).unwrap();
+            let expected = after_header(&reference_bytes);
+            let kept = after_header(&bytes);
+            assert_eq!(kept, &expected[..kept.len()], "{id}");
+            continue_after_repair(&store, &id, writer, acked);
+        }
+    }
+    assert_eq!(runs, writes.iter().sum::<usize>());
+
+    for call in 0..syncs {
+        let id = format!("s{call:03}-{:08}", 0);
+        let created = store.create_faulty(&id, Fault::Sync { call }, Journal::default());
+        let Ok(mut writer) = created else {
+            assert_eq!(call, 0);
+            // The header was written but its sync failed: the session may
+            // or may not survive a power loss, and it reads as empty.
+            let (log, writer) = store.open(&id).unwrap();
+            assert!(log.records.is_empty());
+            continue_after_repair(&store, &id, writer, 0);
+            continue;
+        };
+        let (acked, committed) = play(&mut writer);
+        drop(writer);
+        let (log, writer) = store.open(&id).unwrap();
+        // The commit record reached the file before its sync failed, so
+        // the reader sees it; the writer reported the commit as failed.
+        assert_eq!(log.records, reference.records[..acked + 1], "{id}");
+        assert!(log.committed > committed, "{id}");
+        assert_eq!(log.committed, acked + 1, "{id}");
+        assert_eq!(log.torn, 0, "{id}");
+        continue_after_repair(&store, &id, writer, acked + 1);
+    }
+
+    let mut writer = store
+        .create_faulty("short-0000", Fault::Short(5), Journal::default())
+        .unwrap();
+    assert_eq!(play(&mut writer), (acts().len(), acts().len()));
+    drop(writer);
+    let bytes = fs::read(log_path(&store, "short-0000")).unwrap();
+    assert_eq!(after_header(&bytes), after_header(&reference_bytes));
+}
+
+fn read_tool() -> Tool {
+    Tool::new(
+        "read_file",
+        "Reads a file.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"]
+        }),
+        Effect::ReadOnly,
+    )
+    .unwrap()
+}
+
+/// The log on disk at this moment: synced, committed and in transcript
+/// order.
+fn assert_synced(store: &Store, id: &str, journal: &Journal, items_so_far: &[Item]) {
+    assert_eq!(journal.lock().unwrap().last(), Some(&Op::Sync));
+    let log = store.read(id).unwrap();
+    assert_eq!(log.committed, log.records.len());
+    assert_eq!(items(&log), items_so_far);
+}
+
+#[test]
+fn each_step_is_committed_before_the_next_starts_and_before_tools_run() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let journal = Journal::default();
+    let mut writer = store
+        .create_faulty("steps", Fault::None, journal.clone())
+        .unwrap();
+    writer.prompt("read a.txt").unwrap();
+    let tools = [read_tool()];
+    let mut seen = Vec::new();
+    let (turn, _cancel) = axio_core::turn();
+    let ended = turn.run_steps(
+        "read a.txt",
+        &tools,
+        4,
+        |request, stream| {
+            assert_synced(&store, "steps", &journal, request.items);
+            match request.step {
+                1 => script::play(
+                    &[
+                        Step::Reasoning("plan".into()),
+                        Step::Text("Reading.".into()),
+                        Step::ToolCall {
+                            call_id: "c1".into(),
+                            name: "missing".into(),
+                            arguments: "{}".into(),
+                        },
+                        Step::ToolCall {
+                            call_id: "c2".into(),
+                            name: "read_file".into(),
+                            arguments: r#"{"path":"a.txt"}"#.into(),
+                        },
+                    ],
+                    stream,
+                ),
+                _ => script::play(&[Step::Text("It says hello.".into())], stream),
+            }
+        },
+        |batch| {
+            let log = store.read("steps").unwrap();
+            seen = items(&log);
+            assert_eq!(journal.lock().unwrap().last(), Some(&Op::Sync));
+            assert_eq!(log.committed, log.records.len());
+            batch.report(0, Ok("hello".into()))
+        },
+        |event| writer.record(event).map_err(io::Error::from),
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    // The calls, and the refusal of the unknown one, were durable before
+    // the known call ran.
+    assert_eq!(seen, ended.items[..5]);
+    assert_eq!(seen[3], call("c2", "read_file", r#"{"path":"a.txt"}"#));
+    assert!(matches!(
+        &seen[4],
+        Item::ToolResult {
+            call_id,
+            status: Status::NotRun(Reason::Unknown),
+            ..
+        } if call_id == "c1"
+    ));
+    assert_synced(&store, "steps", &journal, &ended.items);
+    let log = store.read("steps").unwrap();
+    assert_eq!(
+        log.records[0].body,
+        Body::Prompt {
+            text: "read a.txt".into()
+        }
+    );
+    assert_eq!(log.records.last().unwrap().body, Body::Commit);
+}
+
+#[test]
+fn an_interrupted_turn_records_every_answer_and_a_marker() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let journal = Journal::default();
+    let mut writer = store
+        .create_faulty("stopped", Fault::None, journal.clone())
+        .unwrap();
+    writer.prompt("read twice").unwrap();
+    let tools = [read_tool()];
+    let (turn, cancel) = axio_core::turn();
+    let ended = turn.run_steps(
+        "read twice",
+        &tools,
+        4,
+        |_, stream| {
+            script::play(
+                &[
+                    Step::ToolCall {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    },
+                    Step::ToolCall {
+                        call_id: "c2".into(),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"b.txt"}"#.into(),
+                    },
+                ],
+                stream,
+            )
+        },
+        |batch| {
+            assert_eq!(journal.lock().unwrap().last(), Some(&Op::Sync));
+            batch.report(1, Ok("b".into()))?;
+            cancel.request();
+            batch.check()
+        },
+        |event| writer.record(event).map_err(io::Error::from),
+    );
+    assert_eq!(ended.outcome, Err(Stop::Cancelled));
+    writer.commit().unwrap();
+    drop(writer);
+
+    let log = store.read("stopped").unwrap();
+    assert_eq!(items(&log), ended.items);
+    let statuses: Vec<_> = ended
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult { status, .. } => Some(*status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(statuses, [Status::Interrupted, Status::Done]);
+    let count = log.records.len();
+    assert_eq!(
+        log.records[count - 2].body,
+        Body::Interrupted(Stop::Cancelled)
+    );
+    assert_eq!(log.records[count - 1].body, Body::Commit);
+    assert_eq!(log.committed, count);
+}
+
+#[test]
+fn ids_are_checked_and_reading_creates_nothing() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    for id in ["", "../escape", "a/b", "-x", ".hidden", &"x".repeat(65)] {
+        assert!(matches!(store.open(id), Err(Error::InvalidId)), "{id}");
+        assert!(matches!(store.read(id), Err(Error::InvalidId)), "{id}");
+    }
+    assert!(matches!(store.read("absent"), Err(Error::Io(_))));
+    assert!(matches!(store.open("absent"), Err(Error::Io(_))));
+    assert!(!store.dir().exists());
+    assert!(storage::valid_id(&storage::new_id()));
+    assert_ne!(storage::new_id(), storage::new_id());
+}
+
+fn locate(pairs: &[(&str, &str)]) -> io::Result<PathBuf> {
+    storage::locate(&|name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(value))
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_location_follows_the_override_then_the_platform_data_directory() {
+    let profile = "/srv/profile";
+    assert_eq!(
+        locate(&[("AXIO_DIR", "/srv/axio"), ("HOME", profile)]).unwrap(),
+        Path::new("/srv/axio/sessions")
+    );
+    let relative = locate(&[("AXIO_DIR", "axio"), ("HOME", profile)]).unwrap_err();
+    assert_eq!(relative.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        locate(&[("XDG_DATA_HOME", "/srv/data"), ("HOME", profile)]).unwrap(),
+        Path::new("/srv/data/axio/sessions")
+    );
+    assert_eq!(
+        locate(&[("XDG_DATA_HOME", "data"), ("HOME", profile)]).unwrap(),
+        Path::new("/srv/profile/.local/share/axio/sessions")
+    );
+    // An earlier release's variable is never consulted.
+    assert_eq!(
+        locate(&[("AXIO_HOME", "/srv/earlier"), ("HOME", profile)]).unwrap(),
+        Path::new("/srv/profile/.local/share/axio/sessions")
+    );
+    let none = locate(&[("AXIO_HOME", "/srv/earlier")]).unwrap_err();
+    assert_eq!(none.kind(), io::ErrorKind::NotFound);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_location_follows_the_override_then_the_platform_data_directory() {
+    let local = r"D:\profile\AppData\Local";
+    assert_eq!(
+        locate(&[("AXIO_DIR", r"D:\axio"), ("LOCALAPPDATA", local)]).unwrap(),
+        Path::new(r"D:\axio\sessions")
+    );
+    let relative = locate(&[("AXIO_DIR", "axio"), ("LOCALAPPDATA", local)]).unwrap_err();
+    assert_eq!(relative.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        locate(&[("AXIO_HOME", r"D:\earlier"), ("LOCALAPPDATA", local)]).unwrap(),
+        Path::new(r"D:\profile\AppData\Local\axio\sessions")
+    );
+    let none = locate(&[("AXIO_HOME", r"D:\earlier")]).unwrap_err();
+    assert_eq!(none.kind(), io::ErrorKind::NotFound);
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_is_private_and_refuses_symbolic_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let scratch = Scratch::new();
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    let store = Store::new(scratch.0.join("data/axio/sessions"));
+    let writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    for dir in ["data", "data/axio", "data/axio/sessions"] {
+        assert_eq!(mode(&scratch.0.join(dir)), 0o700, "{dir}");
+    }
+    assert_eq!(mode(&log_path(&store, &id)), 0o600);
+    assert_eq!(mode(&store.dir().join(format!("{id}.lock"))), 0o600);
+    drop(writer);
+
+    let target = scratch.0.join("target.txt");
+    fs::write(&target, "keep").unwrap();
+    symlink(&target, log_path(&store, "linked")).unwrap();
+    for outcome in [store.open("linked").err(), store.read("linked").err()] {
+        match outcome {
+            Some(Error::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+            other => panic!("{other:?}"),
+        }
+    }
+    fs::copy(log_path(&store, &id), log_path(&store, "locklink")).unwrap();
+    symlink(&target, store.dir().join("locklink.lock")).unwrap();
+    assert!(matches!(store.open("locklink"), Err(Error::Io(_))));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+
+    let real = scratch.0.join("real");
+    fs::create_dir(&real).unwrap();
+    symlink(&real, scratch.0.join("link")).unwrap();
+    let linked = Store::new(scratch.0.join("link"));
+    assert!(matches!(linked.create("/w"), Err(Error::Io(_))));
+    assert!(matches!(linked.read(&id), Err(Error::Io(_))));
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+}
+
+/// Prints how long reading a session of 1,000 turns takes. The Stage 06
+/// target for resume is 50 ms; measure with `--release --ignored`.
+#[test]
+#[ignore]
+fn reading_a_thousand_turns() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    for turn in 0..1000 {
+        let call_id = format!("c{turn}");
+        writer
+            .prompt(&format!("Read file {turn}, please."))
+            .unwrap();
+        writer
+            .item(&Item::Reasoning {
+                text: "I should read it first.".into(),
+            })
+            .unwrap();
+        writer
+            .item(&call(&call_id, "read_file", r#"{"path":"src/main.rs"}"#))
+            .unwrap();
+        writer.commit().unwrap();
+        writer
+            .item(&result(
+                &call_id,
+                Status::Done,
+                &"fn main() {}\n".repeat(20),
+            ))
+            .unwrap();
+        writer
+            .item(&Item::Message {
+                text: "The file defines an empty main function.".into(),
+            })
+            .unwrap();
+        writer.commit().unwrap();
+    }
+    drop(writer);
+    let size = fs::metadata(log_path(&store, &id)).unwrap().len();
+    let start = std::time::Instant::now();
+    let log = store.read(&id).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(log.records.len(), 7000);
+    println!("read 1,000 turns ({size} bytes, 7,000 records) in {elapsed:?}");
+}
+
+/// The example in the architecture notes, byte for byte.
+const DOCUMENTED: &str = r#"{"seq":0,"parent":null,"kind":"session","body":{"format":1,"id":"019b2a7c4e10-5f3a9c2e7d41b806","created":1765700000000,"workspace":"/work/project"},"crc":"e7c35880"}
+{"seq":1,"parent":0,"kind":"prompt","body":{"text":"Read a.txt"},"crc":"703ec4ab"}
+{"seq":2,"parent":1,"kind":"item","body":{"type":"tool_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"},"crc":"91589b5e"}
+{"seq":3,"parent":2,"kind":"commit","body":{},"crc":"4b6926ea"}
+{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","output":"hello"},"crc":"bb39b674"}
+{"seq":5,"parent":4,"kind":"item","body":{"type":"message","text":"It says hello."},"crc":"2e6af9d5"}
+{"seq":6,"parent":5,"kind":"commit","body":{},"crc":"9c61fb2a"}
+"#;
+
+#[test]
+fn the_documented_example_is_what_the_writer_produces() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    writer.prompt("Read a.txt").unwrap();
+    writer
+        .item(&call("c1", "read_file", r#"{"path":"a.txt"}"#))
+        .unwrap();
+    writer.commit().unwrap();
+    writer.item(&result("c1", Status::Done, "hello")).unwrap();
+    writer
+        .item(&Item::Message {
+            text: "It says hello.".into(),
+        })
+        .unwrap();
+    writer.commit().unwrap();
+    let bytes = fs::read(log_path(&store, writer.id())).unwrap();
+    assert_eq!(after_header(&bytes), after_header(DOCUMENTED.as_bytes()));
+
+    fs::write(log_path(&store, "documented"), DOCUMENTED).unwrap();
+    let log = store.read("documented").unwrap();
+    assert_eq!(log.header.created, 1_765_700_000_000);
+    assert_eq!((log.records.len(), log.committed), (6, 6));
+}

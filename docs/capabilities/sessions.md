@@ -10,14 +10,14 @@ Compaction content and the model's view of history are shared with
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| SES-001 | Automatic append-only session log | ✓ | 06 | Planned |
-| SES-002 | Crash-safe session opening | ✓ | 06 | Planned |
-| SES-003 | One writer per session | ✓ | 06 | Planned |
-| SES-004 | Private, link-safe storage | ✓ | 06 | Planned |
+| SES-001 | Automatic append-only session log | ✓ | 06 | Partially implemented |
+| SES-002 | Crash-safe session opening | ✓ | 06 | Partially implemented |
+| SES-003 | One writer per session | ✓ | 06 | Partially implemented |
+| SES-004 | Private, link-safe storage | ✓ | 06 | Partially implemented |
 | SES-005 | Large bodies stored as blobs |  | 06 | Planned |
-| SES-006 | Forward-compatible session format |  | 06 | Planned |
+| SES-006 | Forward-compatible session format |  | 06 | Partially implemented |
 | SES-007 | Session format upgrades |  | 13 | Planned |
-| SES-008 | Session storage location |  | 06 | Planned |
+| SES-008 | Session storage location |  | 06 | Partially implemented |
 | SES-009 | One persistence path for every host |  | 06 | Planned |
 | SES-010 | Pluggable storage backends |  | 13 | Deferred |
 | SES-011 | Synced document store |  | 13 | Deferred |
@@ -89,7 +89,15 @@ Compaction content and the model's view of history are shared with
   4. A standard JSON Lines reader parses every record.
 - **Verification.** Unit test; fault injection; PTY script and Command
   test (interaction scenario 13).
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statements 2 to 4
+  hold for the runtime's session store. Evidence: `crates/axio-runtime/src/session/tests.rs`
+  (`a_fault_at_every_write_and_byte_leaves_exactly_the_written_records`,
+  `every_line_is_json_with_a_checksum_a_reader_can_verify`,
+  `records_of_every_kind_survive_a_reopen`,
+  `damage_before_the_tail_is_reported_and_changes_nothing`,
+  `each_step_is_committed_before_the_next_starts_and_before_tools_run`).
+  No host records sessions yet, and resume is a later pull request.
+  · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-002 · Crash-safe session opening
 
@@ -108,7 +116,13 @@ Compaction content and the model's view of history are shared with
      with the records before it.
   3. Repair never changes a record before the torn one.
 - **Verification.** Unit test; fault injection.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 to 3
+  hold for the session store's open and read. Listing and export, also
+  in scope, do not exist yet. Evidence: `crates/axio-runtime/src/session/tests.rs`
+  (`a_torn_final_record_is_removed_at_every_byte_offset`,
+  `damage_before_the_tail_is_reported_and_changes_nothing`,
+  `a_fault_at_every_write_and_byte_leaves_exactly_the_written_records`).
+  · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-003 · One writer per session
 
@@ -123,7 +137,13 @@ Compaction content and the model's view of history are shared with
   2. The second process can read the session and start a branch.
   3. A lock left by a killed process is recovered without user action.
 - **Verification.** Unit test; Command test with two processes.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statement 1, and
+  reading the session from statement 2, hold. The lock is the operating
+  system's, so it ends with the process that held it, but no test kills
+  a writer yet. The second writer is told the session is open elsewhere,
+  not which process holds it. Branching is a later pull request.
+  Evidence: `crates/axio-runtime/src/session/tests.rs` (`a_second_writer_is_refused_until_the_first_is_dropped`).
+  · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-004 · Private, link-safe storage
 
@@ -141,7 +161,12 @@ Compaction content and the model's view of history are shared with
      its target is unchanged.
   3. On Windows, session files are readable only by the owner.
 - **Verification.** Unit test on each platform.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 and 2
+  hold on Unix. On Windows, symbolic links and other reparse points are
+  refused, and files inherit the owner-only access of the local
+  application data directory; statement 3 is not yet tested. Evidence:
+  `crates/axio-runtime/src/session/tests.rs` (`storage_is_private_and_refuses_symbolic_links`).
+  · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-005 · Large bodies stored as blobs
 
@@ -173,7 +198,12 @@ Compaction content and the model's view of history are shared with
   2. A log with a newer format version opens read-only and cannot be
      appended to.
 - **Verification.** Unit test with synthetic logs.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statement 2 holds,
+  and statement 1 holds for the reader, which returns a placeholder
+  record; no host shows sessions yet. Evidence: `crates/axio-runtime/src/session/tests.rs`
+  (`a_newer_format_opens_read_only_and_unchanged`,
+  `unknown_kinds_open_as_placeholders_and_the_log_stays_writable`).
+  · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-007 · Session format upgrades
 
@@ -205,7 +235,14 @@ Compaction content and the model's view of history are shared with
      chosen directory.
   2. Each session records the workspace it was created in.
 - **Verification.** Command test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Data location](../decisions.md#8--data-location-and-earlier-data)
+- **Stage.** 06 · **Status.** Partially implemented: statement 2 holds,
+  as each log's header records its workspace. The store resolves its
+  directory from `AXIO_DIR` (a working name), then the platform data
+  directory, and never from an earlier release's variable; no command
+  uses it yet. Evidence: `crates/axio-runtime/src/session/tests.rs`
+  (`records_of_every_kind_survive_a_reopen`,
+  `the_location_follows_the_override_then_the_platform_data_directory`).
+  · **Docs.** [Data location](../decisions.md#8--data-location-and-earlier-data)
 
 ## SES-009 · One persistence path for every host
 
@@ -222,7 +259,11 @@ Compaction content and the model's view of history are shared with
   2. No host module writes to the session directory directly.
 - **Verification.** Scripted provider fixture; PTY script and Command
   test (interaction scenario 19).
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+- **Stage.** 06 · **Status.** Planned. The session writer records a
+  turn from Core's event stream, the path every host is to share
+  (`each_step_is_committed_before_the_next_starts_and_before_tools_run`
+  in `crates/axio-runtime/src/session/tests.rs`); no host uses it yet.
+  · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
 
 ## SES-010 · Pluggable storage backends
 
@@ -342,7 +383,11 @@ Compaction content and the model's view of history are shared with
      unchanged.
   2. The exit line says the session was not saved.
 - **Verification.** Command test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Planned. The session store writes
+  nothing until a session is created
+  (`ids_are_checked_and_reading_creates_nothing` in `crates/axio-runtime/src/session/tests.rs`); the flag is a
+  later pull request.
+  · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## SES-018 · Start a fresh session in place
 

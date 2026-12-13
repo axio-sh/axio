@@ -1,0 +1,425 @@
+//! The line format. Each record is one line of compact JSON that ends with
+//! a fixed-size checksum field, so a reader can verify a line before
+//! parsing it: `{"seq":N,"parent":P,"kind":K,"body":{...},"crc":"hhhhhhhh"}`.
+
+use std::io::Write;
+
+use axio_core::{Item, Reason, Status, Stop};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Body, Damage, Error, Header, Record};
+
+/// `,"crc":"` + eight hex digits + `"}`.
+const SUFFIX: usize = 18;
+
+/// CRC-32C (Castagnoli), as used by iSCSI and ext4.
+pub(super) fn crc32c(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut index = 0;
+        while index < 256 {
+            let mut crc = index as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0x82f6_3b78
+                } else {
+                    crc >> 1
+                };
+                bit += 1;
+            }
+            table[index] = crc;
+            index += 1;
+        }
+        table
+    };
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc = TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+/// A record to write, borrowing its content.
+pub(super) enum Entry<'a> {
+    Header(&'a Header),
+    Prompt(&'a str),
+    Item(&'a Item),
+    Interrupted(Stop),
+    Commit,
+}
+
+#[derive(Serialize)]
+struct Text<'a> {
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+struct Stopped {
+    stop: &'static str,
+}
+
+#[derive(Serialize)]
+struct Empty {}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ItemOut<'a> {
+    Message {
+        text: &'a str,
+    },
+    Reasoning {
+        text: &'a str,
+    },
+    ToolCall {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    ToolResult {
+        call_id: &'a str,
+        status: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stop: Option<&'static str>,
+        output: &'a str,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ItemIn {
+    Message {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ToolCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    ToolResult {
+        call_id: String,
+        status: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        stop: Option<String>,
+        output: String,
+    },
+}
+
+const STOPS: [(Stop, &str); 6] = [
+    (Stop::Cancelled, "cancelled"),
+    (Stop::Input, "input"),
+    (Stop::Provider, "provider"),
+    (Stop::Output, "output"),
+    (Stop::StepLimit, "step_limit"),
+    (Stop::Tool, "tool"),
+];
+
+fn stop_name(stop: Stop) -> &'static str {
+    STOPS.iter().find(|(known, _)| *known == stop).unwrap().1
+}
+
+fn stop_named(name: &str) -> Option<Stop> {
+    STOPS
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map(|(stop, _)| *stop)
+}
+
+type StatusNames = (&'static str, Option<&'static str>, Option<&'static str>);
+
+fn status_names(status: Status) -> Option<StatusNames> {
+    Some(match status {
+        Status::Running => ("running", None, None),
+        Status::Done => ("done", None, None),
+        Status::Failed => ("failed", None, None),
+        Status::Interrupted => ("interrupted", None, None),
+        Status::NotRun(reason) => match reason {
+            Reason::Truncated => ("not_run", Some("truncated"), None),
+            Reason::Unknown => ("not_run", Some("unknown"), None),
+            Reason::Invalid => ("not_run", Some("invalid"), None),
+            Reason::Stopped(stop) => ("not_run", Some("stopped"), Some(stop_name(stop))),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn status_named(status: &str, reason: Option<&str>, stop: Option<&str>) -> Option<Status> {
+    Some(match (status, reason) {
+        ("running", None) => Status::Running,
+        ("done", None) => Status::Done,
+        ("failed", None) => Status::Failed,
+        ("interrupted", None) => Status::Interrupted,
+        ("not_run", Some("truncated")) => Status::NotRun(Reason::Truncated),
+        ("not_run", Some("unknown")) => Status::NotRun(Reason::Unknown),
+        ("not_run", Some("invalid")) => Status::NotRun(Reason::Invalid),
+        ("not_run", Some("stopped")) => Status::NotRun(Reason::Stopped(stop_named(stop?)?)),
+        _ => return None,
+    })
+}
+
+fn item_out(item: &Item) -> Option<ItemOut<'_>> {
+    Some(match item {
+        Item::Message { text } => ItemOut::Message { text },
+        Item::Reasoning { text } => ItemOut::Reasoning { text },
+        Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => ItemOut::ToolCall {
+            call_id,
+            name,
+            arguments,
+        },
+        Item::ToolResult {
+            call_id,
+            status,
+            output,
+        } => {
+            let (status, reason, stop) = status_names(*status)?;
+            ItemOut::ToolResult {
+                call_id,
+                status,
+                reason,
+                stop,
+                output,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Replaces `line` with the encoded record, newline included.
+pub(super) fn encode(
+    seq: u64,
+    parent: Option<u64>,
+    entry: &Entry<'_>,
+    line: &mut Vec<u8>,
+) -> Result<(), Error> {
+    line.clear();
+    let kind = match entry {
+        Entry::Header(_) => "session",
+        Entry::Prompt(_) => "prompt",
+        Entry::Item(_) => "item",
+        Entry::Interrupted(_) => "interrupted",
+        Entry::Commit => "commit",
+    };
+    let parent = match parent {
+        Some(parent) => parent.to_string(),
+        None => "null".into(),
+    };
+    write!(
+        line,
+        r#"{{"seq":{seq},"parent":{parent},"kind":"{kind}","body":"#
+    )?;
+    match entry {
+        Entry::Header(header) => serde_json::to_writer(&mut *line, header),
+        Entry::Prompt(text) => serde_json::to_writer(&mut *line, &Text { text }),
+        Entry::Item(item) => {
+            let out = item_out(item).ok_or(Error::Unsupported)?;
+            serde_json::to_writer(&mut *line, &out)
+        }
+        Entry::Interrupted(stop) => serde_json::to_writer(
+            &mut *line,
+            &Stopped {
+                stop: stop_name(*stop),
+            },
+        ),
+        Entry::Commit => serde_json::to_writer(&mut *line, &Empty {}),
+    }
+    .map_err(std::io::Error::from)?;
+    let crc = crc32c(line);
+    write!(line, r#","crc":"{crc:08x}"}}"#)?;
+    line.push(b'\n');
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    seq: u64,
+    parent: Option<u64>,
+    kind: String,
+    body: Value,
+}
+
+enum Decoded {
+    Header(Header),
+    Record(Record),
+}
+
+fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
+    let split = line
+        .len()
+        .checked_sub(SUFFIX)
+        .ok_or("the line is too short to hold a checksum")?;
+    let (content, suffix) = line.split_at(split);
+    let hex = suffix
+        .strip_prefix(br#","crc":""#)
+        .and_then(|rest| rest.strip_suffix(br#""}"#))
+        .filter(|hex| hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .ok_or("the line does not end with a checksum field")?;
+    let crc = u32::from_str_radix(std::str::from_utf8(hex).unwrap(), 16).unwrap();
+    if crc32c(content) != crc {
+        return Err("the checksum does not match");
+    }
+    let envelope: Envelope =
+        serde_json::from_slice(line).map_err(|_| "the record is not a valid JSON object")?;
+    if envelope.seq != expected {
+        return Err("the sequence number is out of order");
+    }
+    match (envelope.seq, envelope.parent) {
+        (0, None) => {}
+        (seq, Some(parent)) if seq > 0 && parent < seq => {}
+        _ => return Err("the parent link does not name an earlier record"),
+    }
+    let malformed = "the record body is malformed";
+    if expected == 0 {
+        if envelope.kind != "session" {
+            return Err("the first record is not a session header");
+        }
+        let header: Header = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+        if header.format == 0 {
+            return Err(malformed);
+        }
+        return Ok(Decoded::Header(header));
+    }
+    let body = match envelope.kind.as_str() {
+        "session" => return Err("a session header follows the first record"),
+        "prompt" => {
+            #[derive(Deserialize)]
+            struct TextIn {
+                text: String,
+            }
+            let TextIn { text } = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            Body::Prompt { text }
+        }
+        "item" => decode_item(envelope.body).ok_or(malformed)?,
+        "interrupted" => {
+            #[derive(Deserialize)]
+            struct StopIn {
+                stop: String,
+            }
+            let StopIn { stop } = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            match stop_named(&stop) {
+                Some(stop) => Body::Interrupted(stop),
+                None => Body::Unknown {
+                    kind: envelope.kind,
+                },
+            }
+        }
+        "commit" => Body::Commit,
+        _ => Body::Unknown {
+            kind: envelope.kind,
+        },
+    };
+    Ok(Decoded::Record(Record {
+        seq: envelope.seq,
+        parent: envelope.parent,
+        body,
+    }))
+}
+
+/// `None` for a malformed body of a known item type. An unknown type or
+/// status, written by a newer Axio, becomes a placeholder.
+fn decode_item(body: Value) -> Option<Body> {
+    let known = matches!(
+        body.get("type").and_then(Value::as_str),
+        Some("message" | "reasoning" | "tool_call" | "tool_result")
+    );
+    let unknown = Body::Unknown {
+        kind: "item".into(),
+    };
+    if !known {
+        return Some(unknown);
+    }
+    Some(Body::Item(match serde_json::from_value(body).ok()? {
+        ItemIn::Message { text } => Item::Message { text },
+        ItemIn::Reasoning { text } => Item::Reasoning { text },
+        ItemIn::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        },
+        ItemIn::ToolResult {
+            call_id,
+            status,
+            reason,
+            stop,
+            output,
+        } => match status_named(&status, reason.as_deref(), stop.as_deref()) {
+            Some(status) => Item::ToolResult {
+                call_id,
+                status,
+                output,
+            },
+            None => return Some(unknown),
+        },
+    }))
+}
+
+/// What a scan of a log's bytes found.
+pub(super) struct Parsed {
+    pub header: Option<Header>,
+    pub records: Vec<Record>,
+    pub committed: usize,
+    /// The length of the complete, verified lines.
+    pub valid: u64,
+    /// Bytes after the last newline: a torn final record.
+    pub torn: u64,
+    pub damage: Option<Damage>,
+}
+
+/// Reads records until the first damaged line or the torn tail. Nothing
+/// after damage is read, so nothing is skipped silently.
+pub(super) fn parse(bytes: &[u8]) -> Parsed {
+    let mut parsed = Parsed {
+        header: None,
+        records: Vec::new(),
+        committed: 0,
+        valid: 0,
+        torn: 0,
+        damage: None,
+    };
+    let mut offset = 0;
+    let mut seq = 0;
+    while offset < bytes.len() {
+        let Some(length) = bytes[offset..].iter().position(|&b| b == b'\n') else {
+            parsed.torn = (bytes.len() - offset) as u64;
+            break;
+        };
+        match decode(&bytes[offset..offset + length], seq) {
+            Ok(Decoded::Header(header)) => parsed.header = Some(header),
+            Ok(Decoded::Record(record)) => {
+                let commit = matches!(record.body, Body::Commit);
+                parsed.records.push(record);
+                if commit {
+                    parsed.committed = parsed.records.len();
+                }
+            }
+            Err(problem) => {
+                parsed.damage = Some(Damage {
+                    line: seq + 1,
+                    offset: offset as u64,
+                    problem,
+                });
+                break;
+            }
+        }
+        offset += length + 1;
+        parsed.valid = offset as u64;
+        seq += 1;
+    }
+    parsed
+}
