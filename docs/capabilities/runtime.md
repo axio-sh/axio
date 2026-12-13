@@ -1071,7 +1071,7 @@ I/O thread carries it out. See the
   2. Local time from turn start to complete request bytes is reported
      and stays within 10 ms at p95 over loopback.
 - **Verification.** Scripted provider fixture; hosted benchmark
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## RUN-055 · Deterministic simulation of the engine
 

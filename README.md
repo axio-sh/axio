@@ -44,6 +44,8 @@ and [performance plan](docs/performance.md). The [vision](docs/vision.md),
 [capability specification](docs/capabilities/README.md),
 [target architecture](docs/target-architecture.md) and
 [interaction design](docs/interaction.md) describe where Axio is going.
+The owner's [decisions](docs/decisions.md) settle the choices they left
+open.
 The standalone Rust workspace
 has a [CLI](src/main.rs), a [dependency-free engine](crates/axio-core/src/lib.rs)
 and a private [offline Responses codec](docs/architecture.md#offline-responses-codec).

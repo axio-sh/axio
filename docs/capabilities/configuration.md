@@ -12,7 +12,7 @@ live is part of the open data-location decision under
 | CFG-001 | Layered settings with clear precedence | ✓ | 04 | Planned |
 | CFG-002 | Project settings limited to safe keys | ✓ | 07 | Planned |
 | CFG-003 | Relocatable user directory |  | 06 | Planned |
-| CFG-004 | Platform-conventional data locations |  | 06 | Research required |
+| CFG-004 | Platform-conventional data locations |  | 06 | Planned |
 | CFG-005 | Environment variable overrides | ✓ | 04 | Planned |
 | CFG-006 | Settings validation with suggestions | ✓ | 04 | Planned |
 | CFG-007 | Published settings schema |  | 12 | Planned |
@@ -77,8 +77,9 @@ live is part of the open data-location decision under
   somewhere other than the default.
 - **Behaviour.** One environment variable moves the user directory that
   holds settings, credentials, sessions and caches. Axio passes it on to
-  the child processes and agents it starts. Its name is part of the
-  [open data-location decision](../target-architecture.md#decisions).
+  the child processes and agents it starts. Its name is a working name
+  other than `AXIO_HOME`
+  ([decision 8](../decisions.md#8--data-location-and-earlier-data)).
 - **Scope.** Everything Axio stores for the user.
 - **Depends on.** —
 - **Acceptance.**
@@ -93,21 +94,19 @@ live is part of the open data-location decision under
 
 - **Need.** Users expect configuration, data, state and caches where
   their platform keeps them, for backups and cleanup.
-- **Behaviour.** Axio either keeps one user directory or splits it into
-  each platform's conventional configuration, data, state and cache
-  locations. Either way, the locations are documented per platform.
-- **Scope.** Part of the data-location decision.
+- **Behaviour.** Axio uses each platform's locations:
+  `$XDG_CONFIG_HOME/axio`, `$XDG_DATA_HOME/axio` and
+  `$XDG_CACHE_HOME/axio`, with their standard defaults, on Linux and
+  macOS, and `%APPDATA%\axio` and `%LOCALAPPDATA%\axio` on Windows. The
+  locations are documented per platform.
+- **Scope.** Settings, credentials, sessions and caches.
 - **Depends on.** CFG-003
 - **Acceptance.**
   1. Each platform's locations are documented and reported by the health
      check.
   2. Deleting the cache loses no settings, credentials or sessions.
 - **Verification.** Unit test; manual check
-- **Stage.** 06 · **Status.** Research required: does Axio keep one user
-  directory or follow each platform's separate locations? This is part
-  of the
-  [data-location decision](../target-architecture.md#decisions). ·
-  **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Data location](../decisions.md#8--data-location-and-earlier-data)
 
 ## CFG-005 · Environment variable overrides
 

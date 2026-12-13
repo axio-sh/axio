@@ -69,7 +69,7 @@ trust question. The editor placeholder reads `Ask Axio · / for commands`.
 | `@` or `/` to first results, 100,000 files | 16 ms | 24 ms |
 | Ctrl+C to stopped work and a ready editor | 100 ms | 100 ms |
 
-The [performance plan](performance.md#proposed-targets-for-the-agent)
+The [performance plan](performance.md#targets-for-the-agent)
 holds the full list with stretch targets.
 
 Model lists, tool servers and the file index load after the first frame
@@ -449,6 +449,8 @@ are p95 over at least 30 runs.
 6. **Resize.** Offer a command that reprints history at the new width?
 7. **Width.** Measure disputed emoji widths with a cursor report?
 8. **Progress.** Should OSC 9;4 be on by default where advertised?
-9. **Names.** Command, flag, slash-command, key and permission-mode
-   names here are working names. They are settled before Stage 03
-   ships `axio ask` and reviewed again before the first terminal release.
+9. **Names.** `axio`, `axio ask`, `--json`, `axio rpc` and `axio acp`
+   are settled ([decision 7](decisions.md#7--command-names)). Other
+   flags, slash commands, keys, permission modes, the data-location
+   variable and the project settings file keep working names until the
+   first terminal release.

@@ -40,9 +40,9 @@ the renderer.
 | --- | --- | --- | --- |
 | `axio` (root) | Arguments, hosts (terminal, headless, RPC, ACP), signals, exit codes | Everything below | Exists |
 | `crates/axio-term` | Inline renderer, keyboard and paste decoding, text width and layout. No dependency on the engine | Standard library and Unicode tables (pending approval) | Developed alongside Stage 04 and wired in Stage 05 |
-| `crates/axio-core` | Session, turn and item model; commands and events; cancellation scopes; turn step machine; pure planners for retry, compaction triggers, tool scheduling and permission evaluation; context projection from the session log | Standard library, plus `serde` derives for protocol and storage types (pending approval) | Exists; grows in Stage 04 |
+| `crates/axio-core` | Session, turn and item model; commands and events; cancellation scopes; turn step machine; pure planners for retry, compaction triggers, tool scheduling and permission evaluation; context projection from the session log | Standard library, plus `serde` derives for protocol and storage types | Exists; grows in Stage 04 |
 | `crates/axio-wire` | Provider wire formats without I/O: request encoding, stream framing, event normalisation, error classification | `serde`, `serde_json` | Rename of `axio-openai` when the second protocol lands |
-| `crates/axio-runtime` | The I/O thread and everything it owns: HTTP transport, credentials, model registry data, built-in tools, process door, sandbox launchers, session store, MCP client, extension processes | Runtime, HTTP and TLS stack (pending approval) | Stage 03, with the transport |
+| `crates/axio-runtime` | The I/O thread and everything it owns: HTTP transport, credentials, model registry data, built-in tools, process door, sandbox launchers, session store, MCP client, extension processes | Runtime, HTTP and TLS stack ([decision 1](decisions.md#1--foundation-dependencies-and-size-budget)) | Stage 03, with the transport |
 
 Five packages carry Axio through the first usable release. The renderer
 is separate from the start so that it can be built and tested in
@@ -240,6 +240,11 @@ Three independent axes:
   an optional stronger mode. Windows starts with job objects and
   approvals; a restricted-token sandbox is separate work. Where
   containment is unavailable, automatic modes fall back to asking.
+- **Default.** Until containment ships, reads inside the workspace run
+  without asking, and edits and commands ask. Once containment works on
+  macOS and Linux, the default is contained automatic work inside the
+  workspace with escalation on denial
+  ([decision 6](decisions.md#6--default-approval-mode)).
 - **Optional review.** A model-based review of risky actions can be added
   as an extra check. It never replaces containment.
 
@@ -268,14 +273,15 @@ version.
   therefore reproduces exactly what the model saw.
 - **Index.** Session lists and search use a cache that can be deleted
   and rebuilt from the logs.
-- **Location.** Settings, credentials, sessions and caches live in
-  per-user directories, and one environment variable can move them into
-  a single directory. A project folder
-  holds only shareable settings and untracked local overrides. Beta
-  releases from an earlier, separate Axio codebase used `~/.axio`,
-  `AXIO_HOME` and project `.axio/` folders with different formats. Choosing the names, and whether to read or
-  migrate earlier data, is an [open decision](#decisions). Axio never
-  modifies files it did not write.
+- **Location.** Settings, credentials, sessions and caches live in the
+  platform's configuration, data and cache directories, and one
+  environment variable moves them into a single directory. A project
+  folder holds only shareable settings and untracked local overrides.
+  Beta releases from an earlier, separate Axio codebase used `~/.axio`,
+  `AXIO_HOME` and project `.axio/` folders with different formats. Axio
+  never reads, writes or migrates them, and `axio doctor` reports them
+  ([decision 8](decisions.md#8--data-location-and-earlier-data)). Axio
+  never modifies files it did not write.
 - **Readable without Axio.** Logs are line-delimited JSON with a
   documented schema, so standard tools can read them.
 
@@ -386,9 +392,17 @@ One executable per platform. Helpers that must run as separate processes,
 such as a sandbox launcher, are the same executable started under another
 name. Installers and the updater verify a signature from a key that is
 independent of the download host. `ax` is installed as a second name for
-the same executable.
+the same executable. Installers replace the executables earlier releases
+put in Cargo's bin directory, with migration notes; development builds
+never do ([decision 15](decisions.md#15--earlier-executables)). macOS
+and Linux are tier 1. Windows is tier 1 for headless use and tier 2 for
+the interactive terminal until its Stage 05 suite passes
+([decision 12](decisions.md#12--platform-tiers)).
 
 ## Decisions
+
+The owner's recorded decisions, including the data location, are in
+[decisions](decisions.md).
 
 | Make now | Can wait, behind one module |
 | --- | --- |
@@ -411,8 +425,7 @@ the same executable.
 2. `axio-openai` becomes the first module of `axio-wire`.
 3. The interruptible stdio layer stays as the headless host's input and
    output and becomes the base of the terminal host.
-4. `axio-runtime` arrives with the transport and the first tool, after
-   dependency approval.
+4. `axio-runtime` arrives with the transport and the first tool.
 5. The `demo` command is removed when `axio ask` runs a real turn.
 
 ## Main risks

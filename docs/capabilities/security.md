@@ -11,7 +11,7 @@ in the target architecture. The user-facing behaviour is in
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
 | SEC-001 | Approval prompts before sensitive actions | ✓ | 05 | Planned |
-| SEC-002 | Named permission modes | ✓ | 05 | Research required |
+| SEC-002 | Named permission modes | ✓ | 05 | Planned |
 | SEC-003 | Read-only mode |  | 05 | Planned |
 | SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Planned |
 | SEC-005 | Chaining-aware command rules | ✓ | 04 | Planned |
@@ -82,20 +82,22 @@ in the target architecture. The user-facing behaviour is in
   asking. The current mode always shows in the status line, and only
   `/mode`, a flag or a setting changes it. Automatic modes are offered
   only where containment works; elsewhere they fall back to asking.
-- **Scope.** Open questions: the names and number of modes, and the
-  default. Proposed default, pending the owner's decision: reads inside
-  the workspace run without asking; edits and commands ask until
-  containment ships.
+- **Scope.** The default is set by
+  [decision 6](../decisions.md#6--default-approval-mode): reads inside
+  the workspace run without asking, and edits and commands ask until
+  containment ships. The names and number of modes are working names
+  until the first terminal release.
 - **Depends on.** SEC-001, SEC-004
 - **Acceptance.**
-  1. The owner records the mode names and default.
+  1. With no setting or flag, reads inside the workspace run without a
+     prompt, and every edit and command asks first.
   2. The status line shows the mode at every width.
   3. On a platform with no working containment, automatic modes are not
      offered, selecting one by flag or setting is refused with a notice,
      every command asks first and the status line says `no sandbox`.
   4. No key, paste or model output changes the mode.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Research required · **Docs.** [04 · Agent loop](../roadmap.md#04--agent-loop)
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Default approval mode](../decisions.md#6--default-approval-mode)
 
 ## SEC-003 · Read-only mode
 

@@ -1,0 +1,240 @@
+# Decisions
+
+The owner's decisions on the plan, recorded 14 December 2026. Each entry
+says what was decided, what it changes and what stays open. A later
+decision that changes one of these adds a new entry and marks the old
+one as superseded. The [target architecture](target-architecture.md#decisions)
+lists which design choices are made now and which can wait.
+
+These decisions supersede the open requests in
+[Stage 03 design](stage-03-design.md) and the
+[dependency evaluation](stage-03-2-dependencies.md), which stay as the
+evidence behind them.
+
+| # | Decision | Status | Unblocks |
+| ---: | --- | --- | --- |
+| 1 | [Foundation dependencies and size budget](#1--foundation-dependencies-and-size-budget) | Decided | Transport, pull request 5 |
+| 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. The owner sets the cap amount before the first live run | Pull request 7 |
+| 3 | [Reuse from the earlier codebase](#3--reuse-from-the-earlier-codebase) | Decided | Stages 04–06 |
+| 4 | [Verification weight](#4--verification-weight) | Decided | Every pull request |
+| 5 | [Performance targets](#5--performance-targets) | Decided | Every stage |
+| 6 | [Default approval mode](#6--default-approval-mode) | Decided. Mode names are still working names | Stages 04 and 05 |
+| 7 | [Command names](#7--command-names) | Decided | Stage 03 |
+| 8 | [Data location and earlier data](#8--data-location-and-earlier-data) | Decided. Variable and file names are still working names | Stage 06 |
+| 9 | [Subscription sign-in](#9--subscription-sign-in) | Decided | Stage 08 |
+| 10 | [Files from other tools](#10--files-from-other-tools) | Decided | Stages 07 and 10 |
+| 11 | [Extension tiers](#11--extension-tiers) | Decided | Stage 10 |
+| 12 | [Platform tiers](#12--platform-tiers) | Decided | Stages 05 and 07 |
+| 13 | [Linux TLS backend](#13--linux-tls-backend) | Chosen by measurement | Stage 03 on Linux |
+| 14 | [Repository visibility](#14--repository-visibility) | Decided | Stage 07 |
+| 15 | [Earlier executables](#15--earlier-executables) | Decided | Development now, Stage 12 |
+| 16 | [Agent Client Protocol version](#16--agent-client-protocol-version) | Decided | Stage 10 |
+
+## 1 · Foundation dependencies and size budget
+
+**Decision.** These runtime dependencies are approved for Stages 03 to 06
+without a further request for each crate:
+
+- `tokio`, limited to the current-thread runtime and the `net`, `time`,
+  `process`, `sync` and `io-util` features;
+- `hyper` 1.x as an HTTP/1.1 client, with `http-body-util`;
+- `native-tls` with `tokio-native-tls` on macOS and Windows;
+- `serde` and `serde_json`, including derives in `axio-core` for
+  protocol and storage types;
+- `sha2` for change-ledger content hashes;
+- `crc32c` for the session log, or an equivalent small CRC of Axio's
+  own;
+- one Linux TLS backend, chosen under [decision 13](#13--linux-tls-backend).
+
+There is no DNS crate. Name lookup uses the platform resolver through
+the existing `libc` and `windows-sys` bindings.
+
+**Budget.** The headless agent with one provider stays at or under
+3 MiB stripped, measured with a size-optimised shipping profile: opt-level
+`z` or `s`, fat LTO and one codegen unit. Routine CI keeps its current
+profiles. The [dependency evaluation](stage-03-2-dependencies.md)
+measured Hyper with native TLS and a resolver crate at 1.52 MB
+size-optimised and 2.82 MB in an ordinary release. The resolver accounted
+for about 1.7 MB of that. If Linux needs rustls with AWS-LC, the Linux
+budget is raised and the ledger says why.
+
+**Still needs approval.** Any crate outside this set, including the
+Unicode tables for `axio-term` and a terminal emulator for tests
+([interaction open question 1](interaction.md#open-questions)). Every
+addition is recorded in the size ledger.
+
+## 2 · First provider and live testing
+
+**Decision.**
+
+- OpenAI Responses is the first provider, because its codec exists
+  ([PRV-017](capabilities/providers.md#prv-017--openai-responses)).
+- Anthropic Messages is the second wire format, before Stage 07.
+- A local Chat Completions-compatible model server covers protocol tests
+  that need no spend.
+- Live runs are manual. A maintainer runs them locally, or starts a
+  manually dispatched workflow that uses a repository secret. Routine CI
+  never calls a live provider.
+- A monthly spending cap applies to all live runs. The owner sets the
+  amount before the first one.
+
+## 3 · Reuse from the earlier codebase
+
+**Decision.** Port selected modules from the earlier Axio codebase with
+review and re-derived tests. Do not revive its workspace. Candidates are:
+
+- change tracking, text cleaning and search;
+- the permission rule matcher and its shell differential test;
+- the sandbox launchers, secret handling and private-path rules;
+- the editor, Markdown, highlighting and paste handling;
+- the session record reader;
+- pseudo-terminal scripts and stream fixtures.
+
+A port is reviewed like new code. Its tests describe today's behaviour,
+its pull request names the module it ports, and it carries no personal
+metadata.
+
+## 4 · Verification weight
+
+**Decision.** Verification is tiered:
+
+- Routine CI on three platforms runs for every change.
+- The size ledger and allocation counters run for every pull request
+  once they exist.
+- Performance jobs run only when a measured path changes, as the
+  [tiers](performance.md#how-these-are-measured) list.
+- A full hosted record is made when a stage completes.
+- New performance results are rows in the
+  [ledger](performance.md#ledger), not prose sections.
+
+The rules on cancellation, cleanup and privacy apply to every change
+without exception. The time from review to merge is recorded per stage
+to check that this helps.
+
+## 5 · Performance targets
+
+**Decision.** The [targets for the agent](performance.md#targets-for-the-agent)
+are adopted. They separate local, headless and interactive work and add
+interactive and long-session targets. The earlier 512 KiB executable
+stretch becomes a regression guard for the offline core.
+
+## 6 · Default approval mode
+
+**Decision.** Until containment ships, reads inside the workspace run
+automatically, and edits and commands ask, with exact approvals and
+session rules. Once containment works on macOS and Linux, the default
+becomes contained automatic work inside the workspace, with escalation
+on denial. Where containment is unavailable, Axio keeps asking.
+
+**Still open.** The names and number of permission modes, which stay
+working names until the first terminal release
+([interaction open question 9](interaction.md#open-questions)).
+
+## 7 · Command names
+
+**Decision.**
+
+| Use | Command |
+| --- | --- |
+| Interactive session | `axio` |
+| One headless task | `axio ask "…"` |
+| Machine-readable events | `--json` |
+| The line-delimited RPC protocol | `axio rpc` |
+| The Agent Client Protocol | `axio acp` |
+
+Slash commands, keys and other flags remain working names until the
+first terminal release.
+
+## 8 · Data location and earlier data
+
+**Decision.** Axio uses each platform's directories:
+
+- `$XDG_CONFIG_HOME/axio`, `$XDG_DATA_HOME/axio` and
+  `$XDG_CACHE_HOME/axio`, with their standard defaults, on Linux and
+  macOS;
+- `%APPDATA%\axio` and `%LOCALAPPDATA%\axio` on Windows.
+
+One environment variable moves all of it into a single directory. Its
+name is not `AXIO_HOME`.
+
+Beta releases from an earlier, separate Axio codebase used `~/.axio`,
+`AXIO_HOME` and project `.axio/` folders. This Axio never reads, writes
+or migrates that data:
+
+- Inside the platform directories, it uses only names earlier releases
+  did not use.
+- `axio doctor` notes when `~/.axio` exists and explains that this
+  version does not use it.
+- Project settings use a new file name inside `.axio/`. An earlier
+  `.axio/settings.json` is ignored with a one-line notice.
+
+**Cost.** Data is spread over up to three directories unless the
+variable is set.
+
+**Still open.** The variable's name and the project settings file name,
+which are settled with the other working names.
+
+## 9 · Subscription sign-in
+
+**Decision.** API keys, cloud credentials and local servers come first.
+Subscription sign-in is added only through a flow the provider documents
+for third-party clients, and Axio always identifies itself as Axio. The
+subscription entries in [Providers](capabilities/providers.md) stay
+*Research required* until a provider documents such a flow.
+
+## 10 · Files from other tools
+
+**Decision.**
+
+- Axio reads `AGENTS.md` and skills in the Agent Skills format natively.
+- Hooks and tool-server definitions follow Axio's documented formats.
+- Other tools' instruction files and skill folders can be imported only
+  on explicit request ([EXT-057](capabilities/extensions.md#ext-057--import-instructions-and-skills-from-other-tools)).
+- Axio never writes to other tools' files.
+
+## 11 · Extension tiers
+
+**Decision.** Extensions use four tiers: declarative files, hooks, tool
+servers and extension processes, as set out under
+[Extensions](target-architecture.md#extensions). Third-party code never
+runs inside the engine. In-process scripting waits for a demonstrated
+need.
+
+## 12 · Platform tiers
+
+**Decision.**
+
+- **Tier 1:** every change is verified there, and a regression blocks
+  merging.
+- **Tier 2:** built and tested, with known gaps labelled instead of
+  blocking.
+
+macOS and Linux are tier 1 for everything. Windows is tier 1 for headless
+use and tier 2 for the interactive terminal until its Stage 05 suite
+passes. Containment on Windows comes later.
+
+## 13 · Linux TLS backend
+
+**Decision.** Choose from early prototype 5 in the
+[roadmap](roadmap.md#plan), which measures new-process cost and size for
+native-tls with system OpenSSL, rustls with ring and rustls with AWS-LC.
+Until then, the transport keeps the backend behind one module.
+
+## 14 · Repository visibility
+
+**Decision.** The repository becomes public when Stage 07 is complete.
+Until then, maintainers check the merge conditions in
+[CONTRIBUTING](../CONTRIBUTING.md#merging) by hand.
+
+## 15 · Earlier executables
+
+**Decision.** Earlier releases installed `axio` and `ax` into Cargo's bin
+directory. Development builds must not replace them. Use `cargo run` or
+the executable in `target/`, and do not run `cargo install --path .`.
+Installers replace the earlier executables in Stage 12, with migration
+notes.
+
+## 16 · Agent Client Protocol version
+
+**Decision.** Implement version 1 first. Shape Axio's events so that
+version 2 needs no engine change.

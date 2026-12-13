@@ -197,7 +197,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. After opening and closing the detail view on a 10,000-line session,
      retained growth is under 1 MiB (interaction scenario 16).
 - **Verification.** Hosted benchmark; PTY script (interaction scenario 16).
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## TUI-008 · Paced streaming reveal
 

@@ -42,7 +42,7 @@ run beside it and must land before Stage 07.
 | Track | Owns | Can start |
 | --- | --- | --- |
 | Engine | Core items, events, scopes, the step machine, tools, the permission gate, headless output | Now |
-| Transport and providers | I/O thread, HTTPS, credentials, wire formats | After dependency approval |
+| Transport and providers | I/O thread, HTTPS, credentials, wire formats | Now ([decision 1](decisions.md#1--foundation-dependencies-and-size-budget)) |
 | Terminal | Renderer, input decoding, editor, transcript, diff review | Now, against recorded fixtures |
 | Store | Session log, blobs, index, resume | After Core items exist |
 | Containment | Platform feasibility, process door, profiles | Research now; code with Stage 04 |
@@ -79,9 +79,10 @@ they start.
 - **User sees.** `axio ask "question"` streams an answer from the approved
   provider, with the key from an environment variable. Ctrl+C stops it
   at any point with exit code 130.
-- **Prerequisites.** Approval of the foundation dependencies (runtime,
-  HTTP, TLS, serialisation) and their size budget. Authorisation for live
-  testing with a spending cap.
+- **Prerequisites.** The foundation dependencies and size budget are
+  approved ([decision 1](decisions.md#1--foundation-dependencies-and-size-budget)).
+  Live testing needs the owner's monthly spending cap
+  ([decision 2](decisions.md#2--first-provider-and-live-testing)).
 - **Architecture.** I/O thread, network door, the wire codec, error
   classes.
 - **Boundaries.** One provider and one wire format. No tools, sessions
@@ -99,9 +100,10 @@ they start.
   agent ≤ 3 MiB. Peak memory ≤ 16 MiB.
 - **Compatibility.** Exit codes 0, 1, 2 and 130 keep their meaning.
 - **Risks.** Windows teardown tail; Linux TLS size.
-- **Open decisions.** First provider (proposed: OpenAI Responses, whose
-  codec exists); Linux TLS backend; final names for the headless command
-  and its flags.
+- **Open decisions.** The Linux TLS backend, chosen from early
+  prototype 5 ([decision 13](decisions.md#13--linux-tls-backend)). The
+  first provider is OpenAI Responses, and the command is `axio ask` with
+  `--json` ([decisions 2 and 7](decisions.md)).
 - **Completion evidence.** Hosted cancellation matrix on three platforms
   and an entry in the size ledger.
 
@@ -131,7 +133,8 @@ they start.
   with a handle to the remainder.
 - **Compatibility.** The event stream is marked experimental.
 - **Risks.** Interface between the synchronous engine and the runtime.
-- **Open decisions.** Default approval mode.
+- **Open decisions.** None. The default approval mode is set by
+  [decision 6](decisions.md#6--default-approval-mode).
 - **Completion evidence.** Fixtures pass on three platforms.
 
 ### 05 · Terminal
@@ -179,7 +182,8 @@ they start.
   visible window, not the history.
 - **Compatibility.** The log format is versioned from its first release.
 - **Risks.** Format mistakes are costly after users have data.
-- **Open decisions.** Data location.
+- **Open decisions.** None. Data location is set by
+  [decision 8](decisions.md#8--data-location-and-earlier-data).
 - **Completion evidence.** Fault-injection suite and resume benchmark.
 
 ### 07 · First usable
@@ -189,7 +193,7 @@ they start.
 - **User sees.** The whole task described under acceptance, in the
   terminal or headless, as set out in [interaction](interaction.md).
 - **Prerequisites.** Stages 03 to 06. Instructions from `AGENTS.md`.
-  Basic compaction. A second wire format. Project trust and safe project
+  Basic compaction. Anthropic Messages as the second wire format. Project trust and safe project
   settings, so a cloned repository cannot run code or widen authority.
 - **Boundaries.** One platform tier may lag if its containment or
   terminal work is not ready, and is labelled as such.
@@ -237,8 +241,9 @@ background tasks and structured reports.
 ### 12 · Distribution
 
 Signed installers and updates with rollback, the `ax` shortcut, shell
-completions, `axio doctor` and handling of earlier installations (an
-open decision).
+completions, `axio doctor` and replacing earlier executables with
+migration notes. Earlier data is reported, never read or migrated
+([decisions 8 and 15](decisions.md)).
 
 ### 13 · Breadth
 
@@ -252,8 +257,8 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-Proposed in order. Numbers 2 and 9 can start now, and 5 can run beside
-them once the dependencies are approved. These ten reach the start of
+Proposed in order. Number 1 is merged. Numbers 2, 5 and 9 can start
+now, as can the measurement track. These ten reach the start of
 Stage 05. Stage 07 then needs session resume, instructions, basic
 compaction, a second provider, the scenario fixture and removal of
 `demo`.
@@ -264,9 +269,9 @@ compaction, a second provider, the scenario fixture and removal of
 | 2 | `feat(core): model turns as items and events` | Core reports typed items and supports tool calls. The demo provider becomes a scripted provider | 1 | No new dependencies |
 | 3 | `feat(tools): read files and apply exact edits with stale-read guards` | Scripted tasks read and edit files safely | 2 | Change ledger v1 |
 | 4 | `feat(tools): run shell commands with timeouts and process-group cleanup` | Commands run, time out and are reaped on every platform | 2 | Process door; parallel with 3 |
-| 5 | `feat(net): stream an https response with bounded cancellation` | The transport cancels at every phase | Dependency approval | Size ledger entry |
+| 5 | `feat(net): stream an https response with bounded cancellation` | The transport cancels at every phase | 1 | Size ledger entry |
 | 6 | `feat(cli): run headless tasks with approvals and json events` | `axio ask` runs scripted multi-step tasks | 3, 4 | Exit codes unchanged |
-| 7 | `feat(providers): stream responses from the first approved provider` | First live answer | 5, 6, live authorisation | Links the codec into the CLI |
+| 7 | `feat(providers): stream responses from the first approved provider` | First live answer | 5, 6, spending cap | Links the codec into the CLI |
 | 8 | `feat(session): record sessions as checksummed append-only logs` | Headless runs can be resumed | 2 | Fault injection |
 | 9 | `feat(term): render an inline transcript with replayable fixtures` | Renderer verified on recorded streams | 1 | Development dependency for a terminal emulator in tests |
 | 10 | `feat(term): add an interactive prompt with interrupts and diff approval` | `axio` opens an interactive session | 6, 9 | Starts Stage 05 |

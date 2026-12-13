@@ -34,7 +34,7 @@ see [target architecture](../target-architecture.md#distribution).
 | DST-025 | `ax` as a second name | | 12 | Planned |
 | DST-026 | Roll back an update | | 12 | Planned |
 | DST-027 | Helpers from the same executable | | 09 | Planned |
-| DST-028 | Earlier installations | | 12 | Research required |
+| DST-028 | Earlier installations | | 12 | Planned |
 
 ## DST-001 · Script installer
 
@@ -80,7 +80,7 @@ see [target architecture](../target-architecture.md#distribution).
 - **Need.** A small executable downloads quickly and starts fast, and
   growth should be a decision rather than drift.
 - **Behaviour.** Each build records its stripped size against the budgets
-  in the [performance plan](../performance.md#proposed-targets-for-the-agent):
+  in the [performance plan](../performance.md#targets-for-the-agent):
   3 / 1.5 MiB for a headless agent with one provider and 8 / 5 MiB for
   the full interactive agent. The release pipeline fails when a budget is
   exceeded.
@@ -171,7 +171,7 @@ see [target architecture](../target-architecture.md#distribution).
   2. Its stripped size is within the headless budget of 3 MiB.
   3. Starting it without arguments in a terminal prints usage and exits.
 - **Verification.** Scripted provider fixture; hosted benchmark.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## DST-009 · Uninstall
 
@@ -236,7 +236,9 @@ see [target architecture](../target-architecture.md#distribution).
 - **Need.** Windows developers should get the same agent without a Linux
   layer.
 - **Behaviour.** Axio runs natively in Windows Terminal and the console,
-  and inside WSL as a Linux program.
+  and inside WSL as a Linux program. Windows is tier 1 for headless use
+  and tier 2 for the interactive terminal until its Stage 05 suite passes
+  ([decision 12](../decisions.md#12--platform-tiers)).
 - **Scope.** Current Windows releases on x86-64; arm64 when hosted
   runners allow.
 - **Depends on.** —
@@ -492,14 +494,16 @@ see [target architecture](../target-architecture.md#distribution).
 - **Need.** Users of earlier Axio releases have an existing executable
   and data in another format.
 - **Behaviour.** The installer detects an earlier installation and tells
-  the user what it found. Whether Axio reads, migrates or ignores
-  earlier data is not yet decided.
+  the user what it found. It replaces the earlier `axio` and `ax`
+  executables, with migration notes. Axio never reads, migrates or
+  modifies earlier data, and `axio doctor` reports it.
 - **Scope.** Earlier Axio releases only.
 - **Depends on.** CFG-004
 - **Acceptance.**
-  1. The installer reports an earlier installation without changing it.
-  2. Axio never modifies files it did not write.
+  1. The installer reports an earlier installation and leaves its data
+     unchanged.
+  2. After installation, `axio` and `ax` run the new executable, and the
+     migration notes say what changed.
+  3. Axio never modifies files it did not write.
 - **Verification.** Manual check.
-- **Stage.** 12 · **Status.** Research required. Open question: choose
-  the data location and whether to read or migrate earlier releases'
-  data. · **Docs.** [Decisions](../target-architecture.md#decisions)
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Decisions 8 and 15](../decisions.md#8--data-location-and-earlier-data)

@@ -325,7 +325,7 @@ the target architecture.
   4. The command starts in the session's working directory.
 - **Verification.** Unit test; scripted provider fixture; hosted
   benchmark
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Proposed targets for the agent](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Targets for the agent](../performance.md#targets-for-the-agent)
 
 ## TOOL-015 · Shell timeouts and process-group kill
 

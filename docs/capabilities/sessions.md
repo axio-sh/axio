@@ -17,7 +17,7 @@ Compaction content and the model's view of history are shared with
 | SES-005 | Large bodies stored as blobs |  | 06 | Planned |
 | SES-006 | Forward-compatible session format |  | 06 | Planned |
 | SES-007 | Session format upgrades |  | 13 | Planned |
-| SES-008 | Session storage location |  | 06 | Research required |
+| SES-008 | Session storage location |  | 06 | Planned |
 | SES-009 | One persistence path for every host |  | 06 | Planned |
 | SES-010 | Pluggable storage backends |  | 13 | Deferred |
 | SES-011 | Synced document store |  | 13 | Deferred |
@@ -194,9 +194,10 @@ Compaction content and the model's view of history are shared with
 
 - **Need.** Users need to know where their sessions are and move them if
   required.
-- **Behaviour.** One user directory holds sessions, and an environment
-  variable can move it. Each session records its workspace. Axio never
-  modifies files it did not write.
+- **Behaviour.** Sessions live in the platform's data directory, and
+  the environment variable from CFG-003 can move them. Each session
+  records its workspace. Axio never reads sessions from earlier releases
+  and never modifies files it did not write.
 - **Scope.** Sessions, blobs and the index.
 - **Depends on.** CFG-003, CFG-004
 - **Acceptance.**
@@ -204,10 +205,7 @@ Compaction content and the model's view of history are shared with
      chosen directory.
   2. Each session records the workspace it was created in.
 - **Verification.** Command test.
-- **Stage.** 06 · **Status.** Research required. Open question: the
-  directory and variable names, and whether to read or migrate data from
-  earlier Axio releases. See [decisions](../target-architecture.md#decisions). ·
-  **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Data location](../decisions.md#8--data-location-and-earlier-data)
 
 ## SES-009 · One persistence path for every host
 
@@ -485,7 +483,7 @@ Compaction content and the model's view of history are shared with
   2. Search finds a session by a phrase in its prompts.
   3. JSON output is one object per session with documented fields.
 - **Verification.** Command test; hosted benchmark.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## SES-027 · List live sessions
 
