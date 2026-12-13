@@ -136,6 +136,9 @@ fn rejects_wrong_identity_order_and_actions() {
         (3, "/item_id", json!("other")),
         (4, "/output_index", json!(1)),
         (5, "/type", json!("response.unknown")),
+        (5, "/text", json!("changed")),
+        (6, "/part/text", json!("changed")),
+        (7, "/item/content/0/text", json!("changed")),
         (7, "/item/id", json!("other")),
         (8, "/response/id", json!("other")),
         (8, "/response/status", json!("failed")),
@@ -334,5 +337,47 @@ fn escaped_unicode_and_additive_fields_survive_every_split() {
         let (usage, text) = play([&bytes[..n], &bytes[n..]]);
         assert!(usage.is_ok());
         assert_eq!(text, "雪🌱");
+    }
+}
+
+#[test]
+fn interrupted_successful_write_is_the_last_one() {
+    let (turn, cancel) = axio_core::turn();
+    let bytes = wire(&events());
+    let mut text = String::new();
+    let result = turn.run(
+        "prompt",
+        |_, stream| {
+            let outcome = decode([bytes.as_slice()], stream);
+            assert_eq!(outcome, Err(Error::Stopped(Stop::Cancelled)));
+            Ok(())
+        },
+        |fragment| {
+            text.push_str(fragment);
+            cancel.request();
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err(Stop::Cancelled));
+    assert_eq!(text, "雪");
+}
+
+#[test]
+fn refuses_early_completion_and_malformed_content() {
+    let mut entries = events();
+    for prefix in 0..entries.len() {
+        let bytes = wire(&entries[..prefix]);
+        assert_eq!(play([bytes.as_slice()]).0, Err(Error::EarlyEof));
+    }
+    entries.remove(6);
+    assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+
+    let bytes = String::from_utf8(wire(&events())).unwrap();
+    for bad in [
+        bytes.replace("🌱", r"\ud83c"),
+        bytes.replace(r#""delta":"雪""#, r#""delta":"x","delta":"雪""#),
+        bytes.replace(['🌱', '雪'], " "),
+    ] {
+        assert_eq!(play([bad.as_bytes()]).0, Err(Error::Protocol));
     }
 }

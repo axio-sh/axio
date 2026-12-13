@@ -3,6 +3,7 @@ use std::ops::ControlFlow::{self, Break, Continue};
 
 use serde::Deserialize;
 
+use super::fields::{Object, Text, optional, snapshot};
 use super::{Error, Stream, Usage};
 
 #[derive(Deserialize)]
@@ -10,16 +11,19 @@ struct Event<'a> {
     #[serde(rename = "type", borrow)]
     kind: Cow<'a, str>,
     sequence_number: u64,
+    #[serde(default, deserialize_with = "optional")]
     response: Option<Response>,
     output_index: Option<usize>,
+    #[serde(default, deserialize_with = "optional")]
     item: Option<Item>,
     #[serde(borrow, default)]
     item_id: Cow<'a, str>,
     content_index: Option<usize>,
+    #[serde(default, deserialize_with = "optional")]
     part: Option<Part>,
     #[serde(borrow, default)]
     delta: Cow<'a, str>,
-    text: Option<String>,
+    text: Option<Text>,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +32,7 @@ struct Response {
     status: String,
     #[serde(default, deserialize_with = "snapshot")]
     output: Vec<Item>,
+    #[serde(default, deserialize_with = "optional")]
     usage: Option<Tokens>,
 }
 
@@ -46,41 +51,7 @@ struct Item {
 struct Part {
     #[serde(rename = "type")]
     kind: String,
-    text: Option<String>,
-}
-
-// At most one opaque reasoning item and one assistant message. Reject
-// oversized arrays while parsing, before allocating a full collection.
-fn snapshot<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Snapshot<T>(std::marker::PhantomData<T>);
-
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Snapshot<T> {
-        type Value = Vec<T>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded snapshot")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-            let mut items = Vec::new();
-            while items.len() < 2 {
-                let Some(item) = seq.next_element()? else {
-                    return Ok(items);
-                };
-                items.push(item);
-            }
-            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                return Err(serde::de::Error::custom("unexpected extra item"));
-            }
-            Ok(items)
-        }
-    }
-
-    deserializer.deserialize_seq(Snapshot(std::marker::PhantomData))
+    text: Option<Text>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +59,9 @@ struct Tokens {
     input_tokens: u64,
     output_tokens: u64,
     total_tokens: u64,
+    #[serde(default, deserialize_with = "optional")]
     input_tokens_details: Option<InputDetails>,
+    #[serde(default, deserialize_with = "optional")]
     output_tokens_details: Option<OutputDetails>,
 }
 
@@ -142,7 +115,7 @@ pub(super) struct State {
     response: String,
     reasoning: Option<String>,
     message: String,
-    output_bytes: usize,
+    output: Text,
     meaningful: bool,
 }
 
@@ -155,13 +128,15 @@ impl State {
     ) -> Result<ControlFlow<Option<Usage>>, Error> {
         use Phase::*;
 
-        let event: Event<'_> = serde_json::from_str(data).map_err(|_| Error::Protocol)?;
+        let Object(event): Object<Event<'_>> =
+            serde_json::from_str(data).map_err(|_| Error::Protocol)?;
         if (!name.is_empty() && name != event.kind)
             || self.next.is_some_and(|n| n != event.sequence_number)
         {
             return Err(Error::Protocol);
         }
-        self.next = Some(event.sequence_number.checked_add(1).ok_or(Error::Protocol)?);
+        let sequence = event.sequence_number;
+        self.next = Some(sequence.checked_add(1).ok_or(Error::Protocol)?);
         let index = usize::from(self.reasoning.is_some());
         let at_part = event.output_index == Some(index)
             && event.item_id == self.message
@@ -171,7 +146,7 @@ impl State {
             "error" => return Err(Error::Failed),
             "response.created" if self.phase == Start => {
                 let response = event.response.ok_or(Error::Protocol)?;
-                if response.id.is_empty()
+                if !valid_id(&response.id)
                     || response.status != "in_progress"
                     || !response.output.is_empty()
                 {
@@ -189,12 +164,17 @@ impl State {
             }
             "response.output_item.added" if matches!(self.phase, Created | Ready) => {
                 let item = event.item.ok_or(Error::Protocol)?;
-                if event.output_index != Some(index) || item.id.is_empty() || !item.content.is_empty()
+                if event.output_index != Some(index)
+                    || !valid_id(&item.id)
+                    || !item.content.is_empty()
                 {
                     return Err(Error::Protocol);
                 }
                 match item.kind.as_str() {
-                    "reasoning" if index == 0 => {
+                    "reasoning"
+                        if index == 0
+                            && matches!(item.status.as_deref(), None | Some("in_progress")) =>
+                    {
                         self.reasoning = Some(item.id);
                         self.phase = Reasoning;
                     }
@@ -219,7 +199,7 @@ impl State {
             "response.content_part.added" if self.phase == Message && at_part => {
                 let part = event.part.ok_or(Error::Protocol)?;
                 match part.kind.as_str() {
-                    "output_text" if part.text.as_deref() == Some("") => self.phase = Text,
+                    "output_text" if part.text.is_some_and(|t| t.bytes == 0) => self.phase = Text,
                     "refusal" => return Err(Error::Refusal),
                     _ => return Err(Error::Protocol),
                 }
@@ -228,15 +208,15 @@ impl State {
                 if event.delta.is_empty() {
                     return Err(Error::Protocol);
                 }
-                self.output_bytes += event.delta.len();
-                if self.output_bytes > 256 * 1024 {
+                if event.delta.len() > 256 * 1024 - self.output.bytes {
                     return Err(Error::Limit);
                 }
+                self.output.append(&event.delta);
                 self.meaningful |= !event.delta.trim().is_empty();
                 stream.text(&event.delta).map_err(Error::Stopped)?;
             }
             "response.output_text.done" if self.phase == Text && at_part => {
-                if !self.meaningful || event.text.ok_or(Error::Protocol)?.len() != self.output_bytes {
+                if !self.meaningful || event.text.as_ref() != Some(&self.output) {
                     return Err(Error::Protocol);
                 }
                 self.phase = TextDone;
@@ -285,7 +265,10 @@ impl State {
     }
 
     fn is_reasoning(&self, item: &Item) -> bool {
-        item.kind == "reasoning" && self.reasoning.as_ref() == Some(&item.id)
+        item.kind == "reasoning"
+            && self.reasoning.as_ref() == Some(&item.id)
+            && matches!(item.status.as_deref(), None | Some("completed"))
+            && item.content.is_empty()
     }
 
     fn check_message(&self, item: &Item) -> Result<(), Error> {
@@ -303,10 +286,13 @@ impl State {
     }
 
     fn check_part(&self, part: &Part) -> Result<(), Error> {
-        if part.kind != "output_text" || part.text.as_ref().map(String::len) != Some(self.output_bytes)
-        {
+        if part.kind != "output_text" || part.text.as_ref() != Some(&self.output) {
             return Err(Error::Protocol);
         }
         Ok(())
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
 }

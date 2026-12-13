@@ -3,6 +3,7 @@
 use axio_core::{Stop, Stream};
 
 mod events;
+mod fields;
 mod sse;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,7 +50,8 @@ pub fn request(model: &str, prompt: &str) -> Result<Vec<u8>, Error> {
     if prompt.len() > 65_536 || model.len() > 256 {
         return Err(Error::Limit);
     }
-    if prompt.trim().is_empty() || model.is_empty() || !model.bytes().all(|b| b.is_ascii_graphic()) {
+    if prompt.trim().is_empty() || model.is_empty() || !model.bytes().all(|b| b.is_ascii_graphic())
+    {
         return Err(Error::Input);
     }
 
@@ -86,10 +88,11 @@ pub fn decode<'a>(
                     return Err(Error::Limit);
                 }
                 remaining -= 1;
-                if let Some((name, data)) = frame.push(byte)?
-                    && let std::ops::ControlFlow::Break(usage) = state.accept(name, data, stream)?
-                {
-                    return Ok(usage);
+                if let Some((name, data)) = frame.push(byte)? {
+                    stream.check().map_err(Error::Stopped)?;
+                    if let std::ops::ControlFlow::Break(usage) = state.accept(name, data, stream)? {
+                        return Ok(usage);
+                    }
                 }
             }
         }
