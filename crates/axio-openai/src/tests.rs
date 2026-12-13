@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod items;
+mod transcript;
+
 #[test]
 fn bounded_text_request() {
     let prompt = "雪\n\"\\\0🌱";

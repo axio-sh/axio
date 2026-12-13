@@ -28,10 +28,10 @@ in the target architecture. The user-facing behaviour is in
 | SEC-016 | Workspace trust for repository-supplied configuration | ✓ | 07 | Planned |
 | SEC-017 | Headless trust defaults |  | 09 | Planned |
 | SEC-018 | Terminal-safe rendering of untrusted text | ✓ | 03 | Partially implemented |
-| SEC-019 | Redact credentials from outputs | ✓ | 06 | Planned |
+| SEC-019 | Redact credentials from outputs | ✓ | 06 | Partially implemented |
 | SEC-020 | Secrets wiped from memory |  | 13 | Planned |
 | SEC-021 | Encrypted secrets vault |  | 13 | Deferred |
-| SEC-022 | Credential transport safety |  | 03 | Planned |
+| SEC-022 | Credential transport safety |  | 03 | Partially implemented |
 | SEC-023 | Child environment control |  | 04 | Partially implemented |
 | SEC-024 | Safe web fetch against internal addresses |  | 09 | Planned |
 | SEC-025 | No telemetry |  | 03 | Planned |
@@ -433,7 +433,14 @@ in the target architecture. The user-facing behaviour is in
      block redacted.
   3. An exported session contains no value from the credential store.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds
+  for the Responses provider, which classifies an error by its status
+  and structured code and never keeps or prints its body. Evidence:
+  `classifies_failures_without_bodies_or_the_key` in
+  `crates/axio-runtime/src/provider/tests.rs` answers with a body that
+  echoes the key ·
+  **Docs.** [Diagnostics](../target-architecture.md#diagnostics),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## SEC-020 · Secrets wiped from memory
 
@@ -479,7 +486,14 @@ in the target architecture. The user-facing behaviour is in
      refused.
   3. A sign-in address with a non-web scheme is refused.
 - **Verification.** Unit test against a loopback server
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
+  hold for the Responses provider, the only sender of credentials so
+  far. There is no shared network door yet, and no sign-in. Evidence:
+  `never_follows_a_redirect_with_the_key` and
+  `refuses_plain_http_beyond_loopback` in
+  `crates/axio-runtime/src/provider/tests.rs` ·
+  **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## SEC-023 · Child environment control
 

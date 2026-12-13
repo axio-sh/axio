@@ -1,0 +1,485 @@
+//! The OpenAI Responses provider for [`axio_core::Turn::run_steps`].
+//!
+//! [`Responses::step`] encodes the turn's transcript and tool declarations,
+//! sends them with [`Runtime::fetch`] and decodes the streamed reply into
+//! Core items as the body arrives. Core's stop token cancels the request in
+//! every phase. The key travels only in the authorization header of this
+//! provider's own requests, and nothing it reports holds a key or a
+//! response body.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::net::IpAddr;
+
+use axio_core::{Item, Registration, Stop, StopToken, Stream};
+use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
+
+use crate::{Cancel, Error, Kind, Phase, Request, Response, Runtime};
+
+/// The environment variable that holds the API key. Only this provider
+/// reads it, and child processes never inherit it.
+pub const KEY_VARIABLE: &str = "OPENAI_API_KEY";
+
+/// The official endpoint, used unless another is configured.
+pub const ENDPOINT: &str = "https://api.openai.com/v1/responses";
+
+/// The default limit on output tokens per reply, reasoning included.
+pub const MAX_OUTPUT_TOKENS: u32 = 32_768;
+
+/// The most bytes of an error response read to classify it.
+const ERROR_LIMIT: usize = 16 * 1024;
+
+const USER_AGENT: &str = concat!("axio/", env!("CARGO_PKG_VERSION"));
+
+/// An API key. It cannot be printed: its debug form hides the value.
+pub struct Key(String);
+
+impl Key {
+    /// A key must be nonempty visible ASCII, at most 4 KiB, so it can only
+    /// ever be sent as a header value.
+    pub fn new(key: impl Into<String>) -> Result<Key, Failure> {
+        let key = key.into();
+        if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Failure::Key);
+        }
+        Ok(Key(key))
+    }
+
+    /// Reads the key from [`KEY_VARIABLE`].
+    pub fn from_env() -> Result<Key, Failure> {
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    fn from_lookup(lookup: impl FnOnce(&str) -> Option<OsString>) -> Result<Key, Failure> {
+        let value = lookup(KEY_VARIABLE).ok_or(Failure::Key)?;
+        Key::new(value.into_string().map_err(|_| Failure::Key)?)
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(hidden)")
+    }
+}
+
+/// Why a step failed. None of these carries a response body, header or
+/// key. A stop of the turn, such as cancellation, is not a failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Failure {
+    /// No key in [`KEY_VARIABLE`], or one that is not a usable header value.
+    Key,
+    /// The endpoint is not an absolute `https` URL, or a plain `http` URL
+    /// whose host is not a loopback address. URLs with credentials are
+    /// refused too.
+    Endpoint,
+    /// The model, settings or transcript cannot be encoded, or the request
+    /// would pass its size limit.
+    Request,
+    /// The connection failed or a deadline passed, in this phase.
+    Transport { kind: Kind, phase: Option<Phase> },
+    /// The server answered with a redirect, which a request carrying a key
+    /// never follows.
+    Redirect { status: u16 },
+    /// The server answered with an error status.
+    Status { status: u16, class: Class },
+    /// A success status without an event stream.
+    NotStream,
+    /// The model refused to answer.
+    Refusal,
+    /// The reply stopped before it was complete, for example at the output
+    /// token limit.
+    Incomplete,
+    /// The stream reported an error, or the response failed.
+    Failed,
+    /// The stream broke the protocol: unknown or out-of-order events,
+    /// malformed frames or inconsistent snapshots.
+    Protocol,
+    /// The stream passed a body, frame or output limit.
+    Limit,
+    /// The body ended before the reply completed.
+    Truncated,
+}
+
+/// What an error status means for the caller, from the status and the
+/// error's structured code. The message text is never read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Class {
+    /// 401 or 403: the key is missing, wrong or lacks access.
+    Authentication,
+    /// 429: too many requests for now.
+    RateLimit,
+    /// 429 with `insufficient_quota`: waiting will not help.
+    Quota,
+    /// The transcript is too long for the model.
+    ContextLength,
+    /// Another 4xx status: the request or model is not accepted.
+    Invalid,
+    /// 503 or 529: the service is overloaded.
+    Overloaded,
+    /// Another 5xx status.
+    Server,
+    /// Any other status.
+    Other,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Key => write!(f, "{KEY_VARIABLE} is not set to a usable API key"),
+            Failure::Endpoint => {
+                f.write_str("the endpoint must be an https URL, or http only to a loopback address")
+            }
+            Failure::Request => f.write_str("the request could not be encoded within its limits"),
+            Failure::Transport { kind, phase } => {
+                write!(f, "the request failed ({kind:?}")?;
+                match phase {
+                    Some(phase) => write!(f, " during {phase:?})"),
+                    None => f.write_str(")"),
+                }
+            }
+            Failure::Redirect { status } => {
+                write!(
+                    f,
+                    "the server redirected with status {status}, which is not followed"
+                )
+            }
+            Failure::Status { status, class } => {
+                write!(f, "the server answered with status {status} ({class:?})")
+            }
+            Failure::NotStream => f.write_str("the server did not answer with an event stream"),
+            Failure::Refusal => f.write_str("the model refused"),
+            Failure::Incomplete => f.write_str("the reply was incomplete"),
+            Failure::Failed => f.write_str("the provider reported a failure"),
+            Failure::Protocol => f.write_str("the reply broke the stream protocol"),
+            Failure::Limit => f.write_str("the reply passed a size limit"),
+            Failure::Truncated => f.write_str("the reply ended early"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// A provider for the steps of one turn at a time. It keeps the opaque
+/// reasoning of the current turn to send back with later steps, and the
+/// usage each reply reported.
+#[derive(Debug)]
+pub struct Responses {
+    endpoint: String,
+    key: Key,
+    model: String,
+    cache_key: Option<String>,
+    reasoning: bool,
+    max_output_tokens: u32,
+    /// Reasoning decoded in this turn, in transcript order.
+    replay: Vec<Reasoning>,
+    usage: Vec<Option<Usage>>,
+    failure: Option<Failure>,
+}
+
+enum Outcome {
+    Stopped(Stop),
+    Failed(Failure),
+}
+
+impl Responses {
+    /// A provider for `model` at the official endpoint. The caller approves
+    /// the model.
+    pub fn new(model: impl Into<String>, key: Key) -> Responses {
+        Responses {
+            endpoint: ENDPOINT.into(),
+            key,
+            model: model.into(),
+            cache_key: None,
+            reasoning: false,
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            replay: Vec::new(),
+            usage: Vec::new(),
+            failure: None,
+        }
+    }
+
+    /// Sends requests to a compatible server instead.
+    pub fn endpoint(mut self, url: &str) -> Result<Responses, Failure> {
+        let request = Request::new("POST", url).map_err(|_| Failure::Endpoint)?;
+        if !request.https && !loopback(&request.host) {
+            return Err(Failure::Endpoint);
+        }
+        self.endpoint = url.into();
+        Ok(self)
+    }
+
+    /// A stable key, such as a session id, so requests that share a prefix
+    /// can share the provider's prompt cache.
+    pub fn cache_key(mut self, key: impl Into<String>) -> Responses {
+        self.cache_key = Some(key.into());
+        self
+    }
+
+    /// Ask for reasoning summaries and encrypted reasoning, which later
+    /// steps of the turn send back. Only for models that reason.
+    pub fn reasoning(mut self, on: bool) -> Responses {
+        self.reasoning = on;
+        self
+    }
+
+    pub fn max_output_tokens(mut self, tokens: u32) -> Responses {
+        self.max_output_tokens = tokens;
+        self
+    }
+
+    /// Usage reported by each reply of the latest turn, in order. `None`
+    /// for a reply that reported none. Core has no place for usage yet.
+    pub fn usage(&self) -> &[Option<Usage>] {
+        &self.usage
+    }
+
+    /// Why the latest step failed, if it failed.
+    pub fn failure(&self) -> Option<Failure> {
+        self.failure
+    }
+
+    /// Runs one step of [`axio_core::Turn::run_steps`]: sends the request
+    /// and streams the reply into Core. Step 1 starts a new turn. A failure
+    /// ends the turn with [`Stop::Provider`] and is kept for
+    /// [`Responses::failure`].
+    pub fn step(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+    ) -> Result<(), Stop> {
+        if request.step == 1 {
+            self.replay.clear();
+            self.usage.clear();
+        }
+        self.failure = None;
+        match self.exchange(runtime, request, stream) {
+            Ok(()) => Ok(()),
+            Err(Outcome::Stopped(stop)) => Err(stop),
+            Err(Outcome::Failed(failure)) => {
+                self.failure = Some(failure);
+                Err(Stop::Provider)
+            }
+        }
+    }
+
+    fn exchange(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+    ) -> Result<(), Outcome> {
+        let body = self.body(request).map_err(Outcome::Failed)?;
+        let http = Request::new("POST", &self.endpoint)
+            .and_then(|http| http.header("content-type", "application/json"))
+            .and_then(|http| http.header("accept", "text/event-stream"))
+            .and_then(|http| http.header("user-agent", USER_AGENT))
+            .map_err(|_| Outcome::Failed(Failure::Endpoint))?
+            .header("authorization", &format!("Bearer {}", self.key.0))
+            .map_err(|_| Outcome::Failed(Failure::Key))?
+            .body(body);
+
+        let bridge = Bridge {
+            token: stream.stop_token(),
+            cancel: Cancel::new(),
+        };
+        let wake = bridge.arm()?;
+        let response = runtime.fetch(http, &bridge.cancel);
+        drop(wake);
+        let mut response = response.map_err(|error| bridge.transport(stream, error))?;
+
+        let status = response.status();
+        if (300..400).contains(&status) {
+            return Err(bridge.fail(stream, Failure::Redirect { status }));
+        }
+        if !(200..300).contains(&status) {
+            let code = error_code(&mut response, &bridge);
+            let class = classify(status, code.as_deref());
+            return Err(bridge.fail(stream, Failure::Status { status, class }));
+        }
+        let streamed = response.header("content-type").is_some_and(|kind| {
+            kind.get(..17)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("text/event-stream"))
+        });
+        if status != 200 || !streamed {
+            return Err(bridge.fail(stream, Failure::NotStream));
+        }
+
+        let mut decoder = Decoder::new();
+        loop {
+            // The sink may have replaced this wake while it wrote.
+            let wake = bridge.arm()?;
+            let chunk = response.chunk();
+            drop(wake);
+            let chunk = match chunk {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => return Err(bridge.fail(stream, Failure::Truncated)),
+                Err(error) => return Err(bridge.transport(stream, error)),
+            };
+            match decoder.push(&chunk, stream) {
+                Ok(None) => {}
+                // Returning drops the response, which closes the connection
+                // without reading to its end.
+                Ok(Some(reply)) => {
+                    self.usage.push(reply.usage);
+                    self.replay.extend(reply.reasoning);
+                    return Ok(());
+                }
+                Err(error) => return Err(decoded(stream, error)),
+            }
+        }
+    }
+
+    /// Encodes the request. The n-th reasoning item of the transcript is
+    /// the n-th this provider decoded in the turn; it is sent back only
+    /// while its text is unchanged and it carries encrypted content.
+    fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
+        let tools: Vec<Function<'_>> = request
+            .tools
+            .iter()
+            .map(|tool| Function {
+                name: tool.name(),
+                description: tool.description(),
+                parameters: tool.parameters(),
+            })
+            .collect();
+        let mut input = Vec::with_capacity(request.items.len() + 1);
+        input.push(Input::User(request.prompt));
+        let mut replay = self.replay.iter();
+        for item in request.items {
+            match item {
+                Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
+                Item::Reasoning { text } => {
+                    if let Some(reasoning) = replay.next()
+                        && reasoning.encrypted.is_some()
+                        && reasoning.matches(text)
+                    {
+                        input.push(Input::Reasoning(reasoning));
+                    }
+                }
+                Item::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                } => input.push(Input::Call {
+                    call_id,
+                    name,
+                    arguments,
+                }),
+                Item::ToolResult {
+                    call_id, output, ..
+                } => input.push(Input::Output { call_id, output }),
+                _ => {}
+            }
+        }
+        let options = Options {
+            model: &self.model,
+            cache_key: self.cache_key.as_deref(),
+            max_output_tokens: self.max_output_tokens,
+            reasoning: self.reasoning,
+        };
+        encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// Carries a stop of the turn to the request's [`Cancel`].
+struct Bridge {
+    token: StopToken,
+    cancel: Cancel,
+}
+
+impl Bridge {
+    /// Registers the wake for the next blocking call, or reports the stop
+    /// that already happened.
+    fn arm(&self) -> Result<Registration, Outcome> {
+        let cancel = self.cancel.clone();
+        self.token
+            .register(move || cancel.cancel())
+            .map_err(Outcome::Stopped)
+    }
+
+    /// A stop of the turn wins over the failure it caused.
+    fn fail(&self, stream: &Stream<'_>, failure: Failure) -> Outcome {
+        match stream.check() {
+            Err(stop) => Outcome::Stopped(stop),
+            Ok(()) => Outcome::Failed(failure),
+        }
+    }
+
+    fn transport(&self, stream: &Stream<'_>, error: Error) -> Outcome {
+        self.fail(
+            stream,
+            Failure::Transport {
+                kind: error.kind(),
+                phase: error.phase(),
+            },
+        )
+    }
+}
+
+fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
+    let failure = match error {
+        Wire::Stopped(stop) => return Outcome::Stopped(stop),
+        Wire::Refusal => Failure::Refusal,
+        Wire::Incomplete => Failure::Incomplete,
+        Wire::Failed => Failure::Failed,
+        Wire::Limit => Failure::Limit,
+        Wire::EarlyEof => Failure::Truncated,
+        Wire::Input | Wire::Protocol => Failure::Protocol,
+    };
+    match stream.check() {
+        Err(stop) => Outcome::Stopped(stop),
+        Ok(()) => Outcome::Failed(failure),
+    }
+}
+
+/// Plain HTTP is allowed only where the key cannot leave the machine.
+fn loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The error's structured code or type, from the start of the body. The
+/// body itself is dropped here.
+fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        error: Detail,
+    }
+    #[derive(serde::Deserialize)]
+    struct Detail {
+        code: Option<String>,
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+
+    let mut body = Vec::new();
+    while body.len() < ERROR_LIMIT {
+        let wake = bridge.arm().ok()?;
+        let chunk = response.chunk();
+        drop(wake);
+        let Ok(Some(chunk)) = chunk else { break };
+        let room = ERROR_LIMIT - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    let error = serde_json::from_slice::<Body>(&body).ok()?.error;
+    error.code.or(error.kind)
+}
+
+fn classify(status: u16, code: Option<&str>) -> Class {
+    match (status, code) {
+        (401 | 403, _) => Class::Authentication,
+        (429, Some("insufficient_quota")) => Class::Quota,
+        (429, _) => Class::RateLimit,
+        (400..=499, Some("context_length_exceeded")) => Class::ContextLength,
+        (400..=499, _) => Class::Invalid,
+        (503 | 529, _) => Class::Overloaded,
+        (500..=599, _) => Class::Server,
+        _ => Class::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests;
