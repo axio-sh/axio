@@ -27,7 +27,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-015 | Destructive session action guards |  | 06 | Planned |
 | SEC-016 | Workspace trust for repository-supplied configuration | ✓ | 07 | Planned |
 | SEC-017 | Headless trust defaults |  | 09 | Planned |
-| SEC-018 | Terminal-safe rendering of untrusted text | ✓ | 03 | Planned |
+| SEC-018 | Terminal-safe rendering of untrusted text | ✓ | 03 | Partially implemented |
 | SEC-019 | Redact credentials from outputs | ✓ | 06 | Planned |
 | SEC-020 | Secrets wiped from memory |  | 13 | Planned |
 | SEC-021 | Encrypted secrets vault |  | 13 | Deferred |
@@ -406,7 +406,17 @@ in the target architecture. The user-facing behaviour is in
   2. A bidirectional override in a file name is shown escaped.
   3. A link shows its real target next to its text.
 - **Verification.** Unit test; PTY script
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
+  hold for text drawn by the `axio-term` renderer, which removes escape
+  sequences even when a delta splits them. The CLI does not use it yet,
+  so headless output is not covered, and Axio adds no links of its own,
+  so statement 3 waits. Evidence: `crates/axio-term/src/sanitize.rs`
+  (`clipboard_title_and_link_sequences_leave_no_escape_byte`,
+  `a_sequence_split_across_pieces_is_removed_whole`,
+  `bidirectional_controls_are_shown_escaped`) and
+  `crates/axio-term/tests/replay.rs` (`hostile`, where the emulator
+  sees no title, clipboard or link). · **Docs.** [Showing work](../interaction.md#showing-work),
+  [Inline renderer](../architecture.md#inline-renderer)
 
 ## SEC-019 · Redact credentials from outputs
 

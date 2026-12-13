@@ -95,8 +95,10 @@ guards only the offline core. Values are starting / stretch.
   exact, so the threshold is not a noise margin. It lets a small fixed
   cost pass with a flag, while a cost per delta moves the 1,000-delta
   workloads far past 5%, as an extra allocation per delta does by more
-  than 1,000%. The release profile gave the same counts locally. Request
-  building and transcript rendering join the workloads when they exist.
+  than 1,000%. The release profile gave the same counts locally. The
+  inline renderer streams answers of 60 and 1,000 lines between tool
+  results into a writer that discards. Request building joins the
+  workloads when it exists.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
@@ -131,6 +133,7 @@ keep their sections below.
 | 12 December 2026 | Interruptible stdio | `050f7dd` | [49032277610](https://github.com/axio-sh/axio/actions/runs/49032277610/attempts/1) | [Interruptible stdio](#interruptible-stdio--12-december-2026-utc) |
 | 13 December 2026 | Offline Responses codec | `ab1dd22` | [49050517395](https://github.com/axio-sh/axio/actions/runs/49050517395) | [Stage 03.3](#stage-033--offline-responses-codec) |
 | 13 December 2026 | Size ledger, `ship` profile | `5401e10` | [49156290718](https://github.com/axio-sh/axio/actions/runs/49156290718/attempts/1) | Stripped `axio`: Linux X64 381,360, macOS ARM64 337,120, Windows X64 182,784 bytes |
+| 14 December 2026 | Inline renderer, `axio-term` | `8847ffd` | None; local macOS ARM64, Rust 1.98.1 | The CLI does not link the renderer, so `axio` is unchanged. Its `inline` example, built with the `ship` profile, is 352,496 bytes stripped, 66,256 more than a standard-library program that prints similar lines, built the same way. Adds `unicode-width` 0.2.3 and `unicode-segmentation` 1.14.0, and, for tests only, `vt100` 0.18.1 with `vte`, `arrayvec` and `itoa` |
 
 ## Earlier targets
 
