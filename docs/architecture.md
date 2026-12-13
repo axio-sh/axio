@@ -5,8 +5,9 @@ and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
 wire encoding and decoding. All three packages are private and share
-one lockfile. Core has no dependencies. The CLI does not depend on
-the codec or its JSON libraries. This page records what is built. The
+one lockfile. Core depends only on `serde_json`, to check tool
+arguments. The CLI does not depend on the codec. This page records what
+is built. The
 [target architecture](target-architecture.md) describes the proposed
 direction.
 
@@ -28,6 +29,26 @@ direction.
    creates no workers or queues. It keeps the content of open items until
    they complete and nothing after the turn. A slow writer holds up the
    provider, so pending fragments cannot accumulate.
+
+## Tool steps
+
+[`Turn::run_steps`](../crates/axio-core/src/step.rs) runs a turn across
+several requests. Each request carries the prompt, the declared tools
+and every finished item so far. When a reply ends, Core completes any
+item the provider left open. A tool call among them was cut off and
+never runs. Core then checks every call against its
+[declaration](../crates/axio-core/src/tool.rs) before any runs, and
+answers an unknown, invalid or cut-off call with an error result. Valid
+calls go to an executor the host supplies, on the same thread: adjacent
+read-only calls share a batch and each mutating call runs alone, in
+reply order. Results take reply order, whatever order they finish in.
+The turn ends when a reply calls no tools, when the reply to the last
+request the step limit allows still calls some, or at the first stop.
+However it ends, every call in the transcript is followed by exactly
+one result, and Core writes the result for a call that was interrupted
+or never ran. Unlike a plain turn, a turn with tools keeps its finished
+items until it ends, because each request sends them again. The CLI
+does not run tools yet.
 
 ## Offline Responses codec
 
