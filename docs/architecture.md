@@ -170,9 +170,9 @@ that fails late may leave the folders it created.
 
 Changes are refused for a symbolic link, for a file with more than one
 hard link and for anything inside `.git`, `.hg`, `.jj` or `.svn`,
-judged after resolving folder links. Reads may follow links. Stable
-Rust has no link count on Windows, so hard links are only detected on
-Linux and macOS. A killed process can leave a temporary file named
+judged after resolving folder links. Reads may follow links. On
+Windows the link count comes from the file's handle, because the
+standard library does not expose it there. A killed process can leave a temporary file named
 `.axio-<process>-<n>.tmp`. The [tests](../crates/axio-runtime/src/files/tests.rs)
 use a private temporary folder per test, inject a change between the
 temporary write and the rename, and run scripted turns that read and

@@ -164,12 +164,12 @@ the target architecture.
   4. Two concurrent writes to the same path apply in call order.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 2 to 4
-  hold for the `write_file` tool. Hard links are detected on Linux and
-  macOS only, because stable Rust exposes no link count on Windows.
-  Statement 1 holds for every failure the tool sees, which removes its
+  hold for the `write_file` tool, with hard links detected on Linux,
+  macOS and Windows. Statement 1 holds for every failure the tool sees, which removes its
   temporary file, but a killed process can leave one behind. Evidence:
   `crates/axio-runtime/src/files/tests.rs`
   `symbolic_and_hard_links_are_refused_for_changes`,
+  `hard_links_are_refused_for_changes_on_every_platform`,
   `content_over_the_limit_is_refused_before_anything_is_written`,
   `a_failure_after_the_temporary_file_is_written_removes_it`,
   `a_write_creates_a_file_and_its_folders_without_a_read` and

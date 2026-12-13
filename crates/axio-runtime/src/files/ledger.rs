@@ -221,7 +221,7 @@ pub fn load(shown: &str, path: &Path) -> Result<Target, Failure> {
         ));
     }
     check_regular(shown, &metadata)?;
-    if links(&metadata) > 1 {
+    if links(path, &metadata).map_err(|error| io(shown, "inspect", &error))? > 1 {
         return Err(fail(
             Class::Link,
             format!(
@@ -279,15 +279,31 @@ pub fn read(shown: &str, path: &Path) -> Result<Vec<u8>, Failure> {
 }
 
 #[cfg(unix)]
-fn links(metadata: &fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::nlink(metadata)
+fn links(_: &Path, metadata: &fs::Metadata) -> io::Result<u64> {
+    Ok(std::os::unix::fs::MetadataExt::nlink(metadata))
 }
 
-// Stable Rust exposes no link count on Windows, so hard links are not
-// detected there yet.
-#[cfg(not(unix))]
-fn links(_: &fs::Metadata) -> u64 {
-    1
+// Stable Rust exposes no link count on Windows, so it is read from the
+// file's handle.
+#[cfg(windows)]
+fn links(path: &Path, _: &fs::Metadata) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = File::open(path)?;
+    // SAFETY: the structure is plain data, for which zero is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle stays open for the call and `info` outlives it.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(info.nNumberOfLinks))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn links(_: &Path, _: &fs::Metadata) -> io::Result<u64> {
+    Ok(1)
 }
 
 #[cfg(unix)]
