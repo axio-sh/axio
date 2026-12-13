@@ -380,12 +380,30 @@ router is set out in
   5. Requests run over the transport and can be cancelled at every
      connection phase.
 - **Verification.** Unit test; scripted provider fixture; live run
-- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold offline. Evidence: `crates/axio-openai/src/tests.rs`
-  `bounded_text_request`, `split_unicode_deltas_and_optional_usage`,
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 to 4
+  hold against synthetic streams, and statement 5 holds at the provider
+  for name lookup, the response head and the body, with connect and the
+  TLS handshake covered by the transport's own tests. No live run yet
+  ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
+  Evidence: in `crates/axio-openai/src/tests.rs`, `bounded_text_request`,
+  `split_unicode_deltas_and_optional_usage`,
   `rejects_wrong_identity_order_and_actions` and
-  `rejects_malformed_frames_and_duplicate_sequence_numbers` ·
-  **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
+  `rejects_malformed_frames_and_duplicate_sequence_numbers`; in
+  `crates/axio-openai/src/tests/transcript.rs`,
+  `encodes_a_transcript_with_tools_in_order` and
+  `a_longer_transcript_extends_the_earlier_request_byte_for_byte`; in
+  `crates/axio-openai/src/tests/items.rs`,
+  `decodes_every_fixture_at_every_chunk_size`,
+  `tool_call_arguments_survive_every_split`,
+  `rejects_inconsistent_calls_and_reasoning` and
+  `the_reply_returns_opaque_reasoning_for_replay`; in
+  `crates/axio-runtime/src/provider/tests.rs`,
+  `runs_a_file_task_across_three_requests`,
+  `cancels_during_name_lookup`,
+  `cancels_while_waiting_for_the_response_head` and
+  `cancels_while_reading_the_body` ·
+  **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## PRV-018 · Chat Completions-compatible endpoints
 

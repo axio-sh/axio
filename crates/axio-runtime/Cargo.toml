@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 axio-core = { path = "../axio-core" }
+axio-openai = { path = "../axio-openai" }
 http-body-util = "0.1.5"
 hyper = { version = "1.13", features = ["client", "http1"] }
 native-tls = "0.2.18"

@@ -1,57 +1,86 @@
 use std::borrow::Cow;
 use std::ops::ControlFlow::{self, Break, Continue};
 
+use axio_core::{Item as Core, ItemId};
 use serde::Deserialize;
 
-use super::fields::{Object, Text, optional, snapshot};
-use super::{Error, Stream, Usage};
+use super::fields::{ITEM_LIMIT, Object, Str, Text, content, optional, outputs};
+use super::{Error, Reasoning, Reply, SEPARATOR, Stream, Usage, valid_id};
+
+/// Streamed output of one reply, counting text, function arguments and
+/// reasoning summaries together.
+const OUTPUT_LIMIT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 struct Event<'a> {
     #[serde(rename = "type", borrow)]
     kind: Cow<'a, str>,
     sequence_number: u64,
-    #[serde(default, deserialize_with = "optional")]
-    response: Option<Response>,
+    #[serde(borrow, default, deserialize_with = "optional")]
+    response: Option<Response<'a>>,
     output_index: Option<usize>,
-    #[serde(default, deserialize_with = "optional")]
-    item: Option<Item>,
+    #[serde(borrow, default, deserialize_with = "optional")]
+    item: Option<Item<'a>>,
     #[serde(borrow, default)]
     item_id: Cow<'a, str>,
     content_index: Option<usize>,
-    #[serde(default, deserialize_with = "optional")]
-    part: Option<Part>,
+    summary_index: Option<usize>,
+    #[serde(borrow, default, deserialize_with = "optional")]
+    part: Option<Part<'a>>,
     #[serde(borrow, default)]
     delta: Cow<'a, str>,
     text: Option<Text>,
+    arguments: Option<Text>,
 }
 
 #[derive(Deserialize)]
-struct Response {
-    id: String,
-    status: String,
-    #[serde(default, deserialize_with = "snapshot")]
-    output: Vec<Item>,
+struct Response<'a> {
+    #[serde(borrow)]
+    id: Cow<'a, str>,
+    #[serde(borrow)]
+    status: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "outputs")]
+    output: Vec<Item<'a>>,
     #[serde(default, deserialize_with = "optional")]
     usage: Option<Tokens>,
 }
 
 #[derive(Deserialize)]
-struct Item {
-    id: String,
-    #[serde(rename = "type")]
-    kind: String,
-    role: Option<String>,
-    status: Option<String>,
-    #[serde(default, deserialize_with = "snapshot")]
-    content: Vec<Part>,
+struct Item<'a> {
+    #[serde(borrow)]
+    id: Cow<'a, str>,
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    #[serde(borrow, default)]
+    role: Option<Str<'a>>,
+    #[serde(borrow, default)]
+    status: Option<Str<'a>>,
+    #[serde(borrow, default, deserialize_with = "content")]
+    content: Vec<Part<'a>>,
+    #[serde(borrow, default)]
+    call_id: Option<Str<'a>>,
+    #[serde(borrow, default)]
+    name: Option<Str<'a>>,
+    arguments: Option<Text>,
+    #[serde(borrow, default, deserialize_with = "outputs")]
+    summary: Vec<Summary<'a>>,
+    #[serde(borrow, default)]
+    encrypted_content: Option<Str<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Part {
-    #[serde(rename = "type")]
-    kind: String,
+struct Part<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
     text: Option<Text>,
+}
+
+#[derive(Deserialize)]
+struct Summary<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    #[serde(borrow)]
+    text: Cow<'a, str>,
 }
 
 #[derive(Deserialize)]
@@ -94,18 +123,62 @@ impl Tokens {
     }
 }
 
+fn get<'b>(field: &'b Option<Str<'_>>) -> Option<&'b str> {
+    field.as_ref().map(|value| value.0.as_ref())
+}
+
 #[derive(Default, PartialEq)]
 enum Phase {
     #[default]
     Start,
     Created,
     Ready,
-    Reasoning,
-    Message,
-    Text,
-    TextDone,
+}
+
+/// Where a message's single output text part is.
+#[derive(PartialEq)]
+enum TextAt {
+    Expected,
+    Open,
+    Done,
     PartDone,
-    MessageDone,
+}
+
+/// Where a reasoning item's current summary part is.
+#[derive(PartialEq)]
+enum SummaryAt {
+    Between,
+    Open,
+    Done,
+}
+
+enum Body {
+    Message {
+        at: TextAt,
+        text: Text,
+        meaningful: bool,
+    },
+    Reasoning {
+        at: SummaryAt,
+        parts: usize,
+        part: Text,
+        whole: Text,
+        record: Option<Box<Reasoning>>,
+    },
+    Call {
+        call_id: String,
+        name: String,
+        arguments: Text,
+        finished: bool,
+    },
+}
+
+/// One output item, by output index.
+struct Slot {
+    id: String,
+    core: ItemId,
+    done: bool,
+    body: Body,
 }
 
 #[derive(Default)]
@@ -113,10 +186,8 @@ pub(super) struct State {
     phase: Phase,
     next: Option<u64>,
     response: String,
-    reasoning: Option<String>,
-    message: String,
-    output: Text,
-    meaningful: bool,
+    slots: Vec<Slot>,
+    output: usize,
 }
 
 impl State {
@@ -125,7 +196,7 @@ impl State {
         name: &str,
         data: &str,
         stream: &mut Stream<'_>,
-    ) -> Result<ControlFlow<Option<Usage>>, Error> {
+    ) -> Result<ControlFlow<Reply>, Error> {
         use Phase::*;
 
         let Object(event): Object<Event<'_>> =
@@ -135,12 +206,12 @@ impl State {
         {
             return Err(Error::Protocol);
         }
-        let sequence = event.sequence_number;
-        self.next = Some(sequence.checked_add(1).ok_or(Error::Protocol)?);
-        let index = usize::from(self.reasoning.is_some());
-        let at_part = event.output_index == Some(index)
-            && event.item_id == self.message
-            && event.content_index == Some(0);
+        self.next = Some(
+            event
+                .sequence_number
+                .checked_add(1)
+                .ok_or(Error::Protocol)?,
+        );
 
         match event.kind.as_ref() {
             "error" => return Err(Error::Failed),
@@ -152,96 +223,236 @@ impl State {
                 {
                     return Err(Error::Protocol);
                 }
-                self.response = response.id;
+                self.response = response.id.into_owned();
                 self.phase = Created;
             }
-            "response.in_progress" if self.phase == Created => {
+            "response.in_progress" if self.phase == Created && self.slots.is_empty() => {
                 let response = self.response(event.response, "in_progress")?;
                 if !response.output.is_empty() {
                     return Err(Error::Protocol);
                 }
                 self.phase = Ready;
             }
-            "response.output_item.added" if matches!(self.phase, Created | Ready) => {
-                let item = event.item.ok_or(Error::Protocol)?;
-                if event.output_index != Some(index)
-                    || !valid_id(&item.id)
-                    || !item.content.is_empty()
-                {
+            "response.output_item.added" if self.phase != Start => self.add(event, stream)?,
+            "response.output_item.done" => {
+                let item = event.item.as_ref().ok_or(Error::Protocol)?;
+                let slot = slot(&mut self.slots, event.output_index, &item.id)?;
+                let finished = match &slot.body {
+                    Body::Message { at, .. } => *at == TextAt::PartDone,
+                    Body::Reasoning { at, .. } => *at == SummaryAt::Between,
+                    Body::Call { finished, .. } => *finished,
+                };
+                if !finished {
                     return Err(Error::Protocol);
                 }
-                match item.kind.as_str() {
-                    "reasoning"
-                        if index == 0
-                            && matches!(item.status.as_deref(), None | Some("in_progress")) =>
-                    {
-                        self.reasoning = Some(item.id);
-                        self.phase = Reasoning;
-                    }
-                    "message"
-                        if item.role.as_deref() == Some("assistant")
-                            && item.status.as_deref() == Some("in_progress")
-                            && self.reasoning.as_ref() != Some(&item.id) =>
-                    {
-                        self.message = item.id;
-                        self.phase = Message;
-                    }
-                    _ => return Err(Error::Protocol),
+                check(slot, item, "completed")?;
+                if let Body::Reasoning { record, .. } = &mut slot.body {
+                    *record = Some(Box::new(Reasoning {
+                        id: slot.id.clone(),
+                        summary: item.summary.iter().map(|s| s.text.to_string()).collect(),
+                        encrypted: get(&item.encrypted_content).map(str::to_owned),
+                    }));
                 }
+                slot.done = true;
+                stream.complete(slot.core).map_err(Error::Stopped)?;
             }
-            "response.output_item.done" if self.phase == Reasoning => {
-                let item = event.item.ok_or(Error::Protocol)?;
-                if event.output_index != Some(0) || !self.is_reasoning(&item) {
+            "response.content_part.added" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Message { at, .. } = &mut slot.body else {
+                    return Err(Error::Protocol);
+                };
+                if *at != TextAt::Expected || event.content_index != Some(0) {
                     return Err(Error::Protocol);
                 }
-                self.phase = Ready;
-            }
-            "response.content_part.added" if self.phase == Message && at_part => {
                 let part = event.part.ok_or(Error::Protocol)?;
-                match part.kind.as_str() {
-                    "output_text" if part.text.is_some_and(|t| t.bytes == 0) => self.phase = Text,
+                match part.kind.as_ref() {
+                    "output_text" if part.text.is_some_and(|t| t.bytes == 0) => *at = TextAt::Open,
                     "refusal" => return Err(Error::Refusal),
                     _ => return Err(Error::Protocol),
                 }
             }
-            "response.output_text.delta" if self.phase == Text && at_part => {
-                if event.delta.is_empty() {
+            "response.output_text.delta" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Message {
+                    at,
+                    text,
+                    meaningful,
+                } = &mut slot.body
+                else {
+                    return Err(Error::Protocol);
+                };
+                if *at != TextAt::Open || event.content_index != Some(0) {
                     return Err(Error::Protocol);
                 }
-                if event.delta.len() > 256 * 1024 - self.output.bytes {
-                    return Err(Error::Limit);
-                }
-                self.output.append(&event.delta);
-                self.meaningful |= !event.delta.trim().is_empty();
-                stream.text(&event.delta).map_err(Error::Stopped)?;
+                admit(&mut self.output, &event.delta)?;
+                text.append(&event.delta);
+                *meaningful |= !event.delta.trim().is_empty();
+                stream
+                    .delta(slot.core, &event.delta)
+                    .map_err(Error::Stopped)?;
             }
-            "response.output_text.done" if self.phase == Text && at_part => {
-                if !self.meaningful || event.text.as_ref() != Some(&self.output) {
+            "response.output_text.done" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Message {
+                    at,
+                    text,
+                    meaningful,
+                } = &mut slot.body
+                else {
+                    return Err(Error::Protocol);
+                };
+                if *at != TextAt::Open
+                    || event.content_index != Some(0)
+                    || !*meaningful
+                    || event.text.as_ref() != Some(text)
+                {
                     return Err(Error::Protocol);
                 }
-                self.phase = TextDone;
+                *at = TextAt::Done;
             }
-            "response.content_part.done" if self.phase == TextDone && at_part => {
-                self.check_part(&event.part.ok_or(Error::Protocol)?)?;
-                self.phase = PartDone;
-            }
-            "response.output_item.done" if self.phase == PartDone => {
-                if event.output_index != Some(index) {
+            "response.content_part.done" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Message { at, text, .. } = &mut slot.body else {
+                    return Err(Error::Protocol);
+                };
+                let part = event.part.as_ref().ok_or(Error::Protocol)?;
+                if *at != TextAt::Done || event.content_index != Some(0) || !same_text(part, text) {
                     return Err(Error::Protocol);
                 }
-                self.check_message(&event.item.ok_or(Error::Protocol)?)?;
-                self.phase = MessageDone;
+                *at = TextAt::PartDone;
             }
-            "response.completed" if self.phase == MessageDone => {
+            "response.reasoning_summary_part.added" => {
+                let given = event.part.as_ref().ok_or(Error::Protocol)?;
+                let (
+                    core,
+                    Body::Reasoning {
+                        at,
+                        parts,
+                        part,
+                        whole,
+                        ..
+                    },
+                ) = reasoning(&mut self.slots, &event)?
+                else {
+                    unreachable!("only reasoning items have summary parts");
+                };
+                if *at != SummaryAt::Between
+                    || given.kind != "summary_text"
+                    || given.text.as_ref().is_none_or(|t| t.bytes != 0)
+                {
+                    return Err(Error::Protocol);
+                }
+                *at = SummaryAt::Open;
+                *part = Text::default();
+                if *parts > 0 {
+                    admit(&mut self.output, SEPARATOR)?;
+                    whole.append(SEPARATOR);
+                    stream.delta(core, SEPARATOR).map_err(Error::Stopped)?;
+                }
+            }
+            "response.reasoning_summary_text.delta" => {
+                let (
+                    core,
+                    Body::Reasoning {
+                        at, part, whole, ..
+                    },
+                ) = reasoning(&mut self.slots, &event)?
+                else {
+                    unreachable!("only reasoning items have summary parts");
+                };
+                if *at != SummaryAt::Open {
+                    return Err(Error::Protocol);
+                }
+                admit(&mut self.output, &event.delta)?;
+                part.append(&event.delta);
+                whole.append(&event.delta);
+                stream.delta(core, &event.delta).map_err(Error::Stopped)?;
+            }
+            "response.reasoning_summary_text.done" => {
+                let (_, Body::Reasoning { at, part, .. }) = reasoning(&mut self.slots, &event)?
+                else {
+                    unreachable!("only reasoning items have summary parts");
+                };
+                if *at != SummaryAt::Open || event.text.as_ref() != Some(part) {
+                    return Err(Error::Protocol);
+                }
+                *at = SummaryAt::Done;
+            }
+            "response.reasoning_summary_part.done" => {
+                let given = event.part.as_ref().ok_or(Error::Protocol)?;
+                let (
+                    _,
+                    Body::Reasoning {
+                        at, parts, part, ..
+                    },
+                ) = reasoning(&mut self.slots, &event)?
+                else {
+                    unreachable!("only reasoning items have summary parts");
+                };
+                if *at != SummaryAt::Done
+                    || given.kind != "summary_text"
+                    || given.text.as_ref() != Some(part)
+                {
+                    return Err(Error::Protocol);
+                }
+                *at = SummaryAt::Between;
+                *parts += 1;
+            }
+            "response.function_call_arguments.delta" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Call {
+                    arguments,
+                    finished: false,
+                    ..
+                } = &mut slot.body
+                else {
+                    return Err(Error::Protocol);
+                };
+                admit(&mut self.output, &event.delta)?;
+                arguments.append(&event.delta);
+                stream
+                    .delta(slot.core, &event.delta)
+                    .map_err(Error::Stopped)?;
+            }
+            "response.function_call_arguments.done" => {
+                let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
+                let Body::Call {
+                    arguments,
+                    finished: finished @ false,
+                    ..
+                } = &mut slot.body
+                else {
+                    return Err(Error::Protocol);
+                };
+                if event.arguments.as_ref() != Some(arguments) {
+                    return Err(Error::Protocol);
+                }
+                *finished = true;
+            }
+            "response.completed" if self.phase != Start => {
                 let response = self.response(event.response, "completed")?;
-                match response.output.as_slice() {
-                    [message] if index == 0 => self.check_message(message)?,
-                    [reasoning, message] if self.is_reasoning(reasoning) => {
-                        self.check_message(message)?;
-                    }
-                    _ => return Err(Error::Protocol),
+                let answered = self
+                    .slots
+                    .iter()
+                    .any(|slot| !matches!(slot.body, Body::Reasoning { .. }));
+                if !answered
+                    || response.output.len() != self.slots.len()
+                    || self.slots.iter().any(|slot| !slot.done)
+                {
+                    return Err(Error::Protocol);
                 }
-                return Ok(Break(response.usage.map(Tokens::checked).transpose()?));
+                for (slot, item) in self.slots.iter().zip(&response.output) {
+                    check(slot, item, "completed")?;
+                }
+                let usage = response.usage.map(Tokens::checked).transpose()?;
+                let reasoning = std::mem::take(&mut self.slots)
+                    .into_iter()
+                    .filter_map(|slot| match slot.body {
+                        Body::Reasoning { record, .. } => record.map(|record| *record),
+                        _ => None,
+                    })
+                    .collect();
+                return Ok(Break(Reply { usage, reasoning }));
             }
             "response.failed" => {
                 self.response(event.response, "failed")?;
@@ -256,43 +467,170 @@ impl State {
         Ok(Continue(()))
     }
 
-    fn response(&self, response: Option<Response>, status: &str) -> Result<Response, Error> {
+    fn add(&mut self, event: Event<'_>, stream: &mut Stream<'_>) -> Result<(), Error> {
+        let item = event.item.ok_or(Error::Protocol)?;
+        if event.output_index != Some(self.slots.len())
+            || self.slots.len() == ITEM_LIMIT
+            || !valid_id(&item.id)
+            || self.slots.iter().any(|slot| slot.id == item.id)
+            || !item.content.is_empty()
+            || !item.summary.is_empty()
+        {
+            return Err(Error::Protocol);
+        }
+        let status = get(&item.status);
+        let (body, core) = match item.kind.as_ref() {
+            "reasoning" if matches!(status, None | Some("in_progress")) => {
+                let body = Body::Reasoning {
+                    at: SummaryAt::Between,
+                    parts: 0,
+                    part: Text::default(),
+                    whole: Text::default(),
+                    record: None,
+                };
+                (body, Core::reasoning())
+            }
+            "message" if get(&item.role) == Some("assistant") && status == Some("in_progress") => {
+                let body = Body::Message {
+                    at: TextAt::Expected,
+                    text: Text::default(),
+                    meaningful: false,
+                };
+                (body, Core::message())
+            }
+            "function_call" if status == Some("in_progress") => {
+                let (Some(call_id), Some(name)) = (get(&item.call_id), get(&item.name)) else {
+                    return Err(Error::Protocol);
+                };
+                if !valid_id(call_id)
+                    || !valid_id(name)
+                    || item.arguments.as_ref().is_some_and(|a| a.bytes != 0)
+                {
+                    return Err(Error::Protocol);
+                }
+                let body = Body::Call {
+                    call_id: call_id.to_owned(),
+                    name: name.to_owned(),
+                    arguments: Text::default(),
+                    finished: false,
+                };
+                (body, Core::tool_call(call_id, name))
+            }
+            _ => return Err(Error::Protocol),
+        };
+        let core = stream.start(core).map_err(Error::Stopped)?;
+        // A text-only reply has one item; keep its slot as small as it is.
+        if self.slots.capacity() == 0 {
+            self.slots.reserve_exact(1);
+        }
+        self.slots.push(Slot {
+            id: item.id.into_owned(),
+            core,
+            done: false,
+            body,
+        });
+        Ok(())
+    }
+
+    fn response<'a>(
+        &self,
+        response: Option<Response<'a>>,
+        status: &str,
+    ) -> Result<Response<'a>, Error> {
         let response = response.ok_or(Error::Protocol)?;
         if self.phase == Phase::Start || response.id != self.response || response.status != status {
             return Err(Error::Protocol);
         }
         Ok(response)
     }
+}
 
-    fn is_reasoning(&self, item: &Item) -> bool {
-        item.kind == "reasoning"
-            && self.reasoning.as_ref() == Some(&item.id)
-            && matches!(item.status.as_deref(), None | Some("completed"))
-            && item.content.is_empty()
-    }
-
-    fn check_message(&self, item: &Item) -> Result<(), Error> {
-        if item.kind != "message"
-            || item.id != self.message
-            || item.role.as_deref() != Some("assistant")
-            || item.status.as_deref() != Some("completed")
-        {
-            return Err(Error::Protocol);
-        }
-        let [part] = item.content.as_slice() else {
-            return Err(Error::Protocol);
-        };
-        self.check_part(part)
-    }
-
-    fn check_part(&self, part: &Part) -> Result<(), Error> {
-        if part.kind != "output_text" || part.text.as_ref() != Some(&self.output) {
-            return Err(Error::Protocol);
-        }
-        Ok(())
+/// The open item an event names by output index and item id.
+fn slot<'s>(slots: &'s mut [Slot], index: Option<usize>, id: &str) -> Result<&'s mut Slot, Error> {
+    match index.and_then(|index| slots.get_mut(index)) {
+        Some(slot) if !slot.done && slot.id == id => Ok(slot),
+        _ => Err(Error::Protocol),
     }
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
+/// The reasoning item a summary event names, with its Core id. The event
+/// must name the item's current part.
+fn reasoning<'s>(
+    slots: &'s mut [Slot],
+    event: &Event<'_>,
+) -> Result<(ItemId, &'s mut Body), Error> {
+    let slot = slot(slots, event.output_index, &event.item_id)?;
+    match &slot.body {
+        Body::Reasoning { parts, .. }
+            if event.summary_index == Some(*parts) && *parts < ITEM_LIMIT =>
+        {
+            Ok((slot.core, &mut slot.body))
+        }
+        _ => Err(Error::Protocol),
+    }
+}
+
+/// Counts a delta against the output limit before any of it is used.
+fn admit(output: &mut usize, delta: &str) -> Result<(), Error> {
+    if delta.is_empty() {
+        return Err(Error::Protocol);
+    }
+    if delta.len() > OUTPUT_LIMIT - *output {
+        return Err(Error::Limit);
+    }
+    *output += delta.len();
+    Ok(())
+}
+
+fn same_text(part: &Part<'_>, text: &Text) -> bool {
+    part.kind == "output_text" && part.text.as_ref() == Some(text)
+}
+
+/// Checks a finished item's snapshot against what was streamed for it.
+fn check(slot: &Slot, item: &Item<'_>, status: &str) -> Result<(), Error> {
+    let fine = item.id == slot.id
+        && match &slot.body {
+            Body::Message { text, .. } => {
+                item.kind == "message"
+                    && get(&item.role) == Some("assistant")
+                    && get(&item.status) == Some(status)
+                    && matches!(item.content.as_slice(), [part] if same_text(part, text))
+            }
+            Body::Reasoning {
+                parts,
+                whole,
+                record,
+                ..
+            } => {
+                let mut summary = Text::default();
+                for (index, part) in item.summary.iter().enumerate() {
+                    if index > 0 {
+                        summary.append(SEPARATOR);
+                    }
+                    summary.append(&part.text);
+                }
+                item.kind == "reasoning"
+                    && matches!(get(&item.status), None | Some("completed"))
+                    && item.content.is_empty()
+                    && item.summary.len() == *parts
+                    && item.summary.iter().all(|part| part.kind == "summary_text")
+                    && summary == *whole
+                    && record.as_ref().is_none_or(|record| {
+                        record.encrypted.as_deref() == get(&item.encrypted_content)
+                    })
+            }
+            Body::Call {
+                call_id,
+                name,
+                arguments,
+                ..
+            } => {
+                item.kind == "function_call"
+                    && get(&item.status) == Some(status)
+                    && get(&item.call_id) == Some(call_id)
+                    && get(&item.name) == Some(name)
+                    && item.arguments.as_ref() == Some(arguments)
+            }
+        };
+    if fine { Ok(()) } else { Err(Error::Protocol) }
 }
