@@ -1,0 +1,364 @@
+# Configuration
+
+This area covers settings files and their precedence, environment
+variables, which settings a project may supply, first-run setup and
+health checks. The layering and write rules are set out in
+[configuration](../target-architecture.md#configuration). Where settings
+live is part of the open data-location decision under
+[sessions and persistence](../target-architecture.md#sessions-and-persistence).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| CFG-001 | Layered settings with clear precedence | ✓ | 04 | Planned |
+| CFG-002 | Project settings limited to safe keys | ✓ | 07 | Planned |
+| CFG-003 | Relocatable user directory |  | 06 | Planned |
+| CFG-004 | Platform-conventional data locations |  | 06 | Research required |
+| CFG-005 | Environment variable overrides | ✓ | 04 | Planned |
+| CFG-006 | Settings validation with suggestions | ✓ | 04 | Planned |
+| CFG-007 | Published settings schema |  | 12 | Planned |
+| CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
+| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Planned |
+| CFG-010 | Settings file permission hardening |  | 09 | Planned |
+| CFG-011 | Experimental feature switches |  | 13 | Deferred |
+| CFG-012 | Settings stored per session |  | 06 | Planned |
+| CFG-013 | Additional workspace directories |  | 09 | Planned |
+| CFG-014 | Offline mode and disclosed network activity |  | 08 | Planned |
+| CFG-015 | Guided first-run setup | ✓ | 07 | Planned |
+| CFG-016 | Health checks | ✓ | 12 | Planned |
+| CFG-017 | Declared project checks |  | 14 | Planned |
+| CFG-018 | One project identity across worktrees and links |  | 09 | Planned |
+
+## CFG-001 · Layered settings with clear precedence
+
+- **Need.** Users must be able to predict which value applies when it is
+  set in several places.
+- **Behaviour.** Settings combine, from lowest to highest: built-in
+  defaults, user settings, project settings, local untracked overrides,
+  environment variables and command-line flags. Objects merge key by
+  key, and lists of resources combine and keep their origin. The home
+  folder is never treated as a project.
+- **Scope.** Every setting. (Not included: which project keys are
+  allowed, CFG-002.)
+- **Depends on.** —
+- **Acceptance.**
+  1. With a value at every layer, the flag wins, and removing layers from
+     the top reveals each lower layer in order.
+  2. Objects merge key by key; resource lists combine, and each entry
+     keeps the layer it came from.
+  3. Running in the home folder reads no project settings from it.
+  4. Help and version read no settings files.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-002 · Project settings limited to safe keys
+
+- **Need.** Cloning a repository must not change how much authority
+  Axio has.
+- **Behaviour.** Project settings may set only an allowlist of keys that
+  are safe to share. Permission mode, approval rules, proxies, trust
+  defaults and credentials are honoured only from user scope. Project
+  settings apply only after the folder is trusted, and can narrow
+  permissions but never widen them.
+- **Scope.** Shareable project settings and local overrides.
+- **Depends on.** CFG-001, SEC-016
+- **Acceptance.**
+  1. A project file that sets the permission mode, a proxy or an approval
+     rule has those keys ignored, with one notice naming them.
+  2. Before the folder is trusted, its settings are listed but not
+     applied.
+  3. A project setting that would widen a permission has no effect; one
+     that narrows it applies.
+- **Verification.** Unit test; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## CFG-003 · Relocatable user directory
+
+- **Need.** Tests, portable setups and separate profiles need Axio's data
+  somewhere other than the default.
+- **Behaviour.** One environment variable moves the user directory that
+  holds settings, credentials, sessions and caches. Axio passes it on to
+  the child processes and agents it starts. Its name is part of the
+  [open data-location decision](../target-architecture.md#decisions).
+- **Scope.** Everything Axio stores for the user.
+- **Depends on.** —
+- **Acceptance.**
+  1. With the variable set to a temporary directory, a scripted run
+     writes nothing elsewhere in the home folder.
+  2. Child processes and delegated agents receive the same value.
+  3. Local commands honour it without creating the directory.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## CFG-004 · Platform-conventional data locations
+
+- **Need.** Users expect configuration, data, state and caches where
+  their platform keeps them, for backups and cleanup.
+- **Behaviour.** Axio either keeps one user directory or splits it into
+  each platform's conventional configuration, data, state and cache
+  locations. Either way, the locations are documented per platform.
+- **Scope.** Part of the data-location decision.
+- **Depends on.** CFG-003
+- **Acceptance.**
+  1. Each platform's locations are documented and reported by the health
+     check.
+  2. Deleting the cache loses no settings, credentials or sessions.
+- **Verification.** Unit test; manual check
+- **Stage.** 06 · **Status.** Research required: does Axio keep one user
+  directory or follow each platform's separate locations? This is part
+  of the
+  [data-location decision](../target-architecture.md#decisions). ·
+  **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## CFG-005 · Environment variable overrides
+
+- **Need.** Scripts and CI set options per process without editing
+  files.
+- **Behaviour.** Documented environment variables override the model,
+  provider, permission mode, limits and display settings for one
+  process. An invalid value stops start-up with exit code 2 and a
+  message naming the variable, the rejected value and the accepted values.
+- **Scope.** The documented variables, generated from the settings
+  schema.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. Each documented variable overrides its setting for one process only.
+  2. An invalid value exits with status 2 and names the variable and the
+     expected form.
+  3. Every variable appears in the reference generated from the schema.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-006 · Settings validation with suggestions
+
+- **Need.** A typo in a settings file should be caught, not ignored.
+- **Behaviour.** An unknown key is reported with its file, line and the
+  closest valid key, and has no effect. An invalid value is reported and
+  the default stays. Retired keys are accepted with a notice naming
+  their replacement. A file that does not parse is reported and never
+  overwritten.
+- **Scope.** User and project settings.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. A misspelt key is reported with file, line and the closest key.
+  2. An invalid value is reported and the default applies.
+  3. A retired key works and names its replacement.
+  4. Format migrations change only files Axio wrote and keep a backup;
+     otherwise Axio reports the change needed.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-007 · Published settings schema
+
+- **Need.** Editors can validate and complete settings files when given
+  a schema.
+- **Behaviour.** JSON Schemas for user and project settings are generated
+  from the same definition that drives validation, and published with
+  each release.
+- **Scope.** User and project settings.
+- **Depends on.** CFG-006
+- **Acceptance.**
+  1. CI fails if the published schema differs from the one generated.
+  2. Every settings example in the documentation validates against it.
+- **Verification.** Unit test
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-008 · Read and change settings from the command line
+
+- **Need.** Users and scripts should change settings without editing
+  files by hand.
+- **Behaviour.** A command gets, sets, unsets and lists settings, showing
+  each value's origin and scope. It works offline.
+- **Scope.** User, project and local scopes.
+- **Depends on.** CFG-001, CFG-009
+- **Acceptance.**
+  1. Getting a value shows the effective value and the layer and file it
+     came from.
+  2. Setting a value writes only the named scope and keeps every other
+     key.
+  3. An unknown key or invalid value is refused with the closest valid
+     key.
+  4. The command meets the local command launch budget and opens no
+     connection.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-009 · Safe concurrent settings writes
+
+- **Need.** Several sessions may save settings, credentials or trust
+  decisions at the same moment.
+- **Behaviour.** Writes take a lock across processes, keep unrelated
+  keys, and replace the file through a temporary file and rename with
+  private permissions. A file that does not parse is refused rather than
+  overwritten.
+- **Scope.** Settings, credentials and trust records.
+- **Depends on.** —
+- **Acceptance.**
+  1. Two processes setting different keys at once both persist.
+  2. A crash during a write leaves either the old or the new file.
+  3. New files are 0600 in a 0700 directory on Unix.
+  4. A file that does not parse is left untouched and reported.
+- **Verification.** Unit test
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## CFG-010 · Settings file permission hardening
+
+- **Need.** Settings that other users can write could change Axio's
+  authority.
+- **Behaviour.** If other users can write Axio's settings directory or
+  files, Axio removes that access and warns. If it cannot, it refuses
+  security-sensitive settings from those files.
+- **Scope.** The user directory.
+- **Depends on.** CFG-009
+- **Acceptance.**
+  1. A group-writable settings file becomes owner-only, with a notice
+     naming it.
+  2. A file Axio cannot correct has its permission and trust keys
+     ignored, with a warning.
+- **Verification.** Unit test; manual check
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## CFG-011 · Experimental feature switches
+
+- **Need.** Unfinished features may need testing by willing users.
+- **Behaviour.** Named switches would enable unfinished features
+  explicitly, hidden from normal help.
+- **Scope.** Unfinished features.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. A switched-off feature is unreachable.
+  2. Each switch is listed by a dedicated command.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Deferred: unfinished features stay out of
+  the default build, and protocol methods have their own opt-in.
+  Revisit when a feature needs field testing before it becomes the
+  default. · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## CFG-012 · Settings stored per session
+
+- **Need.** Resuming a session should continue with the same setup, even
+  if defaults changed.
+- **Behaviour.** Each session records its model, reasoning level, tools,
+  extensions, instructions and working directory. Resuming uses the
+  session's values.
+- **Scope.** Recorded as session log records.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. Resuming uses the session's model and reasoning level after the
+     default has changed.
+  2. Each change is a record in the session log.
+  3. Resuming from another directory says so.
+- **Verification.** Unit test; PTY script
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## CFG-013 · Additional workspace directories
+
+- **Need.** Tasks sometimes span a sibling repository or a shared folder.
+- **Behaviour.** Extra directories can be added, listed and removed for
+  file access. Their instructions and settings are not loaded.
+- **Scope.** File tools and containment roots.
+- **Depends on.** SEC-013
+- **Acceptance.**
+  1. An added directory is readable by tools, and writable under
+     workspace-write containment; removing it revokes both.
+  2. Its `AGENTS.md` and settings files are not loaded.
+  3. Added directories are listed in the status and context views.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## CFG-014 · Offline mode and disclosed network activity
+
+- **Need.** Users must know every network contact Axio makes and be able
+  to stop the ones they did not ask for.
+- **Behaviour.** By default Axio makes no background network contact. A
+  flag or variable also turns off update checks, catalogue refreshes and
+  downloads. Every network contact Axio can make is documented.
+- **Scope.** Every request through the network door.
+- **Depends on.** —
+- **Acceptance.**
+  1. In offline mode, a scripted session against a loopback provider
+     makes no other connection.
+  2. Each network door call declares a purpose, and a test fails if a
+     purpose is missing from the documented list.
+  3. With default settings and no prompt sent, Axio opens no connection.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Principles](../vision.md#principles)
+
+## CFG-015 · Guided first-run setup
+
+- **Need.** A new user should get from install to a first answer without
+  reading documentation.
+- **Behaviour.** With no model configured, the first frame shows an
+  inline setup: provider, model, then sign-in or key. Each answer is
+  saved when given, so an interrupted setup resumes where it stopped.
+  The setup can be run again later.
+- **Scope.** Interactive mode. Without a terminal Axio never prompts.
+- **Depends on.** PRV-043
+- **Acceptance.**
+  1. With no model configured, the first frame shows the setup, and
+     secrets are never echoed.
+  2. Ctrl+C at the key question and a relaunch resume at that question.
+  3. Without a terminal, Axio prints one stderr line naming the setup
+     command and exits with status 2.
+  4. A command reopens the setup later.
+- **Verification.** PTY script; unit test
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## CFG-016 · Health checks
+
+- **Need.** When something is wrong, users need to find out what and how
+  to fix it.
+- **Behaviour.** `axio doctor` checks installation, configuration,
+  credentials without printing them, sandbox availability, tool servers,
+  sessions, git, skills, themes and terminal capabilities. Each finding
+  has a fix. JSON output is available.
+- **Scope.** Local checks; provider calls only on request.
+- **Depends on.** CFG-006
+- **Acceptance.**
+  1. Each check reports pass, warning or failure, with a fix for every
+     non-pass.
+  2. No credential value appears in any output.
+  3. JSON output has one object per finding.
+  4. No provider is contacted unless the user asks.
+- **Verification.** Unit test; manual check
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## CFG-017 · Declared project checks
+
+- **Need.** To verify a change, Axio must know which commands check the
+  code and which files each covers.
+- **Behaviour.** Project settings can name check commands, such as build,
+  test and lint, with the paths they cover and a time limit. Because they
+  are repository-supplied commands, they apply only after the folder is
+  trusted. They run through the normal permission gate, and each result
+  is recorded.
+- **Scope.** Declaration and recording. (Not included: the fix loop,
+  RUN-050.)
+- **Depends on.** CFG-002, SEC-016, TOOL-014
+- **Acceptance.**
+  1. Declared checks are ignored until the folder is trusted.
+  2. A check runs through the process door and permission rules like any
+     command, and its command, exit code, duration and output digest are
+     recorded.
+  3. Axio reports which declared checks cover a set of changed files.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## CFG-018 · One project identity across worktrees and links
+
+- **Need.** The same repository reached through a symbolic link or a
+  linked worktree must find the right settings and trust, and a trust
+  decision must not leak to another folder.
+- **Behaviour.** Project roots, trust records and per-project state are
+  resolved from canonical paths. A linked worktree is recognised as part
+  of its repository. Axio never assumes the working directory is the
+  main checkout.
+- **Scope.** Project discovery, trust lookup and history.
+- **Depends on.** SEC-016
+- **Acceptance.**
+  1. Opening a repository through a symbolic link finds the same trust
+     record as its canonical path.
+  2. A linked worktree is listed under its repository, and trust is still
+     decided per path.
+  3. Paths in tool results and events are canonical.
+- **Verification.** Unit test
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)

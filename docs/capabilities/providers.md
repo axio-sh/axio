@@ -1,0 +1,1190 @@
+# Providers and models
+
+This area covers the wire formats Axio speaks, the providers it connects
+to, credentials and sign-in, the model registry, model selection and
+reasoning levels. The layering of wire format, provider, registry and
+router is set out in
+[providers and models](../target-architecture.md#providers-and-models).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| PRV-001 | Model registry with capability data | ✓ | 04 | Planned |
+| PRV-002 | Registry updates from a remote catalogue |  | 08 | Research required |
+| PRV-003 | Live model lists from provider endpoints |  | 08 | Planned |
+| PRV-004 | Interactive model picker | ✓ | 07 | Planned |
+| PRV-005 | Choose a model on the command line | ✓ | 07 | Planned |
+| PRV-006 | Saved default model | ✓ | 07 | Planned |
+| PRV-007 | Cycle through a short list of models |  | 13 | Planned |
+| PRV-008 | List models on the command line | ✓ | 07 | Planned |
+| PRV-009 | Switch model mid-session | ✓ | 07 | Planned |
+| PRV-010 | Models filtered by usable credentials |  | 13 | Planned |
+| PRV-011 | Router models chosen per request |  | 13 | Research required |
+| PRV-012 | Reasoning levels | ✓ | 08 | Planned |
+| PRV-013 | Faster service tier |  | 13 | Planned |
+| PRV-014 | Tool choice on the first request |  | 14 | Deferred |
+| PRV-015 | Side model for auxiliary jobs |  | 08 | Planned |
+| PRV-016 | Anthropic Messages | ✓ | 07 | Planned |
+| PRV-017 | OpenAI Responses | ✓ | 03 | Partially implemented |
+| PRV-018 | Chat Completions-compatible endpoints | ✓ | 08 | Planned |
+| PRV-019 | Per-vendor compatibility flags |  | 08 | Planned |
+| PRV-020 | Gemini |  | 08 | Planned |
+| PRV-021 | Google Interactions |  | 13 | Planned |
+| PRV-022 | Gemini on Google Vertex AI |  | 13 | Planned |
+| PRV-023 | Azure OpenAI Responses |  | 13 | Planned |
+| PRV-024 | Amazon Bedrock Converse |  | 13 | Planned |
+| PRV-025 | Mistral |  | 13 | Planned |
+| PRV-026 | Hosted model gateways |  | 13 | Planned |
+| PRV-027 | Upstream routing preferences for gateways |  | 13 | Planned |
+| PRV-028 | Remote backends that speak normalised events |  | 14 | Deferred |
+| PRV-029 | Preset providers |  | 13 | Planned |
+| PRV-030 | User-defined model endpoints | ✓ | 08 | Planned |
+| PRV-031 | Per-model overrides |  | 08 | Planned |
+| PRV-032 | Local llama.cpp servers |  | 08 | Planned |
+| PRV-033 | OpenRouter |  | 13 | Planned |
+| PRV-034 | Ollama hosted models |  | 13 | Deferred |
+| PRV-035 | Custom request headers |  | 08 | Planned |
+| PRV-036 | Proxies and custom certificate authorities | ✓ | 07 | Planned |
+| PRV-037 | Streaming through a credential-holding backend |  | 14 | Deferred |
+| PRV-038 | Deferred provider responses |  | 14 | Deferred |
+| PRV-039 | Image generation models |  | 14 | Deferred |
+| PRV-040 | Classifier and decision models |  | 14 | Deferred |
+| PRV-041 | API keys | ✓ | 07 | Planned |
+| PRV-042 | Credentials from environment references or helper commands |  | 08 | Planned |
+| PRV-043 | Sign-in and sign-out | ✓ | 07 | Planned |
+| PRV-044 | Secure credential storage | ✓ | 07 | Planned |
+| PRV-045 | Credential source precedence |  | 08 | Planned |
+| PRV-046 | Safe token refresh | ✓ | 08 | Planned |
+| PRV-047 | Credential status |  | 08 | Planned |
+| PRV-048 | Ambient cloud credentials |  | 13 | Planned |
+| PRV-049 | Sign-in through any host |  | 10 | Planned |
+| PRV-050 | Account sign-in for a hosted gateway |  | 14 | Deferred |
+| PRV-051 | Plan-aware model defaults |  | 14 | Deferred |
+| PRV-052 | Sign in with an OpenAI subscription |  | 08 | Research required |
+| PRV-053 | Sign in with an OpenAI account for API access |  | 08 | Research required |
+| PRV-054 | Sign in with an Anthropic subscription |  | 08 | Research required |
+| PRV-055 | Sign in with a GitHub subscription |  | 13 | Research required |
+| PRV-056 | Sign in with a Google subscription |  | 13 | Research required |
+| PRV-057 | Sign in with a xAI subscription |  | 13 | Research required |
+| PRV-058 | Sign in with a Moonshot AI subscription |  | 13 | Research required |
+| PRV-059 | Sign in with a Meta subscription |  | 13 | Research required |
+| PRV-060 | Coding-plan API keys |  | 13 | Planned |
+| PRV-061 | Subscription usage limits |  | 13 | Planned |
+| PRV-062 | Retry without unsupported provider-hosted tools |  | 14 | Deferred |
+| PRV-063 | Usage-limit errors with reset times |  | 08 | Planned |
+| PRV-064 | Raw tool input for large bodies |  | 13 | Research required |
+| PRV-065 | Disclosed local routing for cheap steps |  | 14 | Research required |
+
+## PRV-001 · Model registry with capability data
+
+- **Need.** Every part of Axio needs the same answer to what a model can
+  do and what it costs.
+- **Behaviour.** A versioned catalogue bundled with the binary records
+  each model's provider, context window, output limit, input kinds,
+  reasoning levels, cache lifetime, prices including cache reads and
+  writes, and compatibility flags. All capability questions go through
+  it. Users can override entries (PRV-031).
+- **Scope.** Bundled data and lookups. (Not included: remote refresh,
+  PRV-002.)
+- **Depends on.** —
+- **Acceptance.**
+  1. Lookups make no network request, and help, version and other local
+     commands do not load the registry.
+  2. A question about images, context window or reasoning levels returns
+     the registry's value or an explicit unknown.
+  3. A catalogue with a newer format version is refused with a clear
+     error.
+  4. Every built-in provider's default model has a complete entry,
+     checked by a unit test.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-002 · Registry updates from a remote catalogue
+
+- **Need.** New models and price changes appear faster than releases.
+- **Behaviour.** If adopted, the registry can be refreshed on request or
+  on a schedule. Refresh is off by default. Updates are signed and carry
+  a minimum client version, and they never change the model or price of
+  a running session without notice.
+- **Scope.** Registry data only, never code.
+- **Depends on.** PRV-001, CFG-014
+- **Acceptance.**
+  1. With refresh off, Axio never contacts a catalogue host, checked
+     with a fixture that denies network access.
+  2. An update with a bad signature or a higher minimum client version is
+     ignored with a notice.
+  3. A refresh never changes the selected model of an open session.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Research required: should Axio fetch
+  catalogue updates at all, and if so from which host, signed with which
+  key, and how does the client-version gate work? ·
+  **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+
+## PRV-003 · Live model lists from provider endpoints
+
+- **Need.** Local servers and aggregators serve models the bundled
+  registry cannot know.
+- **Behaviour.** For providers that publish a model list, Axio fetches
+  it in the background and caches it. Lookups read the cache and never
+  wait on the network.
+- **Scope.** Local servers, aggregators and gateways.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. Launch sends no list request; the first is made when the picker
+     opens or the list command runs.
+  2. The picker opens from cached data without waiting for the request.
+  3. A failed request keeps the last cached list and says so.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## PRV-004 · Interactive model picker
+
+- **Need.** Users choose models by name and capability, not by
+  memorising identifiers.
+- **Behaviour.** A searchable inline picker lists models by provider with
+  context size, reasoning levels and labels such as local or needs
+  sign-in. Choosing an unconfigured provider starts its key or sign-in
+  prompt. The choice applies to the session.
+- **Scope.** Terminal host; protocol clients use the same data.
+- **Depends on.** PRV-001, PRV-043
+- **Acceptance.**
+  1. Typing filters a list of 500 models within 16 ms.
+  2. A choice is recorded as a model change and the next request uses it.
+  3. Choosing a provider without credentials opens its prompt inline and
+     returns to the picker afterwards.
+- **Verification.** Unit test; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-005 · Choose a model on the command line
+
+- **Need.** Scripts and quick runs need a model without opening a picker.
+- **Behaviour.** A launch flag accepts an exact id, a provider and id, a
+  unique partial match, and an optional reasoning-level suffix. When an
+  id exists at several providers, the one with usable credentials is
+  preferred and named.
+- **Scope.** Interactive and headless runs. The flag's name follows the
+  Stage 03 interface design.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. An exact id selects that model.
+  2. An ambiguous partial match exits with status 2 and lists the
+     candidates.
+  3. A reasoning suffix the model does not support is clamped to the
+     nearest level with a notice.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-006 · Saved default model
+
+- **Need.** Users should not choose a model every time.
+- **Behaviour.** The chosen model is saved as the default, also per
+  provider. A flag, an environment variable or a session-only choice
+  overrides it for one run without changing it.
+- **Scope.** User settings.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. A model chosen in the picker becomes the default for new sessions.
+  2. A flag or environment override applies to one run and leaves the
+     saved value unchanged.
+  3. A resumed session keeps its own model, not the new default.
+- **Verification.** Unit test; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## PRV-007 · Cycle through a short list of models
+
+- **Need.** Users who switch between a few models want one key, not a
+  picker.
+- **Behaviour.** A key steps through a user-defined list of models, each
+  given as an exact id, a partial match or a pattern, with an optional
+  reasoning level.
+- **Scope.** Terminal host.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. With three entries, the key steps through them in order and wraps,
+     recording each change.
+  2. An entry that matches no model is reported when settings load.
+- **Verification.** Unit test; PTY script
+- **Stage.** 13 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## PRV-008 · List models on the command line
+
+- **Need.** Scripts and users need to see which models are available.
+- **Behaviour.** A command lists registry models with provider, context
+  window and whether credentials are configured. It can filter and write
+  JSON.
+- **Scope.** Local data only, unless the user asks for live lists.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. The command makes no network request by default.
+  2. A filter narrows the list, and JSON output has one object per model.
+  3. It meets the local command launch budget of 20 ms at p95 on Linux
+     and macOS.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+
+## PRV-009 · Switch model mid-session
+
+- **Need.** A task may start on one model and finish better on another.
+- **Behaviour.** The model or provider can change between turns. History
+  is converted explicitly: reasoning from another model is dropped, tool
+  call ids are rewritten and missing results are filled with a marker.
+  The change is recorded.
+- **Scope.** Every supported wire format.
+- **Depends on.** PRV-001, PRV-016, PRV-017
+- **Acceptance.**
+  1. A switch between two wire formats produces a request that a scripted
+     provider validating that format accepts.
+  2. Another model's reasoning is absent from the new request, and tool
+     call ids are valid for the new format.
+  3. The log reproduces the requests before and after the switch.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-010 · Models filtered by usable credentials
+
+- **Need.** Long lists of models the user cannot use are noise.
+- **Behaviour.** Lists can be limited to models whose provider has
+  configured credentials or needs none.
+- **Scope.** Picker and list command.
+- **Depends on.** PRV-047
+- **Acceptance.**
+  1. With the filter on, only models from configured or keyless
+     providers are listed.
+  2. Filtering reads configuration only and makes no request.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-011 · Router models chosen per request
+
+- **Need.** Some users want a virtual model that picks a cheaper or
+  stronger model per request.
+- **Behaviour.** A selectable virtual model chooses a model and reasoning
+  level for each request. Both the choice and the model actually used
+  are recorded and shown.
+- **Scope.** Never crosses a local-only setting.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. Every routed request records the router's choice and the model it
+     was sent to.
+  2. A session configured to stay local never routes to a hosted model.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Research required: how should a router
+  choose per request, and how does Axio show each choice so routing is
+  never silent? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-012 · Reasoning levels
+
+- **Need.** Users trade speed and cost against depth, with one scale
+  whatever the provider.
+- **Behaviour.** One scale from off to maximum is mapped to each
+  provider's reasoning settings or token budget. The level is chosen by
+  flag, command, key or setting and clamped to what the model supports.
+- **Scope.** Every wire format with reasoning controls.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. Each level encodes to the documented field and value for each
+     supported wire format.
+  2. An unsupported level is clamped to the nearest supported one, and
+     the status shows the level used.
+  3. A change mid-session is recorded and applies from the next request.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+
+## PRV-013 · Faster service tier
+
+- **Need.** Some providers offer a faster tier at a higher price.
+- **Behaviour.** A toggle requests the faster tier for models that offer
+  it. If the provider does not confirm the tier, Axio says so. If it
+  refuses, Axio sends the request once at standard speed and says so.
+- **Scope.** Providers that document a tier field.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. With the toggle on, requests to supported models carry the tier
+     field, and other requests do not.
+  2. An unconfirmed tier produces a notice; a refusal produces one
+     standard-speed resend and a notice.
+  3. Cost uses the tier's price.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-014 · Tool choice on the first request
+
+- **Need.** Some workflows want the first step to call a tool, or not.
+- **Behaviour.** A setting forces tool use on or off for the first
+  request of a turn.
+- **Scope.** Providers with a tool-choice field.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. The setting encodes into each wire format's tool-choice field.
+  2. Later requests in the turn are unaffected.
+- **Verification.** Unit test
+- **Stage.** 14 · **Status.** Deferred: no planned feature needs it.
+  Revisit if a mode such as read-only planning measurably benefits. ·
+  **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-015 · Side model for auxiliary jobs
+
+- **Need.** Titles, summaries and reviews do not need the main model.
+- **Behaviour.** A configurable side model handles auxiliary jobs. With
+  none configured, the main model is used. No model names are built in.
+  Every side request is disclosed (RUN-053).
+- **Scope.** Titles, summaries, compaction and reviews.
+- **Depends on.** PRV-001, RUN-053
+- **Acceptance.**
+  1. With a side model set, title requests go to it and are labelled.
+  2. Without one, the main model is used.
+  3. A session configured to stay local never sends side jobs to a
+     hosted model.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-016 · Anthropic Messages
+
+- **Need.** Anthropic models are widely used for coding.
+- **Behaviour.** Axio streams the Anthropic Messages API with tools,
+  thinking blocks and their signatures, redacted thinking, cache control
+  and effort settings.
+- **Scope.** The wire format and the Anthropic provider. This is the
+  second wire format for Stage 07; which provider comes first is a
+  Stage 03 decision.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. A synthetic stream split at every byte boundary decodes to the same
+     normalised events.
+  2. Thinking blocks, signatures and redacted thinking are kept opaque
+     and returned unchanged to the same model.
+  3. Cache markers sit at stable prefix boundaries, and the prefix bytes
+     are identical across requests in a session.
+  4. Errors are classified from status codes and structured error types
+     before message text.
+- **Verification.** Unit test; scripted provider fixture; live run
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-017 · OpenAI Responses
+
+- **Need.** OpenAI models and many compatible servers use the Responses
+  API.
+- **Behaviour.** Axio streams the Responses API with reasoning summaries,
+  encrypted reasoning replay, prompt cache keys and tool calls, against
+  the official endpoint or a compatible server.
+- **Scope.** The wire format and the OpenAI provider.
+- **Depends on.** —
+- **Acceptance.**
+  1. A bounded text request is encoded with streaming on and storage off,
+     and a streamed text response split at any byte boundary decodes,
+     with optional usage.
+  2. Unknown events, out-of-order events and malformed frames are
+     rejected without exposing the raw payload.
+  3. Tool calls, reasoning summaries and encrypted reasoning replay are
+     encoded and decoded.
+  4. A prompt cache key is sent and the request prefix is byte-stable.
+  5. Requests run over the transport and can be cancelled at every
+     connection phase.
+- **Verification.** Unit test; scripted provider fixture; live run
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
+  hold offline. Evidence: `crates/axio-openai/src/tests.rs`
+  `bounded_text_request`, `split_unicode_deltas_and_optional_usage`,
+  `rejects_wrong_identity_order_and_actions` and
+  `rejects_malformed_frames_and_duplicate_sequence_numbers` ·
+  **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
+
+## PRV-018 · Chat Completions-compatible endpoints
+
+- **Need.** Most third-party and local model servers speak a Chat
+  Completions-compatible API.
+- **Behaviour.** One adapter streams text and tool calls from any
+  compatible endpoint. Differences between vendors are handled by flags
+  (PRV-019).
+- **Scope.** Hosted vendors, gateways and local servers.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. Text and tool calls stream from a scripted compatible server,
+     including tool arguments split across chunks.
+  2. A local server on a loopback address works without a key.
+  3. Errors are classified into the shared failure classes.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-019 · Per-vendor compatibility flags
+
+- **Need.** Near-compatible vendors differ in roles, field names,
+  reasoning dialects, strict tools and caching.
+- **Behaviour.** Typed flags per wire format override what Axio would
+  otherwise detect, so a near-compatible vendor works without new code.
+- **Scope.** Registry and user configuration.
+- **Depends on.** PRV-018
+- **Acceptance.**
+  1. Each flag has a fixture showing its effect on the encoded request.
+  2. An unknown flag is refused with the closest valid name.
+- **Verification.** Unit test
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-020 · Gemini
+
+- **Need.** Google's Gemini models are a major option.
+- **Behaviour.** Axio streams the Gemini API with thinking budgets or
+  levels, thought signatures and function calling.
+- **Scope.** The wire format and the Google provider.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. A synthetic stream split at every byte boundary decodes to the same
+     normalised events.
+  2. Thought signatures are returned unchanged to the same model.
+  3. Tool schemas are converted to what Gemini accepts, and unsupported
+     schema features are reported when tools load, not at request time.
+- **Verification.** Unit test; scripted provider fixture; live run
+- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+
+## PRV-021 · Google Interactions
+
+- **Need.** Google offers a stateless Interactions API, also used by some
+  plan sign-ins.
+- **Behaviour.** Axio sends stateless Interactions requests and reduces
+  the streamed events to normalised events.
+- **Scope.** The wire format only.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. Each request carries the full context and no server-side state.
+  2. A synthetic stream decodes to the same events at every byte split.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-022 · Gemini on Google Vertex AI
+
+- **Need.** Organisations reach Gemini through Google Cloud.
+- **Behaviour.** Gemini models are used on Vertex AI with an API key or
+  application default credentials, plus a project and location.
+- **Scope.** The provider; the wire format is PRV-020.
+- **Depends on.** PRV-020, PRV-048
+- **Acceptance.**
+  1. The endpoint is derived from the configured project and location.
+  2. Synthetic application default credentials sign requests with no key
+     stored.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-023 · Azure OpenAI Responses
+
+- **Need.** Organisations host OpenAI models on Azure.
+- **Behaviour.** Axio calls the Responses API on Azure resources, with
+  base URL normalisation, an API version and deployment names.
+- **Scope.** The provider; the wire format is PRV-017.
+- **Depends on.** PRV-017
+- **Acceptance.**
+  1. Each documented form of a resource URL normalises to the same
+     endpoint.
+  2. A model maps to its deployment name, and the API version is sent.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-024 · Amazon Bedrock Converse
+
+- **Need.** Organisations reach models through Amazon Bedrock.
+- **Behaviour.** Axio streams Bedrock ConverseStream with SigV4 signing,
+  redacted reasoning and a fallback when strict tool schemas are refused.
+- **Scope.** The wire format and provider.
+- **Depends on.** PRV-048
+- **Acceptance.**
+  1. Request signatures match the published SigV4 test vectors.
+  2. A synthetic event stream decodes to normalised events.
+  3. When strict tools are refused, Axio resends once without them and
+     says so.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-025 · Mistral
+
+- **Need.** Mistral's models are a common European option.
+- **Behaviour.** Axio streams Mistral's chat API with strict tool
+  support, through the compatible adapter where it suffices.
+- **Scope.** The provider and any flags it needs.
+- **Depends on.** PRV-018, PRV-019
+- **Acceptance.**
+  1. A synthetic stream with text and two tool calls decodes into the
+     same normalised text, tool-call and completion events as the
+     equivalent Chat Completions stream.
+  2. Strict tool schemas are sent when the model supports them.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-026 · Hosted model gateways
+
+- **Need.** A hosted gateway lets one credential reach many providers'
+  models.
+- **Behaviour.** A gateway is configured as a provider over the wire
+  format it speaks, including a gateway endpoint run locally. No gateway
+  is a default.
+- **Scope.** Gateways that speak a supported wire format.
+- **Depends on.** PRV-030, PRV-003
+- **Acceptance.**
+  1. A gateway configured as an endpoint lists its models and streams a
+     reply from a scripted gateway.
+  2. The default configuration sends nothing to any gateway.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-027 · Upstream routing preferences for gateways
+
+- **Need.** Gateway users may need to prefer or exclude upstream
+  providers, for cost or data handling.
+- **Behaviour.** Requests to an aggregating gateway can carry an ordered
+  list of preferred upstream providers and forbid fallback.
+- **Scope.** Gateways that document such fields.
+- **Depends on.** PRV-026
+- **Acceptance.**
+  1. Preferences encode into the gateway's documented request fields.
+  2. With fallback forbidden, a reply reported from an unlisted upstream
+     is flagged.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-028 · Remote backends that speak normalised events
+
+- **Need.** One backend could front any model if it accepted Axio's
+  normalised context and streamed normalised events back.
+- **Behaviour.** A provider would post the normalised context to a
+  server and stream normalised events from it.
+- **Scope.** Remote backends.
+- **Depends on.** AUT-012
+- **Acceptance.**
+  1. The posted context equals what the log records.
+  2. Streamed events pass the same validation as local ones.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: in practice this serves one
+  vendor's hosted service. Axio's own protocol covers remote hosts later.
+  Revisit if an open specification for such backends appears. ·
+  **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## PRV-029 · Preset providers
+
+- **Need.** Users should only need a key to use a known provider.
+- **Behaviour.** Known inference clouds, aggregators and regional
+  providers come preconfigured with base URLs, the environment variable
+  for their key and model lists, over the generic adapters.
+- **Scope.** Data in the registry, added incrementally from Stage 08.
+- **Depends on.** PRV-018, PRV-001
+- **Acceptance.**
+  1. Adding a key is the only step needed to use a preset provider.
+  2. Each preset has a fixture that checks its encoded request.
+  3. Presets are data, not code.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-030 · User-defined model endpoints
+
+- **Need.** Users run their own servers and private deployments.
+- **Behaviour.** Users define named endpoints that speak Chat
+  Completions, Responses or Anthropic Messages at any base URL, with
+  their own models and no key, a key, or a helper command.
+- **Scope.** User settings. Project settings cannot add credentials.
+- **Depends on.** PRV-018, PRV-017, PRV-016
+- **Acceptance.**
+  1. An endpoint in user settings appears in the picker with its models.
+  2. A keyless endpoint on a loopback address answers a scripted turn.
+  3. A key given as a reference resolves from the environment or a
+     helper and is never written to project settings.
+  4. A session configured to stay local uses only endpoints marked
+     local.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-031 · Per-model overrides
+
+- **Need.** Registry data can be wrong or missing for a model the user
+  runs.
+- **Behaviour.** Context window, output limit, tool and image support,
+  reasoning levels and extra request fields can be set or overridden per
+  model, including built-in ones.
+- **Scope.** User settings.
+- **Depends on.** PRV-001
+- **Acceptance.**
+  1. An override changes the registry answer and the encoded request.
+  2. An override for an unknown field is refused with the closest name.
+- **Verification.** Unit test
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-032 · Local llama.cpp servers
+
+- **Need.** Local models should need no manual model list.
+- **Behaviour.** Axio connects to a local llama.cpp server as a
+  compatible endpoint, lists its loaded and cached models, and reads
+  reasoning levels from the model's chat template where it can.
+- **Scope.** Built on PRV-030 and PRV-003.
+- **Depends on.** PRV-030, PRV-003
+- **Acceptance.**
+  1. Models reported by a scripted server appear in the picker.
+  2. When the template gives no reasoning levels, reasoning is off.
+  3. No request leaves the loopback address.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+
+## PRV-033 · OpenRouter
+
+- **Need.** OpenRouter gives access to many models with one account.
+- **Behaviour.** Models are used through OpenRouter with the cost it
+  reports per reply. A browser sign-in can create a key that the user
+  controls.
+- **Scope.** The provider and its sign-in.
+- **Depends on.** PRV-018, PRV-043
+- **Acceptance.**
+  1. The reported cost replaces Axio's estimate (RUN-041).
+  2. A scripted browser sign-in stores the created key in the credential
+     store, and sign-out removes it locally.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-034 · Ollama hosted models
+
+- **Need.** Ollama account holders want their hosted models listed.
+- **Behaviour.** Models from an Ollama account would be listed live and
+  used with the account key.
+- **Scope.** The hosted service. Local Ollama servers already work as
+  compatible endpoints.
+- **Depends on.** PRV-030, PRV-003
+- **Acceptance.**
+  1. Models are listed from the account.
+  2. Requests use the account key.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Deferred: the hosted models are reachable
+  as a compatible endpoint with a key (PRV-030). A dedicated provider
+  waits for user demand. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-035 · Custom request headers
+
+- **Need.** Some deployments need extra headers for routing,
+  attribution or access.
+- **Behaviour.** Extra headers can be configured, with values taken from
+  the environment. An extension can make a final change to headers
+  before dispatch. Reserved headers, such as authorisation and Axio's
+  client identity, cannot be overridden.
+- **Scope.** Per provider and per endpoint.
+- **Depends on.** PRV-030
+- **Acceptance.**
+  1. A configured header appears on requests, with its environment value
+     read at request time.
+  2. An attempt to set a reserved header is refused when settings load.
+  3. Header values are redacted in diagnostics.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-036 · Proxies and custom certificate authorities
+
+- **Need.** Corporate networks require proxies and their own certificate
+  authorities.
+- **Behaviour.** Every model and tool client honours HTTP and HTTPS
+  proxy settings and their exclusions, and can trust additional or
+  replacement certificate authorities. All of it goes through the
+  network door.
+- **Scope.** Model providers, web tools and tool servers over HTTP.
+- **Depends on.** —
+- **Acceptance.**
+  1. With `HTTPS_PROXY` set to a loopback proxy, every provider request
+     passes through it, and hosts in `NO_PROXY` do not.
+  2. A loopback provider with a private certificate authority works when
+     that authority is configured and fails with a certificate error
+     when it is not.
+  3. Proxy credentials never appear in logs or diagnostics.
+- **Verification.** Scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## PRV-037 · Streaming through a credential-holding backend
+
+- **Need.** A browser or thin client cannot hold provider keys.
+- **Behaviour.** The client would stream model events through an
+  application backend that holds the credentials.
+- **Scope.** Remote clients.
+- **Depends on.** AUT-024
+- **Acceptance.**
+  1. The client never receives a credential.
+  2. Cancelling in the client cancels the backend request.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: browser and thin clients come
+  later. Revisit with remote clients. · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## PRV-038 · Deferred provider responses
+
+- **Need.** Some providers can run a request in the background and
+  return the result later.
+- **Behaviour.** Axio would start such a request, fetch it later and
+  cancel it through a durable handle.
+- **Scope.** Providers with background responses.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A handle survives a restart and fetches the result once.
+  2. Cancelling the handle cancels the provider job.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: no planned feature needs it.
+  Revisit with the background service. · **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## PRV-039 · Image generation models
+
+- **Need.** Some tasks need generated images.
+- **Behaviour.** Scripts and tools would call image models as an
+  operation separate from chat.
+- **Scope.** Extensions.
+- **Depends on.** —
+- **Acceptance.**
+  1. The call is disclosed and its cost counted.
+  2. Images are written only where the user permits.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: outside a coding agent's first
+  releases. Revisit on user demand, through extensions. ·
+  **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## PRV-040 · Classifier and decision models
+
+- **Need.** Scripts may want a cheap yes, no or score from a model.
+- **Behaviour.** Scripts would call a model that returns a choice, score
+  or boolean with probabilities.
+- **Scope.** Extensions and scripts.
+- **Depends on.** —
+- **Acceptance.**
+  1. The result follows a declared schema.
+  2. The call is disclosed and its cost counted.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: no planned feature needs it.
+  Revisit with scripted workflows. · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## PRV-041 · API keys
+
+- **Need.** Most providers authenticate with an API key.
+- **Behaviour.** A key can be saved without echo, read from the
+  provider's documented environment variable, or passed for one run
+  without being stored. Stage 03 starts with the environment variable.
+- **Scope.** Every key-based provider.
+- **Depends on.** PRV-044
+- **Acceptance.**
+  1. Key entry never echoes, and a stalled paste is wiped.
+  2. A key from the documented environment variable works with nothing
+     stored.
+  3. A key passed for one run is not found anywhere in the user
+     directory afterwards.
+  4. Keys never appear in logs, events or diagnostics.
+- **Verification.** Unit test; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## PRV-042 · Credentials from environment references or helper commands
+
+- **Need.** Users keep secrets in password managers and the environment,
+  not in Axio's files.
+- **Behaviour.** A configured credential may be a literal, an
+  environment reference, or the output of a helper command. Helpers run
+  without a shell, through the process door, with a timeout. Their output
+  is cached for a configured time and refreshed.
+- **Scope.** Every provider credential.
+- **Depends on.** PRV-044
+- **Acceptance.**
+  1. A helper's output is used as the key and the helper does not run
+     again within its cache time.
+  2. Arguments are passed as a list; shell metacharacters stay literal.
+  3. A failing or slow helper fails the request with the authentication
+     class, names the helper and does not print its output.
+- **Verification.** Unit test
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-043 · Sign-in and sign-out
+
+- **Need.** Users need one place to connect and disconnect providers.
+- **Behaviour.** Commands sign in with a pasted key, a browser
+  authorisation or a device code for machines without a browser, and
+  sign out locally with optional revocation at the provider. Browser and
+  device sign-in are used only where the provider permits third-party
+  clients.
+- **Scope.** Every provider Axio supports.
+- **Depends on.** PRV-044
+- **Acceptance.**
+  1. A pasted key is stored; sign-out removes it, and status then
+     reports the provider as not configured.
+  2. A device-code sign-in shows the code and address and completes
+     against a scripted authorisation server.
+  3. Remote revocation is attempted only on request, and its failure
+     never blocks local removal.
+  4. Without a terminal, sign-in never prompts: it prints one line naming
+     the setup command and exits with status 2.
+- **Verification.** Unit test; PTY script; scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## PRV-044 · Secure credential storage
+
+- **Need.** Stored credentials must be hard to read by others and safe
+  from concurrent writers.
+- **Behaviour.** Credentials go to the operating system's keychain where
+  available, otherwise to a private file written atomically under a
+  lock. Its location follows the
+  [open data-location decision](../target-architecture.md#decisions).
+- **Scope.** Keys and tokens for every provider.
+- **Depends on.** —
+- **Acceptance.**
+  1. On macOS and Windows, a saved key is found in the system keychain.
+  2. The fallback file is mode 0600 in a 0700 directory and is replaced
+     through a temporary file and rename.
+  3. Two processes saving credentials for different providers at once
+     both persist.
+- **Verification.** Unit test; manual check
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## PRV-045 · Credential source precedence
+
+- **Need.** When a key exists in several places, users must know which
+  one is used.
+- **Behaviour.** A documented order applies per provider: a value for
+  one run, then the environment, then the saved credential, then an
+  ambient cloud chain. A failed refresh never falls back to another
+  credential silently.
+- **Scope.** Every provider.
+- **Depends on.** PRV-041, PRV-044
+- **Acceptance.**
+  1. With both an environment key and a saved key, the environment key
+     is used, and status names its source.
+  2. A failed token refresh fails the request instead of switching to
+     another key.
+- **Verification.** Unit test
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## PRV-046 · Safe token refresh
+
+- **Need.** Concurrent sessions refreshing one token can invalidate each
+  other.
+- **Behaviour.** A token near expiry is refreshed once, under a lock
+  shared by every process. A rejected credential is refreshed once before
+  the request fails.
+- **Scope.** Every token-based credential.
+- **Depends on.** PRV-044
+- **Acceptance.**
+  1. Two processes with an expiring token produce one refresh, and both
+     use the new token.
+  2. A 401 response leads to one refresh and one resend; a second 401
+     fails with the authentication class.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-047 · Credential status
+
+- **Need.** Users and scripts need to know whether a provider is ready
+  without calling it.
+- **Behaviour.** A command reports for each provider whether it is
+  configured and from which source, without a network request. Its exit
+  status distinguishes ready, not ready and invalid configuration. An
+  explicit flag can print a fresh token for another tool.
+- **Scope.** Every provider.
+- **Depends on.** PRV-045
+- **Acceptance.**
+  1. The command makes no network request.
+  2. Exit statuses for ready, not ready and invalid are distinct and
+     documented.
+  3. No secret is printed unless the token flag is given, and then only
+     to stdout.
+- **Verification.** Unit test
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## PRV-048 · Ambient cloud credentials
+
+- **Need.** Cloud users already have credentials on their machine.
+- **Behaviour.** Cloud credential chains, such as AWS profiles, Google
+  application default credentials and workload identity, are used for
+  providers configured to use them, with no key stored.
+- **Scope.** Bedrock, Vertex AI and similar providers.
+- **Depends on.** PRV-045
+- **Acceptance.**
+  1. Synthetic profile and credential files sign requests with no stored
+     key.
+  2. Status names the ambient source.
+  3. Ambient credentials are used only for providers configured to use
+     them.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-049 · Sign-in through any host
+
+- **Need.** Editors and other clients must run sign-in in their own
+  interface.
+- **Behaviour.** Each sign-in step is an engine-to-host request: show a
+  code, open an address, ask for a value. A host can also receive the
+  authorisation redirect itself.
+- **Scope.** Protocol clients.
+- **Depends on.** PRV-043, AUT-014
+- **Acceptance.**
+  1. A protocol client completes a scripted device-code sign-in using
+     only protocol requests.
+  2. Withdrawing the request cancels the sign-in and stores nothing.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## PRV-050 · Account sign-in for a hosted gateway
+
+- **Need.** A gateway vendor's account could supply the gateway
+  credential, with team selection.
+- **Behaviour.** A device-code or platform identity sign-in would supply
+  the gateway credential.
+- **Scope.** One vendor's gateway.
+- **Depends on.** PRV-026, PRV-043
+- **Acceptance.**
+  1. Sign-in stores the credential in the credential store.
+  2. Team choice is recorded per provider.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: it only makes sense for a single
+  vendor's service, and gateways remain usable with keys (PRV-026).
+  Revisit if gateways adopt a shared sign-in standard. ·
+  **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-051 · Plan-aware model defaults
+
+- **Need.** Subscription users want defaults that their plan includes.
+- **Behaviour.** Axio would detect the models included in the account's
+  plan and default new sessions and side jobs to them.
+- **Scope.** Subscription providers.
+- **Depends on.** PRV-052, PRV-061
+- **Acceptance.**
+  1. The default model is one the plan includes.
+  2. The choice is shown and can be changed.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: it depends on subscription
+  sign-in, which needs research first (PRV-052 to PRV-059). Revisit after
+  that decision. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-052 · Sign in with an OpenAI subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 08 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-053 · Sign in with an OpenAI account for API access
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 08 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-054 · Sign in with an Anthropic subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 08 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-055 · Sign in with a GitHub subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 13 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-056 · Sign in with a Google subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 13 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-057 · Sign in with a xAI subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 13 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-058 · Sign in with a Moonshot AI subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 13 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-059 · Sign in with a Meta subscription
+
+- **Need.** People who pay for a provider's subscription want to use it
+  with Axio instead of a metered key.
+- **Behaviour.** Only where the provider documents sign-in for
+  third-party clients: Axio signs in through that documented flow,
+  identifies itself as Axio, refreshes tokens safely and keeps the
+  provider behind its own adapter.
+- **Scope.** Sign-in, refresh and requests for that provider.
+- **Depends on.** PRV-043, PRV-046
+- **Acceptance.**
+  1. The provider's published terms for third-party clients are recorded
+     before any implementation starts.
+  2. Sign-in completes against a scripted authorisation server.
+  3. Every request carries Axio's own client identity.
+- **Verification.** Scripted provider fixture; live run once authorised
+- **Stage.** 13 · **Status.** Research required. Open question: does the
+  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-060 · Coding-plan API keys
+
+- **Need.** Several model vendors, such as Z.AI, Alibaba's Qwen and
+  Xiaomi, sell coding plans as API keys with their own endpoints.
+- **Behaviour.** These plans are presets with their endpoints and live
+  model lists, so a key is the only setup.
+- **Scope.** Presets over PRV-029.
+- **Depends on.** PRV-029, PRV-003, PRV-041
+- **Acceptance.**
+  1. Each preset needs only a key to answer a scripted turn.
+  2. Its model list comes from the vendor's list endpoint.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## PRV-061 · Subscription usage limits
+
+- **Need.** Subscription users want to know how much of their plan
+  remains.
+- **Behaviour.** A command shows remaining limits, allowances, credits
+  and reset times for each signed-in subscription, from the provider's
+  documented source.
+- **Scope.** Subscription providers that Axio supports.
+- **Depends on.** PRV-043
+- **Acceptance.**
+  1. Values from a scripted provider are shown with their reset times.
+  2. Values the provider does not report are shown as unknown.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## PRV-062 · Retry without unsupported provider-hosted tools
+
+- **Need.** A provider may reject a tool it hosts, such as web search.
+- **Behaviour.** The request would be resent without that tool.
+- **Scope.** Provider-hosted tools.
+- **Depends on.** RUN-033
+- **Acceptance.**
+  1. A rejection naming the tool leads to one resend without it.
+  2. The resend is disclosed.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Deferred: Axio does not send provider-hosted
+  tools in its first releases; web access uses its own tools (TOOL-024,
+  TOOL-025). Revisit if provider-hosted tools are adopted. ·
+  **Docs.** [Tools](../target-architecture.md#tools)
+
+## PRV-063 · Usage-limit errors with reset times
+
+- **Need.** When a plan or rate limit is reached, users need to know when
+  it resets.
+- **Behaviour.** When a provider reports a usage limit with a reset time
+  or retry hint, the error class keeps it. The wait or failure message
+  names the reset time, and headless events include it.
+- **Scope.** Every provider that reports reset information.
+- **Depends on.** RUN-033, RUN-005
+- **Acceptance.**
+  1. A scripted 429 with a reset header produces a usage-limit class
+     whose event carries the reset time.
+  2. A limit that resets after the retry window ends is not retried, and
+     the message says when it resets.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## PRV-064 · Raw tool input for large bodies
+
+- **Need.** Code escaped inside JSON arguments is harder for models to
+  write correctly than plain text.
+- **Behaviour.** Where a provider supports free-form or grammar-bound
+  tool input, large bodies such as edit text are sent as raw text rather
+  than JSON strings.
+- **Scope.** Edit and write tools on providers that offer it.
+- **Depends on.** TOOL-006, TOOL-031
+- **Acceptance.**
+  1. Raw inputs pass the same validation and approval as JSON arguments.
+  2. The default changes per model only after a recorded benchmark shows
+     a gain.
+- **Verification.** Unit test; live run
+- **Stage.** 13 · **Status.** Research required: does raw tool input
+  measurably improve edit success over JSON arguments on the fixed edit
+  task set, for the models Axio supports? · **Docs.** [Early prototypes](../roadmap.md#plan)
+
+## PRV-065 · Disclosed local routing for cheap steps
+
+- **Need.** Titles and classification do not need a hosted model and
+  could stay on the machine.
+- **Behaviour.** A small local model takes cheap steps such as titles
+  and classification, and Axio always says when it does.
+- **Scope.** Side jobs only. Off unless a local model is configured.
+- **Depends on.** PRV-015, RUN-053
+- **Acceptance.**
+  1. Every locally routed call is labelled in events and the transcript.
+  2. With no local model configured, nothing is routed and nothing is
+     downloaded.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 14 · **Status.** Research required: which steps can a local
+  model take without lowering quality, and what does it cost in memory
+  and start-up time? · **Docs.** [Principles](../vision.md#principles)

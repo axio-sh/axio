@@ -1,0 +1,684 @@
+# Security
+
+What Axio may do without asking, what it must ask for, and how it limits
+the damage of a mistake: approvals, rules and modes, operating-system
+containment, repository trust, secrets, privacy, network policy and
+undo. The model has three independent axes, set out under
+[Permissions and containment](../target-architecture.md#permissions-and-containment)
+in the target architecture. The user-facing behaviour is in
+[Review and permission](../interaction.md#review-and-permission).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| SEC-001 | Approval prompts before sensitive actions | ✓ | 05 | Planned |
+| SEC-002 | Named permission modes | ✓ | 05 | Research required |
+| SEC-003 | Read-only mode |  | 05 | Planned |
+| SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Planned |
+| SEC-005 | Chaining-aware command rules | ✓ | 04 | Planned |
+| SEC-006 | Remembered approvals with explicit scope | ✓ | 05 | Planned |
+| SEC-007 | Exact host allowlist for web fetch |  | 09 | Planned |
+| SEC-008 | Protected path write refusal |  | 04 | Planned |
+| SEC-009 | Routine commands without asking, inside containment |  | 09 | Planned |
+| SEC-010 | Model-based action review |  | 13 | Planned |
+| SEC-011 | Fail-closed safety reviews |  | 13 | Planned |
+| SEC-012 | Review audit records |  | 13 | Planned |
+| SEC-013 | Operating-system sandbox for commands |  | 09 | Planned |
+| SEC-014 | Run tools in a local virtual machine or container |  | 14 | Deferred |
+| SEC-015 | Destructive session action guards |  | 06 | Planned |
+| SEC-016 | Workspace trust for repository-supplied configuration | ✓ | 07 | Planned |
+| SEC-017 | Headless trust defaults |  | 09 | Planned |
+| SEC-018 | Terminal-safe rendering of untrusted text | ✓ | 03 | Planned |
+| SEC-019 | Redact credentials from outputs | ✓ | 06 | Planned |
+| SEC-020 | Secrets wiped from memory |  | 13 | Planned |
+| SEC-021 | Encrypted secrets vault |  | 13 | Deferred |
+| SEC-022 | Credential transport safety |  | 03 | Planned |
+| SEC-023 | Child environment control |  | 04 | Planned |
+| SEC-024 | Safe web fetch against internal addresses |  | 09 | Planned |
+| SEC-025 | No telemetry |  | 03 | Planned |
+| SEC-026 | Undo file changes | ✓ | 06 | Planned |
+| SEC-027 | Review a turn's file changes |  | 14 | Planned |
+| SEC-028 | Git checkpoints per turn |  | 14 | Deferred |
+| SEC-029 | Rules with checked examples |  | 09 | Planned |
+| SEC-030 | Escalation on denial |  | 09 | Planned |
+| SEC-031 | One policy for commands and file tools |  | 09 | Planned |
+| SEC-032 | Network access per command |  | 09 | Planned |
+| SEC-033 | Pending approvals survive a restart |  | 06 | Planned |
+| SEC-034 | Undo for command changes in writable roots |  | 14 | Research required |
+| SEC-035 | Intent-scoped least privilege |  | 14 | Research required |
+
+## SEC-001 · Approval prompts before sensitive actions
+
+- **Need.** The user must see and decide on an action before it changes
+  files or runs a command.
+- **Behaviour.** Before a gated action runs, Axio shows exactly what it
+  will do: a diff for an edit, or the full command line, working
+  directory, environment changes and sandbox for a command. Single keys
+  choose yes once, yes for the session, always in this project, or no.
+  The approval is bound to a hash of the action, the policy that judged
+  it and the current content of the files it touches. If any of them
+  changes before it runs, the prompt is withdrawn and nothing is written.
+- **Scope.** Terminal prompts and protocol requests. Declining writes no
+  file, runs no command and saves no rule.
+- **Depends on.** TUI-034, TOOL-009, TOOL-010
+- **Acceptance.**
+  1. Pressing `n` on a proposed edit leaves the file's bytes,
+     modification time and inode unchanged, and the model receives
+     `declined` with any reason given.
+  2. When another process appends to the file while the prompt waits,
+     pressing `y` shows the stale notice, writes nothing and the appended
+     line survives.
+  3. Pasted text and keys typed within 300 ms before or after a prompt
+     appears go to the draft and answer nothing.
+  4. A command prompt shows the command line, working directory and
+     sandbox before any choice is accepted.
+- **Verification.** Unit test; PTY script
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## SEC-002 · Named permission modes
+
+- **Need.** Users need a simple switch between careful and fast ways of
+  working.
+- **Behaviour.** A small set of named modes decides what runs without
+  asking. The current mode always shows in the status line, and only
+  `/mode`, a flag or a setting changes it. Automatic modes are offered
+  only where containment works; elsewhere they fall back to asking.
+- **Scope.** Open questions: the names and number of modes, and the
+  default. Proposed default, pending the owner's decision: reads inside
+  the workspace run without asking; edits and commands ask until
+  containment ships.
+- **Depends on.** SEC-001, SEC-004
+- **Acceptance.**
+  1. The owner records the mode names and default.
+  2. The status line shows the mode at every width.
+  3. On a platform with no working containment, automatic modes are not
+     offered, selecting one by flag or setting is refused with a notice,
+     every command asks first and the status line says `no sandbox`.
+  4. No key, paste or model output changes the mode.
+- **Verification.** Unit test; PTY script
+- **Stage.** 05 · **Status.** Research required · **Docs.** [04 · Agent loop](../roadmap.md#04--agent-loop)
+
+## SEC-003 · Read-only mode
+
+- **Need.** Some users want the agent to explore and propose before it
+  changes anything.
+- **Behaviour.** A read-only mode refuses edits, writes and commands that
+  are not declared read-only. The model is told the mode, explores and
+  proposes a plan.
+- **Scope.** All tools, including tool-server and extension tools that
+  are not declared read-only.
+- **Depends on.** SEC-002
+- **Acceptance.**
+  1. An edit in read-only mode is refused, the file is unchanged and the
+     model receives the reason.
+  2. File reads and searches run without asking.
+  3. Leaving the mode needs an explicit user action.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## SEC-004 · Persistent allow, deny and ask rules
+
+- **Need.** Users should not have to approve the same safe action again
+  and again, and must be able to forbid dangerous ones.
+- **Behaviour.** Rules allow, ask or deny by tool and argument pattern.
+  Deny wins over ask, and ask wins over allow, whatever the order or
+  specificity. Rules live in user settings, never in the repository. A
+  project's settings can narrow permissions but never widen them.
+  `/permissions` lists and removes rules.
+- **Scope.** Built-in, tool-server and extension tools.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. With an allow rule and a deny rule that both match, the action is
+     denied.
+  2. An allow rule in a project's settings is ignored and reported.
+  3. Removing a rule in `/permissions` takes effect for the next action.
+  4. A rule that does not parse is reported with its file and line, and
+     the other rules still load.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-005 · Chaining-aware command rules
+
+- **Need.** An allow rule for one command must not approve a different
+  command hidden behind `&&`, a pipe, a substitution or a wrapper.
+- **Behaviour.** Allow rules match only simple commands with no chaining,
+  substitution or redirection. Deny rules also match inside chains,
+  substitutions and common wrappers. Anything the parser cannot
+  understand asks.
+- **Scope.** POSIX shell syntax first; Windows shells follow with their
+  own parser.
+- **Depends on.** SEC-004
+- **Acceptance.**
+  1. An allow rule for `cargo test` does not allow
+     `cargo test && rm -rf target`.
+  2. A deny rule for `rm` matches `sh -c "rm x"` and `$(rm x)`.
+  3. A randomised test compares the parser's command split with a real
+     shell's on generated inputs and finds no command the parser missed.
+  4. An unparseable command line is asked about, never allowed.
+- **Verification.** Unit test; randomised test against a real shell
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-006 · Remembered approvals with explicit scope
+
+- **Need.** Approving with one key should not silently grant more than
+  the user meant.
+- **Behaviour.** Before the user chooses, the prompt shows what each
+  choice covers: this action, a rule for the session, or a rule stored
+  in user settings for this project. Remembered rules can be listed and
+  revoked by id.
+- **Scope.** The default highlighted choice is yes, once.
+- **Depends on.** SEC-001, SEC-004
+- **Acceptance.**
+  1. Choosing yes once creates no rule.
+  2. A session rule is gone after the session ends.
+  3. A project rule is written to user settings, and no file in the
+     repository changes.
+  4. Revoking a rule by id makes the next matching action ask again.
+- **Verification.** Unit test; PTY script
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## SEC-007 · Exact host allowlist for web fetch
+
+- **Need.** Fetching from the web is a way to leak data and to pull in
+  hostile text.
+- **Behaviour.** A web fetch runs without asking only when an exact host
+  rule allows it. Wildcard host rules allow nothing on their own and are
+  reported when loaded. Other hosts ask.
+- **Scope.** Axio's own fetch and search tools. Commands are governed by
+  SEC-032.
+- **Depends on.** TOOL-025, SEC-004
+- **Acceptance.**
+  1. A rule for `docs.example.org` allows that host and not
+     `api.docs.example.org`.
+  2. A rule of `*.example.org` allows nothing and produces a warning.
+  3. A redirect to another host is checked against the rules again.
+- **Verification.** Unit test against a loopback server
+- **Stage.** 09 · **Status.** Planned · **Docs.** [09 · Containment](../roadmap.md#09--containment)
+
+## SEC-008 · Protected path write refusal
+
+- **Need.** A mistaken or manipulated write to version-control metadata,
+  Axio's own settings or credentials can do lasting harm.
+- **Behaviour.** Writes to protected locations are refused: version-
+  control internals, Axio's configuration and credential folders, and
+  common secret files. Symbolic links are judged by their target, and a
+  file with more than one hard link is refused.
+- **Scope.** Axio's file tools from Stage 04. Commands inherit the same
+  protection when containment lands (SEC-031).
+- **Depends on.** TOOL-005
+- **Acceptance.**
+  1. An edit of a file under `.git/` is refused and nothing changes.
+  2. A symbolic link inside the workspace that points at a protected
+     file is refused.
+  3. A hard-linked file is refused even when its path is not protected.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-009 · Routine commands without asking, inside containment
+
+- **Need.** In an automatic mode, asking about every build and test
+  command removes the benefit.
+- **Behaviour.** A parsed list of routine development commands runs
+  without asking, but only inside containment. Repository scripts such
+  as build files and test runners run code from the repository, so they
+  are never treated as safe outside the sandbox.
+- **Scope.** Automatic modes on platforms with working containment.
+- **Depends on.** SEC-002, SEC-005, SEC-013
+- **Acceptance.**
+  1. A listed command runs without a prompt when contained.
+  2. Where containment is missing, the same command asks.
+  3. A listed command chained to an unlisted one asks.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-010 · Model-based action review
+
+- **Need.** Prompt injection can lead the agent to take harmful steps
+  that rules alone do not catch.
+- **Behaviour.** An optional reviewer model checks risky actions in
+  automatic modes for signs of injection or system harm, quoting the
+  untrusted text it relied on. It is an extra check and never replaces
+  containment. Its cost shows like any model call.
+- **Scope.** Opt-in. Off by default.
+- **Depends on.** SEC-002, SEC-013
+- **Acceptance.**
+  1. With review off, no reviewer request is made.
+  2. A scripted action that follows an instruction found in a fetched
+     page is held with the quoted evidence.
+  3. Review never lets an action run that containment or a deny rule
+     would block.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-011 · Fail-closed safety reviews
+
+- **Need.** A broken reviewer must not become a silent approval.
+- **Behaviour.** An unavailable, failed or incomplete review never
+  approves. Axio retries within a budget, then asks the user, or refuses
+  in a headless run.
+- **Scope.** Every model-based review.
+- **Depends on.** SEC-010
+- **Acceptance.**
+  1. A reviewer that times out leads to a prompt, not to the action
+     running.
+  2. A malformed review answer is treated as a failure.
+  3. In a headless run, a failed review refuses the action and reports
+     why.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-012 · Review audit records
+
+- **Need.** Users must be able to see why an action was allowed or held.
+- **Behaviour.** Each review request and answer is recorded in the
+  session log with the approval decision, so it can be read and exported
+  like the rest of the session.
+- **Scope.** Model-based reviews and rule decisions. Credentials are
+  redacted.
+- **Depends on.** SEC-010, SES-001
+- **Acceptance.**
+  1. After a held action, the session log contains the review request,
+     answer and decision.
+  2. The record contains no credential that the redaction matcher
+     detects.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SEC-013 · Operating-system sandbox for commands
+
+- **Need.** Rules and approvals cannot see what a command does once it
+  runs. The operating system can.
+- **Behaviour.** Each command runs in a sandbox that limits writes to the
+  workspace and temporary folders and blocks network access unless
+  allowed. macOS uses the system sandbox profile tool by absolute path.
+  Linux uses Landlock and seccomp in the child, with bubblewrap as an
+  optional stronger mode. Windows starts with job objects and approvals;
+  a restricted-token sandbox is separate work. Where containment is
+  unavailable, automatic modes fall back to asking.
+- **Scope.** Each child process, not the Axio process itself.
+- **Depends on.** TOOL-014, SEC-031
+- **Acceptance.**
+  1. On macOS and Linux, a contained command that writes outside the
+     workspace fails, and a write inside it succeeds.
+  2. On macOS and Linux, a contained command cannot open a network
+     connection unless network access is granted.
+  3. Where the sandbox cannot start, the status line says `no sandbox`
+     and every command asks first.
+  4. Added overhead per contained command is at most 60 ms median.
+- **Verification.** Scripted provider fixture on hosted runners; hosted
+  benchmark
+- **Stage.** 09 · **Status.** Planned · **Docs.** [09 · Containment](../roadmap.md#09--containment)
+
+## SEC-014 · Run tools in a local virtual machine or container
+
+- **Need.** Some users want stronger isolation than a process sandbox.
+- **Behaviour.** Not planned now. Process containment (SEC-013) comes
+  first.
+- **Scope.** —
+- **Depends on.** TOOL-035
+- **Acceptance.**
+  1. Reconsider when remote tool backends (TOOL-035) exist, since a
+     virtual machine is one such backend.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-015 · Destructive session action guards
+
+- **Need.** Deleting a session or branching away from work should never
+  lose files by surprise.
+- **Behaviour.** Branching and switching sessions never change files
+  unless the user also chooses to restore them under the undo rules.
+  Deleting a session asks first and names any unreviewed changes.
+- **Scope.** Session commands in the terminal and protocol hosts.
+- **Depends on.** SEC-026, SES-019
+- **Acceptance.**
+  1. Branching from an earlier message changes no file.
+  2. Deleting a session with unreviewed changes asks and lists them.
+  3. Declining the deletion leaves the session intact.
+- **Verification.** Unit test; PTY script
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SEC-016 · Workspace trust for repository-supplied configuration
+
+- **Need.** Cloning a repository must not let it run code or widen
+  permissions on the user's machine.
+- **Behaviour.** Settings beyond a small safe set, commands, hooks, tool
+  servers and extensions supplied by a repository stay off until the
+  user trusts the folder. Axio asks once, lists what would run and
+  records the answer per path outside the repository.
+- **Scope.** Until this ships, Axio loads no executable or setting from a
+  repository other than instruction files.
+- **Depends on.** CFG-002
+- **Acceptance.**
+  1. In an untrusted folder, a repository hook does not run and a
+     repository tool server does not start.
+  2. The trust prompt lists each item that would run.
+  3. The trust decision is stored outside the repository and applies
+     only to that path.
+  4. Trusting a folder never widens permissions beyond user settings.
+- **Verification.** Unit test; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## SEC-017 · Headless trust defaults
+
+- **Need.** Headless runs cannot ask, and must still not run untrusted
+  repository code.
+- **Behaviour.** Headless and protocol runs never ask about trust. They
+  skip untrusted repository items unless a saved decision or an explicit
+  flag allows them, and report what was skipped in one line.
+- **Scope.** `axio ask`, `axio rpc` and the Agent Client Protocol.
+- **Depends on.** SEC-016, AUT-006
+- **Acceptance.**
+  1. A headless run in an untrusted folder starts none of its tool
+     servers and prints one stderr line naming what was skipped.
+  2. With the explicit flag, those items load.
+  3. The run never waits for input.
+- **Verification.** Scripted provider fixture
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## SEC-018 · Terminal-safe rendering of untrusted text
+
+- **Need.** Text from a model, a tool or a file can carry escape
+  sequences that change the clipboard, the title or what a link shows.
+- **Behaviour.** Model output, tool output, file contents, tool-server
+  text and stored sessions lose control characters, escape sequences and
+  bidirectional overrides before they reach the terminal or the editor.
+  Axio adds OSC 8 links itself, and they always show their target.
+- **Scope.** Headless output to a terminal from Stage 03, and every
+  interactive surface from Stage 05.
+- **Depends on.** —
+- **Acceptance.**
+  1. A model answer containing an OSC 52 clipboard sequence writes no
+     escape byte to a terminal.
+  2. A bidirectional override in a file name is shown escaped.
+  3. A link shows its real target next to its text.
+- **Verification.** Unit test; PTY script
+- **Stage.** 03 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## SEC-019 · Redact credentials from outputs
+
+- **Need.** A key that reaches a log, session or export can leak.
+- **Behaviour.** Credentials never reach logs, traces, errors, sessions or
+  exports. Known credentials are removed by value. A matcher also catches
+  common key, token and private-key shapes in stored text.
+- **Scope.** Every path that writes text to disk or to stderr.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A provider error that echoes the request's key prints and stores the
+     error without the key.
+  2. A tool output containing a private key block is stored with that
+     block redacted.
+  3. An exported session contains no value from the credential store.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## SEC-020 · Secrets wiped from memory
+
+- **Need.** Credentials that stay in memory or in error text are easier
+  to leak.
+- **Behaviour.** Credential buffers are zeroed when freed. Provider error
+  text is scrubbed of the request's credentials. A stalled secret paste
+  is wiped from the editor.
+- **Scope.** Credentials Axio holds. Not included: memory of child
+  processes.
+- **Depends on.** SEC-019
+- **Acceptance.**
+  1. A test allocator shows a credential buffer zeroed after drop.
+  2. A secret paste that stalls is cleared and never shown.
+- **Verification.** Unit test; PTY script
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## SEC-021 · Encrypted secrets vault
+
+- **Need.** Credentials at rest must be protected.
+- **Behaviour.** Not planned. Axio stores credentials in the operating
+  system keychain, with a private file as fallback.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider if a supported platform has no keychain and private file
+     permissions are shown to be insufficient.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## SEC-022 · Credential transport safety
+
+- **Need.** A credential must reach only the service it belongs to.
+- **Behaviour.** Requests that carry credentials never follow redirects.
+  Custom endpoints require HTTPS, except loopback addresses. Addresses
+  opened during sign-in must be normalised web addresses.
+- **Scope.** The network door.
+- **Depends on.** —
+- **Acceptance.**
+  1. A redirect in answer to a credentialed request is reported as an
+     error and not followed.
+  2. A custom endpoint using plain HTTP on a non-loopback address is
+     refused.
+  3. A sign-in address with a non-web scheme is refused.
+- **Verification.** Unit test against a loopback server
+- **Stage.** 03 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## SEC-023 · Child environment control
+
+- **Need.** Child processes should not inherit credentials meant for
+  Axio.
+- **Behaviour.** The process door decides which variables a child
+  receives. Axio's provider credentials and internal tokens are removed
+  from inherited environments.
+- **Scope.** Every child process: commands, hooks, tool servers and
+  extensions.
+- **Depends on.** —
+- **Acceptance.**
+  1. A provider key set in Axio's environment is absent from a command's
+     environment.
+  2. A variable the user allows by name is passed through.
+  3. The environment changes for a command are listed in its approval
+     prompt.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## SEC-024 · Safe web fetch against internal addresses
+
+- **Need.** A fetched URL must not reach services on the user's machine
+  or network.
+- **Behaviour.** Web fetch resolves the host, pins the resolved address
+  and refuses private, loopback and link-local targets in every
+  encoding. Each redirect is checked again.
+- **Scope.** Axio's fetch and search tools.
+- **Depends on.** TOOL-025
+- **Acceptance.**
+  1. URLs for `127.0.0.1`, `[::1]`, `0x7f.1` and a name that resolves to
+     a private address are refused.
+  2. A redirect from a public address to a private one is refused.
+  3. The connection uses the address that was checked.
+- **Verification.** Unit test
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## SEC-025 · No telemetry
+
+- **Need.** Users must know nothing leaves their machine without their
+  knowledge.
+- **Behaviour.** Axio sends no telemetry. The only network requests are
+  those the user's configuration causes, such as provider calls. Any
+  future opt-in reporting needs its own design and a visible control.
+- **Scope.** All modes.
+- **Depends on.** —
+- **Acceptance.**
+  1. A headless run against a loopback provider opens connections only to
+     that provider.
+  2. Local commands open no connection.
+- **Verification.** Scripted provider fixture
+- **Stage.** 03 · **Status.** Planned · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## SEC-026 · Undo file changes
+
+- **Need.** A wrong change must be easy to reverse without losing edits
+  the user made since.
+- **Behaviour.** The change ledger records hashes before and after each
+  file tool change, and the prior bytes. `/undo` lists the files in the
+  latest change set and restores each only if it still matches the hash
+  Axio recorded after its own write. If any file has changed, nothing is
+  restored until the user chooses. Restores are atomic.
+- **Scope.** Changes made by Axio's file tools. Files changed by commands
+  are listed as untracked and never restored automatically.
+- **Depends on.** TOOL-005, TOOL-010, SES-001
+- **Acceptance.**
+  1. After Axio edits `a.txt` and `b.txt` and the user edits `b.txt`,
+     `/undo` alone changes nothing.
+  2. Choosing to restore the others restores only `a.txt`, byte for
+     byte.
+  3. A file changed by a command is listed as untracked and not
+     restored.
+- **Verification.** Unit test; PTY script
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SEC-027 · Review a turn's file changes
+
+- **Need.** Users want to review, keep or revert changes per file or
+  hunk, across sessions and clients.
+- **Behaviour.** The change ledger becomes a review surface. Any host can
+  list a turn's changes with their turn, tool call and agent, read each
+  file's before state, and keep or revert per file or hunk through one
+  checked command that refuses to overwrite later edits.
+- **Scope.** Terminal and protocol hosts.
+- **Depends on.** SEC-026
+- **Acceptance.**
+  1. Listing a turn's changes gives each file with its turn, tool call
+     and agent.
+  2. Reverting one hunk leaves the other hunks of that file unchanged.
+  3. A revert of a file changed since is refused and names it.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## SEC-028 · Git checkpoints per turn
+
+- **Need.** Restoring files when branching a session.
+- **Behaviour.** Not planned. The change ledger restores files without
+  writing to the user's repository.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider if the research in SEC-034 shows the ledger cannot cover
+     changes made by commands.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SEC-029 · Rules with checked examples
+
+- **Need.** A permission rule that does not match what its author meant
+  is worse than no rule.
+- **Behaviour.** A rule can carry examples that it must match and must
+  not match. Axio checks them when the rules load and reports a failing
+  rule with its file and line, without loading it.
+- **Scope.** Allow, ask and deny rules.
+- **Depends on.** SEC-004
+- **Acceptance.**
+  1. A rule whose must-match example fails is not loaded and is
+     reported.
+  2. A rule whose examples pass loads and behaves as before.
+- **Verification.** Unit test
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-030 · Escalation on denial
+
+- **Need.** Asking before every command is slow; running everything
+  uncontained is unsafe.
+- **Behaviour.** Commands run contained first. When containment blocks
+  one, Axio names the blocked authority, such as a network host, and
+  asks to rerun the command with only that authority. Effects of the
+  contained attempt stay and are shown.
+- **Scope.** Platforms with working containment.
+- **Depends on.** SEC-013, SEC-001
+- **Acceptance.**
+  1. A command that writes in the repository and then fetches asks
+     nothing until the network block, and the prompt names only the
+     network target.
+  2. Declining reruns nothing.
+  3. Approving reruns the command once with only the named authority.
+- **Verification.** PTY script on Linux and macOS
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## SEC-031 · One policy for commands and file tools
+
+- **Need.** A sandbox that limits commands but not Axio's own file tools
+  leaves a gap.
+- **Behaviour.** The same containment policy, including writable roots
+  and protected paths, applies to Axio's file tools and to commands.
+  Protected paths stay read-only or hidden inside writable roots.
+- **Scope.** All built-in file tools.
+- **Depends on.** SEC-008, SEC-013
+- **Acceptance.**
+  1. A file tool write outside the writable roots is refused under the
+     same policy that blocks a command.
+  2. A file hidden by the policy cannot be read by the read tool.
+- **Verification.** Unit test
+- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## SEC-032 · Network access per command
+
+- **Need.** Network access is the main way data leaves the machine.
+- **Behaviour.** Network access is on or off per command, enforced by the
+  operating system rather than by proxy variables. Host allowlists for
+  commands go through a proxy later and are documented as advisory,
+  because many programs ignore proxy settings.
+- **Scope.** Commands on platforms with containment. Axio's own fetch
+  tools follow SEC-007.
+- **Depends on.** SEC-013
+- **Acceptance.**
+  1. With network off, a contained command that ignores proxy variables
+     still cannot connect.
+  2. The approval prompt shows the network setting for the command.
+- **Verification.** Scripted provider fixture on Linux and macOS
+- **Stage.** 09 · **Status.** Planned · **Docs.** [09 · Containment](../roadmap.md#09--containment)
+
+## SEC-033 · Pending approvals survive a restart
+
+- **Need.** An approval left waiting when Axio stops should not be lost
+  or answered by mistake later.
+- **Behaviour.** Pending approvals and questions are saved with the
+  session. On resume they are checked again: a request whose action or
+  files changed is withdrawn; the rest are offered again.
+- **Scope.** Terminal and protocol hosts.
+- **Depends on.** SEC-001, SES-001
+- **Acceptance.**
+  1. After a kill while an approval waits, resuming shows the same
+     request.
+  2. If the file changed in between, the request is withdrawn with the
+     stale notice.
+  3. Nothing runs on resume without a new answer.
+- **Verification.** Unit test; PTY script
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## SEC-034 · Undo for command changes in writable roots
+
+- **Need.** Changes made by commands cannot be undone today.
+- **Behaviour.** To be decided. Axio could snapshot the writable roots
+  before each contained command and offer to restore them. Open
+  question: can this stay within the per-command overhead budget on
+  large repositories, for example with copy-on-write file systems?
+- **Scope.** Contained commands in writable roots.
+- **Depends on.** SEC-013, SEC-026
+- **Acceptance.**
+  1. A measurement reports the snapshot cost per command for small and
+     large repositories on each platform.
+  2. A decision is recorded with that measurement.
+- **Verification.** Hosted benchmark
+- **Stage.** 14 · **Status.** Research required · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SEC-035 · Intent-scoped least privilege
+
+- **Need.** Fixed profiles grant more than most tasks need.
+- **Behaviour.** To be decided. A task or delegated agent would declare
+  the paths, hosts and commands it needs. Axio would compile that into a
+  containment profile and a network allowlist for the step or agent, and
+  turn violations into structured approval requests. Open question: can
+  a model declare its needs accurately enough that this asks less often
+  than a fixed profile?
+- **Scope.** Platforms with containment.
+- **Depends on.** SEC-013, SEC-030, ORC-010
+- **Acceptance.**
+  1. A declared scope produces a profile that blocks a write outside the
+     declared paths.
+  2. A measurement on a fixed task set compares prompts per task with a
+     fixed workspace profile.
+- **Verification.** Scripted provider fixture; live run
+- **Stage.** 14 · **Status.** Research required · **Docs.** [14 · Beyond](../roadmap.md#14--beyond)

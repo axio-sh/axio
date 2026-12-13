@@ -40,7 +40,11 @@ replace an existing executable. There is no published build yet.
 ## Development
 
 Start with the [architecture](docs/architecture.md), [roadmap](docs/roadmap.md)
-and [performance plan](docs/performance.md). The standalone Rust workspace
+and [performance plan](docs/performance.md). The [vision](docs/vision.md),
+[capability specification](docs/capabilities/README.md),
+[target architecture](docs/target-architecture.md) and
+[interaction design](docs/interaction.md) describe where Axio is going.
+The standalone Rust workspace
 has a [CLI](src/main.rs), a [dependency-free engine](crates/axio-core/src/lib.rs)
 and a private [offline Responses codec](docs/architecture.md#offline-responses-codec).
 The codec is tested separately and is not linked into the CLI.

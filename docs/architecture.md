@@ -6,7 +6,9 @@ turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
 wire encoding and decoding. All three packages are private and share
 one lockfile. Core has no dependencies. The CLI does not depend on
-the codec or its JSON libraries.
+the codec or its JSON libraries. This page records what is built. The
+[target architecture](target-architecture.md) describes the proposed
+direction.
 
 ## Data flow
 

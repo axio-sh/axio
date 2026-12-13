@@ -14,6 +14,13 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
 - Use synthetic inputs and clean up resources on every exit path. Keep
   personal identifiers and machine paths out of files and commit metadata.
 - Get approval before adding runtime dependencies or calling live providers.
+- Plan against the [capability specification](docs/capabilities/README.md)
+  and [target architecture](docs/target-architecture.md). A change to a
+  capability's behaviour updates its status and evidence in the same PR.
+- Describe Axio in its own terms. Do not compare Axio with other coding
+  agents or cite them as design references in the repository. Open
+  protocols and formats that Axio implements, and development tools the
+  project uses, are fine to name.
 
 ## Orchestration and pull requests
 

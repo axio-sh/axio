@@ -1,0 +1,1160 @@
+# Terminal
+
+How Axio looks and behaves in an interactive terminal: rendering, the
+prompt editor, keys, commands, output, status, notifications, themes and
+accessibility. The [terminal host](../target-architecture.md#terminal-host)
+presents engine events, and [interaction design](../interaction.md) is
+the authority for its behaviour and acceptance scenarios. Scenario
+numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-scenarios).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| TUI-001 | Inline, scrollback-first interface | ✓ | 05 | Planned |
+| TUI-002 | Full-screen transcript mode |  | 13 | Deferred |
+| TUI-003 | Differential rendering with synchronized output |  | 05 | Planned |
+| TUI-004 | Cached rendering of finished blocks |  | 05 | Planned |
+| TUI-005 | Event-driven frame pacing |  | 05 | Planned |
+| TUI-006 | Rendering never blocks on a slow terminal |  | 05 | Planned |
+| TUI-007 | Bounded in-memory transcript |  | 07 | Planned |
+| TUI-008 | Paced streaming reveal |  | 05 | Planned |
+| TUI-009 | Resize without touching scrollback | ✓ | 05 | Planned |
+| TUI-010 | Redraw and clear recovery |  | 13 | Research required |
+| TUI-011 | Terminal restoration on every exit path | ✓ | 05 | Planned |
+| TUI-012 | Unicode width handling | ✓ | 05 | Planned |
+| TUI-013 | Enhanced keyboard protocols | ✓ | 05 | Planned |
+| TUI-014 | Input method support |  | 05 | Planned |
+| TUI-015 | Suspend and resume |  | 05 | Planned |
+| TUI-016 | Layered Ctrl+C, Esc and Ctrl+D | ✓ | 05 | Planned |
+| TUI-017 | Type-ahead is never lost | ✓ | 05 | Planned |
+| TUI-018 | Multiline prompt editor | ✓ | 05 | Planned |
+| TUI-019 | Kill ring and undo |  | 05 | Planned |
+| TUI-020 | Prompt history and search | ✓ | 05 | Planned |
+| TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Planned |
+| TUI-022 | Compose in an external editor |  | 07 | Planned |
+| TUI-023 | User-configurable key bindings |  | 07 | Planned |
+| TUI-024 | Command list | ✓ | 05 | Planned |
+| TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Planned |
+| TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
+| TUI-027 | Attach images to prompts |  | 08 | Planned |
+| TUI-028 | Copy replies and code | ✓ | 07 | Planned |
+| TUI-029 | Markdown in replies | ✓ | 05 | Planned |
+| TUI-030 | Width-adaptive table layouts |  | 13 | Deferred |
+| TUI-031 | Code highlighting in the terminal palette | ✓ | 05 | Planned |
+| TUI-032 | Diagrams in the terminal |  | 13 | Deferred |
+| TUI-033 | Mathematical notation |  | 13 | Deferred |
+| TUI-034 | Diffs for file changes | ✓ | 05 | Planned |
+| TUI-035 | Activity rows in plain sentences | ✓ | 05 | Planned |
+| TUI-036 | Grouped reads and searches |  | 05 | Planned |
+| TUI-037 | Detail view | ✓ | 07 | Planned |
+| TUI-038 | Styled prompt cards |  | 13 | Deferred |
+| TUI-039 | Reasoning display control |  | 05 | Planned |
+| TUI-040 | Search the session in the detail view |  | 07 | Planned |
+| TUI-041 | Mouse wheel in full-screen views |  | 13 | Planned |
+| TUI-042 | Jump between prompts |  | 13 | Planned |
+| TUI-043 | Terminal hyperlinks |  | 07 | Planned |
+| TUI-044 | Live activity with elapsed time | ✓ | 05 | Planned |
+| TUI-045 | Status line | ✓ | 05 | Planned |
+| TUI-046 | Startup header and hints |  | 13 | Deferred |
+| TUI-047 | Session status summary |  | 13 | Planned |
+| TUI-048 | Settings picker | ✓ | 07 | Planned |
+| TUI-049 | Exit line with resume command | ✓ | 06 | Planned |
+| TUI-050 | Terminal title |  | 07 | Planned |
+| TUI-051 | Terminal progress reports |  | 07 | Planned |
+| TUI-052 | Agent state reports to the terminal |  | 13 | Deferred |
+| TUI-053 | Resume command reports to the terminal |  | 13 | Deferred |
+| TUI-054 | Notify when a turn ends or Axio waits |  | 07 | Planned |
+| TUI-055 | Integrations for specific terminals and multiplexers |  | 13 | Deferred |
+| TUI-056 | Theme files and picker |  | 13 | Planned |
+| TUI-057 | Colours follow the terminal palette | ✓ | 05 | Planned |
+| TUI-058 | Colour capability handling | ✓ | 05 | Planned |
+| TUI-059 | Inline images in the transcript |  | 13 | Planned |
+| TUI-060 | Terminal setup guidance |  | 12 | Planned |
+| TUI-061 | Stray input never answers a prompt | ✓ | 05 | Planned |
+| TUI-062 | Plain mode for screen readers and logs |  | 05 | Planned |
+| TUI-063 | Activity rows for auxiliary model calls |  | 08 | Planned |
+
+## TUI-001 · Inline, scrollback-first interface
+
+- **Need.** Developers want to keep using their terminal's own scrolling,
+  search, selection and copy while Axio works.
+- **Behaviour.** Axio starts below the shell prompt and writes finished
+  blocks into normal scrollback once, in order. Only a live region at the
+  bottom is repainted: running activity, queued messages, open pickers or
+  prompts, the editor and one status line. The live region never takes
+  more than half the window; the excess folds into a count such as
+  `… 214 more lines`.
+- **Scope.** Interactive mode when stdin and stdout are terminals. Not
+  included: full-screen views, which are TUI-037 and TUI-034.
+- **Depends on.** TUI-011
+- **Acceptance.**
+  1. Output printed before launch is still in scrollback, unchanged,
+     after a session with streaming and tool calls.
+  2. Every transcript line appears in scrollback exactly once and in
+     order.
+  3. Axio never writes an erase-scrollback sequence or rewrites a
+     committed row.
+  4. The live region never exceeds half the window height.
+- **Verification.** Replay against golden screen and scrollback
+  (interaction scenarios 3 and 11); PTY script.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+
+## TUI-002 · Full-screen transcript mode
+
+- **Need.** Some users prefer a fixed editor with the transcript scrolling
+  inside the window.
+- **Behaviour.** An optional mode would keep the whole session in the
+  alternate screen with its own scrolling.
+- **Scope.** Not included: the detail view and large-diff review, which
+  already use the alternate screen on request (TUI-037, TUI-034).
+- **Depends on.** TUI-001
+- **Acceptance.**
+  1. The mode is opt-in and inline remains the default.
+  2. Leaving the mode restores every terminal mode it changed.
+- **Verification.** Replay; PTY script.
+- **Stage.** 13 · **Status.** Deferred. Interaction design makes inline
+  the default and allows one full-screen view at a time only for views
+  you open. Revisit if users ask for it after the inline renderer is
+  proven; a full-screen default would also reopen the renderer choice in
+  the target architecture. · **Docs.** [Terminal host](../target-architecture.md#terminal-host)
+
+## TUI-003 · Differential rendering with synchronized output
+
+- **Need.** Repainting the whole live region on every change wastes
+  bandwidth and tears on slow or remote terminals.
+- **Behaviour.** A cell-grid renderer sends only changed cells, wraps
+  each frame in synchronized output (mode 2026) where supported and
+  disables autowrap so Axio controls every line break.
+- **Scope.** The live region and full-screen views.
+- **Depends on.** TUI-001
+- **Acceptance.**
+  1. A frame where one cell changed writes only that cell plus cursor
+     movement.
+  2. Each frame is enclosed in synchronized-output sequences when the
+     terminal reports support, and in none otherwise.
+  3. Golden screens are identical with and without synchronized output.
+- **Verification.** Unit test of the frame differ; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-004 · Cached rendering of finished blocks
+
+- **Need.** Long sessions must not get slower to draw as they grow.
+- **Behaviour.** A finished block is rendered once and cached by width
+  and theme. New frames reuse the cache and render only what changed.
+- **Scope.** Inline transcript and the detail view.
+- **Depends on.** TUI-003
+- **Acceptance.**
+  1. Rendering a fixed transcript allocates the same count on repeated
+     frames at the same width.
+  2. Frame time with 10,000 finished lines stays within 16 ms p95
+     (interaction scenario 16).
+- **Verification.** Unit test with allocation counts; hosted benchmark.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Main risks as the product grows](../performance.md#main-risks-as-the-product-grows)
+
+## TUI-005 · Event-driven frame pacing
+
+- **Need.** An idle agent should cost nothing, and a busy one should stay
+  responsive.
+- **Behaviour.** Frames are drawn when something changes. While waiting,
+  the only motion is elapsed time, at most once a second. Animation stops
+  when nothing changes or the terminal reports loss of focus.
+- **Scope.** All interactive states.
+- **Depends on.** TUI-003
+- **Acceptance.**
+  1. With nothing animating, the process wakes at most once a second.
+  2. While stalled on a network read, CPU stays under 1% of a core with
+     at most one write a second (interaction scenario 4).
+- **Verification.** PTY script; hosted benchmark of idle wakeups.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Rules](../interaction.md#rules)
+
+## TUI-006 · Rendering never blocks on a slow terminal
+
+- **Need.** Over SSH or a slow link, typing must stay responsive while
+  output drains.
+- **Behaviour.** Output goes through one nonblocking writer with a
+  bounded queue. When the terminal falls behind, Axio sends only the
+  newest live-region frame and never drops a committed row. Input is
+  applied while output waits.
+- **Scope.** Local terminals, SSH and multiplexers.
+- **Depends on.** TUI-003
+- **Acceptance.**
+  1. With a relay reading 2 KiB/s at 200 ms latency while 1 MiB streams,
+     each key applies within 10 ms of being read (interaction scenario 12).
+  2. The final frame shows every typed character.
+  3. No committed row is lost.
+- **Verification.** PTY script (interaction scenario 12).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-007 · Bounded in-memory transcript
+
+- **Need.** Memory should not grow with the length of a session.
+- **Behaviour.** Memory holds the live region and a bounded window of
+  rendered rows. Older history stays in the session log and is paged from
+  disk when the detail view needs it.
+- **Scope.** Interactive sessions, including resumed ones.
+- **Depends on.** SES-001, TUI-037
+- **Acceptance.**
+  1. Resident memory after 1,000 turns stays within 32 MiB.
+  2. After opening and closing the detail view on a 10,000-line session,
+     retained growth is under 1 MiB (interaction scenario 16).
+- **Verification.** Hosted benchmark; PTY script (interaction scenario 16).
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+
+## TUI-008 · Paced streaming reveal
+
+- **Need.** Bursty network delivery is hard to read, but users must never
+  wait on text that has already arrived.
+- **Behaviour.** Text is revealed in word steps. Nothing is held back
+  more than 100 ms after it arrives, and a burst taller than the live
+  region appears at once.
+- **Scope.** Assistant text and reasoning summaries.
+- **Depends on.** RUN-003
+- **Acceptance.**
+  1. No streamed text appears later than 100 ms after it was received
+     (interaction scenario 3).
+  2. A burst taller than the live region is written without pacing.
+- **Verification.** Unit test of the pacer with a controlled clock;
+  replay (interaction scenario 3).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## TUI-009 · Resize without touching scrollback
+
+- **Need.** Resizing a window must not lose or corrupt earlier output.
+- **Behaviour.** After a resize settles, Axio redraws only the live
+  region. Committed rows are left to the terminal's own reflow, and
+  scrollback is never cleared. Full-screen views reflow fully. Below 40
+  columns or 10 rows the live region shrinks to the editor and a one-word
+  state.
+- **Scope.** Inline mode and full-screen views. Not included: reprinting
+  history at a new width, which is [open question](../interaction.md#open-questions) 6.
+- **Depends on.** TUI-001
+- **Acceptance.**
+  1. Resizing to 60, 200 and 40 columns mid-stream leaves earlier shell
+     lines intact and every transcript line present exactly once
+     (interaction scenario 11).
+  2. No erase-scrollback sequence is written.
+  3. Everything works at 40 columns and 10 rows.
+- **Verification.** Replay (interaction scenario 11).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Resize](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-010 · Redraw and clear recovery
+
+- **Need.** After another program writes over the screen, or the user
+  clears it, the live region can be left damaged.
+- **Behaviour.** A key would repaint the live region from retained state.
+  Detecting a terminal-side clear is not yet settled.
+- **Scope.** The live region only; scrollback is never rewritten.
+- **Depends on.** TUI-003
+- **Acceptance.**
+  1. The repaint key restores the live region to the golden frame.
+  2. The repaint never writes to committed rows.
+- **Verification.** Replay.
+- **Stage.** 13 · **Status.** Research required. Open question: can a
+  clear be detected without waiting on a terminal reply on the input
+  path, and does it overlap with reprinting history after a resize
+  ([open question](../interaction.md#open-questions) 6)? · **Docs.** [Rules](../interaction.md#rules)
+
+## TUI-011 · Terminal restoration on every exit path
+
+- **Need.** However Axio ends, the user's shell must work as before.
+- **Behaviour.** One restore sequence, prepared before raw mode, is
+  written in a single write on exit, error, panic, SIGTERM, SIGHUP and
+  Ctrl+Z. It resets every mode Axio set, the title and progress. Axio
+  enables few modes, and the next launch resets them first in case of
+  SIGKILL. On the Windows console, Axio enables virtual terminal input
+  and output where available and restores console modes and code pages
+  on exit.
+- **Scope.** Interactive mode. The current headless CLI changes no
+  terminal modes, as described under [Interruption](../architecture.md#interruption).
+- **Depends on.** —
+- **Acceptance.**
+  1. After exit by Ctrl+D, Ctrl+C twice, SIGTERM, SIGHUP, panic, a
+     full-screen view and Ctrl+Z, modes, title and colours match their
+     pre-launch state when queried with DECRQM (interaction scenario 20).
+  2. After SIGKILL, the next launch resets the modes Axio uses before
+     drawing.
+  3. On Windows, console modes and code pages match their pre-launch
+     values after every exit path.
+- **Verification.** Replay and PTY script (interaction scenario 20) on
+  Linux, macOS and Windows.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-012 · Unicode width handling
+
+- **Need.** Wide characters, emoji and combining marks must not break
+  layout.
+- **Behaviour.** Widths follow the Unicode tables for East Asian width,
+  emoji presentation, combining marks, variation selectors and ZWJ
+  sequences. Wrapping and truncation never split a grapheme cluster, and
+  `…` never leaves a style open. Grapheme cluster mode (mode 2027) is
+  enabled where supported.
+- **Scope.** Every rendered surface. Disputed emoji widths are
+  [open question](../interaction.md#open-questions) 7.
+- **Depends on.** —
+- **Acceptance.**
+  1. At 40 columns with CJK, ZWJ emoji, combining marks and a long path,
+     no row exceeds 40 cells (interaction scenario 18).
+  2. No grapheme cluster is split and every style is closed.
+  3. The cursor sits at the expected cell.
+- **Verification.** Unit test; replay (interaction scenario 18).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Unicode width](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-013 · Enhanced keyboard protocols
+
+- **Need.** Modified keys such as Shift+Enter must be distinguishable
+  from plain ones.
+- **Behaviour.** Axio requests the kitty keyboard protocol and
+  modifyOtherKeys where available, and only modifyOtherKeys under tmux.
+  Without either, a short configurable timeout separates a lone Esc from
+  an escape sequence. Every binding has a fallback that works everywhere,
+  such as Ctrl+J or `\` then Enter for a new line.
+- **Scope.** Input decoding for interactive mode.
+- **Depends on.** TUI-011
+- **Acceptance.**
+  1. With the kitty protocol, Shift+Enter inserts a new line and Enter
+     sends.
+  2. Under tmux, Axio requests only modifyOtherKeys.
+  3. In a terminal with no optional protocols, Ctrl+J and `\` then Enter
+     insert a new line and a lone Esc is recognised after the timeout.
+- **Verification.** Unit test of the decoder; replay of recorded key
+  bytes.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-014 · Input method support
+
+- **Need.** Users typing through an input method need its candidate
+  window next to the text they are editing.
+- **Behaviour.** The terminal cursor is placed at the edit point in the
+  editor after every frame, so input methods position their windows
+  correctly.
+- **Scope.** The prompt editor and inline prompts.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. After each frame, the cursor is at the editor's insertion point,
+     including after wide characters.
+  2. Composing text through an input method inserts it at that point.
+- **Verification.** Replay; manual check with a CJK input method on each
+  platform.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-015 · Suspend and resume
+
+- **Need.** Users expect Ctrl+Z to return them to the shell for a moment.
+- **Behaviour.** Ctrl+Z restores the terminal and suspends Axio. After
+  `fg`, Axio re-enters raw mode and redraws the live region. Running work
+  is unaffected.
+- **Scope.** Unix job control. Not applicable on the Windows console.
+- **Depends on.** TUI-011
+- **Acceptance.**
+  1. After Ctrl+Z, terminal modes match their pre-launch state
+     (interaction scenario 20).
+  2. After `fg`, the editor accepts input and the draft is unchanged.
+- **Verification.** PTY script (interaction scenario 20).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-016 · Layered Ctrl+C, Esc and Ctrl+D
+
+- **Need.** Users need one reliable way to stop work and one to back out,
+  without exiting by accident.
+- **Behaviour.** Ctrl+C means stop and Esc means back out one layer, as
+  set out in the [control table](../interaction.md#control). Idle with a
+  draft, Ctrl+C clears it and Up restores it. Idle with an empty draft,
+  Ctrl+C warns and a second press within 2 s exits. Ctrl+D exits when the
+  draft is empty.
+- **Scope.** Every interactive state. Ctrl+C cannot be rebound.
+- **Depends on.** RUN-026
+- **Acceptance.**
+  1. Ctrl+C stops the model, every tool and every delegated agent, with
+     a ready editor within 100 ms p95 (interaction scenario 4).
+  2. Esc during a running command stops only that command; two presses
+     200 ms apart stop the turn (interaction scenario 5).
+  3. A single Ctrl+C on an empty idle draft does not exit.
+- **Verification.** Unit test of the control state machine; PTY script
+  (interaction scenarios 4 and 5).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+
+## TUI-017 · Type-ahead is never lost
+
+- **Need.** Users start typing as soon as they launch a command.
+- **Behaviour.** Keys typed while Axio starts or works are kept in order.
+  An Enter typed during startup sends that prompt, which waits visibly
+  until the session is ready.
+- **Scope.** Startup and every busy state.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. Typing `fix the build` and Enter before Axio reads input sends that
+     prompt once and unchanged, over 200 warm launches (interaction
+     scenario 1).
+  2. An editable prompt appears within 20 ms p95 on Linux and macOS and
+     50 ms on Windows.
+  3. No socket is opened before the prompt is sent.
+- **Verification.** PTY script (interaction scenario 1).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## TUI-018 · Multiline prompt editor
+
+- **Need.** Prompts are often several lines and need ordinary editing
+  keys.
+- **Behaviour.** The editor is multiline, wraps at the window width and
+  has the usual line-editing and word-motion keys. The placeholder reads
+  `Ask Axio · / for commands`. An unsent draft survives pickers, prompts,
+  interrupts and restarts.
+- **Scope.** Key bindings as in the [editor table](../interaction.md#the-prompt-editor).
+- **Depends on.** —
+- **Acceptance.**
+  1. Each key in the editor table performs its stated action.
+  2. A draft is unchanged after opening and closing a picker, answering
+     an approval and interrupting a turn.
+  3. A draft is restored after Axio restarts.
+  4. Key to echo is within 8 ms idle and 16 ms while streaming, p95, on
+     Linux and macOS.
+- **Verification.** Unit test of the editor state machine; PTY script;
+  hosted benchmark.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-019 · Kill ring and undo
+
+- **Need.** Users expect to cut, yank and undo while writing a prompt.
+- **Behaviour.** The editor has a kill ring with yank and undo (Ctrl+_).
+- **Scope.** Not included: shift-selection, since inline mode leaves
+  selection to the terminal.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. Killed text can be yanked back in the order it was killed.
+  2. Undo reverts each edit in turn back to an empty draft.
+- **Verification.** Unit test.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-020 · Prompt history and search
+
+- **Need.** Users reuse and adjust earlier prompts.
+- **Behaviour.** Up and Down move between lines, then through history.
+  Ctrl+R searches it. History is kept per repository, locally, and can be
+  deleted.
+- **Scope.** Prompts sent from this repository.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. Up on the first line recalls the previous prompt from this
+     repository.
+  2. Ctrl+R finds an earlier prompt by substring.
+  3. Deleting history removes it from disk and from the next session.
+- **Verification.** Unit test; PTY script.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-021 · Bracketed paste with large-paste placeholders
+
+- **Need.** Pasting must never send a prompt or inject control sequences,
+  and large pastes must not flood the editor.
+- **Behaviour.** Bracketed paste is always on and pasted text is literal:
+  a newline never sends and control sequences are removed. A paste over
+  1,000 characters or 20 lines becomes a placeholder such as
+  `[Pasted text 1 · 312 lines]` that expands on send and deletes as one.
+- **Scope.** The editor and every inline prompt.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. A pasted newline inserts a line break and sends nothing.
+  2. Escape sequences in pasted text do not reach the terminal or the
+     model.
+  3. A 312-line paste shows one placeholder, deletes as one unit and is
+     sent in full.
+- **Verification.** Unit test of the paste decoder; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Paste](../interaction.md#the-prompt-editor)
+
+## TUI-022 · Compose in an external editor
+
+- **Need.** Long prompts are easier to write in the user's own editor.
+- **Behaviour.** Ctrl+X Ctrl+E opens the draft in `$VISUAL` or `$EDITOR`.
+  Axio restores the terminal while the editor runs and loads the saved
+  text back into the draft.
+- **Scope.** Interactive mode.
+- **Depends on.** TUI-011, TUI-018
+- **Acceptance.**
+  1. Text saved in the external editor becomes the draft.
+  2. Quitting the editor without saving leaves the draft unchanged.
+  3. Terminal modes are restored before the editor starts and re-entered
+     afterwards.
+- **Verification.** PTY script with a scripted editor.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## TUI-023 · User-configurable key bindings
+
+- **Need.** Users have muscle memory and terminal conflicts.
+- **Behaviour.** Every binding except Ctrl+C can be changed in the user
+  configuration, with more than one key per action. A conflicting binding
+  is reported with its line number, and the default stays.
+- **Scope.** User configuration only. Not included: project-supplied
+  bindings.
+- **Depends on.** TUI-024, CFG-001
+- **Acceptance.**
+  1. A rebound action responds to its new key and no longer to the old
+     one.
+  2. A binding that conflicts with another is reported with its line
+     number and the default remains active.
+  3. Ctrl+C cannot be rebound.
+- **Verification.** Unit test; PTY script.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
+
+## TUI-024 · Command list
+
+- **Need.** Users need to find commands without leaving the prompt.
+- **Behaviour.** `/` at the start of the draft lists commands with a
+  description, key and source: built in, user or project. The list
+  filters as you type, and an unknown command suggests the closest match.
+  One registry drives this list, `/keys`, help, completion and the
+  reference documentation.
+- **Scope.** Built-in commands, user commands and trusted project
+  commands, including prompt templates and skills.
+- **Depends on.** —
+- **Acceptance.**
+  1. `/` shows the first results within 16 ms p95.
+  2. An unknown command names the closest valid one.
+  3. A test fails if the command list, `/keys`, help and generated
+     reference differ.
+- **Verification.** Unit test of the registry; PTY script.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
+
+## TUI-025 · File mentions with a fuzzy picker
+
+- **Need.** Users point Axio at files faster than they can describe them.
+- **Behaviour.** `@` opens a fuzzy picker over an ignore-aware index built
+  in the background without starting processes. Changed and recent files
+  come first. `@path` or `@path:10-40` attaches a file or a line range on
+  send.
+- **Scope.** Files in the workspace, respecting ignore rules.
+- **Depends on.** TUI-018
+- **Acceptance.**
+  1. In a synthetic tree of 100,000 files, `@` shows first results within
+     16 ms p95 on Linux and macOS and 24 ms on Windows.
+  2. Building the index starts no child process.
+  3. `@path:10-40` sends exactly lines 10 to 40.
+- **Verification.** Unit test; hosted benchmark; PTY script.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+
+## TUI-026 · Run your own shell command from the prompt
+
+- **Need.** Users want to check something in the shell without leaving
+  the session.
+- **Behaviour.** A draft starting with `!` runs the rest as a command
+  through the same process door and containment as tool commands. Its
+  output is shown and is added to the model's context only when you ask.
+  For full-terminal programs, Axio restores the terminal while they run.
+- **Scope.** Commands you type yourself, which need no approval. Not
+  included: anything the model proposes.
+- **Depends on.** TOOL-014, TUI-011
+- **Acceptance.**
+  1. `!` followed by a command runs it and shows its output and exit
+     status.
+  2. The output is not sent to the model unless you choose to add it.
+  3. A full-terminal program runs with the terminal restored and Axio
+     redraws after it exits.
+- **Verification.** PTY script.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TUI-027 · Attach images to prompts
+
+- **Need.** Screenshots and diagrams often explain a problem best.
+- **Behaviour.** An image paste or path becomes a placeholder such as
+  `[Image 1 · 1280×720 PNG]`. It is refused before sending if the model
+  cannot take images. Over SSH, image paste needs a terminal clipboard
+  protocol.
+- **Scope.** Paste, path and `@` mention.
+- **Depends on.** TUI-025, PRV-001
+- **Acceptance.**
+  1. A pasted image shows one placeholder with its size and format.
+  2. Sending an image to a model without image input is refused before
+     any request.
+  3. Deleting the placeholder removes the attachment.
+- **Verification.** Unit test; scripted provider fixture; PTY script.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+
+## TUI-028 · Copy replies and code
+
+- **Need.** Users copy answers, commands and code blocks into other tools.
+- **Behaviour.** `/copy` copies the latest reply or a chosen code block,
+  table or command. It uses the local clipboard, or OSC 52 over SSH.
+- **Scope.** Assistant replies and their blocks.
+- **Depends on.** TUI-029
+- **Acceptance.**
+  1. `/copy` places the latest reply's text on the clipboard, without
+     styling.
+  2. Over SSH, the copy is sent as one OSC 52 sequence.
+  3. Choosing a code block copies only that block.
+- **Verification.** Unit test; replay of the OSC 52 sequence; manual
+  check.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-029 · Markdown in replies
+
+- **Need.** Replies use headings, lists, code and tables that should read
+  well in a terminal.
+- **Behaviour.** Markdown renders as it streams, with code highlighted
+  and tables wrapped to the width. Model text is sanitised before display
+  and links show their target.
+- **Scope.** Headings, emphasis, lists, task lists, quotes, links, code
+  blocks and tables.
+- **Depends on.** RUN-003, SEC-018
+- **Acceptance.**
+  1. Streaming 2,000 Markdown lines in 30-byte chunks produces the golden
+     scrollback once and in order (interaction scenario 3).
+  2. A table wider than the window wraps without exceeding the width.
+  3. Escape sequences inside model text are not passed to the terminal.
+- **Verification.** Replay (interaction scenario 3); unit test.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Streaming](../interaction.md#showing-work)
+
+## TUI-030 · Width-adaptive table layouts
+
+- **Need.** Wide tables are hard to read in narrow windows.
+- **Behaviour.** Tables would switch between a boxed grid, a borderless
+  grid and a stacked layout depending on width.
+- **Scope.** Assistant Markdown tables.
+- **Depends on.** TUI-029
+- **Acceptance.**
+  1. The same table renders in the layout chosen for each width.
+  2. No layout exceeds the window width.
+- **Verification.** Unit test; replay.
+- **Stage.** 13 · **Status.** Deferred. Wrapping tables to the width
+  (TUI-029) covers the first release. Revisit if wrapped tables prove
+  unreadable at narrow widths. · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## TUI-031 · Code highlighting in the terminal palette
+
+- **Need.** Highlighted code is easier to read and should match the
+  user's colour scheme.
+- **Behaviour.** Code blocks and diffs are highlighted with the terminal's
+  own palette colours, so they follow the user's theme.
+- **Scope.** Common languages. The highlighter is a decision that
+  [can wait](../target-architecture.md#decisions).
+- **Depends on.** TUI-029, TUI-057
+- **Acceptance.**
+  1. Highlighted code uses only palette colours, never fixed RGB values,
+     in the default theme.
+  2. Highlighting a 1,000-line block on the CPU pool does not delay key
+     echo beyond budget.
+  3. With `NO_COLOR`, code is shown without colour.
+- **Verification.** Unit test; replay; hosted benchmark.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Streaming](../interaction.md#showing-work)
+
+## TUI-032 · Diagrams in the terminal
+
+- **Need.** Some replies include diagram source in code blocks.
+- **Behaviour.** Diagram code blocks would render as text diagrams.
+- **Scope.** Assistant code blocks.
+- **Depends on.** TUI-029
+- **Acceptance.**
+  1. A supported diagram block renders within the window width.
+  2. Unsupported input falls back to the code block.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. Rare in coding work and costly in
+  size. Revisit with evidence of frequent use. · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## TUI-033 · Mathematical notation
+
+- **Need.** Some replies contain LaTeX maths.
+- **Behaviour.** Inline and display maths would render as Unicode.
+- **Scope.** Assistant Markdown.
+- **Depends on.** TUI-029
+- **Acceptance.**
+  1. Common expressions render as Unicode.
+  2. Unsupported input is shown as source.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. Rare in coding work. Revisit with
+  evidence of frequent use. · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## TUI-034 · Diffs for file changes
+
+- **Need.** Users must see exactly what will change before approving it.
+- **Behaviour.** An edit is a unified diff with the path, `+N −M` counts,
+  line numbers, three lines of context and word-level highlights. Lines
+  keep their `+` and `-` signs, whitespace changes are visible, and
+  binary or very large files show size and hash. A diff taller than half
+  the window shows its first hunk; `d` opens the full review. Applied
+  diffs over 20 lines fold after one hunk.
+- **Scope.** Proposed edits, applied edits and the full-screen review.
+- **Depends on.** TOOL-009
+- **Acceptance.**
+  1. A proposed edit shows path, counts, line numbers and three lines of
+     context.
+  2. With `NO_COLOR`, diff signs remain and changes are readable
+     (interaction scenario 17).
+  3. `d` opens the full diff in the alternate screen and closing it
+     restores every mode.
+  4. A binary change shows size and hash instead of content.
+- **Verification.** Unit test; replay; PTY script (interaction
+  scenarios 7 and 17).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## TUI-035 · Activity rows in plain sentences
+
+- **Need.** Users should understand what Axio is doing at a glance.
+- **Behaviour.** Each step is one plain sentence, present tense while it
+  runs and past tense with counts when done, such as
+  `Read 6 files · 1,240 lines`. One wording function writes these for
+  every surface. A failure says what failed, why and what happens next;
+  red is reserved for failures that need you, and raw details stay in a
+  redacted local record that the row names.
+- **Scope.** Tool calls, waits, retries and failures.
+- **Depends on.** RUN-006
+- **Acceptance.**
+  1. Each tool kind has running and done wording covered by tests.
+  2. A failure row names the failure, its reason and the next key.
+  3. Stack traces and raw payloads never appear in the transcript.
+- **Verification.** Unit test of the wording function; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+
+## TUI-036 · Grouped reads and searches
+
+- **Need.** Many small reads clutter the transcript.
+- **Behaviour.** Consecutive reads and searches group into one row with
+  totals, which the detail view expands.
+- **Scope.** Read-only tool calls.
+- **Depends on.** TUI-035
+- **Acceptance.**
+  1. Six consecutive reads produce one row naming the file and line
+     counts.
+  2. A mutation between reads ends the group.
+- **Verification.** Unit test; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+
+## TUI-037 · Detail view
+
+- **Need.** Folded output must be fully inspectable when needed.
+- **Behaviour.** Ctrl+O opens a full-screen view at the latest fold. It
+  pages the session from disk, with every fold expandable and searchable,
+  including complete command output and each model request. Closing it
+  returns to the inline view and restores every mode it changed. A
+  running command shows its last five lines inline and folds when it
+  succeeds.
+- **Scope.** The current session, including resumed history.
+- **Depends on.** SES-001, TUI-011
+- **Acceptance.**
+  1. On a resumed 10,000-line session, the view pages to the top and back
+     with frames within 16 ms and peak memory under 32 MiB (interaction
+     scenario 16).
+  2. Closing the view restores the inline screen and terminal modes.
+  3. Every folded block can be expanded to its full content.
+- **Verification.** PTY script (interaction scenario 16).
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+
+## TUI-038 · Styled prompt cards
+
+- **Need.** Users scanning scrollback want their own prompts to stand out.
+- **Behaviour.** Sent and queued prompts would be drawn as distinct
+  blocks.
+- **Scope.** Inline transcript.
+- **Depends on.** TUI-001
+- **Acceptance.**
+  1. Sent prompts are visually distinct without colour.
+  2. Copying a prompt from scrollback yields its text without decoration.
+- **Verification.** Replay.
+- **Stage.** 13 · **Status.** Deferred. Quiet output is a rule, and
+  prompt marks (TUI-042) may be enough. Revisit if users cannot find
+  their prompts in scrollback. · **Docs.** [Rules](../interaction.md#rules)
+
+## TUI-039 · Reasoning display control
+
+- **Need.** Reasoning is useful sometimes and noise most of the time.
+- **Behaviour.** Reasoning is one row, such as `Thinking · 12 s`. Ctrl+T
+  shows readable summaries, dimmed, when the provider returns them.
+- **Scope.** Reasoning summaries; raw reasoning is never displayed when
+  the provider does not offer summaries.
+- **Depends on.** TUI-035
+- **Acceptance.**
+  1. By default, reasoning occupies one row with elapsed time.
+  2. Ctrl+T toggles dimmed summaries for current and later turns.
+- **Verification.** Unit test; scripted provider fixture; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Reasoning and folding](../interaction.md#showing-work)
+
+## TUI-040 · Search the session in the detail view
+
+- **Need.** Users look for an earlier error or file in a long session.
+- **Behaviour.** The detail view searches the whole session, including
+  folded content, with next and previous matches. Inline scrollback is
+  searched with the terminal's own search.
+- **Scope.** The detail view.
+- **Depends on.** TUI-037
+- **Acceptance.**
+  1. A search finds matches inside folded command output.
+  2. Next and previous move between matches in order.
+- **Verification.** Unit test; PTY script (interaction scenario 16).
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+
+## TUI-041 · Mouse wheel in full-screen views
+
+- **Need.** Users scroll long views with the mouse.
+- **Behaviour.** Mouse reporting is on only inside full-screen views,
+  where the wheel scrolls. Inline mode leaves scrolling and selection to
+  the terminal.
+- **Scope.** Not included: a draggable scrollbar or drag-selection inside
+  views.
+- **Depends on.** TUI-037
+- **Acceptance.**
+  1. The wheel scrolls the detail view and the diff review.
+  2. Mouse reporting is off whenever no full-screen view is open.
+- **Verification.** Replay; PTY script.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+
+## TUI-042 · Jump between prompts
+
+- **Need.** Users want to jump between their messages in long scrollback.
+- **Behaviour.** Axio marks prompt boundaries with OSC 133 sequences as it
+  appends them, so terminals that support the marks can jump between
+  prompts.
+- **Scope.** Inline transcript. Marks are appended, never written into
+  earlier rows.
+- **Depends on.** TUI-001
+- **Acceptance.**
+  1. Each sent prompt is preceded by one prompt mark.
+  2. Terminals without support show no stray characters.
+- **Verification.** Replay; manual check on terminals that support the
+  marks.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Rules](../interaction.md#rules)
+
+## TUI-043 · Terminal hyperlinks
+
+- **Need.** Paths and URLs should open with a click.
+- **Behaviour.** Axio adds OSC 8 links to URLs and workspace paths. Links
+  always show their target, and links supplied inside model or tool text
+  are removed first.
+- **Scope.** Not included: links to executable files.
+- **Depends on.** SEC-018
+- **Acceptance.**
+  1. A workspace path in a reply becomes a link whose visible text is
+     the target.
+  2. An OSC 8 sequence inside model output is not passed through.
+  3. A path to an executable file is not linked.
+- **Verification.** Unit test; replay.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Untrusted text](../interaction.md#showing-work)
+
+## TUI-044 · Live activity with elapsed time
+
+- **Need.** Users need to know whether Axio is working, waiting or stuck.
+- **Behaviour.** The live region shows the current state in words, such
+  as `Waiting for the model · 3 s` or
+  `Retrying in 8 s (2nd try): rate limited`. Elapsed time updates at most
+  once a second and is the only motion. A running command shows its last
+  five lines.
+- **Scope.** All waits and running tools.
+- **Depends on.** TUI-035, RUN-033
+- **Acceptance.**
+  1. Each wait names its reason.
+  2. While waiting, at most one update is written per second.
+  3. A running command shows at most its last five lines.
+- **Verification.** Unit test; PTY script (interaction scenario 4).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+
+## TUI-045 · Status line
+
+- **Need.** Mode, pending requests, context, cost and model should be
+  visible without asking.
+- **Behaviour.** One row shows the permission mode, what needs you,
+  context use, session cost and model, such as
+  `read-only · 1 needs you · ctx 38% · $0.42 · example-model`. It changes
+  only when a value changes. Narrow windows drop the model, then cost,
+  then context. The user can hide optional fields; the mode and the
+  needs-you count always stay.
+- **Scope.** Interactive mode. Where no sandbox is available, the line
+  says `no sandbox`.
+- **Depends on.** SEC-002
+- **Acceptance.**
+  1. At 40 columns, the mode and needs-you count are shown.
+  2. The row is rewritten only when one of its values changes.
+  3. Hiding a field removes it; the mode and needs-you count cannot be
+     hidden.
+- **Verification.** Unit test of layout; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Status line](../interaction.md#showing-work)
+
+## TUI-046 · Startup header and hints
+
+- **Need.** New users want to see what loaded and which keys to try.
+- **Behaviour.** A header would list version, key hints and loaded
+  context, skills and extensions.
+- **Scope.** Launch.
+- **Depends on.** —
+- **Acceptance.**
+  1. The header fits the window width.
+  2. It never delays an editable prompt.
+- **Verification.** Replay.
+- **Stage.** 13 · **Status.** Deferred. Interaction design rules out
+  banners and tips; the placeholder names `/`, and loaded context is in
+  the context view (CTX-019). Revisit if first-run testing shows users
+  cannot find commands. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## TUI-047 · Session status summary
+
+- **Need.** Users sometimes need the session id, model, workspace, mode,
+  rules and integrations in one place.
+- **Behaviour.** A command prints a read-only inline summary of the
+  current session. It reads only local state and makes no network
+  request.
+- **Scope.** Not included: editing; rules are changed with
+  `/permissions`.
+- **Depends on.** TUI-024
+- **Acceptance.**
+  1. The summary lists session id, model, workspace, permission mode,
+     active rules and connected tool servers.
+  2. Producing it opens no connection.
+- **Verification.** PTY script.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## TUI-048 · Settings picker
+
+- **Need.** Common preferences should be changeable without editing files.
+- **Behaviour.** An inline picker changes common preferences such as
+  theme, reasoning display and notifications, and saves them to user
+  settings. It never changes the permission mode, which only `/mode`
+  changes.
+- **Scope.** A small set of user preferences.
+- **Depends on.** TUI-024, CFG-009
+- **Acceptance.**
+  1. A change applies immediately and persists after restart.
+  2. No key or paste in the picker changes the permission mode.
+  3. A settings file that does not parse is reported and not
+     overwritten.
+- **Verification.** Unit test; PTY script.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## TUI-049 · Exit line with resume command
+
+- **Need.** Users need a simple way back into a session.
+- **Behaviour.** On exit, Axio prints one copyable line that resumes the
+  session. A resumed session shows the last request, the folded answer
+  and what changed since you left (SES-048).
+- **Scope.** Interactive mode.
+- **Depends on.** SES-013
+- **Acceptance.**
+  1. Running the printed line resumes the same session.
+  2. A resumed session does not reprint its transcript.
+- **Verification.** PTY script; Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## TUI-050 · Terminal title
+
+- **Need.** With many tabs, users want to see which session is which and
+  whether it needs them.
+- **Behaviour.** The title shows the session name and its state,
+  sanitised and bounded in length. Exit restores the previous title.
+- **Scope.** Terminals that support title sequences.
+- **Depends on.** TUI-011
+- **Acceptance.**
+  1. The title changes with the session state.
+  2. Control characters in a session name never reach the title
+     sequence.
+  3. After exit, the previous title is restored (interaction scenario 20).
+- **Verification.** Unit test; replay.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Notifications](../interaction.md#showing-work)
+
+## TUI-051 · Terminal progress reports
+
+- **Need.** A tab or taskbar should show when Axio is working, paused or
+  failed.
+- **Behaviour.** Where OSC 9;4 is supported, Axio reports working,
+  paused, error and idle, coalesced. Reports are off inside multiplexers
+  unless configured, and exit clears them.
+- **Scope.** Whether reports are on by default is
+  [open question](../interaction.md#open-questions) 8.
+- **Depends on.** TUI-011
+- **Acceptance.**
+  1. With reports enabled, each state change writes at most one progress
+     sequence.
+  2. Inside tmux, nothing is written unless configured.
+  3. Exit clears the progress state (interaction scenario 20).
+- **Verification.** Unit test; replay.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Notifications](../interaction.md#showing-work)
+
+## TUI-052 · Agent state reports to the terminal
+
+- **Need.** Some terminals can show an agent's state separately.
+- **Behaviour.** Axio would tell the terminal whether it is idle,
+  working, waiting on you, finished or failed.
+- **Scope.** Terminals with a dedicated state sequence.
+- **Depends on.** TUI-051
+- **Acceptance.**
+  1. Each state change sends one report.
+  2. Unsupported terminals receive nothing.
+- **Verification.** Replay.
+- **Stage.** 13 · **Status.** Deferred. The title (TUI-050) and progress
+  reports (TUI-051) cover these states with widely supported sequences.
+  Revisit when a common sequence is supported by several terminals. ·
+  **Docs.** [Notifications](../interaction.md#showing-work)
+
+## TUI-053 · Resume command reports to the terminal
+
+- **Need.** A terminal that restores tabs could reopen the session.
+- **Behaviour.** Axio would tell the terminal the command that resumes
+  the current session.
+- **Scope.** Terminals that restore sessions.
+- **Depends on.** TUI-049
+- **Acceptance.**
+  1. The reported command resumes the session.
+  2. Unsupported terminals receive nothing.
+- **Verification.** Replay; manual check.
+- **Stage.** 13 · **Status.** Deferred. No common sequence exists, and
+  the exit line (TUI-049) covers the need. Revisit when one is supported
+  by several terminals. · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## TUI-054 · Notify when a turn ends or Axio waits
+
+- **Need.** Users switch away during long turns and need to know when to
+  come back.
+- **Behaviour.** The bell rings when a turn over 10 seconds ends or Axio
+  starts waiting for you, unless the terminal reports it has focus.
+- **Scope.** Not included: desktop notifications outside the terminal.
+- **Depends on.** —
+- **Acceptance.**
+  1. A turn of 11 s rings the bell once when unfocused.
+  2. A turn of 5 s does not ring.
+  3. No bell rings while the terminal reports focus.
+- **Verification.** Unit test with a controlled clock; replay.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Notifications](../interaction.md#showing-work)
+
+## TUI-055 · Integrations for specific terminals and multiplexers
+
+- **Need.** Some terminals and multiplexers offer extra tab and lifecycle
+  features.
+- **Behaviour.** Axio would use terminal-specific sequences for tab
+  names and lifecycle reports.
+- **Scope.** Named terminals and multiplexers.
+- **Depends on.** TUI-050
+- **Acceptance.**
+  1. Each integration is off unless its terminal is detected.
+  2. Each integration has a recorded byte tape.
+- **Verification.** Replay; manual check.
+- **Stage.** 13 · **Status.** Deferred. Axio relies on widely supported
+  sequences first. Revisit for a terminal with a large share of users and
+  a stable interface. · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-056 · Theme files and picker
+
+- **Need.** Some users want specific colours beyond the palette default.
+- **Behaviour.** Themes are declarative files from the user directory or
+  an installed bundle, chosen with a picker. A theme that fails the
+  contrast floor is reported and the default stays.
+- **Scope.** Not included: project-supplied themes before trust.
+- **Depends on.** TUI-057
+- **Acceptance.**
+  1. A valid theme file applies without restart.
+  2. A theme below 4.5:1 text contrast against the real background is
+     reported and not applied.
+- **Verification.** Unit test; replay.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## TUI-057 · Colours follow the terminal palette
+
+- **Need.** Text must be readable in any colour scheme, light or dark.
+- **Behaviour.** Axio queries the foreground, background and palette
+  (OSC 10, 11 and 4), fenced by a device-attributes request so a silent
+  terminal adds no wait. The background selects light or dark, and
+  colour-scheme notifications (mode 2031) are followed live. Colour never
+  carries meaning alone. Child processes receive `COLORFGBG`.
+- **Scope.** Light, dark and no-colour themes.
+- **Depends on.** —
+- **Acceptance.**
+  1. Theme text reaches 4.5:1 and other marks 3:1 contrast against the
+     reported background.
+  2. A terminal that does not answer the queries adds no wait to launch.
+  3. A colour-scheme notification switches between light and dark
+     without restart.
+- **Verification.** Unit test of contrast; replay.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-058 · Colour capability handling
+
+- **Need.** Axio must work on terminals with limited or no colour, and
+  for users who turn colour off.
+- **Behaviour.** A non-empty `NO_COLOR`, or unreadable colours, leave
+  only bold, dim, underline and reverse. `TERM=dumb` selects plain mode
+  (TUI-062). Truecolour degrades to the palette the terminal supports.
+- **Scope.** All interactive output.
+- **Depends on.** TUI-057
+- **Acceptance.**
+  1. With `NO_COLOR=1`, no SGR colour sequence is written and diff signs
+     remain (interaction scenario 17).
+  2. With `TERM=dumb`, no cursor movement is written.
+  3. On a 256-colour terminal, no truecolour sequence is written.
+- **Verification.** Replay (interaction scenario 17); manual check.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-059 · Inline images in the transcript
+
+- **Need.** Seeing an attached or generated image helps confirm it is the
+  right one.
+- **Behaviour.** Images render in the transcript with the kitty graphics
+  protocol or iTerm2 inline images where supported, and as a placeholder
+  elsewhere.
+- **Scope.** Committed images enter scrollback once and are never
+  redrawn.
+- **Depends on.** TUI-027
+- **Acceptance.**
+  1. On a supported terminal, an attached image appears once in
+     scrollback.
+  2. On an unsupported terminal, only the placeholder appears.
+- **Verification.** Replay; manual check.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+
+## TUI-060 · Terminal setup guidance
+
+- **Need.** Users on multiplexers, Windows and remote shells need to know
+  which settings give the best experience.
+- **Behaviour.** Documentation covers the main terminals, tmux, the
+  Windows console and SSH. `axio doctor` reports the terminal
+  capabilities it detects and links the relevant guidance.
+- **Scope.** User documentation and diagnostics.
+- **Depends on.** CFG-016
+- **Acceptance.**
+  1. Each supported platform has a setup section.
+  2. `axio doctor` names missing optional protocols with a fix.
+- **Verification.** Manual check; Command test.
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## TUI-061 · Stray input never answers a prompt
+
+- **Need.** A pasted line or a key typed just as a prompt appears must
+  not approve an action.
+- **Behaviour.** Pasted text always goes to the draft. Keys typed in the
+  300 ms before or after a prompt appears also go to the draft, and the
+  prompt says so. Answers start on `Yes, once` only after the guard
+  window.
+- **Scope.** Approvals, questions and setup prompts. The window length is
+  [open question](../interaction.md#open-questions) 4.
+- **Depends on.** SEC-001, TUI-021
+- **Acceptance.**
+  1. Pasting `y` and a newline while an approval waits answers nothing
+     and puts the text in the draft (interaction scenario 9).
+  2. Typing `y` 100 ms after a prompt appears answers nothing.
+  3. Nothing runs in either case.
+- **Verification.** Unit test; replay and PTY script (interaction
+  scenario 9).
+- **Stage.** 05 · **Status.** Planned · **Docs.** [No accidental answers](../interaction.md#review-and-permission)
+
+## TUI-062 · Plain mode for screen readers and logs
+
+- **Need.** Screen readers, braille displays and log captures cannot
+  follow a repainted live region.
+- **Behaviour.** `--plain` or `TERM=dumb` turns off repainting. Each state
+  change prints as one new line, prompts are numbered questions, and
+  there are no counters or cursor movement.
+- **Scope.** Interactive sessions.
+- **Depends on.** TUI-035
+- **Acceptance.**
+  1. In plain mode, no cursor-movement or erase sequence is written.
+  2. An edit, a failed command and an approval each print as lines that
+     read once, in order (interaction scenario 17).
+  3. Approvals can be answered by number.
+- **Verification.** Replay (interaction scenario 17); manual check with
+  a screen reader.
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Plain mode](../interaction.md#accessibility-and-terminal-compatibility)
+
+## TUI-063 · Activity rows for auxiliary model calls
+
+- **Need.** Users should see every model request they pay for, not only
+  the main reply.
+- **Behaviour.** Titles, compaction summaries, retries and other
+  auxiliary requests appear as activity rows with their model, tokens,
+  cost and time, and are counted in the session total.
+- **Scope.** Every request Axio makes to a model.
+- **Depends on.** RUN-040, CFG-014
+- **Acceptance.**
+  1. A scripted session that generates a title and a compaction shows one
+     row for each, with tokens and cost.
+  2. The status line cost equals the sum of all rows.
+- **Verification.** Scripted provider fixture; replay.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
