@@ -253,7 +253,7 @@ impl Run<'_> {
             items: &self.items,
             step: self.steps,
         };
-        let mut stream = Stream::new(self.state, &mut *self.emit, self.next);
+        let mut stream = Stream::new(self.state, &mut *self.emit, self.next, true);
         let mut result = provider(&request, &mut stream);
         let mut cut = Vec::new();
         while result.is_ok()
@@ -270,7 +270,7 @@ impl Run<'_> {
         } = stream;
         self.next = next;
         self.open = open;
-        self.step.extend(done);
+        self.step.extend(done.into_iter().flatten());
         result.map(|()| cut)
     }
 

@@ -152,7 +152,7 @@ impl Turn {
         mut emit: impl FnMut(Event<'_>) -> io::Result<()>,
     ) -> Result<(), Stop> {
         self.0.check()?;
-        let mut stream = Stream::new(&self.0, &mut emit, 1);
+        let mut stream = Stream::new(&self.0, &mut emit, 1, false);
         let mut result = stream.offer(Event::TurnStarted);
         if result.is_ok() {
             result = provider(prompt, &mut stream);
@@ -185,8 +185,9 @@ pub struct Stream<'a> {
     state: &'a State,
     emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
     open: Vec<(ItemId, Item)>,
-    /// Completed items, kept for the transcript of a turn with tools.
-    done: Vec<(ItemId, Item)>,
+    /// Completed items, kept only for the transcript of a turn with tools,
+    /// so a plain turn holds nothing once an item completes.
+    done: Option<Vec<(ItemId, Item)>>,
     next: u32,
     message: Option<ItemId>,
 }
@@ -196,12 +197,13 @@ impl<'a> Stream<'a> {
         state: &'a State,
         emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
         next: u32,
+        keep: bool,
     ) -> Self {
         Stream {
             state,
             emit,
             open: Vec::new(),
-            done: Vec::new(),
+            done: keep.then(Vec::new),
             next,
             message: None,
         }
@@ -270,7 +272,9 @@ impl<'a> Stream<'a> {
             item: &item,
             stop: None,
         });
-        self.done.push((id, item));
+        if let Some(done) = &mut self.done {
+            done.push((id, item));
+        }
         result
     }
 
