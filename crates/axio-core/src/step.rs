@@ -79,6 +79,20 @@ impl Batch<'_> {
     /// stopped is refused, and the call stays interrupted. Reporting a
     /// call twice or an index outside the batch fails the turn.
     pub fn report(&mut self, index: usize, result: Result<String, String>) -> Result<(), Stop> {
+        match result {
+            Ok(text) => self.answer(index, Status::Done, text),
+            Err(text) => self.answer(index, Status::Failed, text),
+        }
+    }
+
+    /// Answers the call at `index` without running it, because the
+    /// approval rules did not let it run. `message` tells the model why.
+    /// It is otherwise reported like [`Batch::report`].
+    pub fn refuse(&mut self, index: usize, message: String) -> Result<(), Stop> {
+        self.answer(index, Status::NotRun(Reason::Refused), message)
+    }
+
+    fn answer(&mut self, index: usize, done: Status, text: String) -> Result<(), Stop> {
         self.state.check()?;
         let position = self
             .ids
@@ -86,10 +100,6 @@ impl Batch<'_> {
             .and_then(|id| self.open.iter().position(|(open, _)| open == id))
             .ok_or_else(|| self.state.fail(Stop::Tool))?;
         let (id, mut item) = self.open.remove(position);
-        let (done, text) = match result {
-            Ok(text) => (Status::Done, text),
-            Err(text) => (Status::Failed, text),
-        };
         if let Item::ToolResult { status, output, .. } = &mut item {
             *status = done;
             *output = text;

@@ -74,6 +74,8 @@ pub enum Reason {
     Unknown,
     /// The arguments did not match the tool's parameters.
     Invalid,
+    /// The approval rules did not let the call run.
+    Refused,
     /// The turn stopped first, for this reason.
     Stopped(Stop),
 }

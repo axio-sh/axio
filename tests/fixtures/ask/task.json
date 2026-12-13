@@ -1,0 +1,16 @@
+{
+  "replies": [
+    [
+      { "reasoning": "Read the notes first." },
+      { "text": "Reading notes.txt.\n" },
+      { "tool_call": { "id": "read-1", "name": "read_file", "arguments": { "path": "notes.txt" } } }
+    ],
+    [
+      { "tool_call": { "id": "edit-1", "name": "edit_file", "arguments": { "path": "notes.txt", "old_text": "draft", "new_text": "final" } } }
+    ],
+    [
+      { "tool_call": { "id": "shell-1", "name": "shell", "arguments": { "command": "echo checked" } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

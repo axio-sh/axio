@@ -14,14 +14,14 @@ permission modes keep working names until the first terminal release.
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| AUT-001 | Headless one-shot run | ✓ | 04 | Partially implemented |
+| AUT-001 | Headless one-shot run | ✓ | 04 | Implemented |
 | AUT-002 | Stable exit codes | ✓ | 06 | Partially implemented |
 | AUT-003 | Several prompts in one invocation |  | 13 | Deferred |
 | AUT-004 | Attach files and images from the command line | ✓ | 08 | Planned |
 | AUT-005 | Per-run setting overrides |  | 07 | Planned |
-| AUT-006 | Headless runs never wait for input | ✓ | 04 | Planned |
-| AUT-007 | Structured JSON result | ✓ | 04 | Planned |
-| AUT-008 | JSON Lines event stream | ✓ | 04 | Planned |
+| AUT-006 | Headless runs never wait for input | ✓ | 04 | Implemented |
+| AUT-007 | Structured JSON result | ✓ | 04 | Implemented |
+| AUT-008 | JSON Lines event stream | ✓ | 04 | Partially implemented |
 | AUT-009 | Machine-readable output for every command |  | 13 | Planned |
 | AUT-010 | Command-line misuse hints |  | 07 | Partially implemented |
 | AUT-011 | Version and help output | ✓ | 07 | Partially implemented |
@@ -80,14 +80,17 @@ permission modes keep working names until the first terminal release.
      with exit code 2, and the refusal does not echo the prompt.
   4. A closed stdout ends the run quietly with exit code 1.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statements 2 to 4
-  hold for the temporary `demo` command. Evidence: `tests/cli.rs`
-  (`demo_streams_counts_for_only_the_first_line`,
-  `demo_rejects_a_truncated_character_without_echoing_the_prompt`,
-  `demo_stops_quietly_on_a_closed_pipe`) and `src/tests.rs`
-  (`prompt_is_one_bounded_line_of_utf8`,
-  `oversize_input_is_rejected_without_reading_to_eof`). `axio ask` does
-  not exist yet. · **Docs.** [03 · Live turn](../roadmap.md#03--live-turn)
+- **Stage.** 04 · **Status.** Implemented for `axio ask` with the
+  development-only scripted provider; output does not yet adapt to a
+  terminal on stdout. Evidence: `tests/cli.rs`
+  `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
+  `ask_runs_a_task_that_its_rules_allow` and
+  `ask_refuses_actions_outside_the_rules_and_says_why` (2),
+  `ask_refuses_unusable_prompts_without_echoing_them` (3) and
+  `ask_stops_quietly_on_a_closed_pipe` (4), with `src/tests.rs`
+  `prompt_is_one_bounded_line_of_utf8` and
+  `oversize_input_is_rejected_without_reading_to_eof` for the shared
+  stdin reader. · **Docs.** [Headless tasks](../architecture.md#headless-tasks)
 
 ## AUT-002 · Stable exit codes
 
@@ -181,7 +184,17 @@ permission modes keep working names until the first terminal release.
      and the refusal with its reason is in the output.
   3. No headless run reads from the terminal device.
 - **Verification.** Scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 04 · **Status.** Implemented. With no model configured,
+  `axio ask` prints one line naming what to set up; no setup command
+  exists yet for it to name. Calls the approval rules do not allow are
+  refused with their reason, in the model's tool result and on stderr.
+  With no prompt argument and a terminal on stdin, it exits 2 instead of
+  reading. Evidence: `tests/cli.rs`
+  `ask_without_a_model_prints_one_line_and_exits_2` (statement 1),
+  `ask_refuses_actions_outside_the_rules_and_says_why` (2) and, on Linux
+  and macOS, `ask_never_reads_a_terminal` (3) · **Docs.**
+  [Launch and first run](../interaction.md#launch-and-first-run),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## AUT-007 · Structured JSON result
 
@@ -198,7 +211,14 @@ permission modes keep working names until the first terminal release.
      exiting 130.
   3. A refused action appears in the result's refusals with its reason.
 - **Verification.** Scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+- **Stage.** 04 · **Status.** Implemented. `model` and `usage` are null
+  until a live provider exists, and `provider` is `script`. Evidence:
+  `tests/cli.rs` `json_events_are_keyed_by_item_and_end_with_a_result`
+  (statement 1), `interrupting_a_command_stops_its_process_tree_and_still_reports`
+  on Linux and macOS (2), `ask_refuses_actions_outside_the_rules_and_says_why`
+  and `deny_rules_win_and_a_chain_needs_every_command_allowed` (3), and
+  `reaching_the_step_limit_is_reported_and_fails` for a failed run ·
+  **Docs.** [Event stream](../architecture.md#event-stream)
 
 ## AUT-008 · JSON Lines event stream
 
@@ -218,7 +238,14 @@ permission modes keep working names until the first terminal release.
      stream with an added event kind.
   4. The stream's version appears in its first event.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1, 2 and
+  4 hold for turn, step, item, tool result, refusal and result events,
+  documented and marked experimental. Statement 3 waits for a decoder
+  of the stream, and queue, compaction and retry events for the features
+  that emit them. Evidence: `tests/cli.rs`
+  `json_events_are_keyed_by_item_and_end_with_a_result`, whose events
+  helper parses every line in each JSON test · **Docs.**
+  [Event stream](../architecture.md#event-stream)
 
 ## AUT-009 · Machine-readable output for every command
 

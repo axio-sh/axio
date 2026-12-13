@@ -41,7 +41,9 @@ impl super::Destination<'_> {
             // with a fresh one for each attempt, including short writes.
             let handle = match self {
                 Self::Diagnostic(_) => io::stderr().as_handle().try_clone_to_owned()?,
-                Self::Output(_) => io::stdout().as_handle().try_clone_to_owned()?,
+                Self::Output(_) | Self::Final(_) => {
+                    io::stdout().as_handle().try_clone_to_owned()?
+                }
             };
             if console::console(handle.as_raw_handle()) {
                 return console::write(self, handle.as_raw_handle(), bytes);

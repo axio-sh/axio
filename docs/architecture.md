@@ -11,8 +11,8 @@ process door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
 terminal renderer. All five packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
-The CLI does not depend on the codec, the runtime or the renderer yet.
-This page records what is built. The [target architecture](target-architecture.md)
+The CLI depends on Core and the runtime, not on the codec or the
+renderer yet. This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
 ## Data flow
@@ -51,8 +51,10 @@ request the step limit allows still calls some, or at the first stop.
 However it ends, every call in the transcript is followed by exactly
 one result, and Core writes the result for a call that was interrupted
 or never ran. Unlike a plain turn, a turn with tools keeps its finished
-items until it ends, because each request sends them again. The CLI
-does not run tools yet.
+items until it ends, because each request sends them again. An executor
+can also refuse a call, answering it as not run for a reason the
+model sees; `axio ask` refuses calls its
+[approval rules](#headless-tasks) do not allow.
 
 ## Offline Responses codec
 
@@ -134,8 +136,11 @@ working directory and the change ledger. It declares three tools for
 `Turn::run_steps` and is the executor for their calls. `read_file` is
 read-only. `edit_file` and `write_file` are mutating, so Core runs them
 one at a time in reply order. Relative paths resolve against the
-working directory and absolute paths are taken as they are. Until the
-permission gate exists, the host decides which directory to give.
+working directory and absolute paths are taken as they are. `locate`
+names the file a call would reach, following a final symbolic link, so
+a host can check the call before it runs. `axio ask` gives the current
+directory and checks every call against its
+[approval rules](#headless-tasks) first.
 
 - **Read.** A UTF-8 file without NUL bytes, from a line offset, as
   numbered lines. A read stops at 2,000 lines or 64 KiB, whichever comes
@@ -183,7 +188,7 @@ edit a file, including one where the file changes between the two.
 
 The runtime's [session store](../crates/axio-runtime/src/session/mod.rs)
 keeps one append-only log per session, `<id>.jsonl`, with a lock file
-`<id>.lock` beside it. No host records sessions yet. Resume, forks,
+`<id>.lock` beside it. `axio ask` records each run. Resume, forks,
 blobs, the session index and command-line flags are later work.
 
 **Location.** When `AXIO_DIR` (a working name) is set, sessions live in
@@ -230,8 +235,8 @@ this order:
 
 A tool result's `status` is `running`, `done`, `failed`, `interrupted`
 or `not_run`. Only `done` and `failed` hold the tool's own output. A
-`not_run` result also has a `reason`: `truncated`, `unknown`, `invalid`
-or `stopped`, and `stopped` adds a `stop` as above. Items appear in
+`not_run` result also has a `reason`: `truncated`, `unknown`, `invalid`,
+`refused` or `stopped`, and `stopped` adds a `stop` as above. Items appear in
 transcript order, each tool call before its result. This synthetic turn
 read a file and answered:
 
@@ -352,8 +357,8 @@ output, with the number of lines and bytes cut from the middle and how
 to narrow the command. Any exit code but 0 makes a failed result.
 Commands get Axio's environment without its provider credentials
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
-by name, and with `AXIO=1`. The full output is not kept yet, and the
-CLI does not offer the tool yet.
+by name, and with `AXIO=1`. The full output is not kept yet. `axio ask`
+offers the tool.
 
 The [door tests](../crates/axio-runtime/tests/children/door.rs) build
 process trees from the test binary itself, whose helper records its
@@ -467,6 +472,154 @@ window narrows and measures each code point on its own, so real reflow
 and ZWJ widths in the live region still need pseudo-terminal scripts on
 hosted runners. The [allocation workloads](../crates/axio-term/tests/allocations.rs)
 `inline-render-60` and `inline-render-1000` join CI's counters.
+
+## Headless tasks
+
+`axio ask` runs one task without a terminal
+([decision 7](decisions.md#7--command-names)). [The command](../src/ask.rs)
+takes the prompt as its one argument, or reads one bounded line of
+stdin with the same limits and refusals as `demo`. It never enters raw
+mode. With no prompt argument and a terminal on stdin, it exits 2
+instead of waiting for someone to type. Ctrl+C is registered before
+stdin is read.
+
+**Order.** Arguments come first, then the model, the data folder and the
+prompt. With no model configured, the run prints one stderr line and
+exits 2 before reading anything else. An unusable `AXIO_DIR` or script
+also exits 2 and names its variable. Once the prompt is accepted, the
+run creates a session, starts the runtime's I/O thread and runs
+`Turn::run_steps` in the current directory with the three file tools,
+the shell tool and Core's limit of 50 requests.
+
+**Provider.** No live provider exists yet. For development and tests,
+`AXIO_DEV_SCRIPT` names a [script file](../src/ask/script.rs) of
+replies, one per request, made of text and reasoning deltas, tool calls,
+pauses and failures. It replays the same replies whatever the prompt,
+and a request past the last reply fails the run. The variable and the
+scripted provider are temporary and go with `demo` before a public
+release. The [fixtures](../tests/fixtures/ask) are checked in.
+
+**Approvals.** Every call is checked against approval rules before it
+runs ([decision 6](decisions.md#6--default-approval-mode)).
+[Core's evaluator](../crates/axio-core/src/permission.rs) is pure: the
+CLI resolves what a call would reach and passes in the path or the
+command line. Rules come from `--allow`, `--ask` and `--deny`, each
+naming a tool and an optional pattern, such as `edit_file`,
+`edit_file:src/**` or `"shell:cargo test *"`. Settings files are later
+work. Deny wins over ask and ask over allow, whatever their order. A
+call no rule matches gets the default: reads inside the workspace run,
+and reads outside it, edits, writes and commands need approval. A
+headless run cannot ask, so it refuses those calls.
+
+- **Paths.** A file call's path is resolved as the tools resolve it and
+  through a final symbolic link, so `..`, absolute paths and links that
+  lead out of the workspace are outside it. A relative pattern matches
+  the path within the workspace and an absolute pattern the absolute
+  path, with `/` between folders. `*` and `?` stay within a folder and
+  `**` crosses folders. An allow rule without a pattern covers only the
+  workspace. The file system can change between the check and the call;
+  containment closes that gap later.
+- **Commands.** A POSIX command line is split at `;`, `&&`, `||`, `|`,
+  `&` and line breaks, respecting quotes and escapes, and each simple
+  command is judged by its words joined with single spaces. A pattern
+  ending in ` *` also matches the command without arguments. A line is
+  allowed only when every command in it matches an allow rule, and a
+  deny rule that matches any one denies the line. Substitutions,
+  subshells, groups, compound commands, expansions in a command name,
+  here-documents and redirections other than to `/dev/null` or between
+  descriptors cannot be checked, so they ask even under `--allow shell`.
+  Deny rules still judge such a line as written. The Windows command
+  interpreter's syntax is not parsed yet, so there a line containing
+  any of `& | < > ^ % ( ) " !` or a line break asks.
+- **Refusal.** A refused call is answered as `not_run` with the reason
+  `refused` and text that tells the model why and not to retry. The user
+  sees one stderr line per refusal, such as
+  `Refused edit_file (edit-1): changing files needs approval by default, and a headless run cannot ask.`
+  A refusal does not end the run, which exits 0 if it completes.
+- **Protected paths.** Rules never widen the file tools' own refusals.
+  Writes inside `.git`, `.hg`, `.jj` and `.svn`, to links and to
+  hard-linked files fail even when a rule allows the call.
+
+**Output.** Without `--json`, assistant text streams to stdout as in
+`demo`, with a line break between messages. Reasoning and tool output
+are not shown. With `--json`, stdout carries only the event stream. In
+both modes refusals and the final failure go to stderr, and a closed
+stdout ends the run quietly with exit code 1.
+
+**Interruption and exit codes.** Ctrl+C cancels the turn. A running
+command and everything it started stop through the batch's stop token,
+and the runtime shuts down, with a 2-second grace, before the run
+reports. The run exits 130. Otherwise it exits 0 when the turn
+completes, 1 for a provider, tool, output, session or step-limit
+failure, and 2 for usage and input errors before the run starts.
+
+**Session.** The run is recorded through the [session store](#session-log)
+with its prompt and every item, refusals included. A step that cannot
+be recorded stops the run before its tools run, and the run fails with
+exit code 1. The session id is in the result.
+
+### Event stream
+
+With `--json`, each stdout line is one JSON object with a `type`. The
+stream is experimental: fields may change until the protocol is
+declared stable, and `version` changes when they do. Decoders ignore
+fields and types they do not know. Once the run has set up its session
+and I/O thread, the last line is always `result`, for completed, failed
+and interrupted runs alike, and the first is `turn.started` unless
+Ctrl+C came before the turn began. A run that ends earlier, at a usage
+or input error or while setting up, writes only its stderr line.
+
+| Type | Fields |
+| --- | --- |
+| `turn.started` | `version` (1), `experimental` (true), `session` |
+| `step.started` | `step`: the request number, from 1 |
+| `item.started` | `id`, `item` |
+| `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
+| `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
+| `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
+| `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
+| `result` | As below |
+
+An `item` has a `type` and the fields of the session log's
+[items](#record-format): `message` and `reasoning` have `text`;
+`tool_call` has `call_id`, `name` and `arguments`, the model's JSON
+text; `tool_result` has `call_id`, `status` and `output`, plus `reason`
+and `stop` when it was not run. Ids increase within a run. Each item
+starts once, has any number of deltas and completes once. A tool
+result starts as `running` when its call is handed to the tool and
+completes with its final status, so these events also report each tool
+run. A refused call's `tool.refused` comes just before its result
+completes.
+
+| `result` field | Meaning |
+| --- | --- |
+| `version` | The stream's version |
+| `outcome` | `completed`, `interrupted` or `failed` |
+| `stop` | Core's stop, named as in the session log, or null |
+| `error` | The failure's message, or null |
+| `exit_code` | The process's exit code |
+| `text` | The assistant text of the last request |
+| `steps` | The number of requests sent |
+| `tool_calls` | Each call's `call_id`, `name`, `status` and, when not run, `reason` |
+| `refusals` | Each refusal's `call_id`, `tool`, `decision` and `reason` |
+| `session` | The session id |
+| `provider` | `script` |
+| `model`, `usage` | null until a live provider exists |
+
+Events are written as they happen. Once the turn has stopped, its last
+events and the result are written together within one second, and a
+line that Ctrl+C cut short is finished, never repeated.
+
+The [command tests](../tests/cli.rs) run the built executable in a
+private folder per test, with `AXIO_DIR` inside it, against the
+fixtures: a task that reads, edits, runs a command and summarises under
+rules that allow it, the same task refused by the defaults, chained and
+denied commands, a read outside the workspace and a write into `.git`,
+the step limit, a closed stdout, a terminal on stdin, invalid variables
+and, on Unix, Ctrl+C during a command whose background child must be
+gone afterwards. [Core's tests](../crates/axio-core/src/tests/permission.rs)
+cover rule precedence, defaults, path patterns, chains and syntax that
+rules cannot check.
 
 ## Interruption
 

@@ -1,0 +1,140 @@
+//! The experimental JSON Lines encoding of a run's events. The fields are
+//! documented in `docs/architecture.md`; decoders ignore what they do not
+//! know.
+
+use axio_core::{Event, Item, Kind, Reason, Status, Stop};
+use serde_json::{Value, json};
+
+/// The stream's version, in its first event and in the result.
+pub(super) const VERSION: u32 = 1;
+
+pub(super) fn stop_name(stop: Stop) -> &'static str {
+    match stop {
+        Stop::Cancelled => "cancelled",
+        Stop::Input => "input",
+        Stop::Provider => "provider",
+        Stop::Output => "output",
+        Stop::StepLimit => "step_limit",
+        Stop::Tool => "tool",
+    }
+}
+
+pub(super) fn outcome_name(outcome: Result<(), Stop>) -> &'static str {
+    match outcome {
+        Ok(()) => "completed",
+        Err(Stop::Cancelled) => "interrupted",
+        Err(_) => "failed",
+    }
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Message => "message",
+        Kind::Reasoning => "reasoning",
+        Kind::ToolCall => "tool_call",
+        Kind::ToolResult => "tool_result",
+        _ => "unknown",
+    }
+}
+
+/// The status, and the reason a call was not run, as the session log
+/// names them.
+pub(super) fn status_names(status: Status) -> (&'static str, Option<&'static str>) {
+    match status {
+        Status::Running => ("running", None),
+        Status::Done => ("done", None),
+        Status::Failed => ("failed", None),
+        Status::Interrupted => ("interrupted", None),
+        Status::NotRun(reason) => (
+            "not_run",
+            Some(match reason {
+                Reason::Truncated => "truncated",
+                Reason::Unknown => "unknown",
+                Reason::Invalid => "invalid",
+                Reason::Refused => "refused",
+                Reason::Stopped(_) => "stopped",
+                _ => "other",
+            }),
+        ),
+        _ => ("unknown", None),
+    }
+}
+
+fn item(item: &Item) -> Value {
+    match item {
+        Item::Message { text } => json!({ "type": "message", "text": text }),
+        Item::Reasoning { text } => json!({ "type": "reasoning", "text": text }),
+        Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => json!({
+            "type": "tool_call",
+            "call_id": call_id,
+            "name": name,
+            "arguments": arguments,
+        }),
+        Item::ToolResult {
+            call_id,
+            status,
+            output,
+        } => {
+            let (name, reason) = status_names(*status);
+            let mut value = json!({
+                "type": "tool_result",
+                "call_id": call_id,
+                "status": name,
+                "output": output,
+            });
+            if let Some(reason) = reason {
+                value["reason"] = reason.into();
+            }
+            if let Status::NotRun(Reason::Stopped(stop)) = status {
+                value["stop"] = stop_name(*stop).into();
+            }
+            value
+        }
+        _ => json!({ "type": "unknown" }),
+    }
+}
+
+/// One Core event as a line's object, or `None` for an event this
+/// version does not encode.
+pub(super) fn event(event: Event<'_>, session: &str) -> Option<Value> {
+    Some(match event {
+        Event::TurnStarted => json!({
+            "type": "turn.started",
+            "version": VERSION,
+            "experimental": true,
+            "session": session,
+        }),
+        Event::StepStarted { step } => json!({ "type": "step.started", "step": step }),
+        Event::ItemStarted { id, item: started } => json!({
+            "type": "item.started",
+            "id": id.get(),
+            "item": item(started),
+        }),
+        Event::ItemDelta { id, kind, delta } => json!({
+            "type": "item.delta",
+            "id": id.get(),
+            "kind": kind_name(kind),
+            "delta": delta,
+        }),
+        Event::ItemCompleted {
+            id,
+            item: completed,
+            stop,
+        } => json!({
+            "type": "item.completed",
+            "id": id.get(),
+            "item": item(completed),
+            "stop": stop.map(stop_name),
+        }),
+        Event::TurnEnded { outcome } => json!({
+            "type": "turn.ended",
+            "outcome": outcome_name(outcome),
+            "stop": outcome.err().map(stop_name),
+        }),
+        _ => return None,
+    })
+}

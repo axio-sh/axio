@@ -1,0 +1,642 @@
+//! `axio ask`: one task without a terminal. It never prompts. Calls that
+//! the approval rules allow run; calls that need approval are refused,
+//! because no one can answer, and reported to the model and the user.
+
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::io::{self, IsTerminal};
+use std::path::Path;
+use std::time::Duration;
+
+use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
+use axio_core::{Batch, Event, Item, STEP_LIMIT, Status, Stop, StopToken, Turn};
+use axio_runtime::files::{self, Files};
+use axio_runtime::session::{Store, Writer};
+use axio_runtime::shell::{self, Environment, Shell};
+use axio_runtime::{Cancel, Config, Runtime};
+use serde_json::{Value, json};
+
+use crate::{report, stdio};
+
+mod json;
+mod script;
+
+const NO_MODEL: &str =
+    "No model is configured. Set up a provider and model before running axio ask.";
+
+/// The tools a rule may name.
+const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
+
+const SYNTAX: Syntax = if cfg!(windows) {
+    Syntax::Cmd
+} else {
+    Syntax::Posix
+};
+
+/// How long the result line, and events held back once the turn stopped,
+/// may take to write.
+const FINISH_LIMIT: Duration = Duration::from_secs(1);
+/// How long commands may take to stop once the run is over.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+struct Options {
+    help: bool,
+    json: bool,
+    rules: Vec<Rule>,
+    prompt: Option<String>,
+}
+
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
+    let unsupported = || "Unsupported arguments. Run axio --help for usage.".to_string();
+    let mut options = Options {
+        help: false,
+        json: false,
+        rules: Vec::new(),
+        prompt: None,
+    };
+    let mut flags = true;
+    while let Some(arg) = args.next() {
+        let Some(arg) = arg.to_str() else {
+            return Err("Expected UTF-8 arguments.".into());
+        };
+        if flags && arg == "--" {
+            flags = false;
+            continue;
+        }
+        if flags && arg.starts_with('-') && arg.len() > 1 {
+            let (flag, inline) = match arg.split_once('=') {
+                Some((flag, value)) => (flag, Some(value.to_owned())),
+                None => (arg, None),
+            };
+            let decision = match flag {
+                "--help" | "-h" if inline.is_none() => {
+                    options.help = true;
+                    return Ok(options);
+                }
+                "--json" if inline.is_none() => {
+                    options.json = true;
+                    continue;
+                }
+                "--allow" => Decision::Allow,
+                "--ask" => Decision::Ask,
+                "--deny" => Decision::Deny,
+                _ => return Err(unsupported()),
+            };
+            let value = match inline {
+                Some(value) => value,
+                None => match args.next().map(OsString::into_string) {
+                    Some(Ok(value)) => value,
+                    Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                    None => return Err(format!("{flag} needs a rule, such as edit_file.")),
+                },
+            };
+            let rule = Rule::parse(decision, &value)
+                .map_err(|problem| format!("Invalid {flag} rule: {problem}."))?;
+            if !TOOLS.contains(&rule.tool()) {
+                return Err(format!(
+                    "Invalid {flag} rule: the tool must be read_file, edit_file, write_file \
+                     or shell."
+                ));
+            }
+            options.rules.push(rule);
+            continue;
+        }
+        if options.prompt.is_some() {
+            return Err("Expected one prompt. Quote a prompt that has spaces.".into());
+        }
+        options.prompt = Some(arg.to_owned());
+    }
+    Ok(options)
+}
+
+fn check_prompt(prompt: String) -> Result<String, (u8, &'static str)> {
+    if prompt.len() > crate::MAX_PROMPT {
+        return Err((2, "Prompt exceeds 65536 bytes."));
+    }
+    if prompt.trim().is_empty() {
+        return Err((2, "Expected a non-empty prompt."));
+    }
+    Ok(prompt)
+}
+
+/// Rejects the turn before it starts. An interruption that came first wins.
+fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
+    if turn.reject() == Stop::Cancelled {
+        report(130, "Interrupted.")
+    } else {
+        report(code, message)
+    }
+}
+
+pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
+    let options = match parse(args) {
+        Ok(options) if options.help => return crate::usage(),
+        Ok(options) => options,
+        Err(message) => return report(2, &message),
+    };
+    // Nothing else is read or created until a model is set up.
+    let replies = match script::load() {
+        Ok(Some(replies)) => replies,
+        Ok(None) => return report(2, NO_MODEL),
+        Err(message) => return report(2, &message),
+    };
+    let store = match Store::locate() {
+        Ok(store) => store,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return report(2, &format!("{error}."));
+        }
+        Err(error) => {
+            return report(
+                1,
+                &format!("Could not find a folder for sessions: {error}."),
+            );
+        }
+    };
+    let turn = match crate::start_turn() {
+        Ok(turn) => turn,
+        Err(code) => return code,
+    };
+    let token = turn.stop_token();
+    let prompt = match options.prompt {
+        Some(prompt) => check_prompt(prompt),
+        // A headless run never waits for someone to type.
+        None if io::stdin().is_terminal() => {
+            Err((2, "Expected a prompt as an argument or on stdin."))
+        }
+        None => crate::read_prompt(stdio::input(&token)),
+    };
+    let prompt = match prompt {
+        Ok(prompt) => prompt,
+        Err((code, message)) => return abandon(turn, code, message),
+    };
+    let files = match std::env::current_dir().and_then(Files::new) {
+        Ok(files) => files,
+        Err(_) => return abandon(turn, 1, "Could not open the working directory."),
+    };
+    let workspace = files.root().to_string_lossy().into_owned();
+    let mut session = match store.create(&workspace) {
+        Ok(session) => session,
+        Err(error) => return abandon(turn, 1, &format!("Could not start a session: {error}.")),
+    };
+    if let Err(error) = session.prompt(&prompt) {
+        return abandon(turn, 1, &format!("Could not record the session: {error}."));
+    }
+    let runtime = match Runtime::start(Config::default()) {
+        Ok(runtime) => runtime,
+        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
+    };
+    let run = Run {
+        rules: Rules::new(options.rules),
+        shell: Shell::new(files.root(), Environment::inherit(&[])),
+        files,
+        runtime,
+        replies,
+    };
+    run.execute(turn, &token, &prompt, options.json, session)
+}
+
+struct Run {
+    rules: Rules,
+    files: Files,
+    shell: Shell,
+    runtime: Runtime,
+    replies: script::Replies,
+}
+
+/// A call the rules did not let run.
+struct Refusal {
+    call_id: String,
+    tool: String,
+    verdict: Verdict,
+}
+
+/// A call as the result reports it.
+struct Called {
+    call_id: String,
+    name: String,
+    status: Option<Status>,
+}
+
+/// What the run reports and records, shared by the event sink and the
+/// executor.
+struct Host<'t> {
+    json: bool,
+    out: Out<'t>,
+    session: Writer,
+    session_error: Option<String>,
+    ended: bool,
+    /// The assistant text of the latest request.
+    text: String,
+    calls: Vec<Called>,
+    refusals: Vec<Refusal>,
+}
+
+impl Run {
+    fn execute(
+        mut self,
+        turn: Turn,
+        token: &StopToken,
+        prompt: &str,
+        json: bool,
+        session: Writer,
+    ) -> u8 {
+        let host = RefCell::new(Host {
+            json,
+            out: Out {
+                token,
+                hold: json,
+                held: Vec::new(),
+                broken: false,
+                last: None,
+            },
+            session,
+            session_error: None,
+            ended: false,
+            text: String::new(),
+            calls: Vec::new(),
+            refusals: Vec::new(),
+        });
+        let tools = [Files::tools(), vec![self.shell.tool()]].concat();
+        let scope = Cancel::new();
+        let mut missing = None;
+        let replies = &self.replies;
+        let ended = turn.run_steps(
+            prompt,
+            &tools,
+            STEP_LIMIT,
+            |request, stream| match replies.get(request.step as usize - 1) {
+                Some(steps) => axio_core::script::play(steps, stream),
+                None => {
+                    missing = Some(request.step);
+                    Err(Stop::Provider)
+                }
+            },
+            |batch| {
+                answer(
+                    batch,
+                    &self.rules,
+                    &mut self.files,
+                    &self.shell,
+                    &self.runtime,
+                    &scope,
+                    &host,
+                )
+            },
+            |event| host.borrow_mut().event(event),
+        );
+        let mut host = host.into_inner();
+        if !host.ended {
+            // A turn stopped before it started reports no events.
+            host.record(Event::TurnEnded {
+                outcome: ended.outcome,
+            });
+        }
+        if let Err(error) = host.session.commit() {
+            host.session_error.get_or_insert_with(|| error.to_string());
+        }
+        // Commands and everything they started end before the result.
+        let lingering = self.runtime.shutdown(SHUTDOWN_GRACE).is_err();
+
+        let (mut code, message) = match ended.outcome {
+            Ok(()) => (0, None),
+            Err(Stop::Cancelled) => (130, Some("Interrupted.".to_string())),
+            Err(Stop::Output) if host.out.broken => (1, None),
+            Err(Stop::Output) if host.session_error.is_some() => (1, None),
+            Err(Stop::Output) => (1, Some("Could not write the response.".into())),
+            Err(Stop::Provider) => (
+                1,
+                Some(match missing {
+                    Some(step) => format!("The script has no reply for request {step}."),
+                    None => "Provider failed.".into(),
+                }),
+            ),
+            Err(Stop::StepLimit) => (
+                1,
+                Some(format!(
+                    "Reached the step limit of {STEP_LIMIT} requests; the last reply still \
+                     called tools."
+                )),
+            ),
+            Err(Stop::Tool) => (1, Some("A tool could not run.".into())),
+            Err(Stop::Input) => (1, Some("Could not read stdin.".into())),
+        };
+        let mut error = message.clone();
+        if let Some(problem) = &host.session_error {
+            let message = format!("Could not record the session: {problem}.");
+            stdio::diagnostic(&message);
+            error.get_or_insert(message);
+            if code == 0 {
+                code = 1;
+            }
+        }
+        if lingering {
+            stdio::diagnostic("Some commands were still stopping when Axio exited.");
+        }
+        if let Some(message) = &message {
+            stdio::diagnostic(message);
+        }
+        if json && !host.out.broken {
+            let result = host.result(ended.outcome, ended.steps, code, error.as_deref());
+            let mut bytes = std::mem::take(&mut host.out.held);
+            bytes.extend_from_slice(result.to_string().as_bytes());
+            bytes.push(b'\n');
+            match stdio::finish(&bytes, FINISH_LIMIT) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    code = code.max(1);
+                }
+                Err(_) => code = report(code.max(1), "Could not write the result."),
+            }
+        }
+        code
+    }
+}
+
+/// The executor: checks each call against the rules, refuses what they do
+/// not allow and runs the rest.
+fn answer(
+    batch: &mut Batch<'_>,
+    rules: &Rules,
+    files: &mut Files,
+    shell: &Shell,
+    runtime: &Runtime,
+    scope: &Cancel,
+    host: &RefCell<Host<'_>>,
+) -> Result<(), Stop> {
+    for index in 0..batch.calls().len() {
+        batch.check()?;
+        let call = batch.calls()[index];
+        let (call_id, name) = (call.call_id.to_owned(), call.name.to_owned());
+        let verdict = match gate(rules, files, &name, call.arguments) {
+            Ok(verdict) => verdict,
+            // The path is unusable; the tool would fail the same way.
+            Err(failure) => {
+                batch.report(index, Err(failure))?;
+                continue;
+            }
+        };
+        if verdict.decision != Decision::Allow {
+            let message = host.borrow_mut().refuse(call_id, name, verdict);
+            batch.refuse(index, message)?;
+            continue;
+        }
+        if name == shell::NAME {
+            shell.answer(runtime, batch, index, scope)?;
+        } else {
+            let result = match files.call(&name, call.arguments) {
+                Some(result) => result.map_err(|failure| failure.to_string()),
+                None => Err(format!("{name} is not a file tool.")),
+            };
+            batch.report(index, result)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decides one call. A file call whose path cannot be resolved returns
+/// the failure the tool would report.
+fn gate(rules: &Rules, files: &Files, name: &str, arguments: &str) -> Result<Verdict, String> {
+    let arguments: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let text = |key: &str| arguments.get(key).and_then(Value::as_str);
+    let verdict = match name {
+        shell::NAME => match text("command") {
+            Some(line) => rules.check(
+                name,
+                Action::Command {
+                    line,
+                    syntax: SYNTAX,
+                },
+            ),
+            None => rules.check(name, Action::Other),
+        },
+        files::READ | files::EDIT | files::WRITE => {
+            let Some(path) = text("path") else {
+                return Ok(rules.check(name, Action::Other));
+            };
+            let resolved = files.locate(path).map_err(|failure| failure.to_string())?;
+            let absolute = slashes(&resolved);
+            let relative = resolved.strip_prefix(files.root()).ok().map(slashes);
+            let target = Target {
+                absolute: &absolute,
+                relative: relative.as_deref(),
+            };
+            if name == files::READ {
+                rules.check(name, Action::Read(target))
+            } else {
+                rules.check(name, Action::Change(target))
+            }
+        }
+        _ => rules.check(name, Action::Other),
+    };
+    Ok(verdict)
+}
+
+/// A path as rules see it: `/` between folders and no Windows verbatim
+/// prefix.
+fn slashes(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    match text.strip_prefix("//?/") {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
+}
+
+impl Host<'_> {
+    fn record(&mut self, event: Event<'_>) {
+        if let Err(error) = self.session.record(event) {
+            self.session_error.get_or_insert_with(|| error.to_string());
+        }
+    }
+
+    fn event(&mut self, event: Event<'_>) -> io::Result<()> {
+        self.record(event);
+        match event {
+            Event::StepStarted { .. } => self.text.clear(),
+            Event::ItemCompleted { item, .. } => match item {
+                Item::Message { text } => self.text.push_str(text),
+                Item::ToolCall { call_id, name, .. } => self.calls.push(Called {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    status: None,
+                }),
+                Item::ToolResult {
+                    call_id, status, ..
+                } => {
+                    if let Some(call) = self
+                        .calls
+                        .iter_mut()
+                        .rev()
+                        .find(|call| call.call_id == *call_id)
+                    {
+                        call.status = Some(*status);
+                    }
+                }
+                _ => {}
+            },
+            Event::TurnEnded { .. } => self.ended = true,
+            _ => {}
+        }
+        let shown = if self.json {
+            match json::event(event, self.session.id()) {
+                Some(value) => self.out.line(&value),
+                None => Ok(()),
+            }
+        } else {
+            match event {
+                Event::ItemStarted {
+                    item: Item::Message { .. },
+                    ..
+                } if self.out.last.is_some_and(|last| last != b'\n') => self.out.write(b"\n"),
+                Event::ItemDelta {
+                    kind: axio_core::Kind::Message,
+                    delta,
+                    ..
+                } => self.out.write(delta.as_bytes()),
+                _ => Ok(()),
+            }
+        };
+        // A step that cannot be recorded must not go on to run tools.
+        if self.session_error.is_some() {
+            return Err(io::Error::other("the session could not be recorded"));
+        }
+        shown
+    }
+
+    /// Reports a refusal to the user and returns what the model is told.
+    fn refuse(&mut self, call_id: String, tool: String, verdict: Verdict) -> String {
+        let reason = &verdict.reason;
+        let (user, model) = if verdict.decision == Decision::Deny {
+            (
+                format!("Refused {tool} ({call_id}): {reason}."),
+                format!("Refused: {reason}. Do not try the same call again."),
+            )
+        } else {
+            (
+                format!("Refused {tool} ({call_id}): {reason}, and a headless run cannot ask."),
+                format!(
+                    "Refused: {reason}, and this run cannot ask the user. Do not try the same \
+                     call again; continue without it, or say which approval the task needs."
+                ),
+            )
+        };
+        if self.json {
+            let _ = self.out.line(&json!({
+                "type": "tool.refused",
+                "call_id": call_id,
+                "tool": tool,
+                "decision": verdict.decision.as_str(),
+                "reason": reason,
+            }));
+        }
+        stdio::diagnostic(&user);
+        self.refusals.push(Refusal {
+            call_id,
+            tool,
+            verdict,
+        });
+        model
+    }
+
+    fn result(
+        &self,
+        outcome: Result<(), Stop>,
+        steps: u32,
+        code: u8,
+        error: Option<&str>,
+    ) -> Value {
+        let calls: Vec<Value> = self
+            .calls
+            .iter()
+            .map(|call| {
+                let (status, reason) = match call.status {
+                    Some(status) => json::status_names(status),
+                    None => ("unanswered", None),
+                };
+                let mut value = json!({
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "status": status,
+                });
+                if let Some(reason) = reason {
+                    value["reason"] = reason.into();
+                }
+                value
+            })
+            .collect();
+        let refusals: Vec<Value> = self
+            .refusals
+            .iter()
+            .map(|refusal| {
+                json!({
+                    "call_id": refusal.call_id,
+                    "tool": refusal.tool,
+                    "decision": refusal.verdict.decision.as_str(),
+                    "reason": refusal.verdict.reason,
+                })
+            })
+            .collect();
+        let name = match (outcome, error) {
+            (Ok(()), Some(_)) => "failed",
+            (outcome, _) => json::outcome_name(outcome),
+        };
+        json!({
+            "type": "result",
+            "version": json::VERSION,
+            "outcome": name,
+            "stop": outcome.err().map(json::stop_name),
+            "error": error,
+            "exit_code": code,
+            "text": self.text,
+            "steps": steps,
+            "tool_calls": calls,
+            "refusals": refusals,
+            "session": self.session.id(),
+            "provider": "script",
+            "model": null,
+            "usage": null,
+        })
+    }
+}
+
+/// Standard output for one run. With `hold`, output the stopped turn no
+/// longer admits is kept, finishing any line it cut short, and written
+/// with the result.
+struct Out<'t> {
+    token: &'t StopToken,
+    hold: bool,
+    held: Vec<u8>,
+    broken: bool,
+    last: Option<u8>,
+}
+
+impl Out<'_> {
+    fn line(&mut self, value: &Value) -> io::Result<()> {
+        let mut bytes = value.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.write(&bytes)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.broken {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if !self.held.is_empty() {
+            self.held.extend_from_slice(bytes);
+            return Err(io::Error::other(stdio::Stopped));
+        }
+        match stdio::output_counted(self.token, bytes) {
+            Ok(()) => {
+                self.last = bytes.last().copied().or(self.last);
+                Ok(())
+            }
+            Err((error, accepted)) => {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    self.broken = true;
+                } else if self.hold && stdio::stopped(&error) {
+                    self.held.extend_from_slice(&bytes[accepted..]);
+                }
+                Err(error)
+            }
+        }
+    }
+}

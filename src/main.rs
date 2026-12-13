@@ -5,21 +5,40 @@ use std::time::Duration;
 use axio_core::script::{self, Step};
 use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 
+mod ask;
 mod stdio;
 
 const HELP: &str = "Axio
 
-Usage: axio [demo | --help | --version]
+Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
 
+  ask              Run one task without a terminal. The prompt is the
+                   argument, or the first line of stdin
+    --json         Write events as JSON Lines (experimental)
+    --allow RULE   Run calls that match RULE without approval
+    --ask RULE     Require approval for calls that match RULE
+    --deny RULE    Refuse calls that match RULE
   demo             Stream counts for one line of stdin offline (temporary)
   -h, --help       Show this help
-  -V, --version    Print the installed version";
+  -V, --version    Print the installed version
+
+A RULE names a tool, optionally with a pattern: edit_file,
+edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
+edit_file, write_file and shell. Deny wins over ask, and ask over allow.
+By default reads inside the working directory run, and other calls need
+approval, which a headless run cannot give, so it refuses them.
+
+Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 
 const MAX_PROMPT: usize = 65_536;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let text = match (args.next(), args.next()) {
+    let first = args.next();
+    if first.as_ref().is_some_and(|command| command == "ask") {
+        return ask::main(args).into();
+    }
+    let text = match (first, args.next()) {
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,
         (Some(flag), None) if flag == "--version" || flag == "-V" => {
@@ -28,9 +47,17 @@ fn main() -> ExitCode {
         (Some(command), None) if command == "demo" => return run_demo().into(),
         _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
     };
+    print(text).into()
+}
+
+fn usage() -> u8 {
+    print(HELP)
+}
+
+fn print(text: &str) -> u8 {
     match writeln!(io::stdout().lock(), "{text}") {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+        Ok(()) => 0,
+        Err(_) => 1,
     }
 }
 

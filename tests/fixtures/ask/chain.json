@@ -1,0 +1,9 @@
+{
+  "replies": [
+    [
+      { "tool_call": { "id": "chained", "name": "shell", "arguments": { "command": "echo checked && rm notes.txt" } } },
+      { "tool_call": { "id": "plain", "name": "shell", "arguments": { "command": "echo checked" } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

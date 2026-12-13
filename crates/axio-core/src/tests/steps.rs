@@ -644,3 +644,60 @@ fn a_turn_stopped_before_it_starts_sends_nothing() {
     assert_eq!(ended.outcome, Err(Stop::Cancelled));
     assert_eq!((ended.steps, ended.items.len()), (0, 0));
 }
+
+#[test]
+fn a_refused_call_is_answered_without_running_and_the_turn_continues() {
+    let mut provider = Scripted::new(vec![
+        vec![write("a"), read("b"), read("c")],
+        vec![Step::Text("Understood.".into())],
+    ]);
+    let mut events = Vec::new();
+    let mut ran = Vec::new();
+    let ended = run(
+        &[read_tool(), write_tool()],
+        3,
+        &mut provider,
+        |batch| {
+            for index in 0..batch.calls().len() {
+                let call = batch.calls()[index];
+                if call.call_id == "b" || call.name == "write_file" {
+                    batch.refuse(index, format!("Refused {}.", call.call_id))?;
+                } else {
+                    ran.push(call.call_id.to_string());
+                    batch.report(index, Ok("ran".into()))?;
+                }
+            }
+            Ok(())
+        },
+        &mut events,
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(ran, ["c"]);
+    let refused = Status::NotRun(Reason::Refused);
+    assert_eq!(
+        provider.requests[1][3..],
+        [
+            result("a", refused, "Refused a."),
+            result("b", refused, "Refused b."),
+            result("c", Status::Done, "ran"),
+        ]
+    );
+    assert!(events.contains(&format!(
+        "4 completed {:?} None",
+        result("a", refused, "Refused a.")
+    )));
+
+    // Answering a refused call again fails the turn like any second answer.
+    let mut provider = Scripted::new(vec![vec![read("a")], vec![]]);
+    let ended = run(
+        &[read_tool()],
+        3,
+        &mut provider,
+        |batch| {
+            batch.refuse(0, "No.".into())?;
+            batch.report(0, Ok("ran".into()))
+        },
+        &mut Vec::new(),
+    );
+    assert_eq!(ended.outcome, Err(Stop::Tool));
+}

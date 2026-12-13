@@ -10,7 +10,7 @@ I/O thread carries it out. See the
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
 | RUN-001 | Run a turn with tool calls | ✓ | 04 | Partially implemented |
-| RUN-002 | Turn step limit |  | 04 | Partially implemented |
+| RUN-002 | Turn step limit |  | 04 | Implemented |
 | RUN-003 | Streaming assistant output | ✓ | 03 | Partially implemented |
 | RUN-004 | Incremental tool-argument parsing |  | 13 | Deferred |
 | RUN-005 | Normalised stop reasons and terminal errors | ✓ | 03 | Partially implemented |
@@ -114,15 +114,18 @@ I/O thread carries it out. See the
   3. A headless run that reaches the limit reports it in its events and
      exits with a failure status.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statement 1 holds
-  in Core. A turn that reaches its limit ends with `Stop::StepLimit`,
-  reports the number of requests sent, and answers the last reply's
-  calls with a step-limit result instead of running them. Core's
-  default, `STEP_LIMIT`, is 50. Settings, a per-run limit, continuing
-  with a new allowance and statement 3 wait for headless tasks.
-  Evidence: `crates/axio-core/src/tests/steps.rs`
+- **Stage.** 04 · **Status.** Implemented. A turn that reaches its
+  limit ends with `Stop::StepLimit`, reports the number of requests
+  sent, and answers the last reply's calls with a step-limit result
+  instead of running them. Core's default, `STEP_LIMIT`, is 50, and
+  `axio ask` uses it. A headless run that reaches it reports
+  `step_limit` and the step count in its JSON result and exits 1. A
+  limit from settings or for one run, and continuing with a new
+  allowance, are later work. Evidence:
+  `crates/axio-core/src/tests/steps.rs`
   `the_step_limit_ends_a_turn_that_keeps_calling_tools` and
-  `a_zero_step_limit_sends_no_request` ·
+  `a_zero_step_limit_sends_no_request`, and `tests/cli.rs`
+  `reaching_the_step_limit_is_reported_and_fails` ·
   **Docs.** [Execution model](../target-architecture.md#execution-model)
 
 ## RUN-003 · Streaming assistant output
@@ -224,9 +227,11 @@ I/O thread carries it out. See the
      other event unchanged.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
-  hold for items and the turn outcome in Core's in-process events. Step
-  and tool execution events arrive with the step machine, and statement
-  3 with the serialised event stream. Evidence:
+  hold for items and the turn outcome in Core's in-process events, and
+  for steps, items, tool results and the outcome in the JSON event
+  stream of `axio ask`. Statement 3 waits for a decoder of the stream
+  and an item kind Core does not have yet. Evidence: `tests/cli.rs`
+  `json_events_are_keyed_by_item_and_end_with_a_result` and
   `crates/axio-core/src/tests.rs`
   `items_start_before_deltas_and_complete_once_before_the_outcome`,
   `cancellation_completes_open_items_with_their_partial_content`,

@@ -1,0 +1,9 @@
+{
+  "replies": [
+    [
+      { "tool_call": { "id": "outside", "name": "read_file", "arguments": { "path": "../secret.txt" } } },
+      { "tool_call": { "id": "internals", "name": "write_file", "arguments": { "path": ".git/config", "content": "changed\n" } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

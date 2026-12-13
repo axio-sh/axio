@@ -75,6 +75,7 @@ fn every_item() -> Vec<Item> {
         result("c1", Status::NotRun(Reason::Truncated), "cut off"),
         result("c1", Status::NotRun(Reason::Unknown), "unknown tool"),
         result("c1", Status::NotRun(Reason::Invalid), "bad arguments"),
+        result("c1", Status::NotRun(Reason::Refused), "not allowed"),
         result(
             "c1",
             Status::NotRun(Reason::Stopped(Stop::StepLimit)),

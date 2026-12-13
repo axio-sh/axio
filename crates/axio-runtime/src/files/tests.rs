@@ -756,3 +756,30 @@ fn a_scripted_reply_writes_the_same_file_twice_in_call_order() {
     assert_eq!(scratch.get("a.txt"), b"second\n");
     scratch.assert_only(&["a.txt"]);
 }
+
+#[test]
+fn locate_names_the_file_a_call_would_reach() {
+    let scratch = Scratch::new();
+    scratch.put("work/a.txt", "a");
+    scratch.put("outside.txt", "secret");
+    let files = Files::new(scratch.path("work")).unwrap();
+    let root = files.root().to_path_buf();
+    assert_eq!(root, fs::canonicalize(scratch.path("work")).unwrap());
+    assert_eq!(files.locate("a.txt").unwrap(), root.join("a.txt"));
+    assert_eq!(
+        files.locate("./sub/../new.txt").unwrap(),
+        root.join("new.txt")
+    );
+    let outside = fs::canonicalize(scratch.path("outside.txt")).unwrap();
+    assert_eq!(files.locate("../outside.txt").unwrap(), outside);
+    assert_eq!(files.locate(outside.to_str().unwrap()).unwrap(), outside);
+    assert_eq!(files.locate("").unwrap_err().class, Class::Invalid);
+    #[cfg(unix)]
+    {
+        // Links are judged by where they lead.
+        std::os::unix::fs::symlink(&outside, scratch.path("work/link.txt")).unwrap();
+        assert_eq!(files.locate("link.txt").unwrap(), outside);
+        std::os::unix::fs::symlink(&scratch.0, scratch.path("work/up")).unwrap();
+        assert_eq!(files.locate("up/outside.txt").unwrap(), outside);
+    }
+}

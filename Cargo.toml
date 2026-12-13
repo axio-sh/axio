@@ -14,7 +14,9 @@ resolver = "3"
 
 [dependencies]
 axio-core = { path = "crates/axio-core" }
+axio-runtime = { path = "crates/axio-runtime" }
 ctrlc = "=3.5.4"
+serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
