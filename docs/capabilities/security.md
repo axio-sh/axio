@@ -17,7 +17,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-005 | Chaining-aware command rules | ✓ | 04 | Planned |
 | SEC-006 | Remembered approvals with explicit scope | ✓ | 05 | Planned |
 | SEC-007 | Exact host allowlist for web fetch |  | 09 | Planned |
-| SEC-008 | Protected path write refusal |  | 04 | Planned |
+| SEC-008 | Protected path write refusal |  | 04 | Partially implemented |
 | SEC-009 | Routine commands without asking, inside containment |  | 09 | Planned |
 | SEC-010 | Model-based action review |  | 13 | Planned |
 | SEC-011 | Fail-closed safety reviews |  | 13 | Planned |
@@ -213,7 +213,19 @@ in the target architecture. The user-facing behaviour is in
      file is refused.
   3. A hard-linked file is refused even when its path is not protected.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 to 3
+  hold for the file tools, with hard links detected on Linux and macOS
+  only. Writes into `.git`, `.hg`, `.jj` and `.svn` are refused, as is
+  any symbolic link or a folder link that resolves into them. Axio's own
+  configuration and credential folders and common secret files wait for
+  their names to be settled ([decision
+  8](../decisions.md#8--data-location-and-earlier-data)). Evidence:
+  `crates/axio-runtime/src/files/tests.rs`
+  `version_control_internals_are_protected`,
+  `a_symbolic_link_into_version_control_internals_is_refused` and
+  `symbolic_and_hard_links_are_refused_for_changes` · **Docs.**
+  [Permissions and
+  containment](../target-architecture.md#permissions-and-containment)
 
 ## SEC-009 · Routine commands without asking, inside containment
 
