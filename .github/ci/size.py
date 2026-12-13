@@ -193,6 +193,8 @@ def report(env, summary):
 
 
 def main():
+    # The Windows console code page would mangle the summary in the job log.
+    sys.stdout.reconfigure(encoding="utf-8")
     env = os.environ
     start = perf_counter()
     platform = f"{env.get('RUNNER_OS', sys.platform)} {env.get('RUNNER_ARCH', '')}".strip()

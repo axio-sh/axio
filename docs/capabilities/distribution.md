@@ -94,8 +94,8 @@ see [target architecture](../target-architecture.md#distribution).
 - **Stage.** 03 · **Status.** In progress. The `ship` profile in the
   root `Cargo.toml` is the size-optimised shipping profile, and OPS-023
   reports its stripped size for every pull request on three platforms
-  ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline exists yet, so neither statement
-  holds. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline
+  exists yet, so neither statement holds. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## DST-004 · Install from the Rust package registry
 

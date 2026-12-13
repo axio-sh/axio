@@ -70,6 +70,7 @@ guards only the offline core. Values are starting / stretch.
   an increase above 5% or a new executable fails the job until an owner
   adds the `size-approved` label, which runs CI again. Pushes to `main`
   and manual runs report without failing. Offline baseline runs skip it.
+  The step took 6 to 10 s per platform when it was introduced.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
@@ -103,6 +104,7 @@ keep their sections below.
 | 12 December 2026 | Baseline | `6f3f403` | [49028171463](https://github.com/axio-sh/axio/actions/runs/49028171463/attempts/1) | [Baseline](#baseline--12-december-2026-utc) |
 | 12 December 2026 | Interruptible stdio | `050f7dd` | [49032277610](https://github.com/axio-sh/axio/actions/runs/49032277610/attempts/1) | [Interruptible stdio](#interruptible-stdio--12-december-2026-utc) |
 | 13 December 2026 | Offline Responses codec | `ab1dd22` | [49050517395](https://github.com/axio-sh/axio/actions/runs/49050517395) | [Stage 03.3](#stage-033--offline-responses-codec) |
+| 13 December 2026 | Size ledger, `ship` profile | `5401e10` | [49156290718](https://github.com/axio-sh/axio/actions/runs/49156290718/attempts/1) | Stripped `axio`: Linux X64 381,360, macOS ARM64 337,120, Windows X64 182,784 bytes |
 
 ## Earlier targets
 
