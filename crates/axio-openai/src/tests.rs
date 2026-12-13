@@ -155,7 +155,10 @@ fn rejects_wrong_identity_order_and_actions() {
 #[test]
 fn preserves_a_flushed_prefix_on_unsuccessful_endings() {
     let bytes = wire(&events()[..4]);
-    assert_eq!(play([bytes.as_slice()]), (Err(Error::EarlyEof), "雪".into()));
+    assert_eq!(
+        play([bytes.as_slice()]),
+        (Err(Error::EarlyEof), "雪".into())
+    );
     for (kind, status, error) in [
         ("response.failed", "failed", Error::Failed),
         ("response.incomplete", "incomplete", Error::Incomplete),
@@ -255,5 +258,81 @@ fn rejects_malformed_frames_and_duplicate_sequence_numbers() {
         let (result, text) = play([bytes.as_slice(), bad.as_bytes()]);
         assert_eq!(text, "雪");
         assert_eq!(result, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn requires_objects_for_nested_records() {
+    for (index, path, value) in [
+        (2, "/part", json!(["output_text", ""])),
+        (8, "/response/usage", json!([5, 3, 8, null, null])),
+    ] {
+        let mut entries = events();
+        *entries[index].pointer_mut(path).unwrap() = value;
+        assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn hides_reasoning_and_checks_its_identity_and_status() {
+    let mut entries = events();
+    for event in &mut entries[1..8] {
+        event["output_index"] = json!(1);
+    }
+    let reasoning = json!({"id":"reason", "type":"reasoning", "status":"completed",
+                           "encrypted_content":"private", "summary":[]});
+    let output = &mut entries[8]["response"]["output"];
+    output.as_array_mut().unwrap().insert(0, reasoning.clone());
+    entries.insert(
+        1,
+        json!({"type":"response.output_item.added", "output_index":0,
+               "item":{"id":"reason", "type":"reasoning"}}),
+    );
+    entries.insert(
+        2,
+        json!({"type":"response.output_item.done", "output_index":0, "item":reasoning}),
+    );
+    entries.insert(
+        1,
+        json!({"type":"response.in_progress",
+               "response":{"id":"r", "status":"in_progress", "output":[]}}),
+    );
+    let (result, text) = play([wire(&entries).as_slice()]);
+    assert!(result.is_ok());
+    assert_eq!(text, "雪🌱");
+    entries[3]["item"]["status"] = json!("failed");
+    assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+}
+
+#[test]
+fn validates_usage_without_inventing_missing_details() {
+    let mut entries = events();
+    let usage = json!({"input_tokens":5, "output_tokens":3, "total_tokens":8});
+    entries[8]["response"]["usage"] = usage;
+    let actual = play([wire(&entries).as_slice()]).0.unwrap().unwrap();
+    assert_eq!((actual.cached, actual.reasoning), (None, None));
+    for bad in [
+        json!({"input_tokens":u64::MAX, "output_tokens":1, "total_tokens":0}),
+        json!({"input_tokens":5, "output_tokens":3, "total_tokens":8,
+               "input_tokens_details":{"cached_tokens":6}}),
+        json!({"input_tokens":5, "output_tokens":3, "total_tokens":8,
+               "output_tokens_details":{"reasoning_tokens":4}}),
+    ] {
+        entries[8]["response"]["usage"] = bad;
+        assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn escaped_unicode_and_additive_fields_survive_every_split() {
+    let mut entries = events();
+    entries[0]["response"]["extra"] = json!({"ignored":[1, 2, 3]});
+    let input = String::from_utf8(wire(&entries)).unwrap();
+    let input = input.replace('🌱', r"\ud83c\udf31");
+    let bytes = input.as_bytes();
+    for n in 0..=bytes.len() {
+        let (usage, text) = play([&bytes[..n], &bytes[n..]]);
+        assert!(usage.is_ok());
+        assert_eq!(text, "雪🌱");
     }
 }
