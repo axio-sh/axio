@@ -111,7 +111,9 @@ async fn exchange(
                 .await
                 .map_err(|error| Error::new(Kind::Tls, Some(Phase::Handshake), error))
         };
-        Stream::Tls(race(stop, Phase::Handshake, Some(connected_by), handshake).await?)
+        Stream::Tls(Box::new(
+            race(stop, Phase::Handshake, Some(connected_by), handshake).await?,
+        ))
     } else {
         Stream::Plain(tcp)
     };
@@ -253,7 +255,8 @@ fn hyper_error(error: hyper::Error, phase: Phase) -> Error {
 
 enum Stream {
     Plain(TcpStream),
-    Tls(tls::Stream),
+    // Boxed because the Windows TLS stream is several times larger than TCP.
+    Tls(Box<tls::Stream>),
 }
 
 /// Adapts the stream to Hyper's I/O traits. Reads go through a buffer owned
@@ -282,7 +285,7 @@ impl Stream {
     fn pinned(&mut self) -> Pin<&mut dyn AsyncStream> {
         match self {
             Stream::Plain(tcp) => Pin::new(tcp),
-            Stream::Tls(tls) => Pin::new(tls),
+            Stream::Tls(tls) => Pin::new(&mut **tls),
         }
     }
 }
