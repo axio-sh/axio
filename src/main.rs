@@ -125,6 +125,8 @@ fn run_turn(
         Err(Stop::Provider) => report(1, "Provider failed."),
         Err(Stop::Output) if broken_pipe => 1,
         Err(Stop::Output) => report(1, "Could not write the response."),
+        Err(Stop::StepLimit) => report(1, "Reached the step limit."),
+        Err(Stop::Tool) => report(1, "A tool could not run."),
     }
 }
 

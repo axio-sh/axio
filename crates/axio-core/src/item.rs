@@ -18,6 +18,7 @@ pub enum Kind {
     Message,
     Reasoning,
     ToolCall,
+    ToolResult,
 }
 
 /// One unit of a turn's output. Deltas append to its content.
@@ -29,12 +30,52 @@ pub enum Item {
     /// Model reasoning. Hosts decide whether to show it.
     Reasoning { text: String },
     /// A request to run a tool. The arguments are complete only once the
-    /// item completes without a stop. Core does not run tools yet.
+    /// provider completes the item. A call still open when its reply ends
+    /// was cut off with the reply and is never run.
     ToolCall {
         call_id: String,
         name: String,
         arguments: String,
     },
+    /// The answer to the tool call with the same id. It follows the call
+    /// in the transcript, and results follow their calls' reply order.
+    ToolResult {
+        call_id: String,
+        status: Status,
+        output: String,
+    },
+}
+
+/// Where a tool result came from. Only `Done` and `Failed` hold the
+/// tool's own output; Axio writes every other result itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Status {
+    /// The executor has the call and has not answered yet.
+    Running,
+    /// The tool ran and returned this output.
+    Done,
+    /// The tool ran and reported this failure.
+    Failed,
+    /// The executor had the call when the turn stopped without its answer,
+    /// so the tool may have partly run.
+    Interrupted,
+    /// The tool never started, for this reason.
+    NotRun(Reason),
+}
+
+/// Why a tool call was never run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Reason {
+    /// The reply was cut off before the call's arguments were complete.
+    Truncated,
+    /// No declared tool has the call's name.
+    Unknown,
+    /// The arguments did not match the tool's parameters.
+    Invalid,
+    /// The turn stopped first, for this reason.
+    Stopped(Stop),
 }
 
 impl Item {
@@ -63,6 +104,7 @@ impl Item {
             Item::Message { .. } => Kind::Message,
             Item::Reasoning { .. } => Kind::Reasoning,
             Item::ToolCall { .. } => Kind::ToolCall,
+            Item::ToolResult { .. } => Kind::ToolResult,
         }
     }
 
@@ -70,6 +112,7 @@ impl Item {
         match self {
             Item::Message { text } | Item::Reasoning { text } => text,
             Item::ToolCall { arguments, .. } => arguments,
+            Item::ToolResult { output, .. } => output,
         }
     }
 }
@@ -81,6 +124,11 @@ impl Item {
 #[non_exhaustive]
 pub enum Event<'a> {
     TurnStarted,
+    /// A turn with tools is about to send request number `step`, counting
+    /// from 1. Every item started after it belongs to that step.
+    StepStarted {
+        step: u32,
+    },
     ItemStarted {
         id: ItemId,
         item: &'a Item,
@@ -91,7 +139,7 @@ pub enum Event<'a> {
         delta: &'a str,
     },
     /// The item's final state, holding every delta the sink accepted.
-    /// `stop` is set when the turn stopped before the provider completed it.
+    /// `stop` is set when the turn stopped before the item was finished.
     ItemCompleted {
         id: ItemId,
         item: &'a Item,
