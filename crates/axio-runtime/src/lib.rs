@@ -1,4 +1,5 @@
-//! The I/O thread and the HTTP transport.
+//! The I/O thread, the HTTP transport, the [process door](process) and the
+//! [shell tool](shell).
 //!
 //! [`Runtime::start`] spawns one thread that runs a current-thread Tokio
 //! runtime for the life of the handle. [`Runtime::fetch`] sends one
@@ -19,6 +20,11 @@
 //! lookup, which some platforms cannot interrupt. Its answer is discarded,
 //! its thread ends when the resolver returns, and [`Runtime::shutdown`]
 //! joins it within the grace period or hands it back in [`Lingering`].
+//!
+//! The I/O thread also owns every child process, from start to reaping.
+//! Shutdown cuts each child's grace period short and waits for its process
+//! group or job to end. A child that never exits keeps the I/O thread
+//! running, and shutdown hands that thread back in [`Lingering`].
 
 use std::fmt;
 use std::io;
@@ -39,7 +45,9 @@ mod exchange;
 pub mod files;
 mod lookup;
 mod mailbox;
+pub mod process;
 pub mod session;
+pub mod shell;
 mod tls;
 
 pub use cancel::Cancel;
@@ -49,6 +57,12 @@ pub use hyper::body::Bytes;
 use cancel::Wake;
 use exchange::{Job, Shared};
 use mailbox::{Item, Mailbox, Producer};
+
+/// Work for the I/O thread.
+enum Work {
+    Exchange(Job),
+    Process(process::Job),
+}
 
 /// Upper bounds on silence in each part of an exchange.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,7 +246,7 @@ impl Response {
 /// The I/O thread. Dropping it shuts down with a 500 ms grace period;
 /// call [`Runtime::shutdown`] to learn whether anything outlived it.
 pub struct Runtime {
-    jobs: Option<mpsc::UnboundedSender<Job>>,
+    jobs: Option<mpsc::UnboundedSender<Work>>,
     thread: Option<JoinHandle<()>>,
     exited: Arc<(Mutex<bool>, Condvar)>,
     shared: Arc<Shared>,
@@ -295,7 +309,7 @@ impl Runtime {
         };
         let closed = || Error::new(Kind::Closed, None, "the I/O thread has stopped");
         let jobs = self.jobs.as_ref().ok_or_else(closed)?;
-        jobs.send(job).map_err(|_| closed())?;
+        jobs.send(Work::Exchange(job)).map_err(|_| closed())?;
         match reader.mailbox.take(cancel)? {
             Some(Item::Head(status, headers)) => Ok(Response {
                 status,
@@ -374,29 +388,40 @@ impl Drop for Exited {
 
 fn serve(
     runtime: tokio::runtime::Runtime,
-    mut queue: mpsc::UnboundedReceiver<Job>,
+    mut queue: mpsc::UnboundedReceiver<Work>,
     shared: Arc<Shared>,
     exited: Exited,
 ) {
     runtime.block_on(async {
         let mut exchanges = JoinSet::new();
+        let mut children = JoinSet::new();
+        let closing = Cancel::new();
         loop {
-            let job = std::future::poll_fn(|cx| {
-                // Reap finished exchanges so the set only holds live ones.
+            let work = std::future::poll_fn(|cx| {
+                // Reap finished tasks so the sets only hold live ones.
                 while let std::task::Poll::Ready(Some(_)) = exchanges.poll_join_next(cx) {}
+                while let std::task::Poll::Ready(Some(_)) = children.poll_join_next(cx) {}
                 queue.poll_recv(cx)
             })
             .await;
-            match job {
-                Some(job) => {
+            match work {
+                Some(Work::Exchange(job)) => {
                     exchanges.spawn(exchange::run(shared.clone(), job));
+                }
+                Some(Work::Process(job)) => {
+                    children.spawn(process::run(job, closing.clone()));
                 }
                 None => break,
             }
         }
         exchanges.shutdown().await;
+        // Child processes are never abandoned: each task ends its group or
+        // job and reaps the child, with its grace period cut short.
+        closing.cancel();
+        while children.join_next().await.is_some() {}
     });
-    // Nothing runs on the blocking pool, so dropping the runtime is prompt.
+    // Only Windows child pipes use the blocking pool, and their reads end
+    // once the job is terminated, so dropping the runtime is prompt.
     drop(runtime);
     drop(exited);
 }

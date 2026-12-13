@@ -32,7 +32,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-020 | Secrets wiped from memory |  | 13 | Planned |
 | SEC-021 | Encrypted secrets vault |  | 13 | Deferred |
 | SEC-022 | Credential transport safety |  | 03 | Planned |
-| SEC-023 | Child environment control |  | 04 | Planned |
+| SEC-023 | Child environment control |  | 04 | Partially implemented |
 | SEC-024 | Safe web fetch against internal addresses |  | 09 | Planned |
 | SEC-025 | No telemetry |  | 03 | Planned |
 | SEC-026 | Undo file changes | ✓ | 06 | Planned |
@@ -488,7 +488,17 @@ in the target architecture. The user-facing behaviour is in
   3. The environment changes for a command are listed in its approval
      prompt.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold for shell commands. The process door passes a child only the
+  variables its caller lists. The shell tool lists Axio's environment
+  without `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, the variables of
+  the first two providers, unless the host allows one by name.
+  Statement 3 waits for approvals. Evidence:
+  `crates/axio-runtime/tests/children/door.rs`
+  `a_child_runs_in_its_directory_with_only_the_variables_given`;
+  `crates/axio-runtime/tests/children/shell.rs`
+  `commands_see_the_marker_but_not_withheld_credentials` ·
+  **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 
 ## SEC-024 · Safe web fetch against internal addresses
 

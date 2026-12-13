@@ -30,7 +30,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-019 | Performance harness | | 03 | Partially implemented |
 | OPS-020 | Paired base and head comparison | | 03 | Partially implemented |
 | OPS-021 | Memory budgets for long work | | 04 | Planned |
-| OPS-022 | Shell command overhead budget | | 04 | Planned |
+| OPS-022 | Shell command overhead budget | | 04 | Partially implemented |
 | OPS-023 | Size and resource ledger | | 03 | Partially implemented |
 | OPS-024 | Comparative benchmarks | | 13 | Deferred |
 | OPS-025 | Local diagnostic trace | | 12 | Planned |
@@ -469,7 +469,17 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. Shell start-up files are read once per session unless one changes.
   3. The measurement runs with and without containment.
 - **Verification.** Hosted benchmark.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Roadmap stage 04](../roadmap.md#04--agent-loop)
+- **Stage.** 04 · **Status.** Partially implemented: statement 1 holds
+  without containment. A test on each CI platform runs `exit 0` 100
+  times through the shell tool and 100 times with the same shell
+  started directly, and fails if the median added overhead reaches
+  60 ms. A local debug build on Apple silicon macOS measured a median
+  of 2.4 ms through the tool against 1.5 ms direct, 0.9 ms added.
+  Statements 2 and 3 wait for TOOL-020 and containment, and the hosted
+  benchmark is not recorded yet. Evidence:
+  `crates/axio-runtime/tests/children/shell.rs`
+  `shell_overhead_stays_within_budget` ·
+  **Docs.** [Roadmap stage 04](../roadmap.md#04--agent-loop)
 
 ## OPS-023 · Size and resource ledger
 
