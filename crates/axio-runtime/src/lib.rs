@@ -1,4 +1,5 @@
-//! The I/O thread and the HTTP transport.
+//! The I/O thread, the HTTP transport, the [process door](process) and the
+//! [shell tool](shell).
 //!
 //! [`Runtime::start`] spawns one thread that runs a current-thread Tokio
 //! runtime for the life of the handle. [`Runtime::fetch`] sends one
@@ -19,6 +20,11 @@
 //! lookup, which some platforms cannot interrupt. Its answer is discarded,
 //! its thread ends when the resolver returns, and [`Runtime::shutdown`]
 //! joins it within the grace period or hands it back in [`Lingering`].
+//!
+//! The I/O thread also owns every child process, from start to reaping.
+//! Shutdown cuts each child's grace period short and waits for its process
+//! group or job to end. A child that never exits keeps the I/O thread
+//! running, and shutdown hands that thread back in [`Lingering`].
 
 use std::fmt;
 use std::io;
@@ -41,6 +47,7 @@ mod lookup;
 mod mailbox;
 pub mod process;
 pub mod session;
+pub mod shell;
 mod tls;
 
 pub use cancel::Cancel;

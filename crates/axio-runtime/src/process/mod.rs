@@ -277,19 +277,24 @@ impl Runtime {
         let jobs = self.jobs.as_ref().ok_or(StartError::Closed)?;
         let job = Job {
             spec,
-            stop,
+            stop: stop.clone(),
             reply: Reply(handoff.clone()),
         };
         jobs.send(Work::Process(job))
             .map_err(|_| StartError::Closed)?;
         match handoff.wait(cancel) {
             Waited::Done(result) => result.map_err(StartError::Os),
-            Waited::Cancelled => Ok(Outcome {
-                end: End::Cancelled,
-                elapsed: started.elapsed(),
-                output: handoff.capture.lock().unwrap().output(),
-                cleanup: Cleanup::Pending,
-            }),
+            Waited::Cancelled => {
+                // The wake may not have run yet, and once this call returns
+                // it never will, so stop the child here as well.
+                stop.cancel();
+                Ok(Outcome {
+                    end: End::Cancelled,
+                    elapsed: started.elapsed(),
+                    output: handoff.capture.lock().unwrap().output(),
+                    cleanup: Cleanup::Pending,
+                })
+            }
             Waited::Gone => Err(StartError::Closed),
         }
     }
