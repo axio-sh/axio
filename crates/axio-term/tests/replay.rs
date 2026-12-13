@@ -611,16 +611,15 @@ fn allowed(bytes: &[u8], caps: Capabilities) {
         let sequence = (params, bytes[end] as char);
         index = end + 1;
         let ok = match sequence {
-            ("" | "?7" | "?2026", _) if sequence.0.starts_with('?') => {
-                matches!(sequence.1, 'h' | 'l')
-            }
+            // Autowrap and synchronized output, set and reset.
+            ("?7" | "?2026", 'h' | 'l') => true,
+            // Erase to the end of the line and below the cursor.
             ("", 'J' | 'K') => true,
-            (count, 'A' | 'B' | 'G') => {
-                count.is_empty()
-                    || count
-                        .parse::<u16>()
-                        .is_ok_and(|n| n > 1 || sequence.1 == 'G')
-            }
+            // Cursor up or down by one, or by a count.
+            ("", 'A' | 'B') => true,
+            (count, 'A' | 'B') => count.parse::<u16>().is_ok_and(|n| n > 1),
+            // Cursor to a column after the first, which CR reaches.
+            (column, 'G') => column.parse::<u16>().is_ok_and(|n| n > 1),
             (params, 'm') => params.split(';').all(|param| match param {
                 "0" | "1" | "2" | "4" | "7" => true,
                 "31" | "32" | "33" | "34" | "35" | "36" => caps.colours == Colours::Palette,
