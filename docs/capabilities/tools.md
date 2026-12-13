@@ -9,16 +9,16 @@ the target architecture.
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| TOOL-001 | Read files with line ranges | ✓ | 04 | Planned |
+| TOOL-001 | Read files with line ranges | ✓ | 04 | Partially implemented |
 | TOOL-002 | Read image files for vision |  | 08 | Planned |
 | TOOL-003 | Image normalisation for models |  | 08 | Planned |
 | TOOL-004 | List directory contents |  | 13 | Deferred |
-| TOOL-005 | Write whole files | ✓ | 04 | Planned |
-| TOOL-006 | Exact text replacement edit | ✓ | 04 | Planned |
+| TOOL-005 | Write whole files | ✓ | 04 | Partially implemented |
+| TOOL-006 | Exact text replacement edit | ✓ | 04 | Partially implemented |
 | TOOL-007 | Tolerant edit matching |  | 13 | Planned |
-| TOOL-008 | Line-ending and byte-order mark preservation | ✓ | 04 | Planned |
-| TOOL-009 | Edit results with diffs | ✓ | 04 | Planned |
-| TOOL-010 | Read-before-write freshness check |  | 04 | Planned |
+| TOOL-008 | Line-ending and byte-order mark preservation | ✓ | 04 | Implemented |
+| TOOL-009 | Edit results with diffs | ✓ | 04 | Partially implemented |
+| TOOL-010 | Read-before-write freshness check |  | 04 | Implemented |
 | TOOL-011 | File search by glob | ✓ | 04 | Planned |
 | TOOL-012 | Search file contents | ✓ | 04 | Planned |
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
@@ -53,7 +53,7 @@ the target architecture.
 | TOOL-042 | Parse-regression check after edits |  | 13 | Planned |
 | TOOL-043 | Ranked repository map |  | 14 | Research required |
 | TOOL-044 | Bounded check loop after edits |  | 14 | Planned |
-| TOOL-045 | Typed edit failures |  | 04 | Planned |
+| TOOL-045 | Typed edit failures |  | 04 | Partially implemented |
 | TOOL-046 | Edit-format selection from local evidence |  | 14 | Research required |
 | TOOL-047 | Pre-checked diffs |  | 14 | Research required |
 
@@ -78,7 +78,18 @@ the target architecture.
   4. A read outside the workspace passes the permission gate before
      the file is opened.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 to 3
+  hold for the `read_file` tool in `axio-runtime`, which caps a read at
+  2,000 lines and 64 KiB. Nothing past the caps is kept yet, and the
+  hint says so. Statement 4 waits for the permission gate, and the CLI
+  does not run tools yet. Evidence:
+  `crates/axio-runtime/src/files/tests.rs`
+  `a_read_returns_exactly_the_requested_lines_numbered_from_the_offset`,
+  `a_long_file_stops_at_the_line_cap_with_a_hint_to_continue`,
+  `wide_lines_stop_at_the_byte_cap_and_a_huge_line_is_shortened`,
+  `binary_and_invalid_text_are_refused_without_content` and
+  `a_scripted_turn_reads_then_edits_a_file` · **Docs.**
+  [Tools](../target-architecture.md#tools)
 
 ## TOOL-002 · Read image files for vision
 
@@ -152,7 +163,18 @@ the target architecture.
      written.
   4. Two concurrent writes to the same path apply in call order.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statements 2 to 4
+  hold for the `write_file` tool. Hard links are detected on Linux and
+  macOS only, because stable Rust exposes no link count on Windows.
+  Statement 1 holds for every failure the tool sees, which removes its
+  temporary file, but a killed process can leave one behind. Evidence:
+  `crates/axio-runtime/src/files/tests.rs`
+  `symbolic_and_hard_links_are_refused_for_changes`,
+  `content_over_the_limit_is_refused_before_anything_is_written`,
+  `a_failure_after_the_temporary_file_is_written_removes_it`,
+  `a_write_creates_a_file_and_its_folders_without_a_read` and
+  `a_scripted_reply_writes_the_same_file_twice_in_call_order` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## TOOL-006 · Exact text replacement edit
 
@@ -174,7 +196,14 @@ the target architecture.
   4. Overlapping replacements are refused before the file is read for
      writing.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statements 2 and 3
+  hold for the `edit_file` tool, which carries one replacement per call.
+  Several replacements in one edit, and so statements 1 and 4, are not
+  built. Evidence: `crates/axio-runtime/src/files/tests.rs`
+  `an_exact_unique_edit_applies_and_reports_a_diff`,
+  `a_missing_old_text_fails_with_the_closest_current_text` and
+  `several_matches_fail_and_name_their_lines` · **Docs.**
+  [Tools](../target-architecture.md#tools)
 
 ## TOOL-007 · Tolerant edit matching
 
@@ -216,7 +245,12 @@ the target architecture.
   3. Mixed line endings outside the replaced range are left as they
      were.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Implemented for `edit_file` and
+  `write_file`. Evidence: `crates/axio-runtime/src/files/tests.rs`
+  `an_edit_keeps_crlf_endings_and_the_byte_order_mark`,
+  `mixed_endings_outside_the_replaced_text_are_left_alone` and
+  `a_whole_file_write_keeps_endings_and_reports_a_diff` · **Docs.**
+  [Tools](../target-architecture.md#tools)
 
 ## TOOL-009 · Edit results with diffs
 
@@ -233,7 +267,15 @@ the target architecture.
      number.
   3. A binary target shows size and content hash instead of a diff.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold for the results of `edit_file` and `write_file`, which show one
+  hunk around the changed lines and at most 80 changed lines. A binary
+  file is refused instead of shown by size and hash, and no approval
+  prompt shows the diff yet. Evidence:
+  `crates/axio-runtime/src/files/tests.rs`
+  `an_exact_unique_edit_applies_and_reports_a_diff` and
+  `a_whole_file_write_keeps_endings_and_reports_a_diff` · **Docs.**
+  [Review and permission](../interaction.md#review-and-permission)
 
 ## TOOL-010 · Read-before-write freshness check
 
@@ -254,7 +296,16 @@ the target architecture.
   3. After a successful edit, a second edit based on the new content
      applies without another read.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Implemented in the change ledger that
+  `read_file`, `edit_file` and `write_file` share. The ledger lasts as
+  long as the host keeps its `Files` value. Evidence:
+  `crates/axio-runtime/src/files/tests.rs`
+  `a_stale_edit_or_write_leaves_the_file_untouched`,
+  `a_change_to_a_file_the_model_has_not_read_is_refused`,
+  `a_second_change_applies_without_another_read`,
+  `a_change_made_while_writing_is_kept_and_the_temporary_file_removed`
+  and `a_scripted_edit_after_the_file_changed_leaves_it_untouched` ·
+  **Docs.** [Tools](../target-architecture.md#tools)
 
 ## TOOL-011 · File search by glob
 
@@ -837,7 +888,18 @@ the target architecture.
      range.
   3. The session log records the class for each failed edit.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 04 · **Status.** Partially implemented: statement 2 holds,
+  and statement 1 holds for every class except overlapping, which needs
+  several replacements per edit. Each failure starts with its class,
+  such as `not-found` or `stale`. Statement 3 waits for session logs.
+  Evidence: `crates/axio-runtime/src/files/tests.rs`
+  `a_missing_old_text_fails_with_the_closest_current_text`,
+  `several_matches_fail_and_name_their_lines`,
+  `a_stale_edit_or_write_leaves_the_file_untouched`,
+  `version_control_internals_are_protected`,
+  `content_over_the_limit_is_refused_before_anything_is_written` and
+  `binary_and_invalid_text_are_refused_without_content` · **Docs.**
+  [Tools](../target-architecture.md#tools)
 
 ## TOOL-046 · Edit-format selection from local evidence
 

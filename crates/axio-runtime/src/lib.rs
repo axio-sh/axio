@@ -36,6 +36,7 @@ use tokio::task::JoinSet;
 mod cancel;
 mod error;
 mod exchange;
+pub mod files;
 mod lookup;
 mod mailbox;
 mod tls;

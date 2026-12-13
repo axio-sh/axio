@@ -5,9 +5,9 @@ and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
 wire encoding and decoding, and
-[axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread
-and the HTTPS transport. All four packages are private and share one
-lockfile. Core depends only on `serde_json`, to check tool arguments.
+[axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
+the HTTPS transport and the built-in file tools. All four packages are
+private and share one lockfile. Core depends only on `serde_json`, to check tool arguments.
 The CLI does not depend on the codec or the runtime yet. This page
 records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
@@ -123,6 +123,58 @@ names the TLS library, so the Linux backend can change after
 measurement. The [tests](../crates/axio-runtime/src/tests.rs) run
 loopback servers with a synthetic certificate authority and cancel
 every phase.
+
+## File tools
+
+[`Files`](../crates/axio-runtime/src/files/mod.rs) in the runtime holds a
+working directory and the change ledger. It declares three tools for
+`Turn::run_steps` and is the executor for their calls. `read_file` is
+read-only. `edit_file` and `write_file` are mutating, so Core runs them
+one at a time in reply order. Relative paths resolve against the
+working directory and absolute paths are taken as they are. Until the
+permission gate exists, the host decides which directory to give.
+
+- **Read.** A UTF-8 file without NUL bytes, from a line offset, as
+  numbered lines. A read stops at 2,000 lines or 64 KiB, whichever comes
+  first, shortens a line over 2,000 bytes and ends with the range shown
+  and the offset to continue from. Nothing past the caps is kept, since
+  there are no sessions to hold it, and the hint says so. Other files
+  are refused with their size, without content.
+- **Edit.** One exact replacement. The old text must occur exactly once,
+  counting overlapping occurrences. A miss returns the closest run of
+  current lines, scored by shared character pairs, with its line range.
+  Old text that does not match as given is tried again with the file's
+  line endings, and the new text takes the endings of the text it
+  replaces. A byte-order mark is kept.
+- **Write.** Creates a file and missing folders, or replaces a whole file
+  with the old file's line endings and byte-order mark.
+- **Results.** A change returns `+N -M`, the first changed line and one
+  unified hunk around the changed lines, with three lines of context and
+  at most 80 changed lines. A failure starts with its class, such as
+  `not-found`, `several-matches`, `stale`, `unread`, `protected` or
+  `link`. Files over 8 MiB are refused.
+
+The [ledger](../crates/axio-runtime/src/files/ledger.rs) keeps the
+SHA-256 of the content the model last read or wrote for each resolved
+path, and records each change's hash before and after. A change applies
+only while the file still has that hash. A file that exists but was
+never read is refused, and a missing file can be created without a
+read. The new content goes to a temporary file in the same folder,
+which is synced, given the old file's permissions and renamed into
+place. Just before the rename the file is read again, and a change made
+since the first check makes the edit stale. Any failure removes the
+temporary file. A refused change writes nothing, except that a write
+that fails late may leave the folders it created.
+
+Changes are refused for a symbolic link, for a file with more than one
+hard link and for anything inside `.git`, `.hg`, `.jj` or `.svn`,
+judged after resolving folder links. Reads may follow links. Stable
+Rust has no link count on Windows, so hard links are only detected on
+Linux and macOS. A killed process can leave a temporary file named
+`.axio-<process>-<n>.tmp`. The [tests](../crates/axio-runtime/src/files/tests.rs)
+use a private temporary folder per test, inject a change between the
+temporary write and the rename, and run scripted turns that read and
+edit a file, including one where the file changes between the two.
 
 ## Interruption
 
