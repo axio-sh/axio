@@ -403,8 +403,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   4 hold for dispatched runs: test `baseline` in
   `src/interrupt/performance.rs`, runner `.github/ci/performance.py`,
   tests in `.github/ci/test_performance.py`
-  (`test_an_unowned_leftover_fails_the_trial`). Tiers are not
-  automated. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  (`test_an_unowned_leftover_fails_the_trial`). Of the pull request
+  tier, size and allocation counts run on three platforms: steps
+  `Record executable sizes` and `Count allocations` in
+  `.github/workflows/ci.yml`. Linked libraries, local launch and the
+  other tiers are not automated. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-020 · Paired base and head comparison
 
@@ -423,7 +426,15 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Verification.** Hosted benchmark; unit test.
 - **Stage.** 03 · **Status.** Partially implemented. Statement 1 holds:
   test `baseline` in `src/interrupt/performance.rs` reverses the setup
-  and runtime order on alternate rounds. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  and runtime order on alternate rounds. Statements 2 and 3 hold for
+  executable bytes and allocation counts: `.github/ci/size.py` and
+  `.github/ci/allocations.py` measure the base in the same job, report
+  each paired difference and fail a pull request above 5% without an
+  owner label. Tests in `.github/ci/test_size.py` and
+  `.github/ci/test_allocations.py`
+  (`test_a_large_increase_in_either_metric_fails_without_the_label`)
+  cover the thresholds. System calls, instructions and wall time are not
+  compared yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-021 · Memory budgets for long work
 
@@ -478,8 +489,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `.github/ci/test_size.py` cover the comparison and thresholds. An
   increase above 5% fails a pull request without the `size-approved`
   label. An increase above 50 KB is flagged, but a missing reason does
-  not fail, so statement 2 does not hold. Dependencies and held counters
-  are not recorded yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  not fail, so statement 2 does not hold. Allocation counts are held
+  against the base: step `Count allocations` runs
+  `.github/ci/allocations.py`, and a rise above 5% fails a pull request
+  without the `allocations-approved` label. Dependencies, memory and
+  request overhead are not recorded yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-024 · Comparative benchmarks
 
