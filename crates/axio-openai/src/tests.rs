@@ -1,0 +1,383 @@
+use super::*;
+use serde_json::{Value, json};
+
+#[test]
+fn bounded_text_request() {
+    let prompt = "雪\n\"\\\0🌱";
+    let bytes = request("fixture", prompt).unwrap();
+    let actual: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        actual,
+        json!({"model":"fixture", "input":prompt, "stream":true, "store":false,
+               "max_output_tokens":1024})
+    );
+    let worst = "\0".repeat(65_536);
+    assert!(request("fixture", &worst).unwrap().len() <= 512 * 1024);
+    assert_eq!(request("fixture", &(worst + "a")), Err(Error::Limit));
+    assert_eq!(request("fixture", " \t"), Err(Error::Input));
+    assert_eq!(request("", "prompt"), Err(Error::Input));
+}
+
+fn events() -> Vec<Value> {
+    let item = json!({"id":"m", "type":"message", "role":"assistant",
+                      "status":"in_progress", "content":[]});
+    let part = json!({"type":"output_text", "text":"雪🌱"});
+    let done = json!({"id":"m", "type":"message", "role":"assistant",
+                      "status":"completed", "content":[part]});
+    let usage = json!({"input_tokens":5, "output_tokens":3, "total_tokens":8,
+                       "input_tokens_details":{"cached_tokens":2},
+                       "output_tokens_details":{"reasoning_tokens":1}});
+    vec![
+        json!({"type":"response.created",
+               "response":{"id":"r", "status":"in_progress", "output":[]}}),
+        json!({"type":"response.output_item.added", "output_index":0, "item":item}),
+        json!({"type":"response.content_part.added", "output_index":0, "item_id":"m",
+               "content_index":0, "part":{"type":"output_text", "text":""}}),
+        json!({"type":"response.output_text.delta", "output_index":0,
+               "content_index":0, "item_id":"m", "delta":"雪"}),
+        json!({"type":"response.output_text.delta", "output_index":0,
+               "content_index":0, "item_id":"m", "delta":"🌱"}),
+        json!({"type":"response.output_text.done", "output_index":0,
+               "content_index":0, "item_id":"m", "text":"雪🌱"}),
+        json!({"type":"response.content_part.done", "output_index":0,
+               "content_index":0, "item_id":"m", "part":part}),
+        json!({"type":"response.output_item.done", "output_index":0, "item":done}),
+        json!({"type":"response.completed", "response":{"id":"r", "status":"completed",
+               "output":[done], "usage":usage}}),
+    ]
+}
+
+fn wire(events: &[Value]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (n, event) in events.iter().enumerate() {
+        let mut event = event.clone();
+        event["sequence_number"] = json!(n);
+        bytes.extend_from_slice(b"data: ");
+        serde_json::to_writer(&mut bytes, &event).unwrap();
+        bytes.extend_from_slice(b"\r\n\r\n");
+    }
+    bytes
+}
+
+fn play<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> (Result<Option<Usage>, Error>, String) {
+    let (turn, _) = axio_core::turn();
+    let mut text = String::new();
+    let mut outcome = None;
+    let result = turn.run(
+        "prompt",
+        |_, stream| {
+            outcome = Some(decode(chunks, stream));
+            Ok(())
+        },
+        |s| {
+            text.push_str(s);
+            Ok(())
+        },
+    );
+    result.unwrap();
+    (outcome.unwrap(), text)
+}
+
+#[test]
+fn split_unicode_deltas_and_optional_usage() {
+    let mut events = events();
+    let bytes = wire(&events);
+    for size in [1, 7, 31, bytes.len()] {
+        let (usage, text) = play(bytes.chunks(size));
+        assert_eq!(text, "雪🌱");
+        assert_eq!(
+            usage,
+            Ok(Some(Usage {
+                input: 5,
+                output: 3,
+                total: 8,
+                cached: Some(2),
+                reasoning: Some(1),
+            }))
+        );
+    }
+    events[8]["response"]["usage"] = Value::Null;
+    assert_eq!(play([wire(&events).as_slice()]).0, Ok(None));
+}
+
+#[test]
+fn streams_before_completion_and_stops_reading_at_the_terminal_event() {
+    let bytes = wire(&events());
+    let prefix = wire(&events()[..4]);
+    let (turn, _) = axio_core::turn();
+    let seen = std::cell::Cell::new(0);
+    let tail = std::iter::once_with(|| {
+        assert_eq!(seen.get(), 1);
+        &bytes[prefix.len()..]
+    });
+    let input = std::iter::once(prefix.as_slice())
+        .chain(tail)
+        .chain(std::iter::once_with(|| panic!("read after completion")));
+    let result = turn.run(
+        "prompt",
+        |_, stream| {
+            decode(input, stream)?;
+            Ok(())
+        },
+        |_| {
+            seen.set(seen.get() + 1);
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(seen.get(), 2);
+}
+
+#[test]
+fn rejects_wrong_identity_order_and_actions() {
+    let bad = [
+        (1, "/item/type", json!("function_call")),
+        (2, "/content_index", json!(1)),
+        (3, "/item_id", json!("other")),
+        (4, "/output_index", json!(1)),
+        (5, "/type", json!("response.unknown")),
+        (5, "/text", json!("changed")),
+        (6, "/part/text", json!("changed")),
+        (7, "/item/content/0/text", json!("changed")),
+        (7, "/item/id", json!("other")),
+        (8, "/response/id", json!("other")),
+        (8, "/response/status", json!("failed")),
+        (8, "/response/output/0/type", json!("function_call")),
+        (8, "/response/usage/total_tokens", json!(9)),
+    ];
+    for (index, path, value) in bad {
+        let mut events = events();
+        *events[index].pointer_mut(path).unwrap() = value;
+        assert_eq!(play([wire(&events).as_slice()]).0, Err(Error::Protocol));
+    }
+    let mut duplicate = events();
+    duplicate.insert(2, duplicate[1].clone());
+    assert_eq!(play([wire(&duplicate).as_slice()]).0, Err(Error::Protocol));
+}
+
+#[test]
+fn preserves_a_flushed_prefix_on_unsuccessful_endings() {
+    let bytes = wire(&events()[..4]);
+    assert_eq!(
+        play([bytes.as_slice()]),
+        (Err(Error::EarlyEof), "雪".into())
+    );
+    for (kind, status, error) in [
+        ("response.failed", "failed", Error::Failed),
+        ("response.incomplete", "incomplete", Error::Incomplete),
+    ] {
+        let mut partial = events();
+        partial.truncate(4);
+        partial.push(json!({"type":kind, "response":{"id":"r", "status":status}}));
+        assert_eq!(play([wire(&partial).as_slice()]), (Err(error), "雪".into()));
+    }
+    let mut refused = events();
+    refused[2]["part"] = json!({"type":"refusal","refusal":"private"});
+    assert_eq!(
+        play([wire(&refused).as_slice()]),
+        (Err(Error::Refusal), String::new())
+    );
+}
+
+#[test]
+fn cancellations_and_sink_failures_prevent_more_delivery() {
+    for interrupted in [true, false] {
+        let (turn, cancel) = axio_core::turn();
+        let bytes = wire(&events());
+        let mut count = 0;
+        let result = turn.run(
+            "prompt",
+            |_, stream| {
+                decode([bytes.as_slice()], stream)?;
+                Ok(())
+            },
+            |_| {
+                count += 1;
+                if interrupted {
+                    cancel.request();
+                }
+                Err(std::io::Error::other("closed"))
+            },
+        );
+        let expected = if interrupted {
+            Stop::Cancelled
+        } else {
+            Stop::Output
+        };
+        assert_eq!(result, Err(expected));
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn stops_between_incomplete_chunks_without_waiting_for_text() {
+    let (turn, cancel) = axio_core::turn();
+    let input = std::iter::once_with(|| {
+        cancel.request();
+        b"data: {".as_slice()
+    })
+    .chain(std::iter::once_with(|| panic!("read after cancellation")));
+    let result = turn.run(
+        "prompt",
+        |_, stream| {
+            decode(input, stream)?;
+            Ok(())
+        },
+        |_| panic!("unexpected output"),
+    );
+    assert_eq!(result, Err(Stop::Cancelled));
+}
+
+#[test]
+fn enforces_body_and_output_limits_before_admission() {
+    let mut input = (":".to_owned() + &"x".repeat(4093) + "\n\n").repeat(1024);
+    assert_eq!(input.len(), 4 * 1024 * 1024);
+    assert_eq!(play([input.as_bytes()]).0, Err(Error::EarlyEof));
+    input.push(':');
+    assert_eq!(play([input.as_bytes()]).0, Err(Error::Limit));
+
+    let mut entries = events();
+    entries.truncate(5);
+    for entry in &mut entries[3..] {
+        entry["delta"] = json!("x".repeat(128 * 1024));
+    }
+    let (result, text) = play([wire(&entries).as_slice()]);
+    assert_eq!(result, Err(Error::EarlyEof));
+    assert_eq!(text.len(), 256 * 1024);
+    entries[4]["delta"] = json!("x".repeat(128 * 1024 + 1));
+    let (result, text) = play([wire(&entries).as_slice()]);
+    assert_eq!(result, Err(Error::Limit));
+    assert_eq!(text.len(), 128 * 1024);
+}
+
+#[test]
+fn rejects_malformed_frames_and_duplicate_sequence_numbers() {
+    let bytes = wire(&events()[..4]);
+    for bad in [
+        "data: {\n\n",
+        "data: {\"type\":\"error\",\"sequence_number\":3}\n\n",
+        "event: other\ndata: {\"type\":\"error\",\"sequence_number\":4}\n\n",
+    ] {
+        let (result, text) = play([bytes.as_slice(), bad.as_bytes()]);
+        assert_eq!(text, "雪");
+        assert_eq!(result, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn requires_objects_for_nested_records() {
+    for (index, path, value) in [
+        (2, "/part", json!(["output_text", ""])),
+        (8, "/response/usage", json!([5, 3, 8, null, null])),
+    ] {
+        let mut entries = events();
+        *entries[index].pointer_mut(path).unwrap() = value;
+        assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn hides_reasoning_and_checks_its_identity_and_status() {
+    let mut entries = events();
+    for event in &mut entries[1..8] {
+        event["output_index"] = json!(1);
+    }
+    let reasoning = json!({"id":"reason", "type":"reasoning", "status":"completed",
+                           "encrypted_content":"private", "summary":[]});
+    let output = &mut entries[8]["response"]["output"];
+    output.as_array_mut().unwrap().insert(0, reasoning.clone());
+    entries.insert(
+        1,
+        json!({"type":"response.output_item.added", "output_index":0,
+               "item":{"id":"reason", "type":"reasoning"}}),
+    );
+    entries.insert(
+        2,
+        json!({"type":"response.output_item.done", "output_index":0, "item":reasoning}),
+    );
+    entries.insert(
+        1,
+        json!({"type":"response.in_progress",
+               "response":{"id":"r", "status":"in_progress", "output":[]}}),
+    );
+    let (result, text) = play([wire(&entries).as_slice()]);
+    assert!(result.is_ok());
+    assert_eq!(text, "雪🌱");
+    entries[3]["item"]["status"] = json!("failed");
+    assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+}
+
+#[test]
+fn validates_usage_without_inventing_missing_details() {
+    let mut entries = events();
+    let usage = json!({"input_tokens":5, "output_tokens":3, "total_tokens":8});
+    entries[8]["response"]["usage"] = usage;
+    let actual = play([wire(&entries).as_slice()]).0.unwrap().unwrap();
+    assert_eq!((actual.cached, actual.reasoning), (None, None));
+    for bad in [
+        json!({"input_tokens":u64::MAX, "output_tokens":1, "total_tokens":0}),
+        json!({"input_tokens":5, "output_tokens":3, "total_tokens":8,
+               "input_tokens_details":{"cached_tokens":6}}),
+        json!({"input_tokens":5, "output_tokens":3, "total_tokens":8,
+               "output_tokens_details":{"reasoning_tokens":4}}),
+    ] {
+        entries[8]["response"]["usage"] = bad;
+        assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+    }
+}
+
+#[test]
+fn escaped_unicode_and_additive_fields_survive_every_split() {
+    let mut entries = events();
+    entries[0]["response"]["extra"] = json!({"ignored":[1, 2, 3]});
+    let input = String::from_utf8(wire(&entries)).unwrap();
+    let input = input.replace('🌱', r"\ud83c\udf31");
+    let bytes = input.as_bytes();
+    for n in 0..=bytes.len() {
+        let (usage, text) = play([&bytes[..n], &bytes[n..]]);
+        assert!(usage.is_ok());
+        assert_eq!(text, "雪🌱");
+    }
+}
+
+#[test]
+fn interrupted_successful_write_is_the_last_one() {
+    let (turn, cancel) = axio_core::turn();
+    let bytes = wire(&events());
+    let mut text = String::new();
+    let result = turn.run(
+        "prompt",
+        |_, stream| {
+            let outcome = decode([bytes.as_slice()], stream);
+            assert_eq!(outcome, Err(Error::Stopped(Stop::Cancelled)));
+            Ok(())
+        },
+        |fragment| {
+            text.push_str(fragment);
+            cancel.request();
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err(Stop::Cancelled));
+    assert_eq!(text, "雪");
+}
+
+#[test]
+fn refuses_early_completion_and_malformed_content() {
+    let mut entries = events();
+    for prefix in 0..entries.len() {
+        let bytes = wire(&entries[..prefix]);
+        assert_eq!(play([bytes.as_slice()]).0, Err(Error::EarlyEof));
+    }
+    entries.remove(6);
+    assert_eq!(play([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+
+    let bytes = String::from_utf8(wire(&events())).unwrap();
+    for bad in [
+        bytes.replace("🌱", r"\ud83c"),
+        bytes.replace(r#""delta":"雪""#, r#""delta":"x","delta":"雪""#),
+        bytes.replace(['🌱', '雪'], " "),
+    ] {
+        assert_eq!(play([bad.as_bytes()]).0, Err(Error::Protocol));
+    }
+}

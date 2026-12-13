@@ -183,6 +183,71 @@ and the `stress_sha` input. It builds stripped executables alongside
 `974fe8a` and repeats the focused cancellation tests with one and four
 test threads. These runs do not measure startup or console rendering.
 
+## Stage 03.3 · Offline Responses codec
+
+The [manual comparison](https://github.com/axio-sh/axio/actions/runs/49050517395)
+used [harness d6cd229](https://github.com/axio-sh/axio/commit/d6cd22934ae3d7e01d09e94c2f4e861946e8082a)
+on 13 December 2026 UTC, attempt 1, Rust 1.98.1 (48a229cea). It checked
+out [base e74c5cc](https://github.com/axio-sh/axio/commit/e74c5cc93c9095c3990b517fb2885c1d16bb6225)
+and [codec ab1dd22](https://github.com/axio-sh/axio/commit/ab1dd22010b3f69caa326535fc7f361d847fb607).
+All three jobs queued for 3 s. All used locked release builds with
+`CARGO_PROFILE_RELEASE_STRIP=symbols`. The CLI's normal and build
+dependency trees including features matched after normalizing checkout
+paths. The adapter adds two direct and nine indirect external packages
+to the workspace lockfile. The CLI does not link them.
+
+| Hosted job and image | CLI bytes both | First launch ms | Warm p95 ms | Paired median Δ ms | Probe control → codec bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Linux x64, ubuntu26 20261129.15.1, 31 s](https://github.com/axio-sh/axio/actions/runs/49050517395/job/150878244402) | 451,560 | 0.641 → 0.602 | 0.541 → 0.546 | +0.001 | 407,456 → 531,944 |
+| [macOS arm64, macos26 20261207.0551.1, 22 s](https://github.com/axio-sh/axio/actions/runs/49050517395/job/150878244395) | 413,088 | 3.18 → 3.90 | 2.832 → 2.831 | −0.005 | 394,416 → 496,768 |
+| [Windows x64, win25-vs2026 20261207.335.1, 52 s](https://github.com/axio-sh/axio/actions/runs/49050517395/job/150878244185) | 221,184 | 12.72 → 8.35 | 4.87 → 4.93 | +0.006 | 192,512 → 312,832 |
+
+Launch measures direct process creation through the parent's first byte
+of `--version`. Check all bytes, empty stderr and exit 0. First use has
+uncontrolled caches. Alternate order over 30 pilot and 200 measured
+pairs. Nominal parent clock resolutions were 1, about 42 and 100 ns in
+table order. The paired differences span both signs on every platform.
+One runner per platform cannot establish a startup change.
+
+The [separate probe](https://github.com/axio-sh/axio/blob/d6cd22934ae3d7e01d09e94c2f4e861946e8082a/.github/ci/codec_probe.rs)
+encodes a synthetic prompt and replays 32 text deltas plus completion.
+It verifies each fragment in memory and checks usage after Core accepts
+success. The control sends the same text through Core directly. The
+Linux increment of 124,488 bytes exceeds the CLI's 72,728-byte stretch
+headroom. This is a linked example comparison. It does not predict the
+size of a provider-enabled CLI.
+
+Each cell shows the range of three nearest-rank p95 values in µs or
+three signed memory changes in KiB. Warm up ten turns in each process,
+then time 100 complete turns. First callback and total both start
+before Core turn creation. No transport, terminal or OS write is timed.
+
+| Platform | Chunk bytes | First callback µs | Total µs | Resident growth KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Linux | 31 | 6.3–7.3 | 65–77 | +12, +12, +12 |
+| Linux | 1 | 19.5–28.4 | 231–342 | +12, +12, +12 |
+| macOS | 31 | 5.5–5.6 | 48–52 | +128, +128, +112 |
+| macOS | 1 | 15.2–15.8 | 174–182 | +112, +112, +128 |
+| Windows | 31 | 5.0–5.3 | 59–61 | +12, +12, +12 |
+| Windows | 1 | 21.0–25.9 | 254–256 | +12, +28, +12 |
+
+A separate single-turn allocator probe counted 123 allocation or
+reallocation requests on Linux and Windows (8,726 cumulative bytes,
+3,217 peak additional live bytes) and 125 on macOS (8,854 and 3,297).
+Both chunk sizes produced the same counts and zero net live requested
+bytes after the measured turn. The allocator probe excludes process
+peak memory. Current RSS or working set uses the live
+counters below at turns 10 and 110. macOS exceeds the 64 KiB stretch
+goal and stays within 1 MiB. Page residency and allocator effects remain
+unresolved. Thread and descriptor or handle counts matched at the two
+gates. The harness reaped children, removed its scratch directories and
+reported no failed samples. Raw timings stay out of the repository.
+
+Reproduce separately on the private study branch with
+`gh workflow run ci.yml -R axio-sh/axio --ref codec-evidence -f codec_sha=d6cd22934ae3d7e01d09e94c2f4e861946e8082a`.
+The workflow checks the harness SHA and its parent before measuring.
+The evidence branch is not part of the product PR.
+
 ## Reproduce on hosted runners
 
 Use a reviewed branch containing this workflow and the same runtime
@@ -200,8 +265,10 @@ gh workflow run ci.yml --repo axio-sh/axio --ref "$branch" -f baseline_sha="$sha
 Verify the run's head and attempt. An empty input runs ordinary CI.
 The [runner](../.github/ci/performance.py) checks the workflow, dispatch and
 checkout SHAs before building. The runner pins the Git objects for
-`src`, `crates` and the root manifest. It requires the original toolchain
-and lockfile. Review input changes before updating these pins. Each
+`src`, `crates`, the root manifest and workspace lockfile. The offline
+adapter changes the lockfile without adding dependencies to the CLI.
+The setup revision retains its own lockfile and both revisions must use
+the same toolchain. Review input changes before updating these pins. Each
 platform uses its own runner and isolated temporary targets.
 
 Read each job summary for revisions, environment, first uses, counts,

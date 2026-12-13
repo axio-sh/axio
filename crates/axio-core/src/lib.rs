@@ -123,6 +123,11 @@ pub struct Stream<'a> {
 }
 
 impl Stream<'_> {
+    /// Observe a stop between input chunks without emitting text or replacing a wake.
+    pub fn check(&self) -> Result<(), Stop> {
+        self.state.check()
+    }
+
     /// Waits for the sink to consume this entire chunk before returning.
     pub fn text(&mut self, text: &str) -> Result<(), Stop> {
         self.state.check()?;

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from performance import (
-    checkout, cpu_percent, distribution, expected_counts, fixture_directory,
+    INPUTS, checkout, cpu_percent, distribution, expected_counts, fixture_directory,
     main, parse_samples, table,
 )
 
@@ -78,6 +78,15 @@ class PerformanceTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "measured input Cargo.toml"):
                 main()
         command.assert_called_with("git", "rev-parse", "HEAD:Cargo.toml")
+
+    @patch("performance.command")
+    def test_refuse_an_unreviewed_workspace_lock_before_building(self, command):
+        head = "a" * 40
+        command.side_effect = [head, "", INPUTS["Cargo.toml"], "b" * 40]
+        with patch.dict(os.environ, BASELINE_SHA=head, GITHUB_SHA=head, WORKFLOW_SHA=head):
+            with self.assertRaisesRegex(SystemExit, "measured input Cargo.lock"):
+                main()
+        command.assert_called_with("git", "rev-parse", "HEAD:Cargo.lock")
 
     @patch("performance.command", return_value="a" * 40)
     def test_failed_revision_check_removes_the_checkout(self, command):

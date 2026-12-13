@@ -41,7 +41,9 @@ replace an existing executable. There is no published build yet.
 
 Start with the [architecture](docs/architecture.md), [roadmap](docs/roadmap.md)
 and [performance plan](docs/performance.md). The standalone Rust workspace
-has a [CLI](src/main.rs) and a [dependency-free engine](crates/axio-core/src/lib.rs).
+has a [CLI](src/main.rs), a [dependency-free engine](crates/axio-core/src/lib.rs)
+and a private [offline Responses codec](docs/architecture.md#offline-responses-codec).
+The codec is tested separately and is not linked into the CLI.
 GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
 
