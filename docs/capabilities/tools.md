@@ -1,0 +1,874 @@
+# Tools
+
+The built-in actions the model can take: reading, writing and editing
+files, searching, running commands, fetching from the web, asking the
+user and keeping a task list. Every tool sits in one registry and passes
+through the same validation, permission gate, output budget and event
+reporting, as set out under [Tools](../target-architecture.md#tools) in
+the target architecture.
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| TOOL-001 | Read files with line ranges | ✓ | 04 | Planned |
+| TOOL-002 | Read image files for vision |  | 08 | Planned |
+| TOOL-003 | Image normalisation for models |  | 08 | Planned |
+| TOOL-004 | List directory contents |  | 13 | Deferred |
+| TOOL-005 | Write whole files | ✓ | 04 | Planned |
+| TOOL-006 | Exact text replacement edit | ✓ | 04 | Planned |
+| TOOL-007 | Tolerant edit matching |  | 13 | Planned |
+| TOOL-008 | Line-ending and byte-order mark preservation | ✓ | 04 | Planned |
+| TOOL-009 | Edit results with diffs | ✓ | 04 | Planned |
+| TOOL-010 | Read-before-write freshness check |  | 04 | Planned |
+| TOOL-011 | File search by glob | ✓ | 04 | Planned |
+| TOOL-012 | Search file contents | ✓ | 04 | Planned |
+| TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
+| TOOL-014 | Shell command execution | ✓ | 04 | Planned |
+| TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Planned |
+| TOOL-016 | Background and long-running processes | ✓ | 07 | Planned |
+| TOOL-017 | Notices for silent long commands |  | 13 | Planned |
+| TOOL-018 | Steering backgrounds a running command |  | 13 | Deferred |
+| TOOL-019 | Agent-driven interactive terminals |  | 13 | Planned |
+| TOOL-020 | Shell profile handling |  | 04 | Planned |
+| TOOL-021 | Agent markers in the child environment |  | 04 | Planned |
+| TOOL-022 | PowerShell tool for Windows |  | 13 | Planned |
+| TOOL-023 | Command rewrite before spawn |  | 10 | Planned |
+| TOOL-024 | Search the web |  | 09 | Planned |
+| TOOL-025 | Fetch a URL as Markdown |  | 09 | Planned |
+| TOOL-026 | Questions to the user |  | 07 | Planned |
+| TOOL-027 | Task list |  | 13 | Planned |
+| TOOL-028 | Choose enabled tools |  | 13 | Planned |
+| TOOL-029 | On-demand tool discovery |  | 10 | Planned |
+| TOOL-030 | Strict schema tool calls |  | 13 | Deferred |
+| TOOL-031 | Grammar-constrained tool arguments |  | 13 | Deferred |
+| TOOL-032 | Stable tool names for hooks |  | 10 | Planned |
+| TOOL-033 | Scripted tool orchestration |  | 14 | Deferred |
+| TOOL-034 | Replayable tool scripts |  | 14 | Deferred |
+| TOOL-035 | Tools on a remote machine or sandbox |  | 14 | Deferred |
+| TOOL-036 | Monitor and scheduled commands |  | 14 | Deferred |
+| TOOL-037 | Hardened read-only git calls |  | 06 | Planned |
+| TOOL-038 | Draft pull requests and issues |  | 14 | Deferred |
+| TOOL-039 | Symbol-anchored edits |  | 13 | Research required |
+| TOOL-040 | Edit format chosen per model |  | 13 | Planned |
+| TOOL-041 | Diagnostics after edits |  | 13 | Planned |
+| TOOL-042 | Parse-regression check after edits |  | 13 | Planned |
+| TOOL-043 | Ranked repository map |  | 14 | Research required |
+| TOOL-044 | Bounded check loop after edits |  | 14 | Planned |
+| TOOL-045 | Typed edit failures |  | 04 | Planned |
+| TOOL-046 | Edit-format selection from local evidence |  | 14 | Research required |
+| TOOL-047 | Pre-checked diffs |  | 14 | Research required |
+
+## TOOL-001 · Read files with line ranges
+
+- **Need.** The model must read source files without flooding its
+  context or the user's terminal.
+- **Behaviour.** Reads a text file from a given line, numbers each line
+  and stops at a line and byte budget. A truncated result says how many
+  lines remain and how to read the next range. Binary files are refused
+  with their size and type.
+- **Scope.** Text files inside the containment policy. Not included:
+  images (TOOL-002) and directory listings.
+- **Depends on.** RUN-001, RUN-018, SEC-004
+- **Acceptance.**
+  1. Reading lines 10 to 40 of a 100-line file returns exactly those
+     lines, numbered from 10.
+  2. A file over the line or byte cap returns the head within the cap,
+     the count of remaining lines and the offset to continue from.
+  3. A file with NUL bytes or an invalid encoding is refused as binary
+     and no content reaches the model.
+  4. A read outside the workspace passes the permission gate before
+     the file is opened.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-002 · Read image files for vision
+
+- **Need.** Screenshots and diagrams in a repository are part of some
+  tasks.
+- **Behaviour.** Reading a PNG, JPEG, GIF or WebP file returns the image
+  to a model that accepts image input. For a model without image input,
+  the call fails with a message naming the limitation.
+- **Scope.** Common raster formats. Not included: PDF or vector
+  rendering.
+- **Depends on.** TOOL-001, TOOL-003, PRV-001
+- **Acceptance.**
+  1. A PNG read with an image-capable model produces an image content
+     block in the next request.
+  2. The same read with a text-only model returns an error that names
+     the model and sends no image bytes.
+  3. A file whose content does not match its extension is refused.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+
+## TOOL-003 · Image normalisation for models
+
+- **Need.** Large images waste tokens and some providers reject them.
+- **Behaviour.** Images from files, attachments and tool results are
+  resized and re-encoded to fit the model's pixel and byte limits. A
+  setting blocks images from reaching any model.
+- **Scope.** Downscaling and re-encoding only. Not included: cropping or
+  image editing.
+- **Depends on.** TOOL-002, PRV-001
+- **Acceptance.**
+  1. An image above the model's pixel limit is downscaled with its
+     aspect ratio kept, and the result is within the limit.
+  2. An image above the byte limit after resizing is refused with its
+     size, and nothing is sent.
+  3. With images blocked, no request contains image bytes and the tool
+     result says why.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## TOOL-004 · List directory contents
+
+- **Need.** The model sometimes needs to see what a folder holds.
+- **Behaviour.** Not planned as a separate tool. Glob search (TOOL-011)
+  and read-only shell commands already list folders within budgets.
+- **Scope.** —
+- **Depends on.** TOOL-011
+- **Acceptance.**
+  1. Reconsider when scripted fixtures or edit benchmarks show models
+     failing tasks for lack of a bounded listing tool.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-005 · Write whole files
+
+- **Need.** New files and small rewrites are simplest as complete
+  content.
+- **Behaviour.** Creates or replaces a file with complete content,
+  creating parent folders. The write goes to a temporary file in the
+  same folder and is renamed into place. Writes to the same canonical
+  path run one at a time. The change ledger records hashes before and
+  after.
+- **Scope.** Files inside writable roots. Not included: following
+  symbolic links, or writing through a hard-linked file.
+- **Depends on.** RUN-009, SEC-008, TOOL-010
+- **Acceptance.**
+  1. A write interrupted at any point leaves either the old content or
+     the new content, never a mix, and no temporary file.
+  2. A write whose target is a symbolic link or a file with more than
+     one hard link is refused and nothing changes.
+  3. Content above the size limit is refused before any byte is
+     written.
+  4. Two concurrent writes to the same path apply in call order.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-006 · Exact text replacement edit
+
+- **Need.** Most edits change a few lines, and the model must be able to
+  change exactly those lines.
+- **Behaviour.** An edit carries one or more replacements. Each old text
+  must match exactly once and must not overlap another. All apply
+  together or none do. On a miss, the result gives the closest current
+  text and its line numbers.
+- **Scope.** Exact matching is the baseline edit format. Not included:
+  tolerant matching (TOOL-007) and other formats (TOOL-039, TOOL-040).
+- **Depends on.** TOOL-005, TOOL-010, TOOL-045
+- **Acceptance.**
+  1. Three non-overlapping unique replacements apply in one atomic
+     write.
+  2. If any replacement has zero or several matches, the file is
+     unchanged and the result names that replacement and the reason.
+  3. A miss returns the closest current text with its line range.
+  4. Overlapping replacements are refused before the file is read for
+     writing.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-007 · Tolerant edit matching
+
+- **Need.** Models often get whitespace, quotes or Unicode forms
+  slightly wrong, and a bare failure wastes a step.
+- **Behaviour.** When exact matching fails, Axio searches a normalised
+  view (trailing whitespace, line endings, typographic quotes, Unicode
+  normal form). A tolerant match is only a suggestion: Axio returns the
+  exact current text, its location and which normalisation matched, and
+  writes nothing. The model resubmits an exact edit.
+- **Scope.** Suggestions on a miss. Not included: applying an edit from
+  a tolerant match.
+- **Depends on.** TOOL-006
+- **Acceptance.**
+  1. An old text that differs from the file only by trailing spaces
+     returns a suggestion naming that normalisation, and the file's
+     bytes are unchanged.
+  2. Resubmitting the suggested text as an exact edit changes only the
+     replaced range; every other byte is identical.
+  3. Two tolerant candidates produce no suggestion and say the match
+     was ambiguous.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-008 · Line-ending and byte-order mark preservation
+
+- **Need.** An edit must not rewrite a whole file's line endings or
+  encoding marker.
+- **Behaviour.** Edits and writes keep a file's byte-order mark and its
+  CRLF or LF line endings. Replacement text is converted to the file's
+  line ending.
+- **Scope.** UTF-8 files with or without a byte-order mark, LF and CRLF.
+- **Depends on.** TOOL-006
+- **Acceptance.**
+  1. Editing one line of a CRLF file leaves every other line's bytes
+     unchanged and the new line ends in CRLF.
+  2. A file that starts with a UTF-8 byte-order mark keeps it after an
+     edit.
+  3. Mixed line endings outside the replaced range are left as they
+     were.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-009 · Edit results with diffs
+
+- **Need.** The user and the model must both see what an edit changed.
+- **Behaviour.** Each proposed or applied edit produces a unified diff
+  with path, counts and line numbers, and the first changed line. The
+  diff is computed before writing, so an approval prompt can show it.
+- **Scope.** Text files. Binary and very large files show size and hash.
+- **Depends on.** TOOL-006
+- **Acceptance.**
+  1. The diff for a proposed edit equals the difference between the
+     file before and after the edit is applied.
+  2. The result carries `+N −M` counts and the first changed line
+     number.
+  3. A binary target shows size and content hash instead of a diff.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## TOOL-010 · Read-before-write freshness check
+
+- **Need.** An edit based on an old read can silently undo someone
+  else's change.
+- **Behaviour.** The change ledger records the content hash of each file
+  the model reads or writes. An edit or write applies only if the file
+  still has the content the model last saw. Otherwise it fails with a
+  stale-read error and writes nothing.
+- **Scope.** File tools. Changes made by shell commands are detected by
+  hash on the next edit.
+- **Depends on.** —
+- **Acceptance.**
+  1. A file changed by another process after the model read it is not
+     edited, and the result names it as stale.
+  2. Writing to a file the model never read is refused unless the file
+     does not exist.
+  3. After a successful edit, a second edit based on the new content
+     applies without another read.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-011 · File search by glob
+
+- **Need.** The model must find files by name across a repository.
+- **Behaviour.** Finds paths by glob, respecting ignore files and
+  including hidden files unless ignored. Results are capped and a count
+  mode returns only the number of matches.
+- **Scope.** Paths inside the readable roots.
+- **Depends on.** RUN-018
+- **Acceptance.**
+  1. A path matched by `.gitignore` is not returned.
+  2. A hidden file that is not ignored is returned.
+  3. Above the result cap, the result says how many paths were omitted.
+  4. The search runs without starting a child process.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-012 · Search file contents
+
+- **Need.** The model must find code by content.
+- **Behaviour.** Searches file contents by regular expression or literal
+  text, with path and glob filters, case options, context lines and
+  match limits. It can return matches, file names or counts. Ignore files
+  are respected.
+- **Scope.** Text files inside the readable roots. Runs on the CPU pool
+  and stops on cancellation.
+- **Depends on.** RUN-018, TOOL-011
+- **Acceptance.**
+  1. A literal search for a string containing regular-expression
+     characters matches it literally.
+  2. Results stop at the match limit and report that more exist.
+  3. Cancelling a search over 100,000 files stops it within the
+     interrupt budget.
+  4. Binary files are skipped and counted.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+
+## TOOL-013 · Automatic search-binary provisioning
+
+- **Need.** Some tools depend on external search programs.
+- **Behaviour.** Not planned. Axio's search is built in and starts no
+  process, so nothing needs downloading. Downloading executables at run
+  time would bypass signed distribution.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider only if a required capability cannot be built in and
+     the download can be verified against a signature.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Distribution](../target-architecture.md#distribution)
+
+## TOOL-014 · Shell command execution
+
+- **Need.** Builds, tests and other project commands are part of most
+  tasks.
+- **Behaviour.** Runs a command through the process door in the session
+  directory. Combined output returns with a head and tail within the
+  output budget. The full output is stored as a session blob with a
+  handle the model can read in ranges.
+- **Scope.** One command at a time unless policy declares it read-only.
+- **Depends on.** RUN-001, RUN-018, SEC-023
+- **Acceptance.**
+  1. A command's exit status, duration and output are in the result.
+  2. Output over the budget returns its head and tail and a handle that
+     reads the omitted middle.
+  3. Added overhead per command is at most 60 ms median, measured
+     without containment.
+  4. The command starts in the session's working directory.
+- **Verification.** Unit test; scripted provider fixture; hosted
+  benchmark
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Proposed targets for the agent](../performance.md#proposed-targets-for-the-agent)
+
+## TOOL-015 · Shell timeouts and process-group kill
+
+- **Need.** A hung command must not hold the agent or leave processes
+  behind.
+- **Behaviour.** Commands have a default timeout that a call can change
+  within limits. On timeout or cancellation, the whole process group
+  (job object on Windows) is signalled, then killed if it has not exited
+  after 3 seconds. The result says what happened.
+- **Scope.** Every process started through the process door.
+- **Depends on.** TOOL-014, RUN-026
+- **Acceptance.**
+  1. A command that exceeds its timeout is stopped, and the result says
+     `timed out` with its elapsed time and output so far.
+  2. After cancelling `sleep 30` that started two children, no process
+     from its group is alive 3 seconds later.
+  3. Every cooperating child is reaped within 500 ms of the interrupt.
+- **Verification.** Unit test; scripted provider fixture; PTY script
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## TOOL-016 · Background and long-running processes
+
+- **Need.** Development servers and watchers must keep running while the
+  agent continues.
+- **Behaviour.** A command can start as a background session. The model
+  can read its new output, write to its input, stop it and is told when
+  it exits. Background sessions belong to the session scope and stop
+  when it closes.
+- **Scope.** Background sessions owned by the current session. Not
+  included: processes that outlive Axio.
+- **Depends on.** TOOL-014, TOOL-015
+- **Acceptance.**
+  1. A background command's new output since the last poll is returned
+     without repeating earlier output.
+  2. Writing a line to a background command's input reaches the
+     process.
+  3. The model receives a notice with the exit status when the process
+     exits.
+  4. Closing the session leaves no background process running.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-017 · Notices for silent long commands
+
+- **Need.** A command that stops producing output may be waiting for
+  input or hung.
+- **Behaviour.** Results include run time and the time since the last
+  output. After a configurable silence, the model gets a notice to check
+  whether the command is stuck.
+- **Scope.** Foreground and background commands.
+- **Depends on.** TOOL-016
+- **Acceptance.**
+  1. A command silent for longer than the threshold produces one notice,
+     not one per poll.
+  2. Results report total and silent time in seconds.
+- **Verification.** Unit test with a controlled clock
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-018 · Steering backgrounds a running command
+
+- **Need.** Steering during a long command waits until the command ends.
+- **Behaviour.** Not planned. Steering is delivered after the running
+  tool call and never changes it; Esc stops a tool. Moving a command to
+  the background on steer would break that rule.
+- **Scope.** —
+- **Depends on.** TOOL-016, RUN-022
+- **Acceptance.**
+  1. Reconsider if use shows steering is often held up by long commands
+     and stopping them with Esc is not enough.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Control](../interaction.md#control)
+
+## TOOL-019 · Agent-driven interactive terminals
+
+- **Need.** Some programs only work on a terminal, such as interactive
+  installers and full-screen tools.
+- **Behaviour.** The model can start a program on a pseudo-terminal, read
+  its rendered screen as text and send keys. The screen text is
+  sanitised like any tool output.
+- **Scope.** Pseudo-terminals owned by the session. Not included:
+  keeping them alive across reconnects.
+- **Depends on.** TOOL-016, SEC-018
+- **Acceptance.**
+  1. A program that draws a prompt on a pseudo-terminal shows that
+     prompt in the screen text.
+  2. Keys sent by the model reach the program in order.
+  3. Closing the session closes the pseudo-terminal and reaps the
+     program.
+- **Verification.** Unit test; PTY script
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-020 · Shell profile handling
+
+- **Need.** Commands must see the user's normal environment, and loading
+  shell startup files for every command is slow.
+- **Behaviour.** Axio captures the login-shell environment once per
+  session and reuses it until a startup file changes. A setting runs
+  commands without startup files.
+- **Scope.** Environment variables. Not included: aliases and shell
+  functions.
+- **Depends on.** TOOL-014, SEC-023
+- **Acceptance.**
+  1. A variable exported in a startup file is visible to commands.
+  2. Changing that startup file causes one new capture before the next
+     command.
+  3. With startup files disabled, the variable is absent.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-021 · Agent markers in the child environment
+
+- **Need.** Scripts and hooks may need to know that Axio started them.
+- **Behaviour.** Child processes receive variables that name Axio, the
+  session and the parent session for a delegated agent.
+- **Scope.** Every process started through the process door.
+- **Depends on.** SEC-023
+- **Acceptance.**
+  1. A command started by Axio sees the Axio marker and the session id.
+  2. A command started by a delegated agent also sees the parent session
+     id.
+  3. No credential appears in the variables Axio adds.
+- **Verification.** Unit test
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## TOOL-022 · PowerShell tool for Windows
+
+- **Need.** Windows users work in PowerShell, and its syntax differs
+  from POSIX shells.
+- **Behaviour.** On Windows, an optional tool runs commands in
+  PowerShell with the same timeout, output budget and cleanup as the
+  shell tool.
+- **Scope.** Windows. Until this lands, the shell tool uses the
+  platform's default command interpreter on Windows.
+- **Depends on.** TOOL-014, TOOL-015
+- **Acceptance.**
+  1. A PowerShell pipeline runs and returns its output and exit status.
+  2. Cancelling it ends every process in its job object.
+- **Verification.** Scripted provider fixture on Windows runners
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-023 · Command rewrite before spawn
+
+- **Need.** Teams may wrap commands, for example to add a toolchain or a
+  cache.
+- **Behaviour.** A hook can rewrite a command, its working directory and
+  environment before it starts. The rewrite happens before the
+  permission gate, so the user approves and the session records the
+  command that actually runs.
+- **Scope.** Trusted hooks only.
+- **Depends on.** EXT-025, SEC-001, SEC-016
+- **Acceptance.**
+  1. A rewritten command is shown in the approval prompt in its
+     rewritten form.
+  2. The session records both the requested and the rewritten command.
+  3. A hook from an untrusted project never runs.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## TOOL-024 · Search the web
+
+- **Need.** Some tasks need current documentation or error reports.
+- **Behaviour.** Searches the web through a configured search provider or
+  a model provider's search tool, with allowed and blocked domains.
+  Results are marked untrusted and carry their source address.
+- **Scope.** Under the network policy. Not included: a built-in search
+  index.
+- **Depends on.** SEC-007, SEC-018
+- **Acceptance.**
+  1. A result from a blocked domain is never returned.
+  2. Every result carries its address and is marked as untrusted text.
+  3. With network access off, the tool is unavailable and says why.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 09 · **Status.** Planned · **Docs.** [09 · Containment](../roadmap.md#09--containment)
+
+## TOOL-025 · Fetch a URL as Markdown
+
+- **Need.** The model must read a page the user or a search result
+  points to.
+- **Behaviour.** Fetches a public URL through the network door, converts
+  HTML to Markdown or text and returns it marked untrusted, within the
+  output budget.
+- **Scope.** HTTP and HTTPS. Not included: private addresses and URLs
+  with credentials (SEC-024).
+- **Depends on.** SEC-007, SEC-018, SEC-024
+- **Acceptance.**
+  1. An HTML page returns Markdown with headings, links and code blocks
+     kept.
+  2. A URL with a user name or password is refused before any request.
+  3. Output over the budget is truncated with a handle to the rest.
+- **Verification.** Unit test against a loopback server
+- **Stage.** 09 · **Status.** Planned · **Docs.** [09 · Containment](../roadmap.md#09--containment)
+
+## TOOL-026 · Questions to the user
+
+- **Need.** When a choice is the user's to make, the model should ask
+  rather than guess.
+- **Behaviour.** The model can ask a question with several described
+  choices and an optional free-text answer. The question is an item with
+  an id and waits in the same queue as approvals. Headless runs answer it
+  as unavailable.
+- **Scope.** Terminal and protocol hosts.
+- **Depends on.** RUN-001, AUT-006
+- **Acceptance.**
+  1. The question shows inline with its choices and accepts one answer.
+  2. A free-text answer reaches the model verbatim.
+  3. In a headless run, the model receives `no user available` and the
+     run does not wait.
+  4. Keys typed in the guard window go to the draft, not the question.
+- **Verification.** Unit test; scripted provider fixture; PTY script
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## TOOL-027 · Task list
+
+- **Need.** Long tasks are easier to follow with a visible list of steps.
+- **Behaviour.** The model keeps a short task list with states. The list
+  shows in the live region, updates as items change and is stored with
+  the session.
+- **Scope.** One list per session.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. Updating an item's state updates the visible list in place.
+  2. A resumed session shows the list as it was.
+  3. The list never exceeds its item cap.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+
+## TOOL-028 · Choose enabled tools
+
+- **Need.** Scripts, CI jobs and cautious users want a smaller tool set.
+- **Behaviour.** Flags and settings enable or disable tools by name or
+  pattern, or disable all tools. The declared tool list is fixed when the
+  session starts.
+- **Scope.** Built-in, tool-server and extension tools.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. A disabled tool is absent from the request's tool declarations.
+  2. A call to a disabled tool is refused without running.
+  3. A pattern that matches no tool produces a warning with the closest
+     name.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## TOOL-029 · On-demand tool discovery
+
+- **Need.** Many tool-server tools enlarge every request and break the
+  prompt cache when they change.
+- **Behaviour.** Rarely used tools, skills and tool-server tools sit
+  behind a search tool. The model searches, then loads a tool's schema
+  on use. The declared tool list never changes mid-session.
+- **Scope.** Tool-server and extension tools, and optionally built-ins.
+- **Depends on.** EXT-008, CTX-013
+- **Acceptance.**
+  1. With 200 deferred tools, the request prefix is byte-identical
+     before and after the model loads one of them.
+  2. A search for a tool's purpose returns that tool's name and short
+     description.
+  3. A loaded tool can be called in the next step.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## TOOL-030 · Strict schema tool calls
+
+- **Need.** Invalid tool arguments waste steps.
+- **Behaviour.** Not planned now. Argument validation (RUN-011) already
+  rejects invalid calls before they run.
+- **Scope.** —
+- **Depends on.** RUN-011
+- **Acceptance.**
+  1. Reconsider when a supported provider's strict mode measurably
+     reduces invalid calls in the scripted or live edit benchmark.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-031 · Grammar-constrained tool arguments
+
+- **Need.** Large code bodies inside JSON arguments can lower quality.
+- **Behaviour.** Not planned now.
+- **Scope.** —
+- **Depends on.** TOOL-040
+- **Acceptance.**
+  1. Reconsider when the per-model edit format work (TOOL-040) shows a
+     constrained format beats exact replacement for a supported model.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-032 · Stable tool names for hooks
+
+- **Need.** Hook scripts match on tool names and argument fields, so
+  those names must not change under them.
+- **Behaviour.** Built-in tools have documented, stable names and
+  argument fields. Renaming one is a breaking change with a deprecation
+  period.
+- **Scope.** Built-in tool names and argument fields as seen by hooks and
+  protocol clients.
+- **Depends on.** EXT-025
+- **Acceptance.**
+  1. Tool names and argument fields appear in the generated reference.
+  2. A sample hook that matches on a file path receives it in the same
+     field for every file tool.
+  3. A test fails when a published name or field changes without a
+     deprecation entry.
+- **Verification.** Unit test
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## TOOL-033 · Scripted tool orchestration
+
+- **Need.** Some tasks call many tools and only need a filtered result.
+- **Behaviour.** Not planned now. In-process scripting waits for a
+  demonstrated need, as the target architecture sets out.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider after the core tools ship, if measured tasks spend most
+     of their tokens on intermediate tool output.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## TOOL-034 · Replayable tool scripts
+
+- **Need.** A long script should resume after a restart without
+  repeating calls.
+- **Behaviour.** Not planned now. It depends on TOOL-033.
+- **Scope.** —
+- **Depends on.** TOOL-033
+- **Acceptance.**
+  1. Reconsider together with TOOL-033.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## TOOL-035 · Tools on a remote machine or sandbox
+
+- **Need.** Some users want file and shell tools to act on a remote
+  machine or virtual machine.
+- **Behaviour.** Not planned now. File tools and the process door are
+  designed as interfaces so a remote backend can be added later.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when the background service exists and a user need for
+     remote execution is recorded.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## TOOL-036 · Monitor and scheduled commands
+
+- **Need.** Some work waits for an external change or a time.
+- **Behaviour.** Not planned now. Nothing runs in the background by
+  default, and scheduled work needs the optional background service.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when the background service ships.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Orchestration](../target-architecture.md#orchestration)
+
+## TOOL-037 · Hardened read-only git calls
+
+- **Need.** Reading a repository's status must not run code that the
+  repository configures.
+- **Behaviour.** Axio's own git queries, such as status, diff and new
+  commits on resume, disable repository-configured hooks, file system
+  monitors, pagers and external diff programs.
+- **Scope.** Git calls Axio makes for itself. Not included: git commands
+  the model runs through the shell tool.
+- **Depends on.** SEC-023
+- **Acceptance.**
+  1. A repository whose configuration names a file system monitor
+     program does not start that program when Axio reads its status.
+  2. A configured pager or external diff program is not run.
+  3. Git output is read without a terminal and within an output cap.
+- **Verification.** Unit test
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## TOOL-038 · Draft pull requests and issues
+
+- **Need.** Finished work often ends in a pull request.
+- **Behaviour.** Not planned now. Publishing is an outward action, and
+  the shell tool can run a hosting command under approval.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when change records (AUT-043) exist, since a pull
+     request description could be drafted from one.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## TOOL-039 · Symbol-anchored edits
+
+- **Need.** Rewriting a whole function is the edit most likely to fail
+  with exact matching.
+- **Behaviour.** To be decided. A second edit form would replace a whole
+  function, type or block named by its symbol, found by a syntax parser
+  or a language server. Open question: does it raise edit success over
+  exact replacement enough, for the models Axio supports, to justify a
+  parser in the executable?
+- **Scope.** Whole-symbol replacement. Not included: renames across
+  files.
+- **Depends on.** TOOL-006, TOOL-040
+- **Acceptance.**
+  1. The edit benchmark reports success with and without this form for
+     each supported model.
+  2. Replacing a named function changes only that function's bytes.
+- **Verification.** Unit test; live run
+- **Stage.** 13 · **Status.** Research required · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-040 · Edit format chosen per model
+
+- **Need.** Which edit format works best depends on the model and changes
+  with model releases.
+- **Behaviour.** The model registry records the edit format to offer each
+  model. Exact replacement is the default. Another format is assigned to a
+  model only when the edit benchmark shows it does better.
+- **Scope.** Exact replacement, plus any format that passes the
+  benchmark.
+- **Depends on.** TOOL-006, PRV-001
+- **Acceptance.**
+  1. A model with no entry is offered exact replacement.
+  2. Changing a model's entry changes the declared edit tool for new
+     sessions only.
+  3. Each non-default entry cites a benchmark result in the registry
+     data.
+- **Verification.** Unit test; live run
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-041 · Diagnostics after edits
+
+- **Need.** An edit that breaks the build should be noticed in the same
+  step, not after a full test run.
+- **Behaviour.** When a trusted language server is available, an edit or
+  write result includes the new diagnostics for the changed file. Axio
+  waits a short, fixed time and delivers later diagnostics with the next
+  result.
+- **Scope.** Optional and trust-gated. Language servers run as contained
+  children.
+- **Depends on.** TOOL-006, SEC-016
+- **Acceptance.**
+  1. An edit that introduces a type error returns that error in the
+     result when the server answers within the wait.
+  2. A late answer is attached to the next result, not dropped.
+  3. Without a language server, results are unchanged and no process
+     starts.
+- **Verification.** Unit test with a scripted language server
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-042 · Parse-regression check after edits
+
+- **Need.** An edit can leave a file that no longer parses.
+- **Behaviour.** For languages Axio can parse, it compares parse errors
+  before and after an edit. New errors are reported in the result with
+  their location. The edit stays applied and can be undone.
+- **Scope.** Languages with a bundled parser.
+- **Depends on.** TOOL-006, SEC-026
+- **Acceptance.**
+  1. An edit that removes a closing brace reports a new parse error at
+     its line.
+  2. A file that already had parse errors reports only new ones.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-043 · Ranked repository map
+
+- **Need.** In a large repository, the model spends steps finding the
+  right files.
+- **Behaviour.** To be decided. An index of definitions and references,
+  updated as files change, would back a tool that returns the most
+  relevant symbols for a query within a token budget. Open questions:
+  whether it pays for its size and memory, and whether it should be a
+  tool or a context block.
+- **Scope.** Read-only. Not included: semantic search through a model.
+- **Depends on.** TOOL-012
+- **Acceptance.**
+  1. A measurement on a fixed task set reports steps and tokens with and
+     without the map.
+  2. Updating one file updates the index without a full rebuild.
+- **Verification.** Unit test; hosted benchmark
+- **Stage.** 14 · **Status.** Research required · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## TOOL-044 · Bounded check loop after edits
+
+- **Need.** The agent should run the project's checks after changing code
+  and fix what they report, without looping forever.
+- **Behaviour.** A project declares its check commands in shareable
+  settings. After a change set, Axio runs them as ordinary commands under
+  the same permissions. Failures return to the model with their location,
+  and the loop stops after a set number of attempts.
+- **Scope.** Declared checks only, after trust.
+- **Depends on.** TOOL-014, SEC-016
+- **Acceptance.**
+  1. A failing check returns its output and exit status to the model.
+  2. After the attempt limit, the turn ends and reports the checks still
+     failing.
+  3. Checks never run in a project that is not trusted.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## TOOL-045 · Typed edit failures
+
+- **Need.** A model fixes a failed edit faster when it knows exactly why
+  it failed.
+- **Behaviour.** Every failed edit returns a class (not found, several
+  matches, overlapping, stale, protected, too large, binary), the closest
+  current text and its location where there is one, and a short reason.
+  Classes are recorded in the session.
+- **Scope.** All file tools.
+- **Depends on.** TOOL-006, TOOL-010
+- **Acceptance.**
+  1. Each failure class is produced by a fixture that triggers it.
+  2. A not-found failure includes the closest current text and its line
+     range.
+  3. The session log records the class for each failed edit.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## TOOL-046 · Edit-format selection from local evidence
+
+- **Need.** Public benchmarks may not reflect a user's languages and
+  code.
+- **Behaviour.** To be decided. Axio would record edit outcomes per model
+  and language, and offer an offline benchmark that mutates the user's
+  own repository to compare formats. Open question: can the local
+  evidence choose a format reliably with the sample sizes one user
+  produces?
+- **Scope.** Local records only. Nothing leaves the machine.
+- **Depends on.** TOOL-040, TOOL-045
+- **Acceptance.**
+  1. Edit outcomes are counted per model, language and failure class
+     from the session logs.
+  2. The benchmark restores every file it mutates.
+- **Verification.** Unit test; live run
+- **Stage.** 14 · **Status.** Research required · **Docs.** [14 · Beyond](../roadmap.md#14--beyond)
+
+## TOOL-047 · Pre-checked diffs
+
+- **Need.** A diff that does not compile wastes the user's review.
+- **Behaviour.** To be decided. Axio would type-check a proposed edit
+  through a language server on a scratch copy before showing it for
+  approval. Open question: can this stay within the review latency
+  budget on real projects?
+- **Scope.** Projects with a trusted language server.
+- **Depends on.** TOOL-041
+- **Acceptance.**
+  1. A measurement reports added time before the approval prompt for a
+     fixed set of projects.
+  2. The scratch copy is removed on every exit path.
+- **Verification.** Hosted benchmark
+- **Stage.** 14 · **Status.** Research required · **Docs.** [Review and permission](../interaction.md#review-and-permission)

@@ -1,4 +1,4 @@
-# Offline performance
+# Performance
 
 Correctness and cleanup are mandatory. The timing, memory and size goals
 guide experiments. They do not gate merges.
@@ -15,6 +15,79 @@ guide experiments. They do not gate merges.
 | Retained growth across 100 turns | 1 MiB | 64 KiB |
 | Leftover children, listeners and temporary files | 0 | 0 |
 | Routine CI execution per platform | 120 s | 45 s |
+
+## Proposed targets for the agent
+
+**Status · Proposal.** The table above was written for one offline turn.
+A full agent adds HTTPS, a terminal interface, tools and long sessions,
+and some of the goals above no longer measure the right thing. The 512 KiB
+executable stretch, for example, is below the smallest HTTPS stack
+measured in [Stage 03.2](stage-03-2-dependencies.md). These revisions
+take effect when the owner approves them. Values are starting / stretch.
+
+| Measurement | Applies to | Target |
+| --- | --- | ---: |
+| Launch to first output, p95, Linux and macOS | Local commands: help, version, settings, session lists | 20 / 2 ms |
+| Launch to first output, p95, Windows | Local commands | 50 / 5 ms |
+| Launch to an editable prompt, p95, Linux and macOS | Interactive, including 50 skills and 5 slow tool servers | 20 / 10 ms |
+| Launch to an editable prompt, p95, Windows | Interactive | 50 ms |
+| Start to complete request bytes over loopback HTTP, p95 | Headless. TLS setup is reported separately | 10 ms |
+| Model event to bytes written to the terminal, p95 | Interactive | 16 / 2 ms |
+| Key press to echo, p95, idle / streaming | Interactive on Linux and macOS. Windows allows 16 / 24 ms | 8 / 16 ms |
+| Ctrl+C or Escape to stopped work and a ready editor, p95 | Interactive | 100 / 16 ms |
+| Interrupt to every cooperating child reaped | All modes. Children still running after 3 s are killed | 500 ms |
+| Signal to reaped process during a silent wait, p95 | All modes | 100 / 10 ms |
+| Wakeups per second with nothing animating | Interactive | ≤ 1 |
+| Peak resident memory | Local commands | 4 MiB |
+| Peak resident memory | Headless turn with HTTPS | 16 MiB |
+| Resident memory when idle | Interactive | 16 MiB |
+| Resident memory after 1,000 turns | Interactive. Grows with the visible window, not with history | 32 MiB |
+| Retained growth from turn 200 to 300 | Interactive | 1 MiB |
+| Resume a 1,000-turn session to an editable prompt | Interactive | 50 ms |
+| File mention query over 100,000 paths, p95 | Interactive | 16 ms |
+| Added overhead per shell command, median | Tools, with and without containment | 60 ms |
+| Stripped executable | Offline core control, as a regression guard | 512 KiB |
+| Stripped executable | Headless agent with one provider | 3 / 1.5 MiB |
+| Stripped executable | Full interactive agent | 8 / 5 MiB |
+| Leftover children, tool servers, helpers, listeners, temporary files and terminal modes | All modes | 0 |
+| Routine CI per platform with a warm dependency cache | All changes. The 45 s stretch applies to an offline lane only | 120 s |
+
+### How these are measured
+
+- **Gate on counters, report time.** Hosted runners are noisy. Pull
+  requests are checked against deterministic measures: executable bytes,
+  allocation counts, system call counts and, on Linux, instruction counts.
+  Wall time is reported and only blocks large regressions.
+- **Pair and interleave.** Base and head run in the same job in
+  alternating order. Reports give the median, nearest-rank p95, the
+  interquartile range and the paired difference. Slow samples are kept.
+- **No model or network latency.** A scripted loopback provider speaks
+  each supported wire format over plain HTTP and over TLS with a private
+  certificate authority. It controls token timing, pauses between phases
+  and records when each request byte arrives.
+- **A size ledger.** Every pull request records stripped size per
+  executable against its base. An increase above 50 KB needs a reason in
+  the pull request, and an increase above 5% needs owner approval.
+
+| Tier | When | Added time | Workloads |
+| --- | --- | ---: | --- |
+| Every pull request | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
+| When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
+| Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
+| Release | All of the above | Manual | The full record for release notes and budget changes |
+
+### Main risks as the product grows
+
+| Risk | Mitigation |
+| --- | --- |
+| Start-up discovery of settings, instructions, skills, tool servers and credentials | Local commands do none of it. Interactive mode draws first and discovers afterwards. Nothing waits on the network before the first frame |
+| Re-rendering the whole transcript | Finished blocks are rendered once and cached by width and theme |
+| Re-encoding long histories for each request | Stored messages keep their encoded bytes, and requests are assembled from them |
+| Large tool output | Bounded buffers, head and tail truncation, stored overflow with a handle |
+| Shell start-up cost | Capture the login environment once per session and reuse it |
+| Tool servers and their schemas | Start on first use, defer schemas behind search, cap schema bytes |
+| Idle wakeups | Event-driven loops; animation stops when nothing changes or the terminal loses focus |
+| TLS and name lookup on every request | One keep-alive pool per session; connect while the user types |
 
 ## Baseline · 12 December 2026 UTC
 

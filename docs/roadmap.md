@@ -1,6 +1,8 @@
 # Roadmap
 
-| Stage | Evidence to move forward |
+## Completed
+
+| Stage | Evidence |
 | --- | --- |
 | 01 · Foundations | A standalone, private Rust workspace with hosted checks on three platforms. |
 | 02 · Runtime | [One offline turn](architecture.md) streams a fragment, stops on interruption and releases its resources. |
@@ -8,13 +10,263 @@
 | 03.1 · Interruption | The [offline CLI](architecture.md#interruption) handles interrupted input and blocked output. |
 | 03.2 · Dependencies | The [hosted comparison](https://github.com/axio-sh/axio/actions/runs/49039728787) measures two HTTPS candidates. Transport selection remains open. |
 | 03.3 · Wire codec | The [private adapter](architecture.md#offline-responses-codec) encodes and replays one bounded text response offline. |
-| 03 · Intelligence | Next, prove silent transport cancellation, trust handling and resource teardown before connecting one approved provider. |
-| 04 · Tools | Read a selected file and show a proposed edit. Require approval for that exact diff and preserve changes on decline or a stale proposal. |
-| 05 · Terminal | Verify keyboard input, resizing, long output, contrast and restoration. |
-| 06 · Sessions | Resume without replaying actions or overwriting intervening edits. Make stored data inspectable and removable. |
-| 07 · Extensions | Support one optional integration with a concrete use case. Keep the standalone path working. |
-| 08 · Distribution | Verify installation, updates, rollback and shortcut migration before release approval. |
 
 The current implementation ends at the offline turn. Retire the temporary
 `demo` command when the real turn is available, before a public release.
 Keep its deterministic provider as a regression fixture.
+
+## Plan
+
+**Status · Proposal.** The stages below replace the earlier outline from
+Stage 03 onwards. They build toward the [vision](vision.md) along the
+[target architecture](target-architecture.md). Each stage names the
+[capability](capabilities/README.md) areas it advances. A capability's
+own page holds its acceptance criteria and status.
+
+```text
+03 Live turn ─────────────────────┐
+04 Agent loop ─┬─ 05 Terminal ────┼─ 07 First usable ─┬─ 08 Providers and context ─┐
+               └─ 06 Sessions ────┘                   ├─ 09 Containment ───────────┤
+                                                      ├─ 10 Integrations ──────────┼─ 13 Breadth ─ 14 Beyond
+                                                      ├─ 11 Orchestration ─────────┤
+                                                      └─ 12 Distribution ──────────┘
+```
+
+**Critical path.** Approval of the foundation dependencies, then Core
+items and events, tools, the headless loop, the terminal host and
+session recording, then Stage 07. Transport and the first live provider
+run beside it and must land before Stage 07.
+
+**Parallel tracks.** These can run at the same time with separate owners:
+
+| Track | Owns | Can start |
+| --- | --- | --- |
+| Engine | Core items, events, scopes, the step machine, tools, the permission gate, headless output | Now |
+| Transport and providers | I/O thread, HTTPS, credentials, wire formats | After dependency approval |
+| Terminal | Renderer, input decoding, editor, transcript, diff review | Now, against recorded fixtures |
+| Store | Session log, blobs, index, resume | After Core items exist |
+| Containment | Platform feasibility, process door, profiles | Research now; code with Stage 04 |
+| Measurement | Size ledger, allocation counters, PTY harness, the scripted loopback provider | Now |
+
+**Early prototypes** that reduce the risk of rework:
+
+1. **Inline rendering.** Stream, resize and scroll back on the main
+   terminals and a multiplexer, recorded as byte tapes. Confirms the
+   rendering model before the editor is built on it.
+2. **Windows transport teardown.** Cancel during name lookup, connect,
+   TLS and a partial frame on Windows with the system TLS stack.
+3. **Containment feasibility.** What each platform and hosted runner
+   allows, and what it costs per command.
+4. **Long session replay.** Write and resume a synthetic 1,000-turn
+   log. Confirms the record format, resume time and memory bounds.
+5. **Linux TLS.** New-process cost and size for each candidate backend.
+6. **Edit formats.** With live approval and a spending cap, measure
+   exact replacement against patch formats per model on a fixed task set
+   in this repository.
+
+## Stages
+
+Each stage lists its objective, what a user sees, prerequisites,
+boundaries, proposed pull requests, acceptance, verification,
+performance, compatibility, risks, open decisions and the evidence that
+completes it. Stages 03 to 07 are detailed. Later stages are refined when
+they start.
+
+### 03 · Live turn
+
+- **Objective.** One approved provider answers a prompt over HTTPS and
+  every phase can be cancelled.
+- **User sees.** `axio ask "question"` streams an answer from the approved
+  provider, with the key from an environment variable. Ctrl+C stops it
+  at any point with exit code 130.
+- **Prerequisites.** Approval of the foundation dependencies (runtime,
+  HTTP, TLS, serialisation) and their size budget. Authorisation for live
+  testing with a spending cap.
+- **Architecture.** I/O thread, network door, the wire codec, error
+  classes.
+- **Boundaries.** One provider and one wire format. No tools, sessions
+  or terminal interface.
+- **Pull requests.** Transport with bounded cancellation. Live provider
+  behind the approval.
+- **Acceptance.** Cancellation at lookup, connect, TLS, headers, a
+  partial frame and blocked output each exits within the signal budget
+  and leaves nothing running. Errors are classified as authentication,
+  rate limit, overload, context length, network or provider failure,
+  with retries only where safe.
+- **Verification.** A loopback provider over plain HTTP and private-CA
+  TLS in routine CI. A live smoke test only when separately authorised.
+- **Performance.** Local overhead to request bytes ≤ 10 ms p95. Print
+  agent ≤ 3 MiB. Peak memory ≤ 16 MiB.
+- **Compatibility.** Exit codes 0, 1, 2 and 130 keep their meaning.
+- **Risks.** Windows teardown tail; Linux TLS size.
+- **Open decisions.** First provider (proposed: OpenAI Responses, whose
+  codec exists); Linux TLS backend; final names for the headless command
+  and its flags.
+- **Completion evidence.** Hosted cancellation matrix on three platforms
+  and an entry in the size ledger.
+
+### 04 · Agent loop
+
+- **Objective.** The engine runs a multi-step task with tools, asks
+  before acting and reports every step as an event.
+- **User sees.** `axio ask` reads, searches and edits files and runs
+  commands. Actions outside the configured rules are refused and
+  reported. `--json` streams machine-readable events.
+- **Prerequisites.** None for the scripted provider. Stage 03 for live use.
+- **Architecture.** Items and events, scopes, the step machine, tool
+  registry, process door, change ledger, permission rules.
+- **Boundaries.** Exact replacement edits only. No containment beyond
+  approvals and protected paths. Headless only.
+- **Pull requests.** Items and events in Core. File reading and exact
+  edits. Shell commands with timeouts. Headless tasks with approvals.
+- **Acceptance.** A scripted task reads a file, proposes an edit and
+  raises an approval request. When a scripted host approves, the edit
+  applies only if the file is unchanged, then a command runs and the task
+  summarises. A declined or stale edit leaves the file untouched. From
+  the command line, actions outside the rules are refused.
+  Cancelling a command terminates its whole process group.
+- **Verification.** Scripted provider fixtures for every tool and refusal
+  path. Tests for cleanup on every exit path.
+- **Performance.** Shell overhead ≤ 60 ms median. Tool output capped
+  with a handle to the remainder.
+- **Compatibility.** The event stream is marked experimental.
+- **Risks.** Interface between the synchronous engine and the runtime.
+- **Open decisions.** Default approval mode.
+- **Completion evidence.** Fixtures pass on three platforms.
+
+### 05 · Terminal
+
+- **Objective.** An interactive session that is fast, readable and safe
+  to interrupt.
+- **User sees.** `axio` opens a prompt in the current terminal. Answers
+  stream into scrollback, diffs appear for review, approvals are one key,
+  and Escape stops the turn. Messages typed while the agent works steer it
+  or wait as follow-ups.
+- **Prerequisites.** Stage 04.
+- **Architecture.** Inline renderer, input decoder, editor, transcript.
+- **Boundaries.** No full-screen views except diff review. No themes
+  beyond light, dark and no colour.
+- **Pull requests.** Inline renderer with replayable fixtures. Interactive
+  prompt with streaming, interruption and diff approval.
+- **Acceptance.** Keyboard input including paste, resizing, long output,
+  contrast and restoration of every terminal mode after exit or a crash.
+- **Verification.** Golden frames, byte tapes and pseudo-terminal scripts.
+- **Performance.** Editable prompt ≤ 20 ms (Windows 50 ms), key echo
+  ≤ 8 ms idle and 16 ms while streaming, and Ctrl+C or Escape to a ready
+  editor ≤ 100 ms, all at p95. At most one idle wakeup per second.
+- **Compatibility.** Works without colour and in a terminal that
+  supports no optional protocols.
+- **Risks.** Windows console input; multiplexers.
+- **Open decisions.** Keybinding defaults.
+- **Completion evidence.** Pseudo-terminal suite on hosted runners and a
+  manual check on the main terminals.
+
+### 06 · Sessions
+
+- **Objective.** Work survives exits, crashes and interruptions.
+- **User sees.** `axio --continue` and a session picker. Forking from an
+  earlier message. A session can be listed, exported and deleted.
+- **Prerequisites.** Stage 04.
+- **Architecture.** Checksummed append-only log, blobs, rebuildable index.
+- **Boundaries.** No cross-device sync. No import from other tools.
+- **Pull requests.** Append-only session logs. Resume and fork.
+- **Acceptance.** Resuming never replays an action. A tool call without
+  a recorded result is shown as possibly partly run. A torn final record
+  is repaired. A newer format opens read-only.
+- **Verification.** Fault injection at every write. Replay of recorded
+  sessions as regression tests.
+- **Performance.** Resume 1,000 turns ≤ 50 ms. Memory grows with the
+  visible window, not the history.
+- **Compatibility.** The log format is versioned from its first release.
+- **Risks.** Format mistakes are costly after users have data.
+- **Open decisions.** Data location.
+- **Completion evidence.** Fault-injection suite and resume benchmark.
+
+### 07 · First usable
+
+- **Objective.** A developer can fix a real bug with Axio from start to
+  finish, and maintainers use it for Axio's own work.
+- **User sees.** The whole task described under acceptance, in the
+  terminal or headless, as set out in [interaction](interaction.md).
+- **Prerequisites.** Stages 03 to 06. Instructions from `AGENTS.md`.
+  Basic compaction. A second wire format. Project trust and safe project
+  settings, so a cloned repository cannot run code or widen authority.
+- **Boundaries.** One platform tier may lag if its containment or
+  terminal work is not ready, and is labelled as such.
+- **Pull requests.** Instructions and basic compaction. Second provider.
+  The scenario as a fixture. Removal of `demo`.
+- **Acceptance.** In a real repository, Axio accepts a task, connects to
+  an approved provider, finds and reads the relevant code, diagnoses the
+  bug and explains it, shows an exact diff, waits for approval, applies
+  it, runs the tests, reads a failure, corrects it, summarises with the
+  final diff, keeps the session and releases every resource. The same
+  run survives an interruption and a resume.
+- **Verification.** A deterministic fixture of the whole scenario in CI.
+  A live run when authorised.
+- **Performance.** The interactive targets in
+  [performance](performance.md) for every capability the stage includes.
+- **Completion evidence.** The fixture passes on three platforms and
+  maintainers record two weeks of use with issues filed for each defect.
+
+### 08 · Providers and context
+
+Chat Completions-compatible endpoints including local servers, custom
+endpoints and Gemini. The model registry with prices, usage and cost
+display, and reasoning levels. Skills, prompt templates, file mentions,
+images, the context view and compaction with retrievable history.
+**Decisions:** subscription sign-in policy; registry refresh.
+
+### 09 · Containment
+
+macOS and Linux containment with escalation on denial, Windows job
+objects, trust defaults for headless runs and a network policy. Web fetch and search behind the same policy. **Acceptance:**
+automatic modes are unavailable wherever containment is missing.
+
+### 10 · Integrations
+
+Model Context Protocol, hooks, `axio rpc`, the Agent Client Protocol,
+extension processes and plugin bundles. **Acceptance:** a conformance
+suite runs each protocol against Axio and the standalone path still
+works with all integrations disabled.
+
+### 11 · Orchestration
+
+Subagents with budgets and narrowed authority, isolated workspaces,
+background tasks and structured reports.
+
+### 12 · Distribution
+
+Signed installers and updates with rollback, the `ax` shortcut, shell
+completions, `axio doctor` and handling of earlier installations (an
+open decision).
+
+### 13 · Breadth
+
+The remaining capabilities in the specification, ordered by user need.
+
+### 14 · Beyond
+
+The directions in the [vision](vision.md#directions-beyond-the-baseline):
+the change ledger as a review surface, verification as a first-class
+result, isolated parallel work, editable context and replayable sessions.
+
+## Next pull requests
+
+Proposed in order. Numbers 2 and 9 can start now, and 5 can run beside
+them once the dependencies are approved. These ten reach the start of
+Stage 05. Stage 07 then needs session resume, instructions, basic
+compaction, a second provider, the scenario fixture and removal of
+`demo`.
+
+| # | Title | Outcome | Depends on | Notes |
+| ---: | --- | --- | --- | --- |
+| 1 | `docs: add product vision, capability specification and roadmap` | Shared plan and specification | — | Documentation only |
+| 2 | `feat(core): model turns as items and events` | Core reports typed items and supports tool calls. The demo provider becomes a scripted provider | 1 | No new dependencies |
+| 3 | `feat(tools): read files and apply exact edits with stale-read guards` | Scripted tasks read and edit files safely | 2 | Change ledger v1 |
+| 4 | `feat(tools): run shell commands with timeouts and process-group cleanup` | Commands run, time out and are reaped on every platform | 2 | Process door; parallel with 3 |
+| 5 | `feat(net): stream an https response with bounded cancellation` | The transport cancels at every phase | Dependency approval | Size ledger entry |
+| 6 | `feat(cli): run headless tasks with approvals and json events` | `axio ask` runs scripted multi-step tasks | 3, 4 | Exit codes unchanged |
+| 7 | `feat(providers): stream responses from the first approved provider` | First live answer | 5, 6, live authorisation | Links the codec into the CLI |
+| 8 | `feat(session): record sessions as checksummed append-only logs` | Headless runs can be resumed | 2 | Fault injection |
+| 9 | `feat(term): render an inline transcript with replayable fixtures` | Renderer verified on recorded streams | 1 | Development dependency for a terminal emulator in tests |
+| 10 | `feat(term): add an interactive prompt with interrupts and diff approval` | `axio` opens an interactive session | 6, 9 | Starts Stage 05 |

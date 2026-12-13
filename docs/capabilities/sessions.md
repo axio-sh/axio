@@ -1,0 +1,929 @@
+# Sessions
+
+How Axio records, resumes, branches, lists, compacts and exports
+conversations. The checksummed append-only log described under
+[sessions and persistence](../target-architecture.md#sessions-and-persistence)
+is the source of truth. The terminal behaviour is set out in
+[sessions in the interface](../interaction.md#sessions-in-the-interface).
+Compaction content and the model's view of history are shared with
+[context](context.md).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| SES-001 | Automatic append-only session log | ✓ | 06 | Planned |
+| SES-002 | Crash-safe session opening | ✓ | 06 | Planned |
+| SES-003 | One writer per session | ✓ | 06 | Planned |
+| SES-004 | Private, link-safe storage | ✓ | 06 | Planned |
+| SES-005 | Large bodies stored as blobs |  | 06 | Planned |
+| SES-006 | Forward-compatible session format |  | 06 | Planned |
+| SES-007 | Session format upgrades |  | 13 | Planned |
+| SES-008 | Session storage location |  | 06 | Research required |
+| SES-009 | One persistence path for every host |  | 06 | Planned |
+| SES-010 | Pluggable storage backends |  | 13 | Deferred |
+| SES-011 | Synced document store |  | 13 | Deferred |
+| SES-012 | Continue the latest session | ✓ | 06 | Planned |
+| SES-013 | Session picker and resume | ✓ | 06 | Planned |
+| SES-014 | Open a session by id or path |  | 06 | Planned |
+| SES-015 | Session bound to its working directory |  | 13 | Planned |
+| SES-016 | Resume a group of independent sessions |  | 13 | Deferred |
+| SES-017 | Run without saving a session |  | 06 | Planned |
+| SES-018 | Start a fresh session in place | ✓ | 06 | Planned |
+| SES-019 | Branch from an earlier prompt | ✓ | 06 | Planned |
+| SES-020 | Duplicate the current session |  | 13 | Deferred |
+| SES-021 | Session tree navigation |  | 13 | Planned |
+| SES-022 | Summaries of abandoned branches |  | 13 | Deferred |
+| SES-023 | Labels on session entries |  | 13 | Planned |
+| SES-024 | Hand off to a focused session |  | 13 | Deferred |
+| SES-025 | Session titles |  | 06 | Planned |
+| SES-026 | List and search sessions | ✓ | 06 | Planned |
+| SES-027 | List live sessions |  | 13 | Deferred |
+| SES-028 | Print a session transcript |  | 06 | Planned |
+| SES-029 | Session statistics |  | 13 | Planned |
+| SES-030 | Recover a damaged session |  | 13 | Planned |
+| SES-031 | Session integrity checks |  | 12 | Planned |
+| SES-032 | Structured compaction summary | ✓ | 07 | Planned |
+| SES-033 | Compact on request | ✓ | 07 | Planned |
+| SES-034 | Recent turns kept at safe cut points | ✓ | 07 | Planned |
+| SES-035 | Compaction that keeps history |  | 07 | Planned |
+| SES-036 | Retrievable compacted records |  | 08 | Planned |
+| SES-037 | Summary claim checks |  | 14 | Research required |
+| SES-038 | Compaction model choice |  | 13 | Planned |
+| SES-039 | Provider-native compaction |  | 13 | Deferred |
+| SES-040 | Compaction progress |  | 07 | Planned |
+| SES-041 | Append-only context edits |  | 08 | Planned |
+| SES-042 | Prompt and tools recorded in the session |  | 06 | Planned |
+| SES-043 | Stable provider session identity |  | 08 | Planned |
+| SES-044 | Readable transcript export |  | 06 | Planned |
+| SES-045 | Raw export and import |  | 13 | Planned |
+| SES-046 | Share a session by link |  | 13 | Deferred |
+| SES-047 | Read sessions written by other tools |  | 13 | Deferred |
+| SES-048 | What changed since you left |  | 06 | Planned |
+| SES-049 | Pending requests survive a restart |  | 07 | Planned |
+| SES-050 | Branch a running session at a clean cut |  | 06 | Planned |
+| SES-051 | Rebuildable session index |  | 06 | Planned |
+| SES-052 | Compress inactive session logs |  | 13 | Research required |
+| SES-053 | Replay a recorded session as a regression test |  | 14 | Planned |
+| SES-054 | Sync sessions between machines |  | 14 | Research required |
+
+## SES-001 · Automatic append-only session log
+
+- **Need.** Work must survive exits, crashes and machine sleep without
+  the user saving anything.
+- **Behaviour.** Every session is written to one append-only log as it
+  runs. Each record has a sequence number, a parent link and a checksum.
+  Each completed step is committed before the next one starts. A tool
+  call with no recorded result is reported on resume as possibly partly
+  run and is never rerun automatically.
+- **Scope.** Interactive, headless and protocol sessions. The format is
+  versioned from its first release and readable as line-delimited JSON
+  with a documented schema.
+- **Depends on.** RUN-006, RUN-030
+- **Acceptance.**
+  1. Killing Axio with SIGKILL during a tool that increments a counter,
+     then continuing, names the step as interrupted, leaves the counter at
+     1 and loads every completed step (interaction scenario 13).
+  2. Fault injection at every write leaves a log that opens and loses at
+     most the step in progress.
+  3. Each record's checksum verifies and its parent link names an
+     earlier record.
+  4. A standard JSON Lines reader parses every record.
+- **Verification.** Unit test; fault injection; PTY script and Command
+  test (interaction scenario 13).
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-002 · Crash-safe session opening
+
+- **Need.** A hard kill at any moment must still leave a session that
+  resumes.
+- **Behaviour.** Opening a session repairs a torn final record. A
+  checksum failure before the final record is reported by position; the
+  session opens read-only up to that point and nothing is skipped
+  silently.
+- **Scope.** Every session open, including listing and export.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A log truncated at every byte offset of its final record opens with
+     all earlier records.
+  2. A corrupted middle record is named, and the session opens read-only
+     with the records before it.
+  3. Repair never changes a record before the torn one.
+- **Verification.** Unit test; fault injection.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-003 · One writer per session
+
+- **Need.** Two processes appending to one log would corrupt it.
+- **Behaviour.** One writer holds a lock on a session. A second process
+  that opens it is told which process owns it and is offered a read-only
+  view or a branch.
+- **Scope.** Local processes on one machine.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A second writer cannot append while the first holds the lock.
+  2. The second process can read the session and start a branch.
+  3. A lock left by a killed process is recovered without user action.
+- **Verification.** Unit test; Command test with two processes.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-004 · Private, link-safe storage
+
+- **Need.** Sessions contain code, prompts and command output that are
+  private to the user.
+- **Behaviour.** Session directories are created 0700 and files 0600,
+  exclusively. Symbolic links are never followed when reading or writing
+  session data.
+- **Scope.** Logs, blobs, index and locks. Windows uses equivalent
+  owner-only access.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. New directories are 0700 and files 0600 on Unix.
+  2. A symbolic link planted in place of a session file is refused, and
+     its target is unchanged.
+  3. On Windows, session files are readable only by the owner.
+- **Verification.** Unit test on each platform.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-005 · Large bodies stored as blobs
+
+- **Need.** Large tool output and attachments would make logs slow to
+  read and resume.
+- **Behaviour.** Tool outputs, attachments and kept file contents above
+  64 KiB are stored once as content-addressed files and referenced by
+  handle. Resuming never loads them. Tools can read them in ranges or
+  search them.
+- **Scope.** Every session record kind with a body.
+- **Depends on.** SES-001, RUN-018
+- **Acceptance.**
+  1. A 100 MB tool output is stored as one blob and the log record holds
+     only its handle.
+  2. Two identical outputs share one blob.
+  3. Resuming a session with blobs reads none of them.
+- **Verification.** Unit test; hosted benchmark of resume.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-006 · Forward-compatible session format
+
+- **Need.** Users run different Axio versions on the same data.
+- **Behaviour.** Unknown record kinds are ignored with a visible
+  placeholder. A session written in a newer format opens read-only.
+- **Scope.** All session readers.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A log with an unknown record kind opens and shows a placeholder.
+  2. A log with a newer format version opens read-only and cannot be
+     appended to.
+- **Verification.** Unit test with synthetic logs.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-007 · Session format upgrades
+
+- **Need.** Sessions written by an older Axio format must stay usable.
+- **Behaviour.** An older-format session is converted into a new log on
+  first write. The original file is kept unchanged until the new log is
+  fully written.
+- **Scope.** Axio's own versioned format. Not included: data from earlier
+  Axio releases, which depends on SES-008.
+- **Depends on.** SES-006
+- **Acceptance.**
+  1. A session from each earlier format version opens and continues.
+  2. Interrupting a conversion leaves the original intact.
+- **Verification.** Unit test; fault injection.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-008 · Session storage location
+
+- **Need.** Users need to know where their sessions are and move them if
+  required.
+- **Behaviour.** One user directory holds sessions, and an environment
+  variable can move it. Each session records its workspace. Axio never
+  modifies files it did not write.
+- **Scope.** Sessions, blobs and the index.
+- **Depends on.** CFG-003, CFG-004
+- **Acceptance.**
+  1. Setting the environment variable stores new sessions under the
+     chosen directory.
+  2. Each session records the workspace it was created in.
+- **Verification.** Command test.
+- **Stage.** 06 · **Status.** Research required. Open question: the
+  directory and variable names, and whether to read or migrate data from
+  earlier Axio releases. See [decisions](../target-architecture.md#decisions). ·
+  **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-009 · One persistence path for every host
+
+- **Need.** A session started in the terminal, headless or from an editor
+  must record the same facts.
+- **Behaviour.** Every host persists through the engine's one event
+  stream. Hosts do not write session data themselves.
+- **Scope.** Terminal, headless, RPC and Agent Client Protocol hosts.
+- **Depends on.** SES-001, RUN-006
+- **Acceptance.**
+  1. One scripted turn run interactively and with `axio ask --json`
+     produces logs that match apart from timestamps and ids (interaction
+     scenario 19).
+  2. No host module writes to the session directory directly.
+- **Verification.** Scripted provider fixture; PTY script and Command
+  test (interaction scenario 19).
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## SES-010 · Pluggable storage backends
+
+- **Need.** Embedders may want sessions in a database or object store.
+- **Behaviour.** Session storage would sit behind an interface with
+  alternative backends verified by one conformance suite.
+- **Scope.** Embedding.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. Every backend passes the same conformance suite.
+  2. The file log remains the default.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. The file log is the source of
+  truth and must stay readable without Axio. Revisit when an embedding
+  consumer needs another backend. · **Docs.** [Packages](../target-architecture.md#packages)
+
+## SES-011 · Synced document store
+
+- **Need.** Documents next to a session could sync to a remote store.
+- **Behaviour.** A store for session-adjacent documents would sync with
+  snapshots.
+- **Scope.** Remote storage.
+- **Depends on.** —
+- **Acceptance.**
+  1. Nothing syncs without an explicit destination.
+  2. Snapshots restore byte for byte.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. Hosted services are
+  [deliberately later](../vision.md#deliberately-later). Revisit with a
+  concrete need and its own privacy design. · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## SES-012 · Continue the latest session
+
+- **Need.** Most of the time, users want to pick up where they left off.
+- **Behaviour.** `axio --continue` resumes the latest session for the
+  current directory, optionally with a first prompt. On launch, a recent
+  or interrupted session is offered in a non-blocking notice; Enter on
+  the empty draft continues it.
+- **Scope.** Interactive and headless.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. `axio --continue` opens the newest session for this directory.
+  2. Resuming a 1,000-turn session reaches an editable prompt within
+     50 ms p95.
+  3. Typing in the notice's draft starts a new session instead.
+- **Verification.** PTY script; Command test; hosted benchmark.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
+
+## SES-013 · Session picker and resume
+
+- **Need.** Users return to sessions other than the latest.
+- **Behaviour.** `/resume` lists saved sessions for this workspace or
+  all, by title, id, text and folder, and resumes the chosen one.
+- **Scope.** Local sessions.
+- **Depends on.** SES-001, SES-051
+- **Acceptance.**
+  1. The picker lists sessions newest first and filters as you type.
+  2. Choosing a session resumes it without reprinting its transcript.
+  3. Listing opens no connection.
+- **Verification.** PTY script; unit test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SES-014 · Open a session by id or path
+
+- **Need.** Scripts and editors need to address a specific session.
+- **Behaviour.** A flag opens a session by path or unique id prefix. A
+  caller can create a session with a chosen id for automation.
+- **Scope.** Interactive and headless.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A unique id prefix opens that session; an ambiguous prefix lists
+     the matches and exits with status 2.
+  2. A caller-chosen id is used when it is unused, and refused otherwise.
+- **Verification.** Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-015 · Session bound to its working directory
+
+- **Need.** Resuming in the wrong folder could apply work to the wrong
+  repository.
+- **Behaviour.** A session runs in the folder it was created in.
+  Resuming from another folder asks first. If the folder is gone, Axio
+  offers to continue here or branch.
+- **Scope.** Interactive; headless runs fail with a clear message.
+- **Depends on.** SES-008
+- **Acceptance.**
+  1. Resuming from another folder asks before any tool runs.
+  2. A headless resume from another folder exits with status 2 and one
+     stderr line.
+- **Verification.** PTY script; Command test.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-016 · Resume a group of independent sessions
+
+- **Need.** Users running several top-level sessions together may want to
+  restore them together.
+- **Behaviour.** Resuming one session in a group would restore the rest.
+- **Scope.** Independent top-level sessions.
+- **Depends on.** SES-013
+- **Acceptance.**
+  1. Every session in the group resumes in saved order.
+  2. A missing member is reported, not skipped silently.
+- **Verification.** PTY script.
+- **Stage.** 13 · **Status.** Deferred. Delegated agents are sessions that
+  resume with their parent (ORC-013); grouping independent sessions has
+  no demonstrated need. Revisit with user requests. · **Docs.** [Orchestration](../target-architecture.md#orchestration)
+
+## SES-017 · Run without saving a session
+
+- **Need.** Some runs should leave nothing on disk.
+- **Behaviour.** A flag runs a session entirely in memory. Nothing is
+  written to the session directory, and the session cannot be resumed.
+- **Scope.** Interactive and headless.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A run with the flag leaves the session directory byte-for-byte
+     unchanged.
+  2. The exit line says the session was not saved.
+- **Verification.** Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-018 · Start a fresh session in place
+
+- **Need.** Users switch tasks without restarting Axio.
+- **Behaviour.** A command closes the current session and starts a new
+  one in the same process. Earlier output stays in scrollback.
+- **Scope.** Interactive mode.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. The new session has a new id and an empty history.
+  2. The previous session remains resumable.
+  3. No scrollback is cleared.
+- **Verification.** PTY script.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SES-019 · Branch from an earlier prompt
+
+- **Need.** Users want to retry from an earlier point with a different
+  instruction.
+- **Behaviour.** `/branch` lists earlier messages. Choosing one starts a
+  branch just before it, with the message ready to revise. The old branch
+  stays resumable. Files change only if you also choose to restore them,
+  under the undo rules.
+- **Scope.** User messages in the active branch.
+- **Depends on.** SES-001, SEC-026
+- **Acceptance.**
+  1. Branching at the second of three messages and sending an edit sends
+     a request with turn 1 and the edit only (interaction scenario 15).
+  2. The old branch resumes unchanged.
+  3. No file changes unless restoring is chosen.
+- **Verification.** Unit test; PTY script (interaction scenario 15).
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Branching](../interaction.md#sessions-in-the-interface)
+
+## SES-020 · Duplicate the current session
+
+- **Need.** A user may want a separate copy of a session to try another
+  approach.
+- **Behaviour.** A command would copy the active branch into a new
+  session.
+- **Scope.** The active branch.
+- **Depends on.** SES-019
+- **Acceptance.**
+  1. The copy has a new id and the same model input.
+  2. The original is unchanged.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. A branch at the latest point
+  (SES-050) gives the same result inside one session. Revisit if users
+  need separate sessions, for example to export one path. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-021 · Session tree navigation
+
+- **Need.** After several branches, users need to see and switch between
+  them.
+- **Behaviour.** A navigator shows the session as a tree of branches,
+  with folding, filtering and switching. Switching never deletes a
+  branch.
+- **Scope.** Branches within one session.
+- **Depends on.** SES-019
+- **Acceptance.**
+  1. Every branch in the log appears in the tree.
+  2. Switching to a branch rebuilds the model input from that branch
+     only.
+  3. Switching changes no file unless restoring is chosen.
+- **Verification.** Unit test; PTY script.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-022 · Summaries of abandoned branches
+
+- **Need.** When leaving a branch, what was learnt there could help the
+  new one.
+- **Behaviour.** Leaving a branch would attach a summary of the abandoned
+  path, with files read and changed, at the new position.
+- **Scope.** Branch switches.
+- **Depends on.** SES-021
+- **Acceptance.**
+  1. The summary is a visible, removable item.
+  2. Its model call is shown and counted.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 13 · **Status.** Deferred. It adds a model call to every
+  switch. Revisit if users repeat lost findings after branching. ·
+  **Docs.** [Context](../target-architecture.md#context)
+
+## SES-023 · Labels on session entries
+
+- **Need.** Users want to mark important points in a long session.
+- **Behaviour.** Entries can be labelled. Labels are stored as records
+  and filter the tree and picker.
+- **Scope.** Any entry in the log.
+- **Depends on.** SES-021
+- **Acceptance.**
+  1. A label persists after resume.
+  2. Filtering by label shows only labelled entries.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-024 · Hand off to a focused session
+
+- **Need.** A long session may be better continued as a new one that
+  carries only what a goal needs.
+- **Behaviour.** A command would distil context for a stated goal into a
+  new session.
+- **Scope.** User-initiated.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. The new session links to its source.
+  2. The distilled context is shown before the first request.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 13 · **Status.** Deferred. Compaction (SES-032) and context
+  edits (CTX-023) cover the need first. Revisit once compaction quality is
+  measured. · **Docs.** [Context](../target-architecture.md#context)
+
+## SES-025 · Session titles
+
+- **Need.** Lists of sessions need recognisable names.
+- **Behaviour.** A session is titled from its first prompt locally,
+  without a model call. It can be renamed by command or flag. An optional
+  model-written title is a visible, counted request.
+- **Scope.** All sessions.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A new session has a title before any model call.
+  2. Renaming persists after resume.
+  3. A model-written title appears as an activity row with its cost.
+- **Verification.** Unit test; scripted provider fixture.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+
+## SES-026 · List and search sessions
+
+- **Need.** Users and scripts need to find past sessions.
+- **Behaviour.** A command lists sessions for the workspace or all,
+  newest first, with text search, paging and JSON output. It reads the
+  index and opens no connection.
+- **Scope.** Local sessions.
+- **Depends on.** SES-051
+- **Acceptance.**
+  1. Listing reaches first output within the local-command budget of
+     20 ms p95 on Linux and macOS.
+  2. Search finds a session by a phrase in its prompts.
+  3. JSON output is one object per session with documented fields.
+- **Verification.** Command test; hosted benchmark.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Proposed targets](../performance.md#proposed-targets-for-the-agent)
+
+## SES-027 · List live sessions
+
+- **Need.** Users with several Axio processes want to see which sessions
+  are active.
+- **Behaviour.** A command would list sessions open in other processes
+  with their state and delegated agents.
+- **Scope.** Local processes.
+- **Depends on.** SES-003
+- **Acceptance.**
+  1. A session open in another process is listed as live.
+  2. A stale lock is not listed as live.
+- **Verification.** Command test.
+- **Stage.** 13 · **Status.** Deferred. Reporting live state needs the
+  optional background service. Revisit with
+  [`axio serve`](../target-architecture.md#background-service-and-remote-clients). ·
+  **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## SES-028 · Print a session transcript
+
+- **Need.** Users read or pipe a session without resuming it.
+- **Behaviour.** A command prints a session's history with control
+  characters escaped, as raw records, or only the last turns. A live
+  session can be printed read-only.
+- **Scope.** Any local session.
+- **Depends on.** SES-001, SEC-018
+- **Acceptance.**
+  1. Control characters in stored text are escaped in the output.
+  2. Raw output is valid JSON Lines.
+  3. Printing a live session takes no write lock.
+- **Verification.** Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-029 · Session statistics
+
+- **Need.** Users want to know how large and costly a session was.
+- **Behaviour.** A command shows the session file, id, message count,
+  tokens and cost from recorded usage.
+- **Scope.** Any local session.
+- **Depends on.** RUN-040
+- **Acceptance.**
+  1. Totals equal the sum of recorded usage records.
+  2. The command opens no connection.
+- **Verification.** Command test.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-030 · Recover a damaged session
+
+- **Need.** A session damaged in the middle should still be usable up to
+  the damage.
+- **Behaviour.** A command copies a session up to the first bad record
+  into a new session and leaves the original unchanged.
+- **Scope.** Sessions that SES-002 opens read-only.
+- **Depends on.** SES-002
+- **Acceptance.**
+  1. The new session holds every record before the damage and can be
+     resumed.
+  2. The original file is byte-for-byte unchanged.
+- **Verification.** Unit test with corrupted logs.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-031 · Session integrity checks
+
+- **Need.** Users want to know their stored sessions are sound.
+- **Behaviour.** `axio doctor` verifies checksums of recent or all
+  sessions and reports orphaned blobs, which it removes only when asked.
+- **Scope.** Local session data.
+- **Depends on.** SES-002, CFG-016
+- **Acceptance.**
+  1. A corrupted record is reported with its session and position.
+  2. Orphaned blobs are listed and removed only with confirmation.
+- **Verification.** Command test.
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## SES-032 · Structured compaction summary
+
+- **Need.** Long tasks exceed the context window without losing their
+  goal and decisions.
+- **Behaviour.** Compaction keeps user messages and final answers
+  verbatim and replaces other older items with a structured summary of
+  goal, constraints, progress and next steps. An append-only ledger of
+  rules, facts and decisions carries forward across compactions.
+- **Scope.** Automatic and requested compaction.
+- **Depends on.** RUN-039
+- **Acceptance.**
+  1. After compaction, every user message and final answer is present
+     byte for byte in the next request.
+  2. Every ledger entry from a previous compaction is present after the
+     next one.
+  3. The summary has the documented sections.
+- **Verification.** Unit test of the projection; scripted provider
+  fixture.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+
+## SES-033 · Compact on request
+
+- **Need.** Users sometimes want to compact before a new phase of work.
+- **Behaviour.** A command compacts between prompts, with optional
+  instructions about what to keep.
+- **Scope.** Interactive and protocol hosts.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. The command produces one compaction record.
+  2. Instructions given with the command appear in the summary request.
+  3. It is refused while a turn is running, with a reason.
+- **Verification.** Scripted provider fixture; PTY script.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+
+## SES-034 · Recent turns kept at safe cut points
+
+- **Need.** The model needs its latest work in full, and a tool call is
+  meaningless without its result.
+- **Behaviour.** Compaction keeps the newest turns verbatim within a
+  budget and never separates a tool call from its result. A single long
+  turn is summarised in parts.
+- **Scope.** All compaction.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. No compacted request contains a tool call without its result or a
+     result without its call.
+  2. The newest turns within the budget are unchanged.
+  3. A single turn larger than the budget is compacted in parts.
+- **Verification.** Unit test of the cut planner.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+
+## SES-035 · Compaction that keeps history
+
+- **Need.** Compaction must not destroy the record of what happened.
+- **Behaviour.** Compaction appends a checkpoint record with its boundary
+  and token counts. Earlier records stay in the log for export, branching
+  and accounting.
+- **Scope.** All compaction.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. Every record before a compaction is still in the log afterwards.
+  2. The checkpoint names its boundary and token counts before and after.
+- **Verification.** Unit test.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-036 · Retrievable compacted records
+
+- **Need.** After compaction, the model sometimes needs an exact detail
+  that the summary dropped.
+- **Behaviour.** Every compacted turn, tool call and earlier summary
+  stays addressable. The model can open one by handle or search them by
+  phrase.
+- **Scope.** The active branch.
+- **Depends on.** SES-035
+- **Acceptance.**
+  1. A tool result compacted away can be read back in full by handle.
+  2. A phrase search returns the compacted records that contain it.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+
+## SES-037 · Summary claim checks
+
+- **Need.** A summary can state things that never happened.
+- **Behaviour.** Each claim in a summary would be checked against
+  recorded turns and tool calls, and claims without support marked for
+  re-checking.
+- **Scope.** Compaction summaries.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. A planted unsupported claim is marked.
+  2. Supported claims link to their records.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 14 · **Status.** Research required. Open question: can
+  claims be linked to records cheaply and reliably, without a second
+  model call per compaction? · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## SES-038 · Compaction model choice
+
+- **Need.** A cheaper or larger-context model may write summaries better.
+- **Behaviour.** The model that writes summaries is configurable. If it
+  fails, Axio retries with another model only when the user configured
+  one, and shows that it did.
+- **Scope.** All compaction. No silent fallback.
+- **Depends on.** SES-032, PRV-015
+- **Acceptance.**
+  1. A configured summary model is used for compaction requests.
+  2. Without a configured second model, a failed summary is reported and
+     nothing else is tried.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## SES-039 · Provider-native compaction
+
+- **Need.** Some providers can compact on their side.
+- **Behaviour.** An opaque compaction block from the provider would be
+  stored and replayed only to that model, with a local summary as
+  fallback.
+- **Scope.** Providers that offer it.
+- **Depends on.** SES-032
+- **Acceptance.**
+  1. The opaque block is sent only to the model that produced it.
+  2. Switching model uses the local summary.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 13 · **Status.** Deferred. Opaque blocks cannot be inspected
+  or retrieved, which works against readable sessions. Revisit if local
+  compaction proves much worse on a provider Axio supports. ·
+  **Docs.** [Context](../target-architecture.md#context)
+
+## SES-040 · Compaction progress
+
+- **Need.** Users should know why Axio is busy during compaction.
+- **Behaviour.** Compaction shows as an activity row with elapsed time
+  and its cost. Turn timers exclude compaction time.
+- **Scope.** Automatic and requested compaction.
+- **Depends on.** SES-032, TUI-044
+- **Acceptance.**
+  1. A compaction shows one running row and one done row with tokens and
+     cost.
+  2. A turn's reported time excludes the compaction.
+- **Verification.** Scripted provider fixture; replay.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+
+## SES-041 · Append-only context edits
+
+- **Need.** A failed attempt or a huge output should be removable from
+  the model's view without rewriting history.
+- **Behaviour.** A later record can omit or replace an earlier item's
+  model-visible content. The projection applies these edits; the
+  original records stay in the log.
+- **Scope.** User and engine edits.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. After an omit edit, the next request does not contain the item.
+  2. The original item is still in the log and in exports.
+  3. Branching before the edit restores the item.
+- **Verification.** Unit test of the projection.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-042 · Prompt and tools recorded in the session
+
+- **Need.** Replays and audits must show exactly what the model received.
+- **Behaviour.** System prompt sections, tool declarations, model and
+  effort are recorded at start, and later changes are recorded as
+  records. The model input is rebuilt from the log.
+- **Scope.** All sessions.
+- **Depends on.** SES-001, CTX-013
+- **Acceptance.**
+  1. The request rebuilt from the log is byte-identical to the request
+     that was sent.
+  2. A mid-session tool change is recorded as one record.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-043 · Stable provider session identity
+
+- **Need.** Some providers route repeated requests to the same cache when
+  they share an identifier.
+- **Behaviour.** Each session keeps a random identifier, sent only to
+  providers that use it for caching, across retries, compaction and model
+  changes within that provider.
+- **Scope.** Providers with session affinity. The identifier carries no
+  user or machine information.
+- **Depends on.** CTX-015
+- **Acceptance.**
+  1. Every request in a session to such a provider carries the same
+     identifier.
+  2. Providers that do not use it receive none.
+- **Verification.** Scripted provider fixture.
+- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+
+## SES-044 · Readable transcript export
+
+- **Need.** Users share or archive what happened in a session.
+- **Behaviour.** A session exports as Markdown, optionally with full tool
+  inputs and outputs. Credentials are redacted.
+- **Scope.** Markdown. Not included yet: a self-contained HTML page.
+- **Depends on.** SES-001, SEC-019
+- **Acceptance.**
+  1. The export contains every user message and reply in order.
+  2. A synthetic credential in tool output is redacted.
+  3. Exporting opens no connection.
+- **Verification.** Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Roadmap 06](../roadmap.md#06--sessions)
+
+## SES-045 · Raw export and import
+
+- **Need.** Users move sessions between machines or keep backups.
+- **Behaviour.** A session exports as its raw log with its blobs, and an
+  import keeps its id and records its original working directory.
+- **Scope.** Axio's own format.
+- **Depends on.** SES-005, SES-006
+- **Acceptance.**
+  1. Export then import reproduces the same records and blobs.
+  2. Importing a session whose id exists is refused unless renamed.
+- **Verification.** Command test.
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-046 · Share a session by link
+
+- **Need.** Users sometimes want to show a session to someone else.
+- **Behaviour.** A command would upload a session to a chosen service and
+  return a link, after a preview and redaction.
+- **Scope.** Explicit, user-chosen destinations.
+- **Depends on.** SES-044
+- **Acceptance.**
+  1. Nothing is uploaded without a preview and confirmation.
+  2. The destination is named before upload.
+- **Verification.** Manual check.
+- **Stage.** 13 · **Status.** Deferred. Axio has no hosted services by
+  default, and they are [deliberately later](../vision.md#deliberately-later).
+  Export (SES-044) covers sharing for now. Revisit with its own privacy
+  design and a concrete need. · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## SES-047 · Read sessions written by other tools
+
+- **Need.** Users moving to Axio may want to browse old sessions.
+- **Behaviour.** Axio would read session files written by other agents.
+- **Scope.** Browsing only.
+- **Depends on.** —
+- **Acceptance.**
+  1. Imported sessions open read-only.
+  2. Source files are never modified.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Deferred. The [sessions stage](../roadmap.md#06--sessions)
+  excludes import from other tools, whose formats change without notice.
+  Revisit with user demand. · **Docs.** [Roadmap 06](../roadmap.md#06--sessions)
+
+## SES-048 · What changed since you left
+
+- **Need.** Coming back to a session, users need to know its state
+  without rereading it.
+- **Behaviour.** A resumed session shows the last request, the folded
+  answer and a summary: how the session ended, naming any interrupted
+  step that will not rerun; unreviewed changes; files changed outside
+  Axio, found by comparing hashes in the change ledger; new commits;
+  checks and whether files changed after them; and pending approvals.
+- **Scope.** Interactive resume; headless resume reports the same facts
+  as events.
+- **Depends on.** SES-001, TOOL-010
+- **Acceptance.**
+  1. After a kill during a tool, the summary names that step as
+     interrupted and not rerun (interaction scenario 13).
+  2. A file edited outside Axio since its last write is listed.
+  3. A new commit since the session ended is listed.
+- **Verification.** PTY script; Command test; unit test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
+
+## SES-049 · Pending requests survive a restart
+
+- **Need.** An approval or question left open when Axio exits should not
+  be lost or answered by accident.
+- **Behaviour.** Pending approvals and questions are saved with the
+  session. On resume they are checked again: one whose action or files
+  changed is withdrawn with a reason; the rest are shown again.
+- **Scope.** Approvals and questions from every agent.
+- **Depends on.** SES-001, SEC-001, TOOL-026
+- **Acceptance.**
+  1. An approval pending at exit is shown again after resume.
+  2. If its file changed meanwhile, it is withdrawn and nothing is
+     written.
+  3. No pending request is answered during resume.
+- **Verification.** Unit test; PTY script.
+- **Stage.** 07 · **Status.** Planned · **Docs.** [No accidental answers](../interaction.md#review-and-permission)
+
+## SES-050 · Branch a running session at a clean cut
+
+- **Need.** Branching a session that is mid-turn must not leave a
+  half-finished turn in the new branch.
+- **Behaviour.** A branch starts either at a user-message boundary, or at
+  the current point as if interrupted now, with an interruption marker.
+  A branch never contains a tool call without a result or a marker.
+- **Scope.** Interactive and protocol hosts.
+- **Depends on.** SES-019
+- **Acceptance.**
+  1. Branching during a running tool produces a branch whose last record
+     is an interruption marker.
+  2. The branch's first request contains no unpaired tool call.
+  3. The running turn in the original branch is unaffected.
+- **Verification.** Unit test; scripted provider fixture.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-051 · Rebuildable session index
+
+- **Need.** Listing and search must be fast, and an index must never be
+  the only copy of anything.
+- **Behaviour.** Session lists and search use a cache built from the
+  logs. Deleting it loses nothing; Axio rebuilds it on next use.
+- **Scope.** Titles, workspaces, times, labels and search text.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. Deleting the index and listing again gives the same result.
+  2. A session written while the index was missing appears after
+     rebuild.
+  3. A corrupt index is discarded and rebuilt, not trusted.
+- **Verification.** Unit test; Command test.
+- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-052 · Compress inactive session logs
+
+- **Need.** Old sessions take disk space.
+- **Behaviour.** Logs not opened for a while would be compressed and
+  decompressed transparently on open.
+- **Scope.** Closed sessions only.
+- **Depends on.** SES-001
+- **Acceptance.**
+  1. A compressed session opens with the same records.
+  2. Compression never touches a session with a live writer.
+- **Verification.** Unit test.
+- **Stage.** 13 · **Status.** Research required. Open question: is the
+  saving worth a compression dependency in the size ledger, and does a
+  standard format keep logs readable without Axio? · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## SES-053 · Replay a recorded session as a regression test
+
+- **Need.** Changes to prompts, edit formats or compaction can make past
+  tasks fail, and synthetic tests miss real cases.
+- **Behaviour.** A recorded session, with its provider stream and tool
+  input and output, replays a chosen turn deterministically against the
+  current build. Personal content can be anonymised before a session
+  becomes a test.
+- **Scope.** Sessions the user chooses to convert. Nothing is uploaded.
+- **Depends on.** SES-042, OPS-007
+- **Acceptance.**
+  1. Replaying an unchanged build reproduces the recorded requests byte
+     for byte.
+  2. A changed system prompt shows as a difference in the first request.
+  3. Anonymisation removes synthetic names, paths and credentials from
+     the fixture.
+- **Verification.** Unit test; scripted provider fixture.
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Roadmap 14](../roadmap.md#14--beyond)
+
+## SES-054 · Sync sessions between machines
+
+- **Need.** A task started on one machine could continue on another.
+- **Behaviour.** Sessions would sync between the user's own machines,
+  end-to-end encrypted and content-addressed, without a hosted Axio
+  service.
+- **Scope.** The user's own devices.
+- **Depends on.** SES-045
+- **Acceptance.**
+  1. A synced session resumes on the second machine with the same
+     records.
+  2. Nothing readable leaves either machine.
+- **Verification.** Unit test; manual check.
+- **Stage.** 14 · **Status.** Research required. Open question: can sync
+  work without a hosted relay, and how do two writers on different
+  machines respect the single-writer rule? · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)

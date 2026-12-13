@@ -1,0 +1,454 @@
+# Interaction design
+
+This document describes how Axio works in a terminal and the scenarios
+that prove it. It turns the [product vision](vision.md) into behaviour
+for the tools, terminal and sessions stages of the [roadmap](roadmap.md).
+None of it is built yet. The current build streams one offline turn.
+
+Everything here is a decision for the first terminal release unless it
+appears under [open questions](#open-questions). Timings are starting
+targets for hosted runners. As in the [performance plan](performance.md),
+they guide work and do not gate merges on their own.
+
+## Rules
+
+These rules settle conflicts between the sections below.
+
+1. **Input never waits.** Nothing on the input or render path waits on
+   the network, a model, a child process, a terminal reply or storage.
+   Slow work shows a waiting state at once.
+2. **Scrollback belongs to you.** Axio only appends to it. It never
+   clears it, rewrites a committed row or touches earlier output.
+3. **One event stream.** Every surface, test and stored session is a
+   projection of the same engine events.
+4. **Quiet by default.** No banners, tips or spinners. While waiting,
+   Axio writes at most one update per second.
+5. **Nothing by accident.** No stray key, paste or model output can
+   approve an action, run a command or change a setting.
+6. **Every exit restores the terminal.**
+
+## Surfaces
+
+**Inline is the default.** Axio starts below your shell prompt and
+writes the conversation into normal scrollback, so the terminal's
+search, selection and copy mode keep working. Only the live region at
+the bottom is repainted: running activity, queued messages, any open
+picker or prompt, the editor and one status line. It never takes more
+than half the window, and the excess folds into a count such as
+`… 214 more lines`. Finished blocks enter scrollback once, in order,
+when complete. Memory holds the live region and a bounded window of
+rendered rows. The session file holds the rest.
+
+**One full-screen view at a time.** The alternate screen is used only
+for views you open: the detail view (Ctrl+O), which pages the session
+from disk with every fold expandable and searchable, and the review of a
+large diff. Closing a view restores every mode it changed. Mouse
+reporting is on only inside these views. Pickers, approvals and
+questions stay inline.
+
+**Headless and protocol modes.** Without a terminal, or when `axio ask`
+runs one prompt, Axio never enters raw mode or prompts. Answers go to
+stdout and diagnostics to stderr; `--json` writes the event stream to
+stdout as JSON Lines. Protocol mode serves the same events to editors.
+Events are upserts keyed by item. The terminal view is a function of the
+events plus view state, such as folds and width, which never enters the
+stream. One wording function writes activity sentences for every surface.
+
+## Launch and first run
+
+`axio` with no arguments starts an interactive session when stdin and
+stdout are terminals, and prints usage otherwise. Help, version and
+status commands stay local. The first frame holds the editor, the status
+line and at most one notice: a session to resume, a setup step or a
+trust question. The editor placeholder reads `Ask Axio · / for commands`.
+
+| Budget, warm, p95 | Linux and macOS | Windows |
+| --- | ---: | ---: |
+| Start to an editable prompt | 20 ms | 50 ms |
+| Key to visible echo, idle / streaming | 8 / 16 ms | 16 / 24 ms |
+| `@` or `/` to first results, 100,000 files | 16 ms | 24 ms |
+| Ctrl+C to stopped work and a ready editor | 100 ms | 100 ms |
+
+The [performance plan](performance.md#proposed-targets-for-the-agent)
+holds the full list with stretch targets.
+
+Model lists, tool servers and the file index load after the first frame
+and report their state in words. Launch makes no network request; the
+first one happens when you send a prompt. Keys typed while Axio starts
+are kept in order. An Enter typed during startup sends that prompt,
+which waits visibly until the session is ready.
+
+**First run.** With no model configured, the notice becomes an inline
+setup: provider, model, then sign-in or key. Secrets are never echoed,
+and a stalled secret paste is wiped. Each answer is saved when given, so
+an interrupted setup resumes where it stopped and never asks twice.
+Without a terminal Axio never prompts. It prints one stderr line naming
+the setup command and exits with status 2.
+
+**Repository trust.** Settings, commands, hooks and tool servers that a
+repository supplies stay off until you trust the folder. Axio asks once,
+lists what would run and records the answer outside the repository.
+Headless runs never ask and report ignored items in one line.
+
+## The prompt editor
+
+The editor is multiline, wraps at the window width and has the usual
+line-editing keys, a kill ring and undo (Ctrl+_).
+
+| Key | Action |
+| --- | --- |
+| Enter | Send. While Axio works, steer the current turn |
+| Alt+Enter | While Axio works, queue a follow-up for after the turn |
+| Shift+Enter, Ctrl+J, or `\` then Enter | New line |
+| Up, Down, Ctrl+R | Move between lines, then through history; search history |
+| `@` / `/` at the start | Pick a file / pick a command |
+| Ctrl+D | Exit when the draft is empty |
+| Ctrl+O | Open the detail view at the latest fold |
+| Ctrl+T | Show or hide reasoning summaries |
+| Ctrl+X Ctrl+E | Edit the draft in `$VISUAL` or `$EDITOR` |
+
+Esc and Ctrl+C are described under [Control](#control). Shift+Enter
+needs the kitty keyboard protocol or modifyOtherKeys. Axio requests both
+where available and only modifyOtherKeys under tmux. `\` then Enter and
+Ctrl+J work everywhere. History is per repository, local and deletable.
+An unsent draft survives pickers, prompts, interrupts and restarts.
+
+**Paste.** Bracketed paste is always on. Pasted text is literal: a
+newline never sends and control sequences are removed. A paste over
+1,000 characters or 20 lines becomes a placeholder such as
+`[Pasted text 1 · 312 lines]` that expands on send and deletes as one.
+
+**Files and images.** `@` opens a fuzzy picker over an ignore-aware
+index built in the background without starting processes. Changed and
+recent files come first. `@path` or `@path:10-40` attaches a file or
+range on send. An image paste or path becomes a placeholder such as
+`[Image 1 · 1280×720 PNG]`, refused before sending if the model cannot
+take images. Over SSH, image paste needs a terminal clipboard protocol.
+
+**Commands and keys.** `/` lists commands with a description, key and
+source: built in, user or project. Unknown commands suggest the closest
+match. One registry drives this list, `/keys`, help, completion and the
+reference documentation, so they cannot disagree. Every binding except
+Ctrl+C can be changed in the user configuration. A conflicting binding
+is reported with its line number, and the default stays.
+
+## Showing work
+
+**Activity rows.** Each step is one plain sentence: present tense while
+it runs, past tense when done, with counts.
+
+| Running | Done |
+| --- | --- |
+| `Reading 6 files` | `Read 6 files · 1,240 lines` |
+| `Editing src/term.rs` | `Edited src/term.rs +12 −3` |
+| `Running cargo test` | `Ran cargo test · passed in 4.2 s` |
+
+Consecutive reads and searches group into one row. Waits name their
+reason, such as `Waiting for the model · 3 s` or
+`Retrying in 8 s (2nd try): rate limited`. Elapsed time, once per
+second, is the only motion.
+
+**Streaming.** Text is revealed in word steps, but nothing is held back
+more than 100 ms after it arrives. A burst taller than the live region
+appears at once. Markdown renders as it streams, with code highlighted
+in the terminal's own palette and tables wrapped to the width.
+
+**Untrusted text.** Model output, tool output and file contents lose
+control characters, escape sequences and bidirectional overrides before
+display, so they cannot set the clipboard, change the title or hide a
+link. Axio adds OSC 8 links itself, and they always show their target.
+
+**Reasoning and folding.** Reasoning is one row, `Thinking · 12 s`;
+Ctrl+T shows readable summaries, dimmed, when the provider returns them.
+A running command shows its last five lines, folded when it succeeds.
+Applied diffs over 20 lines fold after one hunk. Ctrl+O expands folds.
+
+**Status line.** One row shows the permission mode, what needs you,
+context use, session cost and model, such as
+`read-only · 1 needs you · ctx 38% · $0.42 · example-model`. It changes
+only when a value changes. Narrow windows drop the model, then cost,
+then context. The mode and the needs-you count always stay.
+
+**Notifications.** The bell rings when a turn over 10 seconds ends or
+Axio starts waiting for you, unless the terminal reports it has focus.
+Where OSC 9;4 is supported, Axio reports working, paused, error and
+idle, coalesced and off inside multiplexers unless configured. The title
+shows the session and its state; exit restores the previous title.
+
+**Failures.** A failure says what failed, why and what happens next,
+such as `Network unreachable. Enter retries, Esc stops.` Retries are
+dim, and red is reserved for failures that need you. Stack traces and
+raw payloads stay in a redacted local record that the row names.
+
+## Control
+
+Ctrl+C means stop. Esc means back out one layer.
+
+| State | Esc | Ctrl+C |
+| --- | --- | --- |
+| Picker or full-screen view open | Close it | Close it and stop any work |
+| Approval or question open | Decline, focus the draft | Decline and stop the turn |
+| A tool call is running | Stop that tool; the turn goes on | Stop the turn |
+| The model is responding | Stop the turn | Stop the turn |
+| Idle with a draft | Nothing | Clear the draft; Up restores it |
+| Idle with an empty draft | Nothing | Warn; a second press within 2 s exits |
+
+Esc again within a second stops the turn. A stopped tool reports
+`stopped by you after 41 s` with its output so far, and the model goes
+on from there. A stopped command's process group is killed if it has
+not exited 3 seconds after the interrupt. One Ctrl+C stops the model,
+every tool and every delegated agent.
+
+**A stop keeps everything that happened.** Text already shown stays in
+scrollback and the session, marked `stopped`. Completed changes stay and
+remain undoable. Edits are atomic, so a stopped edit is whole or absent.
+Queued messages return to the editor in order. The session records the
+stop, so resuming never reruns the step. Headless runs exit with 130.
+
+**Steering and follow-ups.** While Axio works, Enter sends the draft as
+steering, delivered after the running tool call or model response and
+before the next request. It never interrupts a tool; Esc does.
+Alt+Enter, or `/queue`, holds the draft as a follow-up that starts a new
+turn when this one ends. Both wait in the live region as `steer next` or
+`queued`.
+Up on an empty draft takes the latest queued message back into the
+editor. A delivered message appears in the transcript and stays sent.
+
+## Review and permission
+
+**Diffs.** An edit is a unified diff with the path, `+N −M` counts, line
+numbers, three lines of context and word-level highlights. Lines keep
+their `+` and `-` signs. Whitespace changes are visible, and binary or
+very large files show size and hash. One line states the model's reason.
+A diff taller than half the window shows its first hunk; `d` opens it all.
+
+**Approval binds to the exact action.** An edit shows its diff. A
+command shows the full command line, working directory, environment
+changes and sandbox, such as `writes: this repository · network: off`.
+The approval covers that action and the current content of the files it
+touches. If either changes before it runs, the prompt is withdrawn:
+
+    src/term.rs changed since this edit was proposed. Nothing was written.
+
+| Key | Choice | Scope shown before you choose |
+| --- | --- | --- |
+| `y` | Yes, once | This action only |
+| `s` | Yes for this session | The rule, such as `cargo test with any arguments` |
+| `a` | Always in this project | The rule, stored in your user settings |
+| `n`, Esc | No | Nothing runs; you may type a reason |
+
+Arrows and Enter select the highlighted choice, which starts on
+`Yes, once`. Rules never live in the repository, and `/permissions`
+lists and removes them. Only `/mode` changes the permission mode.
+
+**Contained first.** Where the platform supports it (roadmap Stage 09),
+commands run inside the operating-system sandbox. Axio asks for more
+authority only after the sandbox blocks something, and asks only for
+that:
+
+    Blocked: network access to index.example.org:443
+    Run `cargo fetch` again with network access?  y once · s session · n no
+
+The rerun gets only the named authority. Effects of the contained
+attempt stay and are shown. Where no sandbox is available, the status
+line says `no sandbox` and every command asks first.
+
+**Declining changes nothing.** No file is written, no command runs and
+no rule is saved. The model receives `declined` and any reason you gave.
+
+**No accidental answers.** Pasted text goes to the draft. Keys typed in
+the 300 ms before or after a prompt appears also go to the draft, and
+the prompt says so. Pending prompts are saved with the session and
+checked again on resume.
+
+## Sessions in the interface
+
+**Resume on launch.** If this directory has a recent or interrupted
+session, the notice offers it without blocking:
+
+    Last session “fix resize test” stopped at 14:02 · 2 changes unreviewed
+    Enter on the empty draft continues it · type to start a new session
+
+`axio --continue` resumes the latest session and `/resume` lists the
+rest. On exit Axio prints one copyable line that resumes the session.
+
+**What changed since you left.** A resumed session does not reprint its
+transcript. It shows the last request, the folded answer and a summary:
+how the session ended, naming any interrupted step that will not rerun;
+unreviewed changes; files changed outside Axio, found by comparing
+hashes in the change ledger; new commits; checks and whether files
+changed after them; and pending approvals, withdrawn if stale.
+
+**Branching.** `/branch` lists your earlier messages. Choosing one
+starts a branch just before it, with the message ready to revise. The
+old branch stays resumable. Files change only if you also choose to
+restore them, under the undo rules.
+
+**Undo.** `/undo` reverts Axio's latest change set after listing the
+files. A file is restored only if it still matches the hash Axio
+recorded after its own write. If any file has changed, nothing is
+restored until you choose:
+
+    Kept src/term.rs: changed since Axio edited it. Nothing was restored.
+    r restores the other 2 files · d shows the difference · Esc cancels
+
+Restores are atomic. Files changed by shell commands are listed as
+untracked and never restored automatically.
+
+## Several agents in one terminal
+
+Each delegated agent is one live row: task, state, current step, time
+and spend, such as `check tests · needs you · 40 s · $0.01`. States are
+`working`, `needs you`, `done`, `failed` and `stopped`. Four rows show
+at most; the rest fold into `and 3 more working`. A finished agent
+commits one summary row, and its transcript is in the detail view.
+
+Requests from every agent join one queue in arrival order. Each prompt
+names its agent and workspace, and the status line counts the rest.
+Answering one never answers another, and no agent waits uncounted.
+`/agents` lists every agent to read, steer or stop. Before delegated
+work starts, Axio shows how many agents will run, where each writes and
+its limits for time, tokens and money. Spend shows per agent and in
+total. An agent at its limit starts no new step and asks you. Writing
+agents use their own workspace and return diffs for review.
+
+## Accessibility and terminal compatibility
+
+**Colour.** Axio queries the foreground, background and palette (OSC 10,
+11 and 4), fenced by a device-attributes request so a silent terminal
+adds no wait. Theme colours reach a contrast ratio of at least 4.5:1 for
+text and 3:1 for other marks against the real background. The
+background selects light or dark, and colour-scheme notifications
+(mode 2031) are followed live. Unreadable colours, or a non-empty
+`NO_COLOR`, leave only bold, dim, underline and reverse. Colour never
+carries meaning alone. Child processes receive `COLORFGBG`.
+
+**Unicode width.** Widths follow the Unicode tables for East Asian
+width, emoji presentation, combining marks, variation selectors and ZWJ
+sequences. Wrapping and truncation never split a grapheme cluster, and
+`…` never leaves a style open. Axio enables grapheme cluster mode
+(mode 2027) where supported.
+
+**Plain mode.** `--plain` or `TERM=dumb` turns off repainting. Each state
+change prints as one new line, prompts are numbered questions, and
+there are no counters or cursor movement. It suits screen readers,
+braille displays and logs.
+
+**Resize.** After a resize settles, Axio redraws only the live region.
+Committed rows are left to the terminal's own reflow, so output from
+before launch survives. Full-screen views reflow fully. Everything
+works at 40 columns and 10 rows; below that the live region shrinks to
+the editor and a one-word state.
+
+**Slow links, SSH and tmux.** Output goes through one nonblocking writer
+with a bounded queue, and input is applied while output waits. On a slow
+terminal Axio sends only the newest live-region frame and never drops a
+committed row. Frames carry only changed cells, inside synchronized
+output (mode 2026) where supported. Under tmux Axio requests only modes
+tmux passes on. `/copy` uses the local clipboard, or OSC 52 over SSH.
+
+**Restoration.** One restore sequence, prepared before raw mode, is
+written in a single write on exit, error, panic, SIGTERM, SIGHUP and
+Ctrl+Z. It resets every mode Axio set, the title and progress. After
+`fg`, Axio re-enters raw mode and redraws. SIGKILL allows no cleanup, so
+Axio enables few modes and the next launch resets them first. On the
+Windows console, Axio enables virtual terminal input and output where
+available, uses plain mode otherwise, and restores console modes and
+code pages on exit.
+
+## Acceptance scenarios
+
+Each scenario uses a deterministic fake provider, synthetic files and a
+private temporary directory, and cleans up on every exit path. Timings
+are p95 over at least 30 runs.
+
+| Method | Meaning |
+| --- | --- |
+| Unit | Pure state machines (editor, keys, paste, width, pacing, layout) tested in process |
+| Command | The built binary run with pipes, as in [the CLI tests](../tests/cli.rs) |
+| Replay | Recorded input, output bytes and resizes replayed through an in-process terminal emulator against a golden screen and scrollback |
+| PTY | The release binary scripted through a pseudo-terminal on hosted Linux, macOS and Windows runners |
+| Manual | A release checklist on real terminals and screen readers |
+
+1. **Launch and type-ahead** (PTY). Type `fix the build` and Enter
+   before Axio reads input, 200 times warm. Pass: an editable prompt
+   within budget, one unchanged send, and no socket before it.
+2. **First run, interrupted and headless** (PTY, Command). Ctrl+C at the
+   key question, then relaunch; run `axio ask` with no terminal. Pass:
+   setup resumes at that question; headless prints one line and exits 2.
+3. **Long streaming answer** (Replay, PTY). Stream 2,000 Markdown lines
+   in 30-byte chunks every 5 ms while typing. Pass: no text later than
+   100 ms, golden scrollback once and in order, echo within budget.
+4. **Ctrl+C during a stalled network read** (PTY). An endpoint sends one
+   delta and stalls 30 s. Pass: under 1% of a core and one write a second
+   while stalled; stopped within 100 ms; no thread, socket or child left.
+5. **Esc stops one command** (PTY). The model runs `sleep 30`; press
+   Esc. Pass: the process group is gone within 3 s and the model receives
+   `stopped by you`. Two presses 200 ms apart stop the turn.
+6. **Steering mid-tool** (PTY, Unit). During a 2 s tool, send a steer,
+   then queue a follow-up and press Up. Pass: the tool completes, the
+   next request has the steer after the result, the follow-up is back.
+7. **Rejecting a diff** (PTY). Press `n` on a proposed edit. Pass: the
+   file's bytes, modification time and inode are unchanged, no temporary
+   file or rule remains, and the model receives `declined`.
+8. **Stale approval** (PTY, Unit). Another process appends to the file
+   while the prompt waits; then press `y`. Pass: the stale notice shows,
+   nothing is written and the appended line survives.
+9. **Paste during an approval** (Replay, PTY). Paste `y` and a newline;
+   then type `y` 100 ms after a second prompt appears. Pass: neither
+   prompt is answered, both inputs are in the draft and nothing runs.
+10. **Contained first** (PTY, Linux and macOS). A command writes in the
+    repository, then fetches. Pass: no prompt until the network block,
+    which alone is named; declining reruns nothing; approving reruns once.
+11. **Resize during streaming** (Replay). After 30 lines of shell output,
+    resize to 60, 200 and 40 columns mid-stream. Pass: shell lines intact,
+    no erase-scrollback and every transcript line exactly once.
+12. **Slow SSH output with continuous typing** (PTY). A relay reads
+    2 KiB/s with 200 ms latency while 1 MiB streams; type 200 characters
+    at 20 per second. Pass: each key applies within 10 ms of being read,
+    the last frame shows all 200 and no committed row is lost.
+13. **Resume after kill -9** (PTY, Command). SIGKILL Axio while a tool
+    that increments a counter sleeps; continue. Pass: the step is named
+    as interrupted, the counter stays at 1 and completed steps load.
+14. **Undo refusing to overwrite a manual edit** (Unit, PTY). Axio edits
+    `a.txt` and `b.txt`, you edit `b.txt`, then `/undo` and `r`. Pass:
+    `/undo` alone changes nothing; `r` restores only `a.txt`, byte for byte.
+15. **Branch from an earlier turn** (Unit, PTY). Branch at the second of
+    three messages and send an edit. Pass: the request holds turn 1 and
+    the edit only; the old branch resumes unchanged; no file changes.
+16. **10,000-line session** (PTY). Resume, open the detail view, page to
+    the top and back, search and close. Pass: an editable prompt within
+    50 ms, only the summary in scrollback, frames within 16 ms, peak
+    memory under 32 MiB and under 1 MiB growth after closing.
+17. **NO_COLOR and plain mode** (Replay, Manual). Run an edit, a failed
+    command and an approval with `NO_COLOR=1`, then `--plain`. Pass: no
+    SGR colour, diff signs intact, states readable as words, and plain
+    output one line per change that screen readers read once, in order.
+18. **Narrow terminal with wide characters** (Unit, Replay). At 40
+    columns, show CJK, ZWJ emoji, combining marks and a long path. Pass:
+    no row over 40 cells, no split cluster, closed styles, correct cursor.
+19. **Headless matches interactive** (PTY, Command). Run one scripted
+    turn with a read, a rule-approved edit and a command, interactively
+    with event capture and with `axio ask --json`. Pass: the event
+    sequences match apart from timestamps; stdout holds only JSON Lines.
+20. **Restoration on every exit path** (Replay, PTY). Exit by Ctrl+D,
+    Ctrl+C twice, SIGTERM, SIGHUP, panic, a full-screen view and Ctrl+Z.
+    Pass: modes, title and colours match their pre-launch state (DECRQM).
+21. **Several agents need you** (PTY). Two agents request approval
+    within 10 ms. Pass: the status line shows `2 need you`, prompts come
+    one at a time with agent names, and Ctrl+C stops both.
+
+## Open questions
+
+1. **Replay emulator.** Write a minimal one, or take a development
+   dependency, which needs approval.
+2. **Partial approval.** Can one approval accept some hunks of an edit?
+3. **Warm-up.** Should typing the first prompt open the connection early?
+4. **Guard window.** Is 300 ms right? Measure with real typing.
+5. **Single Esc.** Revisit if stopping a turn by accident is common.
+6. **Resize.** Offer a command that reprints history at the new width?
+7. **Width.** Measure disputed emoji widths with a cursor report?
+8. **Progress.** Should OSC 9;4 be on by default where advertised?
+9. **Names.** Command, flag, slash-command, key and permission-mode
+   names here are working names. They are settled before Stage 03
+   ships `axio ask` and reviewed again before the first terminal release.

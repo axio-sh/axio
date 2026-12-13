@@ -1,0 +1,811 @@
+# Automation
+
+Running Axio without the interactive terminal: one-shot headless runs,
+exit codes, JSON results and event streams, the line-delimited RPC mode,
+the Agent Client Protocol for editors, embedding and use in CI. Every
+mode is a host over the same command and event protocol, as set out
+under [Commands and events](../target-architecture.md#commands-and-events)
+in the target architecture. Headless behaviour is described under
+[Surfaces](../interaction.md#surfaces).
+
+`axio ask` and `--json` are working names. The final names of the
+headless command, its flags and the permission modes are an
+[open question](../interaction.md#open-questions).
+
+| ID | Capability | Core | Stage | Status |
+| --- | --- | :---: | --- | --- |
+| AUT-001 | Headless one-shot run | ✓ | 04 | Partially implemented |
+| AUT-002 | Stable exit codes | ✓ | 06 | Partially implemented |
+| AUT-003 | Several prompts in one invocation |  | 13 | Deferred |
+| AUT-004 | Attach files and images from the command line | ✓ | 08 | Planned |
+| AUT-005 | Per-run setting overrides |  | 07 | Planned |
+| AUT-006 | Headless runs never wait for input | ✓ | 04 | Planned |
+| AUT-007 | Structured JSON result | ✓ | 04 | Planned |
+| AUT-008 | JSON Lines event stream | ✓ | 04 | Planned |
+| AUT-009 | Machine-readable output for every command |  | 13 | Planned |
+| AUT-010 | Command-line misuse hints |  | 07 | Partially implemented |
+| AUT-011 | Version and help output | ✓ | 07 | Partially implemented |
+| AUT-012 | Line-delimited JSON RPC mode |  | 10 | Planned |
+| AUT-013 | Acknowledge prompt dispositions |  | 10 | Planned |
+| AUT-014 | Interface requests over the protocol |  | 10 | Planned |
+| AUT-015 | Orderly protocol shutdown |  | 10 | Planned |
+| AUT-016 | Typed client for the protocol |  | 14 | Deferred |
+| AUT-017 | Signed external control channel |  | 14 | Deferred |
+| AUT-018 | Agent Client Protocol server |  | 10 | Planned |
+| AUT-019 | Steering over the editor protocol |  | 10 | Research required |
+| AUT-020 | Client-supplied tool servers |  | 10 | Planned |
+| AUT-021 | Approvals forwarded to the editor |  | 10 | Planned |
+| AUT-022 | Session options over the editor protocol |  | 10 | Planned |
+| AUT-023 | Editor-buffer file access |  | 13 | Planned |
+| AUT-024 | Embeddable agent library |  | 14 | Deferred |
+| AUT-025 | Standalone provider library |  | 14 | Deferred |
+| AUT-026 | Engine checkpoint and restore |  | 14 | Deferred |
+| AUT-027 | Durable sessions across processes |  | 14 | Deferred |
+| AUT-028 | Reconnectable event stream |  | 14 | Planned |
+| AUT-029 | Execution observation callbacks |  | 14 | Deferred |
+| AUT-030 | Terminal interface in a web page |  | 14 | Deferred |
+| AUT-031 | Rebrandable command and paths |  | 14 | Deferred |
+| AUT-032 | Self-hosted multi-client agent server |  | 14 | Deferred |
+| AUT-033 | Chat platform bridge |  | 14 | Deferred |
+| AUT-034 | Hands-free voice mode |  | 14 | Deferred |
+| AUT-035 | Scoped worker command |  | 13 | Planned |
+| AUT-036 | CI review workflow |  | 14 | Deferred |
+| AUT-037 | Native desktop application |  | 14 | Deferred |
+| AUT-038 | Declared client capabilities |  | 10 | Planned |
+| AUT-039 | Versioned protocol with experimental opt-in |  | 10 | Planned |
+| AUT-040 | Published protocol schema |  | 10 | Planned |
+| AUT-041 | Attach a second client to a running session |  | 14 | Planned |
+| AUT-042 | Reusable task files |  | 13 | Research required |
+| AUT-043 | Change record for each mutating turn |  | 14 | Planned |
+| AUT-044 | Re-run a change record's checks |  | 14 | Planned |
+| AUT-045 | Protocol conformance suite |  | 10 | Planned |
+| AUT-046 | Headless and interactive runs emit the same events |  | 05 | Planned |
+
+## AUT-001 · Headless one-shot run
+
+- **Need.** Scripts and CI jobs must run a task without an interactive
+  terminal.
+- **Behaviour.** `axio ask` runs a prompt given as an argument or on
+  stdin. It never enters raw mode or prompts. The answer goes to stdout
+  and diagnostics to stderr. Presentation adapts to whether stdout is a
+  terminal.
+- **Scope.** One prompt per run. The temporary `demo` command on main
+  exercises the same input and output path offline.
+- **Depends on.** RUN-001, SEC-018
+- **Acceptance.**
+  1. `axio ask "prompt"` and `axio ask` with the prompt on stdin each run
+     one turn against a scripted provider.
+  2. Answer text goes only to stdout and diagnostics only to stderr.
+  3. A prompt that is empty, not UTF-8 or over the size limit is refused
+     with exit code 2, and the refusal does not echo the prompt.
+  4. A closed stdout ends the run quietly with exit code 1.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Partially implemented: statements 2 to 4
+  hold for the temporary `demo` command. Evidence: `tests/cli.rs`
+  (`demo_streams_counts_for_only_the_first_line`,
+  `demo_rejects_a_truncated_character_without_echoing_the_prompt`,
+  `demo_stops_quietly_on_a_closed_pipe`) and `src/tests.rs`
+  (`prompt_is_one_bounded_line_of_utf8`,
+  `oversize_input_is_rejected_without_reading_to_eof`). `axio ask` does
+  not exist yet. · **Docs.** [03 · Live turn](../roadmap.md#03--live-turn)
+
+## AUT-002 · Stable exit codes
+
+- **Need.** Scripts decide what to do next from the exit code.
+- **Behaviour.** Exit codes are documented and mean the same in every
+  command: 0 success, 1 failure, 2 usage or input error, 130 interrupted.
+  A termination signal stops the run with cleanup and a documented code.
+- **Scope.** All commands, including `axio ask`, `axio rpc` and the
+  Agent Client Protocol server.
+- **Depends on.** —
+- **Acceptance.**
+  1. Success exits 0, a failed run 1, unsupported arguments or input 2,
+     and Ctrl+C or SIGINT 130.
+  2. SIGTERM and SIGHUP stop the run, release every resource and exit
+     with the documented code.
+  3. Every command added later passes the same exit code tests.
+  4. The codes are listed in the help output or the reference
+     documentation.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds on
+  main. Evidence: `tests/cli.rs` (`demo_streams_counts_for_only_the_first_line`
+  for 0, `demo_stops_quietly_on_a_closed_pipe` for 1,
+  `unsupported_input_fails_without_echoing_it` for 2) and
+  `src/interrupt.rs` (`interrupt_after_first_fragment` for 130).
+  · **Docs.** [Interruption](../architecture.md#interruption)
+
+## AUT-003 · Several prompts in one invocation
+
+- **Need.** A script may want several prompts in one session.
+- **Behaviour.** Not planned. A script can continue a session with a
+  second `axio ask`, or queue follow-ups through the RPC mode.
+- **Scope.** —
+- **Depends on.** AUT-012, RUN-023
+- **Acceptance.**
+  1. Reconsider if scripts show a need that continuing a session and the
+     RPC mode do not meet.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Deferred · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-004 · Attach files and images from the command line
+
+- **Need.** A headless task often concerns a particular file, log or
+  screenshot.
+- **Behaviour.** Command-line arguments attach text files or images to
+  the prompt. When stdin is piped and a prompt is also given, stdin is
+  attached as text.
+- **Scope.** Text files from Stage 07; images when image input lands in
+  Stage 08.
+- **Depends on.** AUT-001, TOOL-001, TOOL-002
+- **Acceptance.**
+  1. An attached text file appears in the first request with its path.
+  2. Piped stdin with a prompt argument is attached as text.
+  3. An attachment that is missing or unreadable is refused with exit
+     code 2 before any request.
+  4. An image attached for a model without image input is refused before
+     sending.
+- **Verification.** Scripted provider fixture
+- **Stage.** 08 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## AUT-005 · Per-run setting overrides
+
+- **Need.** A script must choose the model, provider, reasoning level or
+  permission mode for one run without changing saved settings.
+- **Behaviour.** Flags override any setting for a single run. Flags are
+  the highest configuration layer and are never written back.
+- **Scope.** Settings defined in the schema. A flag can narrow but not
+  bypass protected paths or trust.
+- **Depends on.** CFG-001
+- **Acceptance.**
+  1. A model flag changes the model for that run only; the settings file
+     is unchanged afterwards.
+  2. An unknown setting name is refused with exit code 2 and the closest
+     valid name.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+
+## AUT-006 · Headless runs never wait for input
+
+- **Need.** A CI job that waits for an answer no one can give hangs until
+  it times out.
+- **Behaviour.** Without a terminal, a run never waits for input. A
+  missing model or sign-in prints one stderr line naming the setup
+  command and exits 2. Actions outside the rules are refused and
+  reported with reasons.
+- **Scope.** `axio ask` and any run without a terminal.
+- **Depends on.** SEC-004
+- **Acceptance.**
+  1. With no model configured and no terminal, the run prints one stderr
+     line and exits 2.
+  2. A scripted edit outside the rules is refused, the file is unchanged
+     and the refusal with its reason is in the output.
+  3. No headless run reads from the terminal device.
+- **Verification.** Scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## AUT-007 · Structured JSON result
+
+- **Need.** Scripts need the outcome of a run in a form they can parse.
+- **Behaviour.** With `--json`, the last line of the stream is a result
+  object with the final text, model, provider, session id, step count,
+  usage, tool calls, refusals and any interruption details.
+- **Scope.** Every headless run, including failed and interrupted ones.
+- **Depends on.** AUT-001, AUT-008
+- **Acceptance.**
+  1. A successful run's last stdout line parses as a result object with
+     every field listed above.
+  2. An interrupted run still writes a result with its outcome before
+     exiting 130.
+  3. A refused action appears in the result's refusals with its reason.
+- **Verification.** Scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-008 · JSON Lines event stream
+
+- **Need.** Tools that wrap Axio need every step as it happens.
+- **Behaviour.** `--json` writes the event stream to stdout as JSON
+  Lines, one event per line ending in LF. Events are upserts keyed by
+  item id: started, delta and completed. Nothing else is written to
+  stdout. The stream is marked experimental until the protocol is
+  declared stable, and its fields are documented.
+- **Scope.** Turn, item, tool, queue, compaction, retry and result
+  events.
+- **Depends on.** AUT-001, RUN-006
+- **Acceptance.**
+  1. Every stdout line of a scripted run parses as one JSON object.
+  2. Each item's events share its id and end with a completed event.
+  3. A decoder that ignores unknown fields and kinds still reads a
+     stream with an added event kind.
+  4. The stream's version appears in its first event.
+- **Verification.** Unit test; scripted provider fixture
+- **Stage.** 04 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-009 · Machine-readable output for every command
+
+- **Need.** Scripts inspect status, sessions, models and settings.
+- **Behaviour.** Status, health, configuration, session, model and usage
+  commands accept a JSON flag. Inspecting never changes anything.
+- **Scope.** Local commands.
+- **Depends on.** —
+- **Acceptance.**
+  1. Each listed command's JSON output parses and has a documented
+     schema.
+  2. Running an inspection command leaves every file in Axio's
+     directories unchanged.
+  3. Local commands open no network connection.
+- **Verification.** Unit test
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## AUT-010 · Command-line misuse hints
+
+- **Need.** A mistyped command should say how to fix it.
+- **Behaviour.** Unsupported input exits 2 and points to help without
+  echoing what was typed. Unknown commands and flags suggest the closest
+  match, and common mistakes, such as an unquoted multi-word prompt, get
+  a specific hint.
+- **Scope.** All commands and flags.
+- **Depends on.** AUT-002
+- **Acceptance.**
+  1. Unsupported arguments exit 2, the message names `--help`, and the
+     input is not echoed.
+  2. A flag one letter away from a real flag suggests that flag.
+  3. An unquoted multi-word prompt gets a hint to quote it.
+- **Verification.** Unit test
+- **Stage.** 07 · **Status.** Partially implemented: statement 1 holds on
+  main. Evidence: `tests/cli.rs`
+  (`unsupported_input_fails_without_echoing_it`). · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+
+## AUT-011 · Version and help output
+
+- **Need.** Users and scripts need the installed version and a summary of
+  usage.
+- **Behaviour.** `--version` and `-V` print the version, with the commit
+  for development builds. `--help` and `-h` print grouped commands and
+  flags with an example each, generated from the one command registry.
+  Both stay local.
+- **Scope.** The root command and each subcommand.
+- **Depends on.** —
+- **Acceptance.**
+  1. `--version` and `-V` print `axio` and the package version to stdout,
+     write nothing to stderr and exit 0.
+  2. `--help`, `-h` and, without a terminal, no arguments print the same
+     usage to stdout and exit 0.
+  3. A development build's version includes its commit.
+  4. Help groups commands and flags and gives an example for each
+     command.
+- **Verification.** Unit test
+- **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
+  hold on main. Evidence: `tests/cli.rs` (`version_matches_the_package`,
+  `no_arguments_and_help_show_the_same_usage`). · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+
+## AUT-012 · Line-delimited JSON RPC mode
+
+- **Need.** Programs that drive Axio need more than one prompt and need
+  to steer, cancel and answer requests.
+- **Behaviour.** `axio rpc` accepts JSON Lines commands on stdin and
+  writes events and responses on stdout. Commands cover prompt, steer,
+  follow up, withdraw a queued message, cancel, answer an approval or
+  question, change model, effort or mode, compact, fork, list sessions
+  and close.
+- **Scope.** The engine's own protocol over stdio.
+- **Depends on.** AUT-008, AUT-039
+- **Acceptance.**
+  1. Each command type has a fixture that sends it and checks the
+     response and events.
+  2. A malformed line gets an error response naming the line and does
+     not end the session.
+  3. Requests from the engine, such as approvals, accept only the first
+     valid answer.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-013 · Acknowledge prompt dispositions
+
+- **Need.** A client must know whether its prompt started a turn, steered
+  the current one or was queued.
+- **Behaviour.** Each submitted prompt is acknowledged as started,
+  steered into the current turn or queued as a follow-up.
+- **Scope.** RPC and the Agent Client Protocol.
+- **Depends on.** AUT-012, RUN-022, RUN-023
+- **Acceptance.**
+  1. A prompt sent while idle is acknowledged as started.
+  2. A steer sent during a tool call is acknowledged as steered.
+  3. A follow-up is acknowledged as queued and starts a turn after the
+     current one ends.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-014 · Interface requests over the protocol
+
+- **Need.** Extensions that ask the user something must work in editors
+  and scripts, not only in the terminal.
+- **Behaviour.** Extension dialogs and notices become requests and
+  notifications in the protocol, with ids, and can be withdrawn. Clients
+  that cannot show them answer as unavailable.
+- **Scope.** Extension processes.
+- **Depends on.** AUT-012, EXT-045
+- **Acceptance.**
+  1. An extension's question reaches an RPC client as a request with an
+     id.
+  2. A client that declares no interface support causes an unavailable
+     answer, and the extension receives it.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## AUT-015 · Orderly protocol shutdown
+
+- **Need.** Closing a protocol session must not lose work or leave
+  processes running.
+- **Behaviour.** When stdin closes or a termination signal arrives, Axio
+  finishes recording the current step, closes every scope and exits. A
+  second signal exits at once, still restoring what it can.
+- **Scope.** `axio rpc` and the Agent Client Protocol server.
+- **Depends on.** AUT-012
+- **Acceptance.**
+  1. Closing stdin during a tool call leaves no child process and a
+     session log whose last step is recorded.
+  2. A second SIGTERM exits within the signal budget.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+
+## AUT-016 · Typed client for the protocol
+
+- **Need.** Programs in other languages want typed methods instead of
+  raw JSON.
+- **Behaviour.** Not planned now. Bindings follow a real embedding
+  consumer.
+- **Scope.** —
+- **Depends on.** AUT-040
+- **Acceptance.**
+  1. Reconsider when an out-of-process client commits to using one.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Packages](../target-architecture.md#packages)
+
+## AUT-017 · Signed external control channel
+
+- **Need.** Another program may want to send prompts to a running Axio.
+- **Behaviour.** Not planned. RPC, the Agent Client Protocol and the
+  later socket transport cover external control.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider if a client cannot own the Axio process and the
+     background service does not meet its need.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## AUT-018 · Agent Client Protocol server
+
+- **Need.** Editors that speak the Agent Client Protocol should be able
+  to use Axio.
+- **Behaviour.** Axio serves the Agent Client Protocol over stdio as an
+  adapter over its own events. It implements version 1 first: initialise,
+  authentication, session create and load, prompts with streamed updates,
+  cancellation, commands and setup errors. Later protocol versions and
+  session list, resume, fork and close follow as the protocol defines
+  them.
+- **Scope.** Version 1 first.
+- **Depends on.** RUN-001, SES-001, AUT-008
+- **Acceptance.**
+  1. A recorded client exchange for version 1 initialise, new session,
+     prompt and cancel passes against Axio.
+  2. Cancelling a prompt ends the turn with a cancelled stop reason and
+     leaves no child process.
+  3. An unsupported protocol version is refused during initialise with an
+     error naming the supported versions.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [10 · Integrations](../roadmap.md#10--integrations)
+
+## AUT-019 · Steering over the editor protocol
+
+- **Need.** Editor users want to correct the agent mid-turn, as terminal
+  users can.
+- **Behaviour.** To be decided. Version 1 of the Agent Client Protocol has
+  no steering method. Open question: offer steering as an experimental
+  extension method now, or wait until the protocol defines it?
+- **Scope.** The Agent Client Protocol server.
+- **Depends on.** AUT-018, RUN-022
+- **Acceptance.**
+  1. A decision is recorded.
+  2. If offered, a client learns whether the steering was delivered or
+     dropped.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Research required · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-020 · Client-supplied tool servers
+
+- **Need.** Editors pass their own tool servers to the agent for a
+  session.
+- **Behaviour.** Model Context Protocol servers supplied by the client
+  when it creates a session are connected for that session. Servers from
+  the user's own settings join only when the user opts in.
+- **Scope.** The Agent Client Protocol server.
+- **Depends on.** AUT-018, EXT-008
+- **Acceptance.**
+  1. A server passed at session creation is available in that session
+     and not in another.
+  2. Without the opt-in, servers from user settings are not started.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## AUT-021 · Approvals forwarded to the editor
+
+- **Need.** An editor user must approve actions in the editor.
+- **Behaviour.** Permission requests, with diffs for edits, go to the
+  editor client. The approval binds to the exact action and file content
+  as in the terminal, and a stale request is withdrawn.
+- **Scope.** The Agent Client Protocol server.
+- **Depends on.** AUT-018, SEC-001
+- **Acceptance.**
+  1. An edit outside the rules produces a permission request with its
+     diff.
+  2. If the file changes before the client answers, the request is
+     withdrawn and nothing is written.
+  3. A declined request writes nothing.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+
+## AUT-022 · Session options over the editor protocol
+
+- **Need.** Editor users choose the model, reasoning level and mode.
+- **Behaviour.** Clients read the available options and choose the
+  provider, model, reasoning level and permission mode. The choices are
+  stored with the session.
+- **Scope.** The Agent Client Protocol server.
+- **Depends on.** AUT-018
+- **Acceptance.**
+  1. A client lists the options before choosing.
+  2. A chosen model is used for the next request and stored with the
+     session.
+  3. Choosing a looser permission mode needs the same confirmation as in
+     the terminal.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-023 · Editor-buffer file access
+
+- **Need.** An editor may hold unsaved changes that the agent should see
+  and edit.
+- **Behaviour.** When the client offers file access, Axio's read, write
+  and edit tools go through the editor's buffers. The change ledger still
+  records hashes and the stale-read guard still applies.
+- **Scope.** Clients that offer file access.
+- **Depends on.** AUT-018, TOOL-010
+- **Acceptance.**
+  1. A read returns the buffer's unsaved content.
+  2. An edit to a buffer changed since the read is refused as stale.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+
+## AUT-024 · Embeddable agent library
+
+- **Need.** Applications may want Axio's engine inside their own
+  process.
+- **Behaviour.** Not planned now. Embedding packages and bindings for
+  other languages follow a real embedding consumer. The engine stays
+  free of runtime dependencies so this stays possible.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when an embedding consumer commits to it.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Packages](../target-architecture.md#packages)
+
+## AUT-025 · Standalone provider library
+
+- **Need.** Other programs may want Axio's wire formats on their own.
+- **Behaviour.** Not planned now. The wire-format package has no I/O and
+  could be published, but a package is extracted only when a second
+  consumer needs it.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when a second consumer needs the wire formats.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Packages](../target-architecture.md#packages)
+
+## AUT-026 · Engine checkpoint and restore
+
+- **Need.** An embedder may want to save a conversation to bytes and
+  restore it later.
+- **Behaviour.** Not planned now. Sessions already persist through the
+  session log.
+- **Scope.** —
+- **Depends on.** AUT-024
+- **Acceptance.**
+  1. Reconsider with AUT-024.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## AUT-027 · Durable sessions across processes
+
+- **Need.** A host may want a new process to continue an interrupted
+  turn.
+- **Behaviour.** Not planned now. Resume already continues from the last
+  committed step without rerunning actions.
+- **Scope.** —
+- **Depends on.** AUT-024, RUN-043
+- **Acceptance.**
+  1. Reconsider with AUT-024, with an authorisation check on hand-off.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+
+## AUT-028 · Reconnectable event stream
+
+- **Need.** A client that disconnects should catch up without missing
+  events.
+- **Behaviour.** Events carry the session log's sequence numbers. A client
+  reconnecting through the background service names the last number it
+  saw and receives every later event.
+- **Scope.** The socket transport of the background service.
+- **Depends on.** AUT-041, SES-001
+- **Acceptance.**
+  1. A client that reconnects from sequence number N receives every event
+     after N once, in order.
+  2. A number older than the retained range gets a snapshot followed by
+     live events.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## AUT-029 · Execution observation callbacks
+
+- **Need.** Embedders want to trace model requests and tool calls.
+- **Behaviour.** Not planned now. The event stream and the opt-in local
+  trace cover observation.
+- **Scope.** —
+- **Depends on.** AUT-024
+- **Acceptance.**
+  1. Reconsider with AUT-024.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+
+## AUT-030 · Terminal interface in a web page
+
+- **Need.** Running the terminal interface in a browser.
+- **Behaviour.** Not planned. It is not a terminal-first need.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider if a concrete user need is recorded after the terminal
+     workflow is a reliable daily tool.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## AUT-031 · Rebrandable command and paths
+
+- **Need.** Forks may want their own command name and paths.
+- **Behaviour.** Not planned. It serves forks rather than users.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider only if a maintained downstream distribution asks for
+     it.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Distribution](../target-architecture.md#distribution)
+
+## AUT-032 · Self-hosted multi-client agent server
+
+- **Need.** A personal server hosting sessions for web, terminal and
+  desktop clients.
+- **Behaviour.** Not planned now. Web and desktop clients are
+  deliberately later. Attaching more than one client to a local session
+  is covered by AUT-041.
+- **Scope.** —
+- **Depends on.** AUT-041
+- **Acceptance.**
+  1. Reconsider when a desktop or web client is planned.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## AUT-033 · Chat platform bridge
+
+- **Need.** Starting sessions from chat channels.
+- **Behaviour.** Not planned. Team features are deliberately later.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider with team features.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## AUT-034 · Hands-free voice mode
+
+- **Need.** Working with Axio by voice.
+- **Behaviour.** Not planned. Voice is deliberately later.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when a concrete user need is recorded.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## AUT-035 · Scoped worker command
+
+- **Need.** CI jobs want a run limited to named tools, declared paths and
+  a step count, with a machine-readable outcome.
+- **Behaviour.** A headless run takes a list of tools, read and write
+  scopes and a step limit. It refuses anything outside them and returns
+  JSON with the diff and every refusal.
+- **Scope.** Headless runs.
+- **Depends on.** AUT-007, TOOL-028, SEC-004, RUN-002
+- **Acceptance.**
+  1. A write outside the declared write scope is refused and listed in
+     the result.
+  2. The run stops at the step limit and reports it.
+  3. The result includes the full diff of every change.
+- **Verification.** Scripted provider fixture
+- **Stage.** 13 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+
+## AUT-036 · CI review workflow
+
+- **Need.** Reviewing pull requests automatically in CI.
+- **Behaviour.** Not planned now. Posting to a hosting service is an
+  outward action, and `axio ask --json` can be called from any CI
+  workflow.
+- **Scope.** —
+- **Depends on.** AUT-007
+- **Acceptance.**
+  1. Reconsider when the headless interface is declared stable.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Surfaces](../interaction.md#surfaces)
+
+## AUT-037 · Native desktop application
+
+- **Need.** A desktop window for saved sessions.
+- **Behaviour.** Not planned. Desktop is deliberately later. The engine
+  and protocol must not prevent it.
+- **Scope.** —
+- **Depends on.** —
+- **Acceptance.**
+  1. Reconsider when the terminal workflow is a reliable daily tool and a
+     concrete need is recorded.
+- **Verification.** Manual check
+- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+
+## AUT-038 · Declared client capabilities
+
+- **Need.** Clients must know exactly what Axio supports, rather than
+  discover gaps at run time.
+- **Behaviour.** During initialisation, Axio declares each capability it
+  supports, such as load, fork, steering, image input and durable pending
+  requests. It never claims a capability it emulates badly.
+- **Scope.** RPC and the Agent Client Protocol.
+- **Depends on.** AUT-012, AUT-018
+- **Acceptance.**
+  1. Every declared capability has a conformance test that exercises it.
+  2. A method for an undeclared capability returns a not-supported error.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-039 · Versioned protocol with experimental opt-in
+
+- **Need.** Clients must keep working as the protocol grows.
+- **Behaviour.** The protocol carries a version. Decoders ignore unknown
+  fields and kinds. Experimental methods work only after the client opts
+  in.
+- **Scope.** The event stream, RPC and extension processes.
+- **Depends on.** AUT-008
+- **Acceptance.**
+  1. A client built for an earlier version reads a stream with added
+     fields.
+  2. An experimental method called without the opt-in is refused.
+- **Verification.** Unit test
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-040 · Published protocol schema
+
+- **Need.** Client authors need a precise, current description of the
+  protocol.
+- **Behaviour.** A JSON Schema for every command, event and request is
+  generated from the protocol types and published with each release. The
+  generator is a development-only tool.
+- **Scope.** The engine's own protocol.
+- **Depends on.** AUT-039
+- **Acceptance.**
+  1. CI fails when the protocol types change and the schema is not
+     regenerated.
+  2. Every event in the scripted fixtures validates against the schema.
+- **Verification.** Unit test
+- **Stage.** 10 · **Status.** Planned · **Docs.** [Commands and events](../target-architecture.md#commands-and-events)
+
+## AUT-041 · Attach a second client to a running session
+
+- **Need.** A task started in the terminal should be viewable and
+  steerable from an editor while it runs.
+- **Behaviour.** With the optional background service, more than one
+  client attaches to the same session and sees the same events. Requests
+  go to every attached client and accept only the first valid answer.
+- **Scope.** Local clients on one machine. Not included: relays between
+  machines.
+- **Depends on.** AUT-012, AUT-039
+- **Acceptance.**
+  1. Two attached clients receive the same event sequence.
+  2. An approval answered in one client is withdrawn in the other.
+  3. Without the background service, the in-process path works unchanged.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Background service and remote clients](../target-architecture.md#background-service-and-remote-clients)
+
+## AUT-042 · Reusable task files
+
+- **Need.** Teams repeat the same headless tasks with different inputs.
+- **Behaviour.** To be decided. A versioned task file would declare
+  parameters, the prompt, the expected result shape, success checks and
+  cleanup on failure, and `axio ask` would run it. Open question: does a
+  task file add enough over prompt templates and shell scripts to justify
+  a new format?
+- **Scope.** Headless runs.
+- **Depends on.** AUT-007, EXT-001
+- **Acceptance.**
+  1. A decision is recorded with the cases that prompt templates and
+     scripts could not cover.
+- **Verification.** Manual check
+- **Stage.** 13 · **Status.** Research required · **Docs.** [Extensions](../target-architecture.md#extensions)
+
+## AUT-043 · Change record for each mutating turn
+
+- **Need.** Reviewers, pull requests and other agents should check what
+  a turn did instead of trusting its summary.
+- **Behaviour.** Each turn that changes files ends with a change record
+  in the session log and the event stream: the hunks it changed, the
+  checks it ran with their commands, exit codes and output digests, the
+  tree hash the checks ran against, and each claim in its summary linked
+  to that evidence. The record states what was not verified.
+- **Scope.** Every turn that changes files, in every mode.
+- **Depends on.** SEC-026, TOOL-014
+- **Acceptance.**
+  1. A scripted turn that edits two files and runs one check produces a
+     record listing both files and the check with its exit code.
+  2. The tree hash in the record matches the files the check ran
+     against.
+  3. A change made after the last check is listed as unverified.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## AUT-044 · Re-run a change record's checks
+
+- **Need.** Anyone holding a change record should be able to confirm it.
+- **Behaviour.** `axio verify` takes a change record, checks that the
+  working tree matches its tree hash and re-runs its checks under the
+  normal permissions, reporting any difference.
+- **Scope.** Records produced by AUT-043.
+- **Depends on.** AUT-043
+- **Acceptance.**
+  1. Verifying a record on a matching tree reruns its checks and reports
+     the same exit codes.
+  2. Verifying on a tree that differs reports the difference and runs
+     nothing until confirmed.
+- **Verification.** Scripted provider fixture
+- **Stage.** 14 · **Status.** Planned · **Docs.** [14 · Beyond](../roadmap.md#14--beyond)
+
+## AUT-045 · Protocol conformance suite
+
+- **Need.** Axio and the clients built on it must agree on the protocol.
+- **Behaviour.** A replay-based conformance suite runs each protocol
+  (RPC and the Agent Client Protocol) against Axio with recorded
+  exchanges. It is published so client authors can run it too.
+- **Scope.** Every protocol Axio serves.
+- **Depends on.** AUT-012, AUT-018
+- **Acceptance.**
+  1. The suite runs in routine CI on three platforms.
+  2. Each declared capability has at least one exchange in the suite.
+  3. With every integration disabled, the standalone terminal and
+     headless paths still pass their own tests.
+- **Verification.** Scripted provider fixture
+- **Stage.** 10 · **Status.** Planned · **Docs.** [10 · Integrations](../roadmap.md#10--integrations)
+
+## AUT-046 · Headless and interactive runs emit the same events
+
+- **Need.** A feature that behaves differently in scripts and in the
+  terminal cannot be trusted in either.
+- **Behaviour.** The terminal and headless hosts are projections of one
+  event stream. A test runs the same scripted turn both ways and compares
+  the events.
+- **Scope.** Every scripted fixture that runs in both modes.
+- **Depends on.** AUT-008
+- **Acceptance.**
+  1. One scripted turn with a read, a rule-approved edit and a command
+     produces matching event sequences interactively and with
+     `axio ask --json`, apart from timestamps.
+  2. In the headless run, stdout holds only JSON Lines.
+- **Verification.** Scripted provider fixture; PTY script
+- **Stage.** 05 · **Status.** Planned · **Docs.** [Acceptance scenarios](../interaction.md#acceptance-scenarios)
