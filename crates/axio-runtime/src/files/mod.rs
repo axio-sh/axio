@@ -329,6 +329,13 @@ impl Files {
     }
 
     fn edit(&mut self, shown: &str, old: &str, new: &str) -> Result<String, Failure> {
+        let plan = self.plan_edit(shown, old, new)?;
+        self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        Ok(summary("Edited", shown, &plan.diff))
+    }
+
+    /// The change an edit would make, checked as the edit checks it.
+    fn plan_edit(&self, shown: &str, old: &str, new: &str) -> Result<Plan, Failure> {
         if old.is_empty() {
             return Err(fail(Class::Invalid, "old_text is empty"));
         }
@@ -391,11 +398,29 @@ impl Files {
             return Err(ledger::too_large(shown, bytes.len() as u64));
         }
         let diff = diff::diff(shown, body, &after);
-        self.ledger.replace(shown, target, &bytes)?;
-        Ok(summary("Edited", shown, &diff))
+        Ok(Plan {
+            target,
+            bytes,
+            diff,
+        })
     }
 
     fn write(&mut self, shown: &str, content: &str) -> Result<String, Failure> {
+        let plan = self.plan_write(shown, content)?;
+        let created = plan.target.current.is_none();
+        self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        if created {
+            return Ok(format!(
+                "Created {shown}: {} lines, {} bytes.",
+                text::lines(content).count(),
+                plan.bytes.len()
+            ));
+        }
+        Ok(summary("Wrote", shown, &plan.diff))
+    }
+
+    /// The change a write would make, checked as the write checks it.
+    fn plan_write(&self, shown: &str, content: &str) -> Result<Plan, Failure> {
         if content.len() > FILE_LIMIT {
             return Err(ledger::too_large(shown, content.len() as u64));
         }
@@ -404,13 +429,11 @@ impl Files {
         let target = ledger::load(shown, &path)?;
         self.ledger.guard(shown, &target)?;
         let Some(current) = &target.current else {
-            let bytes = content.as_bytes();
-            self.ledger.replace(shown, target, bytes)?;
-            return Ok(format!(
-                "Created {shown}: {} lines, {} bytes.",
-                text::lines(content).count(),
-                bytes.len()
-            ));
+            return Ok(Plan {
+                diff: diff::diff(shown, "", content),
+                bytes: content.as_bytes().to_vec(),
+                target,
+            });
         };
         let (bom, body) = decode(shown, &current.bytes)?;
         let content = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -420,9 +443,59 @@ impl Files {
             return Err(ledger::too_large(shown, bytes.len() as u64));
         }
         let diff = diff::diff(shown, body, &after);
-        self.ledger.replace(shown, target, &bytes)?;
-        Ok(summary("Wrote", shown, &diff))
+        Ok(Plan {
+            target,
+            bytes,
+            diff,
+        })
     }
+
+    /// What an edit or write call would change, checked as the call checks
+    /// it but writing nothing, so a host can show the change for approval.
+    /// `None` when `name` is not one of them. The file can change before
+    /// the call runs; compare [`Preview::before`] with a fresh preview.
+    pub fn preview(&self, name: &str, arguments: &str) -> Option<Result<Preview, Failure>> {
+        if ![EDIT, WRITE].contains(&name) {
+            return None;
+        }
+        Some(Arguments::parse(arguments).and_then(|arguments| {
+            let path = arguments.text("path")?;
+            let plan = match name {
+                EDIT => self.plan_edit(
+                    path,
+                    arguments.text("old_text")?,
+                    arguments.text("new_text")?,
+                )?,
+                _ => self.plan_write(path, arguments.text("content")?)?,
+            };
+            Ok(Preview {
+                added: plan.diff.added,
+                removed: plan.diff.removed,
+                diff: plan.diff.text,
+                before: plan.target.current.map(|current| current.digest),
+            })
+        }))
+    }
+}
+
+/// A change worked out and checked, not yet written.
+struct Plan {
+    target: ledger::Target,
+    bytes: Vec<u8>,
+    diff: diff::Diff,
+}
+
+/// The change an edit or write call would make. See [`Files::preview`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Preview {
+    pub added: usize,
+    pub removed: usize,
+    /// A unified diff of the one region that changes, with three lines of
+    /// context, or empty when nothing changes. A new file is all added.
+    pub diff: String,
+    /// The hash of the file's content the change was worked out from, or
+    /// `None` when the file does not exist.
+    pub before: Option<Digest>,
 }
 
 fn decode<'a>(shown: &str, bytes: &'a [u8]) -> Result<(bool, &'a str), Failure> {

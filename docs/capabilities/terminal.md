@@ -42,8 +42,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-031 | Code highlighting in the terminal palette | ✓ | 05 | Planned |
 | TUI-032 | Diagrams in the terminal |  | 13 | Deferred |
 | TUI-033 | Mathematical notation |  | 13 | Deferred |
-| TUI-034 | Diffs for file changes | ✓ | 05 | Planned |
-| TUI-035 | Activity rows in plain sentences | ✓ | 05 | Planned |
+| TUI-034 | Diffs for file changes | ✓ | 05 | Partially implemented |
+| TUI-035 | Activity rows in plain sentences | ✓ | 05 | Partially implemented |
 | TUI-036 | Grouped reads and searches |  | 05 | Planned |
 | TUI-037 | Detail view | ✓ | 07 | Planned |
 | TUI-038 | Styled prompt cards |  | 13 | Deferred |
@@ -97,9 +97,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** Replay against golden screen and scrollback
   (interaction scenarios 3 and 11); PTY script.
 - **Stage.** 05 · **Status.** Partially implemented: statements 1 to 4
-  hold for the `axio-term` renderer under replay. Nothing links it yet,
-  so the CLI has no interactive mode, and no pseudo-terminal script
-  exists. Evidence: `crates/axio-term/tests/replay.rs` (`streaming`, `tools`,
+  hold for the `axio-term` renderer under replay. `axio` with no
+  arguments in a terminal draws its interactive session with it, and
+  pseudo-terminal tests drive that session, but they check its
+  transcript and exits rather than statements 1 to 4. Evidence:
+  `tests/cli/interactive.rs`
+  (`a_prompt_gets_the_scripted_answer_and_the_session_is_recorded`),
+  `crates/axio-term/tests/replay.rs` (`streaming`, `tools`,
   `resize`, which check every fixture's earlier shell output and the
   sequences written), `crates/axio-term/src/inline/tests.rs`
   (`finished_lines_are_committed_once_in_order`,
@@ -327,15 +331,20 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   sets no title, progress or colours yet, and full-screen views do not
   exist. Windows console modes and code pages are saved and restored, but
   no Windows pseudo console test exists, so statement 3 is untested.
-  Nothing links the package yet. Evidence: `crates/axio-term/tests/pty.rs`
+  A termination signal that arrives while a restore is under way
+  restores again from its handler. The interactive session restores the
+  terminal after Ctrl+D and Ctrl+C twice, checked after every exit in
+  its own pseudo-terminal tests. Evidence: `crates/axio-term/tests/pty.rs`
   (`ctrl_d_and_ctrl_c_twice_exit_and_restore`,
   `termination_signals_restore_the_terminal_and_end_the_process`,
+  `a_signal_while_the_terminal_restores_still_restores_it`,
   `a_panic_restores_the_terminal`,
   `ctrl_z_suspends_with_the_terminal_restored_and_fg_resumes_the_draft`,
   `after_sigkill_the_next_launch_resets_the_modes_left_behind`) and
   `crates/axio-term/src/terminal/tests.rs`
   (`the_restore_sequence_resets_every_mode_axio_sets`,
-  `raw_mode_turns_off_echo_line_editing_and_key_signals_but_not_output`).
+  `raw_mode_turns_off_echo_line_editing_and_key_signals_but_not_output`)
+  and `tests/cli/interactive.rs`.
   · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-012 · Unicode width handling
@@ -452,8 +461,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   for `axio-term` in a pseudo-terminal test, where Ctrl+Z restores the
   terminal before stopping, and `fg` enters raw mode again and redraws
   the draft. SIGTSTP from another process takes the same path, through
-  the same handler. Running work belongs to
-  the host, and nothing links the package yet. Evidence:
+  the same handler. The interactive session suspends on Ctrl+Z through
+  it; commands the session started keep running while it is stopped,
+  and no test suspends the session itself. Evidence:
   `crates/axio-term/tests/pty.rs`
   (`ctrl_z_suspends_with_the_terminal_restored_and_fg_resumes_the_draft`).
   · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
@@ -479,8 +489,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   (interaction scenarios 4 and 5).
 - **Stage.** 05 · **Status.** Partially implemented: the control state machine
   in `axio-term` gives each key its meaning in every state, and
-  statement 3 holds for it. Statements 1 and 2 need the host to act on
-  its stop commands; the second Esc stops the turn within 1 s. Evidence:
+  statement 3 holds for it. The interactive session acts on its
+  commands: Esc stops a running command's process tree and the turn goes
+  on, a second Esc within 1 s stops the turn, and Ctrl+C stops the turn
+  and its command. Statement 2 holds with that 1 s window. Statement 1's
+  100 ms budget is not measured, Ctrl+C during a turn has no
+  pseudo-terminal test, and there are no delegated agents yet. Evidence:
+  `tests/cli/interactive.rs`
+  (`escape_stops_a_running_command_and_the_turn_goes_on`,
+  `an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),
   `crates/axio-term/src/control/tests.rs`
   (`ctrl_c_stops_work_clears_the_draft_and_exits_on_a_second_press`,
   `escape_backs_out_one_layer`, `ctrl_d_exits_only_with_an_empty_draft`,
@@ -506,8 +523,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** PTY script (interaction scenario 1).
 - **Stage.** 05 · **Status.** Partially implemented: raw mode starts without
   flushing input, and keys typed while Axio works stay in the draft in
-  order. The statements need the interactive CLI, which does not use the
-  package yet. Evidence: `crates/axio-term/src/control/tests.rs`
+  order. The interactive session starts its worker, runtime and session
+  log only at the first prompt, so statement 3 holds; no launch-timing
+  or 200-launch script measures statements 1 and 2 yet. Evidence:
+  `crates/axio-term/src/control/tests.rs`
   (`keys_typed_while_busy_stay_in_order_and_steer_or_queue`).
   · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
@@ -601,12 +620,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      sent in full.
 - **Verification.** Unit test of the paste decoder; replay.
 - **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3 hold
-  for `axio-term`. Pastes also go to the draft while a prompt is open.
-  Nothing links the package yet. Evidence:
+  for `axio-term`. Pastes also go to the draft while a prompt is open,
+  which the interactive session's approvals rely on. A paste whose end
+  never arrives keeps at most 1 MiB and gives way to Ctrl+C next to a
+  500 ms pause. Evidence:
   `crates/axio-term/src/editor/tests.rs`
   (`a_pasted_newline_is_a_line_break`,
   `a_large_paste_is_one_placeholder_that_expands_on_take`),
-  `crates/axio-term/src/input/tests.rs` (`bracketed_paste_is_literal_text`),
+  `crates/axio-term/src/input/tests.rs` (`bracketed_paste_is_literal_text`,
+  `an_unterminated_paste_gives_way_to_ctrl_c_next_to_a_pause`,
+  `a_paste_keeps_at_most_its_limit_and_still_finds_its_end`),
   `crates/axio-term/tests/keys.rs` (`legacy`) and
   `crates/axio-term/tests/pty.rs`
   (`pastes_never_send_and_large_pastes_are_placeholders`).
@@ -833,7 +856,21 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   4. A binary change shows size and hash instead of content.
 - **Verification.** Unit test; replay; PTY script (interaction
   scenarios 7 and 17).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+- **Stage.** 05 · **Status.** Partially implemented: in the interactive
+  session a proposed edit or write shows its path, `+N −M` counts and
+  numbered rows with their signs and three lines of context, so
+  statement 1 holds. An applied change shows the same rows in the
+  transcript, folded after 20. A diff that does not fit beside the
+  editor goes to the transcript whole before the approval opens. Signs
+  are text, so they remain without colour, but no test runs a diff with
+  `NO_COLOR`. Word-level highlights, the `d` review (statement 3) and
+  size and hash for binary files (statement 4) are not built; the file
+  tools refuse binary files before any diff. Evidence:
+  `tests/cli/interactive.rs`
+  (`an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`) and
+  `src/interactive/wording/tests.rs`
+  (`diff_rows_number_each_line_and_keep_its_sign`).
+  · **Docs.** [Review and permission](../interaction.md#review-and-permission)
 
 ## TUI-035 · Activity rows in plain sentences
 
@@ -851,7 +888,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. A failure row names the failure, its reason and the next key.
   3. Stack traces and raw payloads never appear in the transcript.
 - **Verification.** Unit test of the wording function; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented: the interactive
+  session words every call row in one module, present tense while it
+  runs and past tense with counts when done, such as `Edited notes.txt
+  +1 −1` and `Ran cargo test · done in 4.2 s`, so statement 1 holds for
+  the four tools. A failed call names the call and shows the tool's
+  message below it. Grouping, elapsed time while running, the next key
+  in failure rows and the redacted local record are not built. Evidence:
+  `src/interactive/wording/tests.rs`
+  (`each_tool_has_running_done_and_approval_wording`).
+  · **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## TUI-036 · Grouped reads and searches
 
@@ -1228,8 +1274,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. On a 256-colour terminal, no truecolour sequence is written.
 - **Verification.** Replay (interaction scenario 17); manual check.
 - **Stage.** 05 · **Status.** Partially implemented: for the renderer,
-  statements 2 and 3 hold, and statement 1 holds except for diff signs,
-  since diffs are not built. The renderer never writes more than the
+  statements 2 and 3 hold, and statement 1 holds; the interactive
+  session's diff signs are text, so they remain without colour, though
+  no test runs a diff with `NO_COLOR`. The renderer never writes more than the
   eight base colours. Detecting unreadable colours needs the colour
   queries. Evidence: `crates/axio-term/src/style.rs`
   (`environment_selects_colours_and_plain_mode`), `crates/axio-term/src/inline/tests.rs`
@@ -1286,12 +1333,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. Nothing runs in either case.
 - **Verification.** Unit test; replay and PTY script (interaction
   scenario 9).
-- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 2 hold
-  for the control state machine, which also reports keys typed in the
-  300 ms before a prompt opened so the prompt can say so. Statement 3,
-  the prompt itself and its replay and pseudo-terminal scripts need the
-  host. Evidence: `crates/axio-term/src/control/tests.rs`
-  (`stray_input_never_answers_a_prompt`).
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3
+  hold for the interactive session's approvals. A pasted `y` and Enter,
+  and a key typed as the approval appears, go to the draft, the approval
+  says so, and nothing runs until a key after the guard answers. Keys
+  sent with a draft do not count as typed before a prompt. Questions and
+  setup prompts do not exist yet, and no replay script covers prompts.
+  Evidence: `crates/axio-term/src/control/tests.rs`
+  (`stray_input_never_answers_a_prompt`, `keys_sent_with_a_draft_are_not_stray`)
+  and `tests/cli/interactive.rs` (`stray_input_never_answers_an_approval`).
   · **Docs.** [No accidental answers](../interaction.md#review-and-permission)
 
 ## TUI-062 · Plain mode for screen readers and logs
@@ -1312,7 +1362,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   a screen reader.
 - **Stage.** 05 · **Status.** Partially implemented: statement 1 holds
   for the renderer, and statement 2 for a failed command and other
-  activity rows. Edits, approvals and the `--plain` flag are not built.
+  activity rows. Edits, approvals and the `--plain` flag are not built,
+  so the interactive session refuses `TERM=dumb` and points to `axio ask`.
   Evidence: `crates/axio-term/src/inline/tests.rs`
   (`plain_mode_prints_each_change_once_without_escape_sequences`) and
   `crates/axio-term/tests/replay.rs` (`plain`). · **Docs.** [Plain mode](../interaction.md#accessibility-and-terminal-compatibility)

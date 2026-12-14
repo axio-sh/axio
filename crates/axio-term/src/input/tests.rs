@@ -170,6 +170,70 @@ fn bracketed_paste_is_literal_text() {
 }
 
 #[test]
+fn an_unterminated_paste_gives_way_to_ctrl_c_next_to_a_pause() {
+    // A paste whose end never comes would hold every later key. Ctrl+C
+    // after it stalls ends it, and the text so far is the paste; part of
+    // an end marker is an unfinished sequence, which is removed.
+    let mut decoder = Decoder::new();
+    let mut events = Vec::new();
+    decoder.push(b"\x1b[200~abc\x1b[20", &mut events);
+    assert_eq!(decoder.wait_for(), Some(PASTE_TIMEOUT));
+    decoder.timeout(&mut events);
+    assert_eq!(events, []);
+    assert_eq!(decoder.wait_for(), None, "a stalled paste waits for keys");
+    decoder.push(b"\x03x", &mut events);
+    assert_eq!(events, [Event::Paste("abc".into()), ctrl('c'), char('x')]);
+
+    // So does Ctrl+C followed by a pause, however often it is pressed.
+    let mut decoder = Decoder::new();
+    let mut events = Vec::new();
+    decoder.push(b"\x1b[200~typed\x03\x03", &mut events);
+    assert_eq!(events, []);
+    assert_eq!(decoder.wait_for(), Some(PASTE_TIMEOUT));
+    decoder.timeout(&mut events);
+    assert_eq!(events, [Event::Paste("typed".into()), ctrl('c')]);
+    assert_eq!(decoder.wait_for(), None);
+
+    // Within a paste that keeps arriving, Ctrl+C is pasted text, which
+    // is removed like any control, and text after a stall carries the
+    // paste on to its end.
+    assert_eq!(
+        split(b"\x1b[200~a\x03b\x1b[201~"),
+        [Event::Paste("ab".into())]
+    );
+    let mut decoder = Decoder::new();
+    let mut events = Vec::new();
+    decoder.push(b"\x1b[200~a", &mut events);
+    decoder.timeout(&mut events);
+    decoder.push(b"b", &mut events);
+    assert_eq!(decoder.wait_for(), Some(PASTE_TIMEOUT));
+    decoder.push(b"\x03c\x1b[201~", &mut events);
+    assert_eq!(events, [Event::Paste("abc".into())]);
+}
+
+#[test]
+fn a_paste_keeps_at_most_its_limit_and_still_finds_its_end() {
+    let mut decoder = Decoder::new();
+    let mut events = Vec::new();
+    decoder.push(b"\x1b[200~", &mut events);
+    let chunk = [b'a'; 4096];
+    for _ in 0..(PASTE_LIMIT / chunk.len() + 2) {
+        decoder.push(&chunk, &mut events);
+    }
+    assert!(
+        decoder.paste.len() <= PASTE_LIMIT,
+        "{}",
+        decoder.paste.len()
+    );
+    decoder.push(b"\x1b[201~x", &mut events);
+    let [Event::Paste(text), key] = &events[..] else {
+        panic!("{} events", events.len());
+    };
+    assert_eq!(text.len(), PASTE_LIMIT);
+    assert_eq!(*key, char('x'));
+}
+
+#[test]
 fn replies_are_not_keys() {
     assert_eq!(
         split(b"\x1b[?1u\x1b[?62;22c"),

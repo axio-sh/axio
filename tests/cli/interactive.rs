@@ -1,0 +1,692 @@
+//! `axio` with no arguments, run in a pseudo-terminal: typing a prompt,
+//! approving and declining a change, stray input, stopping a command and
+//! each way out. The test process plays the terminal: it answers the
+//! session's device attributes query as a terminal without the kitty
+//! keyboard protocol would, tracks the modes the session sets, and
+//! checks the terminal's settings and modes after every exit. Nothing
+//! here touches the terminal the tests run in: each session runs in its
+//! own process group on a new pseudo-terminal, in a private workspace.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::{ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace, fixture, spawning, start};
+
+/// Bounds every wait for something the session should already be doing.
+const WATCHDOG: Duration = Duration::from_secs(20);
+const COLS: u16 = 80;
+const ROWS: u16 = 30;
+/// Keys typed this long after a prompt appears answer it.
+const AFTER_GUARD: Duration = Duration::from_millis(400);
+
+// ---- The terminal ---------------------------------------------------------
+
+/// The modes the session's output sets, and the answers it is owed.
+#[derive(Default)]
+struct Model {
+    /// Private modes explicitly set (true) or reset (false).
+    modes: Vec<(u16, bool)>,
+    state: State,
+    params: Vec<u8>,
+    replies: Vec<u8>,
+}
+
+#[derive(Default, PartialEq)]
+enum State {
+    #[default]
+    Ground,
+    Escape,
+    Csi,
+}
+
+impl Model {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match (&self.state, byte) {
+                (_, 0x18) => self.state = State::Ground,
+                (_, 0x1b) => self.state = State::Escape,
+                (State::Escape, b'[') => {
+                    self.state = State::Csi;
+                    self.params.clear();
+                }
+                (State::Escape, _) => self.state = State::Ground,
+                (State::Csi, 0x40..=0x7e) => {
+                    self.state = State::Ground;
+                    let params = std::mem::take(&mut self.params);
+                    self.dispatch(&params, byte);
+                }
+                (State::Csi, _) => self.params.push(byte),
+                (State::Ground, _) => {}
+            }
+        }
+    }
+
+    fn dispatch(&mut self, params: &[u8], last: u8) {
+        match (params.first(), last) {
+            (Some(b'?'), b'h' | b'l') => {
+                let text = std::str::from_utf8(&params[1..]).unwrap_or("");
+                if let Ok(mode) = text.split(';').next().unwrap_or("").parse::<u16>() {
+                    self.modes.retain(|&(set, _)| set != mode);
+                    self.modes.push((mode, last == b'h'));
+                }
+            }
+            (None, b'c') => self.replies.extend(b"\x1b[?62;22c"),
+            _ => {}
+        }
+    }
+
+    fn mode(&self, mode: u16) -> Option<bool> {
+        self.modes
+            .iter()
+            .find(|&&(set, _)| set == mode)
+            .map(|&(_, on)| on)
+    }
+
+    /// Bracketed paste and synchronized output off and autowrap on: as
+    /// before launch.
+    fn assert_restored(&self) {
+        assert_eq!(self.mode(2004), Some(false), "bracketed paste");
+        assert_ne!(self.mode(2026), Some(true), "synchronized output");
+        assert_ne!(self.mode(7), Some(false), "autowrap");
+    }
+}
+
+/// A new pseudo-terminal with the system's default settings. Its
+/// descriptors close on exec, and are made so under the spawn lock, so
+/// no other test's child keeps a copy.
+fn open() -> (File, OwnedFd) {
+    let _spawning = spawning();
+    let mut size = libc::winsize {
+        ws_row: ROWS,
+        ws_col: COLS,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: valid out-pointers; the descriptors are owned below. Some
+    // systems declare the size as mutable and others as constant, which a
+    // raw mutable pointer satisfies on both.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut size,
+        )
+    };
+    assert_eq!(result, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: openpty returned two new descriptors that nothing else owns.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    // SAFETY: fcntl on owned descriptors.
+    unsafe {
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    (master, slave)
+}
+
+/// The settings that raw mode changes, comparable. PENDIN is left out:
+/// the kernel sets it when canonical mode returns, to retype input.
+fn settings(fd: &OwnedFd) -> ([libc::tcflag_t; 4], Vec<libc::cc_t>) {
+    let mut termios = std::mem::MaybeUninit::uninit();
+    // SAFETY: tcgetattr fills the struct when it succeeds.
+    let termios = unsafe {
+        assert_eq!(libc::tcgetattr(fd.as_raw_fd(), termios.as_mut_ptr()), 0);
+        termios.assume_init()
+    };
+    let flags = [
+        termios.c_iflag,
+        termios.c_oflag,
+        termios.c_cflag,
+        termios.c_lflag & !libc::PENDIN,
+    ];
+    (flags, termios.c_cc.to_vec())
+}
+
+// ---- The session ----------------------------------------------------------
+
+/// `axio` with no arguments in a pseudo-terminal. Dropping it kills the
+/// session and its process group if it still runs.
+struct Session {
+    master: File,
+    /// Kept open so the settings can be read after the session exits.
+    slave: OwnedFd,
+    child: Child,
+    screen: vt100::Parser,
+    model: Model,
+    /// The settings before the session started.
+    before: ([libc::tcflag_t; 4], Vec<libc::cc_t>),
+    status: Option<ExitStatus>,
+}
+
+impl Session {
+    fn start(workspace: &Workspace, script: Option<&Path>) -> Session {
+        let (master, slave) = open();
+        let before = settings(&slave);
+        let io = || Stdio::from(slave.try_clone().unwrap());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
+        command
+            .current_dir(workspace.work())
+            .env("AXIO_DIR", workspace.data())
+            // A developer's own key, model or endpoint must never reach a test.
+            .env_remove(SCRIPT)
+            .env_remove(MODEL)
+            .env_remove(ENDPOINT)
+            .env_remove(KEY_VARIABLE)
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR")
+            .stdin(io())
+            .stdout(io())
+            .stderr(io());
+        if let Some(script) = script {
+            command.env(SCRIPT, script);
+        }
+        // SAFETY: setpgid is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = start(&mut command);
+        drop(command);
+        let mut session = Session {
+            master,
+            slave,
+            child,
+            screen: vt100::Parser::new(
+                NonZeroU16::new(ROWS).unwrap(),
+                NonZeroU16::new(COLS).unwrap(),
+                1_000,
+            ),
+            model: Model::default(),
+            before,
+            status: None,
+        };
+        session.until("the editor", |screen| screen.contains("Ask Axio"));
+        assert_ne!(settings(&session.slave), session.before, "raw mode");
+        assert_eq!(session.model.mode(2004), Some(true), "bracketed paste");
+        session
+    }
+
+    /// Reads what the session wrote, answering its queries.
+    fn pump(&mut self) {
+        let mut buffer = [0; 4096];
+        loop {
+            match self.master.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(count) => {
+                    let bytes = &buffer[..count];
+                    self.screen.process(bytes);
+                    self.model.feed(bytes);
+                    let replies = std::mem::take(&mut self.model.replies);
+                    if !replies.is_empty() {
+                        self.send(&replies);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                // Linux reports EIO once no process holds the other side.
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => return,
+                Err(error) => panic!("reading the terminal: {error}"),
+            }
+        }
+    }
+
+    /// Writes input, reading output whenever the input queue is full.
+    fn send(&mut self, mut bytes: &[u8]) {
+        let deadline = Instant::now() + WATCHDOG;
+        while !bytes.is_empty() {
+            match self.master.write(bytes) {
+                Ok(count) => bytes = &bytes[count..],
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "the session stopped reading");
+                    self.pump();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("writing to the terminal: {error}"),
+            }
+        }
+    }
+
+    /// The visible screen and the scrollback above it.
+    fn contents(&mut self) -> String {
+        let screen = self.screen.screen_mut();
+        screen.set_scrollback(usize::MAX);
+        let back = screen.scrollback();
+        let mut rows = Vec::new();
+        for offset in (1..=back).rev() {
+            screen.set_scrollback(offset);
+            rows.extend(screen.rows(0, COLS).next());
+        }
+        screen.set_scrollback(0);
+        rows.extend(screen.rows(0, COLS));
+        rows.join("\n")
+    }
+
+    /// Waits until `done` holds for the contents, reading output meanwhile.
+    fn until(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + WATCHDOG;
+        loop {
+            self.pump();
+            let contents = self.contents();
+            if done(&contents) {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                self.status = Some(status);
+                self.pump();
+                let contents = self.contents();
+                if done(&contents) {
+                    return;
+                }
+                panic!("the session exited ({status}) before {what}:\n{contents}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}:\n{contents}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn shows(&mut self, text: &str) {
+        self.until(text, |contents| contents.contains(text));
+    }
+
+    /// Waits for the turn to end: the footer's stop hint goes away.
+    fn idle(&mut self) {
+        self.until("the turn to end", |contents| {
+            !contents.contains("Esc stops")
+        });
+    }
+
+    fn type_until(&mut self, bytes: &[u8], expect: &str) {
+        self.send(bytes);
+        self.shows(expect);
+    }
+
+    /// Waits for the session to exit, then checks that the terminal's
+    /// settings and modes are back as they were.
+    fn exit(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + WATCHDOG;
+        let status = loop {
+            self.pump();
+            if let Some(status) = self.status.or(self.child.try_wait().unwrap()) {
+                self.pump();
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the session did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        self.status = Some(status);
+        assert_eq!(settings(&self.slave), self.before, "terminal settings");
+        self.model.assert_restored();
+        status
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.status.is_none() && self.child.try_wait().ok().flatten().is_none() {
+            let group = -(self.child.id() as libc::pid_t);
+            // SAFETY: signals the process group this session started.
+            unsafe { libc::kill(group, libc::SIGKILL) };
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// The records of the one session log in the workspace's data folder.
+fn session_log(workspace: &Workspace) -> Vec<Value> {
+    let dir = workspace.data().join("sessions");
+    let logs: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    let [log] = &logs[..] else {
+        panic!("expected one session log: {logs:?}");
+    };
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// A script that reads notes.txt, edits it, then answers.
+fn edit_script(workspace: &Workspace) -> PathBuf {
+    workspace.put("work/notes.txt", "a draft\n");
+    workspace.put(
+        "edit.json",
+        r#"{"replies": [
+            [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+            [{"tool_call": {"id": "edit-1", "name": "edit_file", "arguments": {"path": "notes.txt", "old_text": "draft", "new_text": "final"}}}],
+            [{"text": "Done.\n"}]
+        ]}"#,
+    );
+    workspace.0.join("edit.json")
+}
+
+/// The proposed edit, as the approval shows it.
+const PROPOSAL: &str = "Edit notes.txt · +1 −1";
+
+// ---- Tests ----------------------------------------------------------------
+
+#[test]
+fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
+    let workspace = Workspace::new();
+    let (mut master, slave) = open();
+    let before = settings(&slave);
+    let terminal = || Stdio::from(slave.try_clone().unwrap());
+    let run = |stdin: Stdio, stdout: Stdio| {
+        start(
+            Command::new(env!("CARGO_BIN_EXE_axio"))
+                .current_dir(workspace.work())
+                .env("AXIO_DIR", workspace.data())
+                .env_remove(MODEL)
+                .env_remove(ENDPOINT)
+                .env_remove(KEY_VARIABLE)
+                .env(SCRIPT, fixture("answer.json"))
+                .stdin(stdin)
+                .stdout(stdout)
+                .stderr(Stdio::piped()),
+        )
+    };
+
+    let output = run(terminal(), Stdio::piped()).wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("Axio\n\nUsage: axio"));
+    assert_eq!(settings(&slave), before, "no raw mode");
+
+    // The usage is longer than some systems' terminal buffers, so it is
+    // read while the child runs.
+    let mut child = run(Stdio::null(), terminal());
+    let mut shown = Vec::new();
+    let deadline = Instant::now() + WATCHDOG;
+    let status = loop {
+        let mut buffer = [0; 4096];
+        match master.read(&mut buffer) {
+            Ok(count) => shown.extend_from_slice(&buffer[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "the usage did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("reading the terminal: {error}"),
+        }
+    };
+    let _ = master.read_to_end(&mut shown);
+    assert!(status.success());
+    let mut stderr = Vec::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    assert!(stderr.is_empty());
+    assert!(
+        String::from_utf8_lossy(&shown).contains("Usage: axio"),
+        "{shown:?}"
+    );
+    assert_eq!(settings(&slave), before, "no raw mode");
+    assert!(!workspace.data().exists());
+}
+
+#[test]
+fn a_prompt_gets_the_scripted_answer_and_the_session_is_recorded() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"Say hello", "› Say hello");
+    session.type_until(b"\r", "Hello from the script.");
+    session.shows("Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["session", "prompt", "commit", "item", "commit"]);
+    assert_eq!(records[1]["body"]["text"], "Say hello");
+    assert_eq!(records[3]["body"]["type"], "message");
+    assert_eq!(records[3]["body"]["text"], "Hello from the script.\n");
+}
+
+#[test]
+fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    let contents = session.contents();
+    assert!(contents.contains("1 - a draft"), "{contents}");
+    assert!(contents.contains("1 + a final"), "{contents}");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+    session.shows("Edited notes.txt");
+    session.idle();
+    // Ctrl+C on an empty idle draft warns, and a second press exits.
+    session.type_until(b"\x03", "Press Ctrl+C again to exit");
+    session.send(b"\x03");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let result = records
+        .iter()
+        .find(|record| record["body"]["call_id"] == "edit-1" && record["body"]["status"] == "done")
+        .expect("the edit's result");
+    assert!(
+        result["body"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("+a final"),
+        "{result}"
+    );
+}
+
+#[test]
+fn declining_an_edit_changes_nothing_and_tells_the_model() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let notes = workspace.work().join("notes.txt");
+    let before = fs::metadata(&notes).unwrap();
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"n", "Done.");
+    session.shows("Declined: edit notes.txt");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let after = fs::metadata(&notes).unwrap();
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(after.ino(), before.ino());
+    let names: Vec<_> = fs::read_dir(workspace.work())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["notes.txt"], "no temporary file is left");
+    let records = session_log(&workspace);
+    let result = records
+        .iter()
+        .find(|record| {
+            record["body"]["call_id"] == "edit-1" && record["body"]["type"] == "tool_result"
+        })
+        .expect("the edit's result");
+    assert_eq!(result["body"]["status"], "not_run");
+    assert!(
+        result["body"]["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("Declined"),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_file_that_changes_while_its_edit_waits_withdraws_the_approval() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    workspace.put("work/notes.txt", "a draft\nmore\n");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(
+        b"y",
+        "notes.txt changed since this edit was proposed. Nothing was written.",
+    );
+    session.shows("Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\nmore\n");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let result = records
+        .iter()
+        .find(|record| {
+            record["body"]["call_id"] == "edit-1" && record["body"]["type"] == "tool_result"
+        })
+        .expect("the edit's result");
+    assert_eq!(result["body"]["status"], "failed");
+}
+
+#[test]
+fn stray_input_never_answers_an_approval() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    // A key typed as the prompt appears goes to the draft, and the
+    // prompt says so.
+    session.type_until(b"y", "went to the draft");
+    session.shows("› y");
+    // So does a paste, whenever it comes.
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"\x1b[200~y\r\x1b[201~", "› yy");
+    let contents = session.contents();
+    assert!(contents.contains(PROPOSAL), "still open:\n{contents}");
+    assert!(!contents.contains("Done."), "{contents}");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+
+    session.type_until(b"n", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    // The draft survived the prompt.
+    session.shows("› yy");
+    session.idle();
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn escape_stops_a_running_command_and_the_turn_goes_on() {
+    // Nested so the folder never fits one row, wherever the temporary
+    // folder is.
+    let outer = Workspace::new();
+    let workspace = Workspace(outer.0.join("nested-".repeat(12)));
+    fs::create_dir_all(workspace.work()).unwrap();
+    workspace.put(
+        "work/tree.sh",
+        "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nwait\n",
+    );
+    workspace.put(
+        "stop.json",
+        r#"{"replies": [
+            [{"tool_call": {"id": "tree", "name": "shell", "arguments": {"command": "sh tree.sh"}}}],
+            [{"text": "Carried on.\n"}]
+        ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("stop.json")));
+    session.type_until(b"Wait\r", "Run sh tree.sh");
+    // The approval names the folder the command runs in, shortened from
+    // the start to fit, and says that no sandbox contains it.
+    session.shows("no sandbox");
+    session.shows("…");
+    session.shows("/work");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    let pid_file = workspace.work().join("child.pid");
+    let deadline = Instant::now() + WATCHDOG;
+    while !pid_file.exists() {
+        assert!(Instant::now() < deadline, "the command did not start");
+        session.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sleeper: libc::pid_t = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    session.shows("Running sh tree.sh");
+
+    session.send(b"\x1b");
+    session.shows("Carried on.");
+    session.shows("stopped by you");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: probes a process id without signalling it.
+    while unsafe { libc::kill(sleeper, 0) } == 0 {
+        assert!(Instant::now() < deadline, "the command's child survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let result = records
+        .iter()
+        .find(|record| {
+            record["body"]["call_id"] == "tree" && record["body"]["type"] == "tool_result"
+        })
+        .expect("the command's result");
+    assert_eq!(result["body"]["status"], "failed");
+    assert!(
+        result["body"]["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("Stopped by the user"),
+        "{result}"
+    );
+}
+
+#[test]
+fn without_a_model_the_session_says_so_and_keeps_the_draft() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, None);
+    session.shows("No model is configured");
+    session.send(b"Say hello\r");
+    session.until("the notice again", |contents| {
+        contents.matches("No model is configured").count() == 2
+    });
+    session.shows("› Say hello");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().exists(), "no session without a model");
+}

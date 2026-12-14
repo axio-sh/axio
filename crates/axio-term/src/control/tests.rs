@@ -216,6 +216,28 @@ fn stray_input_never_answers_a_prompt() {
 }
 
 #[test]
+fn keys_sent_with_a_draft_are_not_stray() {
+    let time = clock();
+    let mut control = Control::new();
+    typed(&mut control, "Fix it", time.at(1_000));
+    assert_eq!(
+        key(&mut control, ENTER, time.at(1_000)),
+        [Command::Submit("Fix it".into())]
+    );
+    control.set_work(Work::Responding);
+    // The reply asks for approval at once; no key went to the draft.
+    control.open_prompt(time.at(1_100));
+    assert!(!control.guarded());
+    control.close();
+
+    // So with steering and queueing.
+    typed(&mut control, "and this", time.at(2_000));
+    key(&mut control, ENTER, time.at(2_000));
+    control.open_prompt(time.at(2_050));
+    assert!(!control.guarded());
+}
+
+#[test]
 fn escape_and_ctrl_c_decline_a_prompt() {
     let time = clock();
     let mut control = Control::new();

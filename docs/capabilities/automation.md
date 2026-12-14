@@ -124,8 +124,9 @@ permission modes keep working names until the first terminal release.
   `interrupting_a_command_stops_its_process_tree_and_still_reports` and
   `interrupting_a_streaming_reply_exits_130_with_a_result` for 130,
   `provider_errors_are_reported_in_one_line_with_exit_code_1` for
-  provider failures, and `no_arguments_and_help_show_the_same_usage` for the codes in
-  the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
+  provider failures, and
+  `no_arguments_without_a_terminal_and_help_show_the_same_usage` for the
+  codes in the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
   for 130).
   · **Docs.** [Interruption](../architecture.md#interruption)
 
@@ -328,8 +329,12 @@ permission modes keep working names until the first terminal release.
      command.
 - **Verification.** Unit test
 - **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
-  hold on main. Evidence: `tests/cli.rs` (`version_matches_the_package`,
-  `no_arguments_and_help_show_the_same_usage`). · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+  hold on main; with a terminal on both stdin and stdout, no arguments
+  open the interactive session instead. Evidence: `tests/cli.rs`
+  (`version_matches_the_package`,
+  `no_arguments_without_a_terminal_and_help_show_the_same_usage`) and
+  `tests/cli/interactive.rs`
+  (`no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals`). · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## AUT-012 · Line-delimited JSON RPC mode
 

@@ -34,7 +34,7 @@ const SYNTAX: Syntax = if cfg!(windows) {
 /// may take to write.
 const FINISH_LIMIT: Duration = Duration::from_secs(1);
 /// How long commands may take to stop once the run is over.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 struct Options {
     help: bool,
@@ -295,27 +295,10 @@ impl Run {
 
         let (mut code, message) = match ended.outcome {
             Ok(()) => (0, None),
-            Err(Stop::Cancelled) => (130, Some("Interrupted.".to_string())),
+            Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, &self.provider))),
             Err(Stop::Output) if host.out.broken => (1, None),
             Err(Stop::Output) if host.session_error.is_some() => (1, None),
-            Err(Stop::Output) => (1, Some("Could not write the response.".into())),
-            Err(Stop::Provider) => (
-                1,
-                Some(
-                    self.provider
-                        .failure()
-                        .unwrap_or_else(|| "Provider failed.".into()),
-                ),
-            ),
-            Err(Stop::StepLimit) => (
-                1,
-                Some(format!(
-                    "Reached the step limit of {STEP_LIMIT} requests; the last reply still \
-                     called tools."
-                )),
-            ),
-            Err(Stop::Tool) => (1, Some("A tool could not run.".into())),
-            Err(Stop::Input) => (1, Some("Could not read stdin.".into())),
+            Err(stop) => (1, Some(stopped(stop, &self.provider))),
         };
         let mut error = message.clone();
         if let Some(problem) = &host.session_error {
@@ -352,6 +335,42 @@ impl Run {
             }
         }
         code
+    }
+}
+
+/// Why a turn stopped, for the user.
+pub(crate) fn stopped(stop: Stop, provider: &Provider) -> String {
+    match stop {
+        Stop::Cancelled => "Interrupted.".into(),
+        Stop::Output => "Could not write the response.".into(),
+        Stop::Provider => provider
+            .failure()
+            .unwrap_or_else(|| "Provider failed.".into()),
+        Stop::StepLimit => format!(
+            "Reached the step limit of {STEP_LIMIT} requests; the last reply still called tools."
+        ),
+        Stop::Tool => "A tool could not run.".into(),
+        Stop::Input => "Could not read stdin.".into(),
+    }
+}
+
+/// What the user and the model are told about a call the rules refused.
+/// A call that needs approval is refused only where no one can answer.
+pub(crate) fn refusal(call_id: &str, tool: &str, verdict: &Verdict) -> (String, String) {
+    let reason = &verdict.reason;
+    if verdict.decision == Decision::Deny {
+        (
+            format!("Refused {tool} ({call_id}): {reason}."),
+            format!("Refused: {reason}. Do not try the same call again."),
+        )
+    } else {
+        (
+            format!("Refused {tool} ({call_id}): {reason}, and a headless run cannot ask."),
+            format!(
+                "Refused: {reason}, and this run cannot ask the user. Do not try the same \
+                 call again; continue without it, or say which approval the task needs."
+            ),
+        )
     }
 }
 
@@ -398,7 +417,12 @@ fn answer(
 
 /// Decides one call. A file call whose path cannot be resolved returns
 /// the failure the tool would report.
-fn gate(rules: &Rules, files: &Files, name: &str, arguments: &str) -> Result<Verdict, String> {
+pub(crate) fn gate(
+    rules: &Rules,
+    files: &Files,
+    name: &str,
+    arguments: &str,
+) -> Result<Verdict, String> {
     let arguments: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
     let verdict = match name {
@@ -508,20 +532,7 @@ impl Host<'_> {
     /// Reports a refusal to the user and returns what the model is told.
     fn refuse(&mut self, call_id: String, tool: String, verdict: Verdict) -> String {
         let reason = &verdict.reason;
-        let (user, model) = if verdict.decision == Decision::Deny {
-            (
-                format!("Refused {tool} ({call_id}): {reason}."),
-                format!("Refused: {reason}. Do not try the same call again."),
-            )
-        } else {
-            (
-                format!("Refused {tool} ({call_id}): {reason}, and a headless run cannot ask."),
-                format!(
-                    "Refused: {reason}, and this run cannot ask the user. Do not try the same \
-                     call again; continue without it, or say which approval the task needs."
-                ),
-            )
-        };
+        let (user, model) = refusal(&call_id, &tool, &verdict);
         if self.json {
             let _ = self.out.line(&json!({
                 "type": "tool.refused",

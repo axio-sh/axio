@@ -16,7 +16,7 @@ const MODEL_VARIABLE: &str = "AXIO_MODEL";
 /// working name.
 const ENDPOINT_VARIABLE: &str = "AXIO_OPENAI_ENDPOINT";
 
-const NO_MODEL: &str = "No model is configured. Choose one with --model or AXIO_MODEL, and put \
+pub(crate) const NO_MODEL: &str = "No model is configured. Choose one with --model or AXIO_MODEL, and put \
                         an API key in OPENAI_API_KEY.";
 
 /// The longest model id accepted.

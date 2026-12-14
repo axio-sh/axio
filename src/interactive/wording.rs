@@ -1,0 +1,228 @@
+//! What the session says about tool calls: approval titles, activity
+//! rows in the present tense while a call runs and the past tense when it
+//! is done, and diffs as numbered rows. One place words them all.
+
+use std::time::Duration;
+
+use axio_runtime::files::{self, Preview};
+use axio_runtime::shell;
+use serde_json::Value;
+
+#[cfg(test)]
+mod tests;
+
+/// One tool call, with the arguments the wording needs.
+#[derive(Clone, Debug)]
+pub(super) struct Call {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) arguments: String,
+    /// The `path` of a file call, as the model wrote it.
+    path: Option<String>,
+    /// The `command` of a shell call.
+    command: Option<String>,
+}
+
+impl Call {
+    pub(super) fn new(id: &str, name: &str, arguments: &str) -> Call {
+        let parsed: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+        let text = |key: &str| parsed.get(key).and_then(Value::as_str).map(str::to_owned);
+        Call {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+            path: text("path"),
+            command: text("command"),
+        }
+    }
+
+    pub(super) fn is_shell(&self) -> bool {
+        self.name == shell::NAME
+    }
+
+    /// The file a file call names, or the tool when it names none.
+    pub(super) fn path(&self) -> &str {
+        self.path.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The command's first line, which stands for it in rows.
+    fn command(&self) -> &str {
+        let command = self.command.as_deref().unwrap_or("a command").trim();
+        command.lines().next().unwrap_or(command)
+    }
+
+    /// The whole command line, when it has more than one line.
+    pub(super) fn command_lines(&self) -> Vec<&str> {
+        match self.command.as_deref().map(str::trim) {
+            Some(command) if command.lines().nth(1).is_some() => command.lines().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// What the call does, lower case, as in `Declined: edit notes.txt`.
+pub(super) fn action(call: &Call) -> String {
+    match call.name.as_str() {
+        files::READ => format!("read {}", call.path()),
+        files::EDIT => format!("edit {}", call.path()),
+        files::WRITE => format!("write {}", call.path()),
+        shell::NAME => format!("run {}", call.command()),
+        name => format!("use {name}"),
+    }
+}
+
+/// The title of an approval: the action and, for a change, its counts.
+pub(super) fn proposal(call: &Call, preview: Option<&Preview>) -> String {
+    let path = call.path();
+    match (call.name.as_str(), preview) {
+        (files::EDIT, Some(preview)) => format!("Edit {path} · {}", counts(preview)),
+        (files::WRITE, Some(preview)) if preview.before.is_none() => {
+            format!("Create {path} · +{}", preview.added)
+        }
+        (files::WRITE, Some(preview)) => format!("Write {path} · {}", counts(preview)),
+        (files::READ, _) => format!("Read {path}"),
+        (shell::NAME, _) => format!("Run {}", call.command()),
+        _ => format!("Use {}", call.name),
+    }
+}
+
+/// The row while a call runs.
+pub(super) fn running(call: &Call) -> String {
+    match call.name.as_str() {
+        files::READ => format!("Reading {}", call.path()),
+        files::EDIT => format!("Editing {}", call.path()),
+        files::WRITE => format!("Writing {}", call.path()),
+        shell::NAME => format!("Running {}", call.command()),
+        name => format!("Using {name}"),
+    }
+}
+
+/// The row once a file call succeeded.
+pub(super) fn done(call: &Call, preview: Option<&Preview>) -> String {
+    let path = call.path();
+    match (call.name.as_str(), preview) {
+        (files::EDIT, Some(preview)) => format!("Edited {path} {}", counts(preview)),
+        (files::WRITE, Some(preview)) if preview.before.is_none() => {
+            format!("Created {path} +{}", preview.added)
+        }
+        (files::WRITE, Some(preview)) => format!("Wrote {path} {}", counts(preview)),
+        (files::EDIT, None) => format!("Edited {path}"),
+        (files::WRITE, None) => format!("Wrote {path}"),
+        (files::READ, _) => format!("Read {path}"),
+        _ => format!("Used {}", call.name),
+    }
+}
+
+/// The row once a command ended. `stopped` when the user stopped it.
+pub(super) fn ran(call: &Call, elapsed: Duration, ok: bool, stopped: bool) -> String {
+    let elapsed = seconds(elapsed);
+    let how = if stopped {
+        format!("stopped by you after {elapsed}")
+    } else if ok {
+        format!("done in {elapsed}")
+    } else {
+        format!("failed after {elapsed}")
+    };
+    format!("Ran {} · {how}", call.command())
+}
+
+/// The row when a call could not run. The failure goes below it.
+pub(super) fn failed(call: &Call) -> String {
+    format!("Could not {}", action(call))
+}
+
+/// The row when a call the user approved changed before it ran.
+pub(super) fn withdrawn(call: &Call) -> String {
+    format!(
+        "{} changed since this edit was proposed. Nothing was written.",
+        call.path()
+    )
+}
+
+fn counts(preview: &Preview) -> String {
+    format!("+{} −{}", preview.added, preview.removed)
+}
+
+fn seconds(elapsed: Duration) -> String {
+    format!("{:.1} s", elapsed.as_secs_f64())
+}
+
+/// How a diff row is shown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Shade {
+    Context,
+    Added,
+    Removed,
+    Note,
+    /// A path, shortened from the start when it does not fit.
+    Path,
+}
+
+/// The rows of a unified diff from [`Preview::diff`]: a line number, the
+/// sign and the text, as `   1 - a draft`. The file names and hunk
+/// header become line numbers.
+pub(super) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut rows = Vec::new();
+    for line in diff.lines() {
+        if line.starts_with("--- ") || line.starts_with("+++ ") {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix("@@ ") {
+            let mut numbers = header
+                .split(' ')
+                .filter_map(|range| range.get(1..)?.split(',').next()?.parse::<usize>().ok());
+            old = numbers.next().unwrap_or(1).max(1);
+            new = numbers.next().unwrap_or(1).max(1);
+            continue;
+        }
+        let (number, sign, shade) = match line.chars().next() {
+            Some('-') => {
+                old += 1;
+                (old - 1, '-', Shade::Removed)
+            }
+            Some('+') => {
+                new += 1;
+                (new - 1, '+', Shade::Added)
+            }
+            Some(' ') => {
+                old += 1;
+                new += 1;
+                (new - 1, ' ', Shade::Context)
+            }
+            _ => {
+                rows.push((line.to_owned(), Shade::Note));
+                continue;
+            }
+        };
+        rows.push((format!("{number:>4} {sign} {}", &line[1..]), shade));
+    }
+    rows
+}
+
+/// At most the last `count` lines of `text`.
+pub(super) fn tail(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let start = lines.len().saturating_sub(count);
+    lines[start..].join("\n")
+}
+
+/// A row that fits `cols`, keeping its end: `in …/project/work`.
+pub(super) fn shorten(row: &str, cols: usize) -> String {
+    if axio_term::width(row) <= cols {
+        return row.to_owned();
+    }
+    let (head, path) = row.split_once(' ').unwrap_or(("", row));
+    let room = cols.saturating_sub(axio_term::width(head) + 2);
+    let mut kept = 0;
+    let mut start = path.len();
+    for (index, c) in path.char_indices().rev() {
+        let width = axio_term::cluster_width(c.encode_utf8(&mut [0; 4]));
+        if kept + width > room {
+            break;
+        }
+        kept += width;
+        start = index;
+    }
+    format!("{head} …{}", &path[start..])
+}
