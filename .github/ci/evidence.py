@@ -19,6 +19,11 @@ Job and step conclusions come from the Actions API, and image versions
 from the header that each runner writes to its log before any step
 runs. The `gate-<os>` record that each full job saves supplies the tree,
 image and toolchain, and each is checked against those sources.
+
+Re-running failed jobs starts a new attempt that lists each job that
+passed again, under a new id and the new attempt's number. A record
+saved in an earlier attempt counts only when that attempt lists the same
+execution: the same runner, start and end, and a pass.
 """
 
 import json
@@ -61,6 +66,10 @@ HEADER_LINES = 100
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 RELEASE = re.compile(r"\d+\.\d+\.\d+")
 IMAGE = ("os", "version", "arch")
+# What ties a job that a later attempt carried over to the execution it
+# copies. A hosted runner runs one job, and a carried-over job keeps these
+# but gets a new id.
+EXECUTION = ("runner_id", "runner_name", "started_at", "completed_at")
 
 
 class NoEvidence(Exception):
@@ -121,11 +130,11 @@ def job_problems(job, platform):
     return found
 
 
-def record_problems(record, run, job, platform, tree, workflow, release):
+def record_problems(record, run, platform, tree, workflow, release):
     """Why a saved `gate-<os>` record cannot stand behind full platform evidence."""
     expected = dict(
         version=gate.VERSION, os=platform, event=run["event"], run_id=run["id"],
-        run_attempt=job.get("run_attempt"), tree=tree, workflow=workflow,
+        tree=tree, workflow=workflow,
     )
     found = [
         f"the record has {key} `{record.get(key)}`, not `{value}`"
@@ -193,11 +202,41 @@ class Search:
             )
         return channel
 
-    def jobs(self, run):
-        if run["id"] not in self.cached:
-            self.cached[run["id"]] = self.github.get(
-                f"actions/runs/{run['id']}/jobs", filter="latest", per_page=100)["jobs"]
-        return self.cached[run["id"]]
+    def jobs(self, run, attempt=None):
+        """The latest job of each name, or every job that one attempt lists."""
+        key = run["id"], attempt
+        if key not in self.cached:
+            path = f"actions/runs/{run['id']}"
+            if attempt is None:
+                found = self.github.get(f"{path}/jobs", filter="latest", per_page=100)
+            else:
+                found = self.github.get(f"{path}/attempts/{attempt}/jobs", per_page=100)
+            self.cached[key] = found["jobs"]
+        return self.cached[key]
+
+    def attempt_problems(self, run, job, record):
+        """Why the record is not from the execution that the latest attempt lists as `job`."""
+        attempt, latest = record.get("run_attempt"), job.get("run_attempt")
+        if type(attempt) is not int or type(latest) is not int or not 1 <= attempt <= latest:
+            return [f"the record has run_attempt `{attempt}`, not an attempt from 1 to the "
+                    f"job's `{latest}`"]
+        if attempt == latest:
+            return []
+        name = job.get("name")
+        earlier = [found for found in self.jobs(run, attempt) if found.get("name") == name]
+        if len(earlier) != 1:
+            return [f"attempt {attempt} lists {len(earlier)} jobs named `{name}`, not one"]
+        [earlier] = earlier
+        if (earlier.get("status"), earlier.get("conclusion")) != ("completed", "success"):
+            return [f"in attempt {attempt}, which the record names, it ended "
+                    f"{earlier.get('conclusion') or earlier.get('status')}"]
+        if not all(job.get(key) for key in EXECUTION) \
+                or any(earlier.get(key) != job.get(key) for key in EXECUTION):
+            return [f"attempt {attempt} ran it on `{earlier.get('runner_name')}` from "
+                    f"{earlier.get('started_at')}, but attempt {latest} lists a run on "
+                    f"`{job.get('runner_name')}` from {job.get('started_at')}, so it did not "
+                    "carry that run over"]
+        return []
 
     def native(self, run):
         """Whether each check job of the run was meant for its own platform."""
@@ -244,7 +283,8 @@ class Search:
         for platform in PLATFORMS:
             job = checks[f"check ({platform})"]
             record = self.record(run, platform, artifacts["artifacts"])
-            found = record_problems(record, run, job, platform, tree, workflow, release)
+            found = record_problems(record, run, platform, tree, workflow, release)
+            found += self.attempt_problems(run, job, record)
             logged = image_from_log(self.github.head(f"actions/jobs/{job['id']}/logs", LOG_BYTES))
             recorded = (record.get("image") or {}).get("version")
             if logged is None or logged != recorded:

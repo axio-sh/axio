@@ -233,13 +233,18 @@ touches. If either changes before it runs, the prompt is withdrawn:
 | Key | Choice | Scope shown before you choose |
 | --- | --- | --- |
 | `y` | Yes, once | This action only |
-| `s` | Yes for this session | The rule, such as `cargo test with any arguments` |
+| `s` | Yes for this session | Each command of the line that no rule decides, exactly as written, such as `cargo test` |
 | `a` | Always in this project | The rule, stored in your user settings |
 | `n`, Esc | No | Nothing runs; you may type a reason |
 
 Arrows and Enter select the highlighted choice, which starts on
-`Yes, once`. Rules never live in the repository, and `/permissions`
-lists and removes them. Only `/mode` changes the permission mode.
+`Yes, once`. A session rule lives in memory until the session ends; a
+new or resumed session starts with none, and a deny or ask rule still
+wins over it. Commands are offered session rules and edits are not: an
+edit's approval binds to its diff, so each change is approved once. `a`
+waits on [open question 10](#open-questions). Rules never live in the
+repository, and `/permissions` lists them with where each comes from
+and removes them. Only `/mode` changes the permission mode.
 
 **Contained first.** Where the platform supports it (roadmap Stage 09),
 commands run inside the operating-system sandbox. Axio asks for more
@@ -454,3 +459,6 @@ are p95 over at least 30 runs.
    flags, slash commands, keys, permission modes, the data-location
    variable and the project settings file keep working names until the
    first terminal release.
+10. **Always rules.** Should `a` store a command exactly, as `s` does,
+    or with any arguments, and how does Axio write user settings safely
+    ([CFG-009](capabilities/configuration.md#cfg-009--safe-concurrent-settings-writes))?

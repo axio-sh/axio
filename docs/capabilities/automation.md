@@ -81,8 +81,9 @@ permission modes keep working names until the first terminal release.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Implemented for `axio ask` with the
   development-only scripted provider and with the OpenAI Responses
-  provider, tested against a loopback server; output does not yet adapt
-  to a terminal on stdout. Evidence: `tests/cli.rs`
+  provider, tested against a loopback server. On a terminal, output
+  adapts only by losing escape sequences and controls (SEC-018).
+  Evidence: `tests/cli.rs`
   `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
   `ask_edits_a_file_through_the_responses_provider_under_its_rules`
   (statements 1 and 2),
@@ -273,14 +274,16 @@ permission modes keep working names until the first terminal release.
   4. The stream's version appears in its first event.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1, 2 and
-  4 hold for turn, step, item, tool result, refusal, reply usage and
-  result events, documented and marked experimental. Statement 3 waits
-  for a decoder of the stream, and queue, compaction and retry events
-  for the features that emit them. Evidence: `tests/cli.rs`
+  4 hold for turn, step, item, tool result, refusal, reply usage,
+  compaction and result events, documented and marked experimental.
+  Statement 3 waits for a decoder of the stream, and queue and retry
+  events for the features that emit them. Evidence: `tests/cli.rs`
   `json_events_are_keyed_by_item_and_end_with_a_result`, whose events
   helper parses every line in each JSON test, and `tests/cli/usage.rs`
   `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
-  for `step.usage` · **Docs.**
+  for `step.usage`, and `tests/cli/compaction.rs`
+  `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`
+  for `compaction.started` and `compaction.completed` · **Docs.**
   [Event stream](../architecture.md#event-stream)
 
 ## AUT-009 · Machine-readable output for every command

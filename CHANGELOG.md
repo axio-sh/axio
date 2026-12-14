@@ -104,11 +104,32 @@ names, such as `AXIO_DIR`, may change before the first release.
   model, is unknown rather than zero. Session logs record each reply's
   usage, so totals survive resume and compaction
   ([#49](https://github.com/axio-sh/axio/pull/49)).
+- Sessions compact on their own. Before a request whose context use is
+  over the model's threshold, nine tenths of the room a known model
+  leaves for input, Axio summarises older work first, including the
+  turn's own, and says so: as a row in the interactive session, on
+  `axio ask`'s stderr, or as `compaction.started` and
+  `compaction.completed` JSON events. A tool call always stays with its
+  result. `compaction.thresholds` in `user-settings.json` changes a
+  model's threshold, or gives one to an endpoint's model
+  ([#54](https://github.com/axio-sh/axio/pull/54)).
 - `just build` makes a release build stamped with its commit, which
   `axio --version` then shows. The README explains how to keep such an
   evaluation build apart from development checkouts, with its own
   `AXIO_DIR`, to use Axio on real work
   ([#57](https://github.com/axio-sh/axio/pull/57)).
+- `s` on a command's approval approves it for the rest of the
+  interactive session: each command of the line that no rule decides,
+  exactly as written, listed before you choose. Session rules stay in
+  memory, never beat a deny or ask rule, and a new or resumed session
+  starts with none. Edits are still approved one at a time. `/permissions`
+  lists every rule that applies and where it comes from, and the
+  project rules left off and why, without sending anything to the
+  model ([#61](https://github.com/axio-sh/axio/pull/61)).
+- A command line that starts with `cd` into a folder inside the
+  workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
+  the commands after it are judged as usual
+  ([#61](https://github.com/axio-sh/axio/pull/61)).
 
 ### Removed
 
@@ -143,3 +164,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   running 3 seconds later. While a command runs, the watcher shows as a
   second `axio` process (`axio-watcher` on Linux). Windows already
   ended them ([#47](https://github.com/axio-sh/axio/pull/47)).
+- `axio ask` wrote model text to a terminal unchanged, so a model could
+  set the clipboard or the window title, or clear the screen, through
+  escape sequences in its answer. Answer text bound for a terminal and
+  every stderr line now lose control characters and escape sequences,
+  and show bidirectional overrides as escapes, as the interactive
+  session does. An answer redirected to a file or a pipe keeps the
+  model's bytes. `--json` now also escapes C1 and bidirectional control
+  characters, which changes no decoded value
+  ([#60](https://github.com/axio-sh/axio/pull/60)).

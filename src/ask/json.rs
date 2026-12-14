@@ -2,16 +2,42 @@
 //! documented in `docs/architecture.md`; decoders ignore what they do not
 //! know.
 
+use std::fmt::Write;
+
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
 use axio_runtime::instructions::Instructions;
 use axio_runtime::settings::Entry;
 use axio_runtime::usage::{Spent, Usage};
 use serde_json::{Value, json};
 
+use crate::compaction::{Report, Uncompacted};
 use crate::context;
 
 /// The stream's version, in its first event and in the result.
 pub(super) const VERSION: u32 = 1;
+
+/// One line of the stream. JSON escapes C0 controls but leaves DEL, C1
+/// controls and bidirectional controls as they are, and a terminal acts
+/// on C1 controls and reorders text around the others. They can only be
+/// in strings, so they are escaped too, which changes no value.
+pub(super) fn line(value: &Value) -> Vec<u8> {
+    let unsafe_char = |c: char| c.is_control() || axio_term::is_bidi_control(c);
+    let mut text = value.to_string();
+    if text.contains(unsafe_char) {
+        let mut escaped = String::with_capacity(text.len() + 16);
+        for c in text.chars() {
+            if unsafe_char(c) {
+                let _ = write!(escaped, "\\u{:04x}", u32::from(c));
+            } else {
+                escaped.push(c);
+            }
+        }
+        text = escaped;
+    }
+    let mut line = text.into_bytes();
+    line.push(b'\n');
+    line
+}
 
 pub(super) fn stop_name(stop: Stop) -> &'static str {
     match stop {
@@ -121,6 +147,36 @@ pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
     })
 }
 
+/// How an automatic compaction ended. `items` is how many it replaced,
+/// `after` the estimated context use after it, and `over` whether that is
+/// still over the threshold, so the turn compacts automatically no more.
+pub(super) fn compaction(report: &Report) -> Value {
+    let (outcome, reason, error) = match (&report.result, &report.unrecorded) {
+        (_, Some(problem)) => (
+            "failed",
+            None,
+            Some(format!("Could not record the session: {problem}.")),
+        ),
+        (Ok(_), None) => ("compacted", None, None),
+        (Err(Uncompacted::Nothing), None) => ("unchanged", Some("nothing"), None),
+        (Err(Uncompacted::Larger), None) => ("unchanged", Some("larger"), None),
+        (Err(Uncompacted::Failed(error)), None) => ("failed", None, Some(error.clone())),
+        (Err(Uncompacted::Stopped), None) => ("interrupted", None, None),
+    };
+    json!({
+        "type": "compaction.completed",
+        "step": report.step,
+        "automatic": true,
+        "outcome": outcome,
+        "reason": reason,
+        "items": report.result.as_ref().map_or(0, |dropped| *dropped),
+        "before": report.before,
+        "after": report.after,
+        "over": report.over(),
+        "error": error,
+    })
+}
+
 /// The status, and the reason a call was not run, as the session log
 /// names them.
 pub(super) fn status_names(status: Status) -> (&'static str, Option<&'static str>) {
@@ -221,4 +277,32 @@ pub(super) fn event(event: Event<'_>, session: &str) -> Option<Value> {
         }),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_escapes_c1_and_bidirectional_controls_and_keeps_every_value() {
+        let text = "a\u{1b}]52;c;eA==\u{7} \u{9d}0;t\u{9c} \u{7f}\u{85} \u{202e}\u{2066} 漢字 😀\n";
+        let value = json!({ "text": text, "key\u{9b}": [text] });
+        let line = line(&value);
+        let shown = String::from_utf8(line).unwrap();
+        let (encoded, rest) = shown.split_once('\n').unwrap();
+        assert_eq!(rest, "");
+        assert!(!encoded.chars().any(char::is_control), "{encoded}");
+        assert!(!encoded.contains(['\u{202e}', '\u{2066}']), "{encoded}");
+        assert!(encoded.contains("\\u009d0;t\\u009c"), "{encoded}");
+        assert!(encoded.contains("漢字 😀"), "{encoded}");
+        assert_eq!(serde_json::from_str::<Value>(encoded).unwrap(), value);
+    }
+
+    #[test]
+    fn a_line_without_controls_is_the_plain_encoding() {
+        let value = json!({ "text": "plain 漢字\t\"quoted\"\n" });
+        let mut plain = value.to_string().into_bytes();
+        plain.push(b'\n');
+        assert_eq!(line(&value), plain);
+    }
 }

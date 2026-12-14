@@ -366,3 +366,277 @@ fn deny_rules_say_which_paths_and_whole_folders_they_withhold() {
         );
     }
 }
+
+/// A host's answer for the folders of the tests below: `sub` and `my dir`
+/// inside the workspace, written relative or absolute, and nothing else.
+fn in_workspace(dir: &str) -> bool {
+    ["sub", "my dir", "/work/project/sub"].contains(&dir)
+}
+
+#[test]
+fn duplicating_a_descriptor_is_not_a_redirection_to_a_file() {
+    use Decision::{Allow, Ask};
+    let cargo = rules(&[(Allow, "shell:cargo test *"), (Allow, "shell:echo *")]);
+    for line in [
+        "cargo test 2>&1",
+        "cargo test 1>&2",
+        "echo done >&2",
+        "cargo test 2>& 1",
+        "cargo test 2>&1 >/dev/null",
+        "cargo test 2>&-",
+    ] {
+        assert_eq!(decide(&cargo, "shell", posix(line)), Allow, "{line:?}");
+    }
+    for line in [
+        "cargo test > out.txt",
+        "cargo test >> out.txt",
+        "cargo test &> out.txt",
+        "cargo test &>> out.txt",
+        "cargo test 2> errors.txt",
+        "cargo test >| out.txt",
+        "cargo test >&out.txt",
+        "cargo test 2>&1 > out.txt",
+    ] {
+        assert_eq!(decide(&cargo, "shell", posix(line)), Ask, "{line:?}");
+        assert_eq!(
+            cargo.check("shell", posix(line)).reason,
+            "the command uses a redirection to a file, which rules cannot check, so it needs \
+             approval",
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leading_cd_into_the_workspace_needs_no_approval() {
+    use Decision::{Allow, Ask, Deny};
+    let cargo = rules(&[(Allow, "shell:cargo test *")]);
+    let check = |rules: &Rules, line| {
+        rules
+            .check_with("shell", posix(line), &in_workspace)
+            .decision
+    };
+    for line in [
+        "cd sub && cargo test",
+        "cd /work/project/sub && cargo test --all",
+        "cd 'my dir' && cargo test",
+        "cd sub 2>/dev/null && cargo test",
+    ] {
+        assert_eq!(check(&cargo, line), Allow, "{line:?}");
+    }
+    // The command after it is judged as usual.
+    let verdict = cargo.check_with("shell", posix("cd sub && rm -rf target"), &in_workspace);
+    assert_eq!(verdict.decision, Ask);
+    assert_eq!(
+        verdict.reason,
+        "\"rm -rf target\" matches no allow rule, so it needs approval"
+    );
+    for line in [
+        // Outside the workspace, as the host resolved it.
+        "cd elsewhere && cargo test",
+        "cd .. && cargo test",
+        // Expansions, options and other folders the host never sees.
+        "cd $HOME && cargo test",
+        "cd \"$DIR\" && cargo test",
+        "cd ~ && cargo test",
+        "cd ~/sub && cargo test",
+        "cd s* && cargo test",
+        "cd -P sub && cargo test",
+        "cd - && cargo test",
+        "cd && cargo test",
+        "cd sub other && cargo test",
+        // Only a leading cd joined by && counts.
+        "cd sub; cargo test",
+        "cd sub || cargo test",
+        "cd sub | cargo test",
+        "cd sub",
+        "cargo test && cd sub && cargo test",
+    ] {
+        assert_eq!(check(&cargo, line), Ask, "{line:?}");
+    }
+    // Without the host's answer, cd asks as before.
+    assert_eq!(decide(&cargo, "shell", posix("cd sub && cargo test")), Ask);
+    // Rules still judge the cd itself.
+    let deny = rules(&[(Allow, "shell:cargo test *"), (Deny, "shell:cd *")]);
+    assert_eq!(check(&deny, "cd sub && cargo test"), Deny);
+    let ask = rules(&[(Allow, "shell:cargo test *"), (Ask, "shell:cd sub")]);
+    assert_eq!(check(&ask, "cd sub && cargo test"), Ask);
+    // The host is asked only about a plain folder, unquoted.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let record = |dir: &str| {
+        asked.borrow_mut().push(dir.to_owned());
+        in_workspace(dir)
+    };
+    for line in [
+        "cd 'my dir' && cargo test",
+        "cd $HOME && cargo test",
+        "cd sub/.. && cargo test",
+        "cd ../project/sub && cargo test",
+        "cd sub; cargo test",
+        "cargo test",
+    ] {
+        cargo.check_with("shell", posix(line), &record);
+    }
+    assert_eq!(*asked.borrow(), ["my dir"]);
+}
+
+/// Pinned as they are until the owner decides: a pipe into a filter needs
+/// the filter allowed too, and a variable set before a command, which
+/// could set `LD_PRELOAD` or `PATH`, makes the command match no rule
+/// written for it.
+#[test]
+fn pipes_into_filters_and_variable_prefixes_await_a_decision() {
+    use Decision::{Allow, Ask};
+    let cargo = rules(&[(Allow, "shell:cargo test *")]);
+    for line in [
+        "cargo test | tail -n 5",
+        "cargo test 2>&1 | head",
+        "FOO=1 cargo test",
+        "LD_PRELOAD=/tmp/x.so cargo test",
+        "PATH=. cargo test",
+    ] {
+        assert_eq!(decide(&cargo, "shell", posix(line)), Ask, "{line:?}");
+    }
+    let filters = rules(&[(Allow, "shell:cargo test *"), (Allow, "shell:tail *")]);
+    assert_eq!(
+        decide(&filters, "shell", posix("cargo test | tail -n 5")),
+        Allow
+    );
+}
+
+#[test]
+fn an_exact_rule_matches_only_the_command_as_written() {
+    use Decision::{Allow, Ask, Deny};
+    let exact = Rules::new(vec![Rule::exact(Allow, "shell", "cargo test")]);
+    for line in ["cargo test", "cargo  test", "cargo test 2>&1"] {
+        assert_eq!(decide(&exact, "shell", posix(line)), Allow, "{line:?}");
+    }
+    assert_eq!(
+        exact
+            .check_with("shell", posix("cd sub && cargo test"), &in_workspace)
+            .decision,
+        Allow
+    );
+    for line in [
+        "cargo test --all",
+        "cargo testx",
+        "cargo",
+        "cargo test; rm x",
+        "cargo test | sh",
+    ] {
+        assert_eq!(decide(&exact, "shell", posix(line)), Ask, "{line:?}");
+    }
+    // Pattern characters are literal.
+    let star = Rules::new(vec![Rule::exact(Allow, "shell", "ls *.rs")]);
+    assert_eq!(decide(&star, "shell", posix("ls *.rs")), Allow);
+    for line in ["ls a.rs", "ls a b.rs", "ls"] {
+        assert_eq!(decide(&star, "shell", posix(line)), Ask, "{line:?}");
+    }
+    // A deny or ask rule still wins.
+    let mut list = exact.rules().to_vec();
+    list.push(Rule::parse(Deny, "shell:cargo *").unwrap());
+    assert_eq!(
+        decide(&Rules::new(list), "shell", posix("cargo test")),
+        Deny
+    );
+    let mut list = exact.rules().to_vec();
+    list.push(Rule::parse(Ask, "shell:cargo test").unwrap());
+    assert_eq!(decide(&Rules::new(list), "shell", posix("cargo test")), Ask);
+    // It names one tool, and shows that it is exact.
+    assert_eq!(
+        decide(&exact, "other", Action::Other),
+        Ask,
+        "an exact rule never matches by name alone"
+    );
+    let rule = Rule::exact(Allow, "shell", "ls *.rs");
+    assert_eq!(rule.pattern(), Some("ls *.rs"));
+    assert!(rule.is_exact());
+    assert!(!Rule::parse(Allow, "shell:ls *.rs").unwrap().is_exact());
+    assert_eq!(rule.to_string(), "allow shell:ls *.rs (exactly)");
+}
+
+#[test]
+fn exact_rules_cover_each_command_that_no_rule_decides() {
+    use Decision::{Allow, Ask, Deny};
+    let texts = |rules: &Rules, line| {
+        rules
+            .exact_rules("shell", posix(line), &in_workspace)
+            .map(|found| {
+                found
+                    .iter()
+                    .map(|rule| {
+                        assert!(rule.is_exact());
+                        assert_eq!(rule.decision(), Allow);
+                        assert_eq!(rule.tool(), "shell");
+                        rule.pattern().unwrap().to_owned()
+                    })
+                    .collect::<Vec<_>>()
+            })
+    };
+    let none = Rules::default();
+    assert_eq!(
+        texts(&none, "cargo test 2>&1 | tail -n 5"),
+        Some(vec!["cargo test".to_owned(), "tail -n 5".to_owned()])
+    );
+    assert_eq!(
+        texts(&none, "cargo  test; cargo test"),
+        Some(vec!["cargo test".to_owned()])
+    );
+    assert_eq!(
+        texts(&none, "cd sub && cargo test"),
+        Some(vec!["cargo test".to_owned()])
+    );
+    assert_eq!(
+        texts(&none, "cd elsewhere && cargo test"),
+        Some(vec!["cd elsewhere".to_owned(), "cargo test".to_owned()])
+    );
+    let tail = rules(&[(Allow, "shell:tail *")]);
+    assert_eq!(
+        texts(&tail, "cargo test | tail -n 5"),
+        Some(vec!["cargo test".to_owned()])
+    );
+    // Nothing to add when the rules already allow it.
+    assert_eq!(texts(&tail, "tail -n 5"), None);
+    // None could help: the line cannot be checked, or a rule asks or denies.
+    for line in ["echo $(date)", "cargo test > out.txt", "", "(ls)"] {
+        assert_eq!(texts(&none, line), None, "{line:?}");
+    }
+    let ask = rules(&[(Ask, "shell:git push *")]);
+    assert_eq!(texts(&ask, "git status && git push"), None);
+    let deny = rules(&[(Deny, "shell:rm *")]);
+    assert_eq!(texts(&deny, "ls && rm x"), None);
+    // Only commands get exact rules.
+    assert_eq!(
+        none.exact_rules(
+            "edit_file",
+            Action::Change(super::permission::Target {
+                absolute: "/work/project/a.txt",
+                relative: Some("a.txt"),
+            }),
+            &in_workspace
+        ),
+        None
+    );
+    // Added to the rules, they allow the line and nothing more.
+    for line in ["cargo test 2>&1 | tail -n 5", "cd sub && cargo test"] {
+        let mut list = none.rules().to_vec();
+        list.extend(
+            none.exact_rules("shell", posix(line), &in_workspace)
+                .unwrap(),
+        );
+        let widened = Rules::new(list);
+        assert_eq!(
+            widened
+                .check_with("shell", posix(line), &in_workspace)
+                .decision,
+            Allow,
+            "{line:?}"
+        );
+        assert_eq!(
+            widened
+                .check_with("shell", posix("cargo test --all"), &in_workspace)
+                .decision,
+            Ask
+        );
+    }
+}
