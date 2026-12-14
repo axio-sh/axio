@@ -21,6 +21,14 @@ REASON_BYTES = 50_000
 APPROVAL_PERCENT = 5
 
 
+class Unverified(Exception):
+    """Cargo did not build a measured workspace artifact in this run.
+
+    Not a RuntimeError, so a base build fails the ledger rather than
+    skipping the comparison.
+    """
+
+
 def profile_settings(manifest, name=PROFILE):
     profile = tomllib.loads(manifest).get("profile", {}).get(name)
     if profile is None:
@@ -147,25 +155,56 @@ def render(platform, rows, failures, notes, details):
 
 
 def build(source, target, settings, inject, toolchain):
-    """Build every workspace executable with the profile and return its sizes."""
+    """Build every workspace executable with the profile and return its sizes.
+
+    Cargo keys dependencies by version, so reusing them from an earlier
+    build in the target is safe. It names workspace members' outputs by
+    their path inside the checkout and judges them fresh by file times,
+    so another revision's build could pass for this one. Cargo's messages
+    say whether it built or reused each artifact, and only artifacts this
+    call built may be reused.
+    """
     env = dict(CARGO_TARGET_DIR=target, RUSTUP_TOOLCHAIN=toolchain)
-    metadata = command(
+    metadata = json.loads(command(
         "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
         cwd=source, **env,
-    )
-    found = executables(json.loads(metadata))
+    ))
+    found = executables(metadata)
+    members = set(metadata["workspace_members"])
     extra = config_arguments(settings) if inject else []
+    built, linked = set(), set()
     for package in sorted(set(found.values())):
-        command(
+        output = command(
             "cargo", "build", "--locked", "--profile", PROFILE, "-p", package, "--bins",
-            *extra, cwd=source, **env,
+            "--message-format=json-render-diagnostics", *extra, cwd=source, **env,
         )
+        for line in output.splitlines():
+            message = json.loads(line)
+            if message["reason"] != "compiler-artifact" or message["package_id"] not in members:
+                continue
+            files = tuple(message["filenames"])
+            if message["fresh"] and files not in built:
+                raise Unverified(
+                    f"Cargo reused `{message['target']['name']}` from an earlier build in "
+                    "its target directory, so the sizes could belong to another revision."
+                )
+            built.add(files)
+            if message["executable"]:
+                linked.add(message["target"]["name"])
+    missing = sorted(set(found) - linked)
+    if missing:
+        names = ", ".join(f"`{name}`" for name in missing)
+        raise Unverified(f"Cargo did not report building {names} in this run.")
     suffix = ".exe" if sys.platform == "win32" else ""
     return {name: (Path(target) / PROFILE / f"{name}{suffix}").stat().st_size for name in found}
 
 
 def measure(root, settings, toolchain, base, details):
-    """Build the checked-out head, then the base in a worktree, into one target."""
+    """Build the checked-out head, then the base in a worktree, into one target.
+
+    The base reuses the head's dependencies, and `build` verifies that
+    each revision built its own workspace members.
+    """
     target = root / "target"
     head_sizes = build(Path.cwd(), target, settings, False, toolchain)
     if base is None:
@@ -251,6 +290,9 @@ def main():
             message = f"Could not build the head with profile `{PROFILE}`: {error}."
             report(env, f"### Size ledger · {platform}\n\n**Failed:** {message}\n")
             raise SystemExit(message)
+        except Unverified as error:
+            report(env, f"### Size ledger · {platform}\n\n**Failed:** {error}\n")
+            raise SystemExit(str(error))
 
     details.append(f"Built in {perf_counter() - start:.0f} s.")
     save(env, "size", dict(
