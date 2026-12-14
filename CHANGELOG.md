@@ -1,0 +1,55 @@
+# Changelog
+
+Notable changes to Axio, newest first. Each release lists breaking
+changes first. A pull request that changes what users see or rely on
+adds its entry under Unreleased.
+
+## Unreleased
+
+Axio has not been released yet. Names the documentation marks as working
+names, such as `AXIO_DIR`, may change before the first release.
+
+### Breaking
+
+- This is a new codebase. It never reads, writes or migrates the data
+  of earlier Axio releases in `~/.axio` or `AXIO_HOME`
+  ([decision 8](docs/decisions.md#8--data-location-and-earlier-data)).
+
+### Added
+
+- `axio` with no arguments opens an interactive session: an inline
+  transcript, a multi-line prompt editor, approvals that show an edit's
+  diff, Esc to stop a running command, Ctrl+C to stop the turn, and
+  Ctrl+D on an empty prompt to exit
+  ([#25](https://github.com/axio-sh/axio/pull/25),
+  [#28](https://github.com/axio-sh/axio/pull/28),
+  [#31](https://github.com/axio-sh/axio/pull/31)).
+- `axio ask` runs one task without a terminal, from an argument or the
+  first line of stdin. `--allow`, `--ask` and `--deny` set approval
+  rules, `--json` writes JSON Lines events, and the exit status says how
+  the task ended ([#27](https://github.com/axio-sh/axio/pull/27)).
+- Tools that read files, make exact edits that refuse stale reads, write
+  files, and run shell commands whose timeouts stop the whole process
+  tree ([#19](https://github.com/axio-sh/axio/pull/19),
+  [#22](https://github.com/axio-sh/axio/pull/22),
+  [#24](https://github.com/axio-sh/axio/pull/24)).
+- OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
+  key from `OPENAI_API_KEY`
+  ([#26](https://github.com/axio-sh/axio/pull/26),
+  [#30](https://github.com/axio-sh/axio/pull/30)).
+- Anthropic models through `--model anthropic:ID`, with the key from
+  `ANTHROPIC_API_KEY` ([#34](https://github.com/axio-sh/axio/pull/34)).
+- Every session is recorded as a checksummed, append-only log in Axio's
+  data directory ([#20](https://github.com/axio-sh/axio/pull/20)).
+- `--continue` resumes the latest session in the folder, `--session`
+  opens one by id or path, `/branch` starts again before an earlier
+  prompt, and the interactive session prints its resume command on
+  exit. A command cut off before its result is reported as possibly
+  partly run and never run again
+  ([#35](https://github.com/axio-sh/axio/pull/35)).
+- `AGENTS.md` files from the repository and a personal instruction file
+  go with every request, within size and link limits
+  ([#36](https://github.com/axio-sh/axio/pull/36)).
+- `/compact` replaces older turns with a structured summary, while the
+  session log keeps everything
+  ([#36](https://github.com/axio-sh/axio/pull/36)).

@@ -24,6 +24,10 @@ Use a Conventional Commit title such as `fix(cli): explain unsupported arguments
 Keep it within 72 characters and use a lowercase imperative subject
 without a trailing period. The title becomes the squash commit subject.
 
+If users can notice the change, add an entry under Unreleased in
+[CHANGELOG.md](CHANGELOG.md), with breaking changes in their own
+section.
+
 Use the [PR template](.github/pull_request_template.md) to explain what
 changed and why. Give a reviewer a way to reproduce the result. List the
 checks you ran, their results and any gaps. Flag compatibility risks or

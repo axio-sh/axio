@@ -365,7 +365,7 @@ see [target architecture](../target-architecture.md#distribution).
      version.
   2. Breaking changes appear in their own section.
 - **Verification.** Unit test of the release script; manual check.
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Pull requests](../../CONTRIBUTING.md#pull-requests)
+- **Stage.** 12 · **Status.** Planned · **Docs.** [Changelog](../../CHANGELOG.md), [Pull requests](../../CONTRIBUTING.md#pull-requests)
 
 ## DST-020 · What changed after an update
 
