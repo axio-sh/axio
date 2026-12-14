@@ -60,10 +60,10 @@ Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
 (`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. A
 project's `.axio/project-settings.json` and `.axio/local-settings.json`
 apply only after you trust its folder. `axio` asks once, and again when
-the shared file changes. A project can choose the model and add ask and deny rules, never allow
-rules. `AXIO_MODEL` and flags override every file. Requests also carry
-the project's `AGENTS.md` files, from the repository root to the
-working directory.
+the shared file changes. A project can choose the model and add ask and
+deny rules, never allow rules. `AXIO_MODEL` and flags override every
+file. Requests also carry the project's `AGENTS.md` files, from the
+repository root to the working directory.
 
 Run `axio --help` for the full usage.
 
