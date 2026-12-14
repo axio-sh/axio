@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::server::{Reply, Server};
 use super::{
     ANSWER, EDIT, READ, TEXT, Workspace, ask_responses, events, messages_command, request_parts,
-    responses_command, result, start, text,
+    result, start, text,
 };
 
 fn limited(retry_after: &str) -> Reply {
@@ -218,7 +218,7 @@ fn ctrl_c_during_a_wait_ends_the_run_at_once() {
 
     let workspace = Workspace::new();
     let server = Server::start(vec![limited("30")]);
-    let mut child = super::Interrupt(Some(start(&mut responses_command(
+    let mut child = super::Interrupt(Some(start(&mut super::responses_command(
         &workspace,
         &server,
         &["--json", "--model", "fixture-model", "Say hello"],
