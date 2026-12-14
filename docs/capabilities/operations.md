@@ -51,9 +51,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 
 - **Need.** A change that breaks one platform must be caught before it
   reaches main.
-- **Behaviour.** Every pull request and every push to main runs lint and
-  the workspace tests on Linux, macOS and Windows, and checks formatting.
-  A failure on one platform does not cancel the others.
+- **Behaviour.** Every push to main and every pull request that changes
+  more than documentation runs lint and the workspace tests on Linux,
+  macOS and Windows, and checks formatting. A failure on one platform
+  does not cancel the others. A pull request that changes only Markdown
+  documentation keeps the three check names, checks privacy and the CI
+  scripts on Linux and lists in each job summary what it skipped.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -61,13 +64,19 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. The workspace tests run with the lockfile on all three platforms.
   3. Formatting is checked once per run.
   4. One platform failing leaves the other jobs running to completion.
+  5. A pull request takes the shorter documentation check only when Git
+     shows every changed file is documentation. Any other change, an
+     empty diff, a doubt or an error runs everything.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
   `macos-latest` and `windows-latest` with `fail-fast: false`, runs
   `cargo clippy --locked --workspace --all-targets -- -D warnings` and
   `cargo test --locked --workspace` on each, and `cargo fmt --check` on
-  Linux. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  Linux. Statement 5: the `classify` job runs `.github/ci/changes.py`.
+  Tests in `.github/ci/test_changes.py` cover each rule, the fallback to
+  full CI and the job summary, and fail if a Rust or Python source
+  starts reading Markdown. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
@@ -496,11 +505,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 ## OPS-023 · Size and resource ledger
 
 - **Need.** Size and resource costs grow one small change at a time.
-- **Behaviour.** Every pull request records the stripped size of each
-  executable against its base. An increase above 50 KB needs a reason in
-  the pull request. An increase above 5% needs owner approval. Held
-  values for memory, allocations and request overhead only rise with a
-  recorded reason.
+- **Behaviour.** Every pull request that changes more than documentation
+  records the stripped size of each executable against its base. An
+  increase above 50 KB needs a reason in the pull request. An increase
+  above 5% needs owner approval. Held values for memory, allocations and
+  request overhead only rise with a recorded reason.
 - **Scope.** Every executable and tracked counter.
 - **Depends on.** OPS-020
 - **Acceptance.**
@@ -511,7 +520,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Stage.** 03 · **Status.** Partially implemented. Statement 1
   holds: step `Record executable sizes` in `.github/workflows/ci.yml`
   runs `.github/ci/size.py` on three platforms and writes base and head
-  stripped bytes per executable to each job summary. Tests in
+  stripped bytes per executable to each job summary. A
+  documentation-only pull request builds nothing, and each job summary
+  says its sizes equal the base's. Tests in
   `.github/ci/test_size.py` cover the comparison and thresholds. An
   increase above 5% fails a pull request without the `size-approved`
   label. An increase above 50 KB is flagged, but a missing reason does

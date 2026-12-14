@@ -16,7 +16,7 @@ evidence behind them.
 | 1 | [Foundation dependencies and size budget](#1--foundation-dependencies-and-size-budget) | Decided | Transport, pull request 5 |
 | 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. The cap is set in [decision 18](#18--live-check-budget) | Pull request 7 |
 | 3 | [Reuse from the earlier codebase](#3--reuse-from-the-earlier-codebase) | Decided | Stages 04–06 |
-| 4 | [Verification weight](#4--verification-weight) | Decided | Every pull request |
+| 4 | [Verification weight](#4--verification-weight) | Decided. [Decision 22](#22--documentation-only-pull-requests) narrows it for documentation-only pull requests | Every pull request |
 | 5 | [Performance targets](#5--performance-targets) | Decided | Every stage |
 | 6 | [Default approval mode](#6--default-approval-mode) | Decided. Mode names are still working names | Stages 04 and 05 |
 | 7 | [Command names](#7--command-names) | Decided | Stage 03 |
@@ -34,6 +34,7 @@ evidence behind them.
 | 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
+| 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided | Documentation pull requests |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -106,6 +107,9 @@ metadata.
 - Routine CI on three platforms runs for every change.
 - The size ledger and allocation counters run for every pull request
   once they exist.
+- A pull request that changes only documentation runs a shorter check
+  on Linux instead of both
+  ([decision 22](#22--documentation-only-pull-requests)).
 - Performance jobs run only when a measured path changes, as the
   [tiers](performance.md#how-these-are-measured) list.
 - A full hosted record is made when a stage completes.
@@ -322,3 +326,16 @@ Recorded 14 December 2026.
 - **Windows parity outstanding.** Windows access control checks on the trust record, data folders and settings files are an outstanding parity item. Unix permission checks already cover them.
 
 **Changes.** [SEC-016](capabilities/security.md#sec-016--workspace-trust-for-repository-supplied-configuration) and [CFG-010](capabilities/configuration.md#cfg-010--settings-file-permission-hardening) record this behaviour, and Stage 09 in the [roadmap](roadmap.md) lists the Windows item.
+
+## 22 · Documentation-only pull requests
+
+Recorded 14 December 2026.
+
+**Decision.** A pull request that changes only documentation runs a
+shorter, conservative check.
+
+- **Classified in Git.** The workflow compares the pull request's merge commit with its base. Labels and other input play no part. Only regular Markdown files outside folders that CI, tests or builds read count as documentation. Any doubt, error or empty diff runs full CI.
+- **Same required checks.** The three `check (…)` jobs keep their names and run on Linux. Each still checks privacy, runs the CI scripts' tests and lists in its job summary every step it skipped and why.
+- **Nothing else changes.** Other pull requests, pushes to `main` and manual runs keep full CI. Every correctness gate and the owner-only approval labels stay. Dependency caching stays off, and CI uses only standard GitHub-hosted runners.
+
+**Changes.** [Verification](../CONTRIBUTING.md#verification) describes the path, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records it.

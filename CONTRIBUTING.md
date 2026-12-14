@@ -28,9 +28,10 @@ If users can notice the change, add an entry under Unreleased in
 [CHANGELOG.md](CHANGELOG.md), with breaking changes in their own
 section.
 
-Every push to an open PR runs CI again on all three platforms, and
-macOS runners can wait several minutes for a machine. Finish the work
-before the PR opens, so CI runs once per PR:
+Every push to an open PR runs CI again, on all three platforms unless
+the PR changes only documentation, and macOS runners can wait several
+minutes for a machine. Finish the work before the PR opens, so CI runs
+once per PR:
 
 - Write the CHANGELOG entry and make the other follow-up edits you can
   predict, such as links and documentation, before opening the PR.
@@ -176,7 +177,8 @@ change, so a PR needs no failing draft run.
 Verification is [tiered](docs/decisions.md#4--verification-weight).
 Routine CI runs for every change. The
 [size ledger](docs/performance.md#how-these-are-measured) and allocation
-counters run for every pull request. Give a reason in the PR for an
+counters run for every pull request that changes more than
+documentation. Give a reason in the PR for an
 executable that grows by more than 50 KB; growth above 5% fails until an
 owner adds the `size-approved` label. An allocation count or byte total
 that rises above 5% for any workload fails until an owner adds the
@@ -190,6 +192,24 @@ labels start no job.
 Performance jobs run only when a measured path changes, and a full
 hosted record is made when a stage completes. Record new performance results as rows in the
 [ledger](docs/performance.md#ledger).
+
+A pull request that changes only documentation gets a shorter check
+([decision 22](docs/decisions.md#22--documentation-only-pull-requests)).
+A first job, `classify`, compares the PR's merge commit with its base
+in Git. Documentation means regular Markdown files, added, changed,
+deleted or renamed, outside any `.github`, `crates`, `src`, `tests`,
+`test`, `scripts`, `benches`, `examples` or fixture folder, and not
+named `AGENTS.md`, which Axio reads. When every changed file is
+documentation, each `check (…)` job runs on Linux under its usual name.
+It checks privacy, runs the CI scripts' tests and lists in its job
+summary the files and every step it skipped, with the reason. Anything
+else, including an empty diff or any doubt or error, runs full CI.
+Pushes to `main` always run full CI, which catches a change classified
+wrongly once it merges. A test in
+[test_changes.py](.github/ci/test_changes.py) fails if a Rust or Python
+source starts reading Markdown. An approval label on a
+documentation-only PR repeats these checks, since nothing was measured
+for it to approve.
 
 Live provider runs are manual and stay within the owner's monthly
 spending cap. Run them locally, or start a manually dispatched workflow
@@ -209,8 +229,9 @@ to authentication, data access, workflow permissions or publishing.
 1. Check the final diff and resolve blocking feedback. Confirm the branch
    still integrates with the current base.
 2. Verify successful Linux, macOS and Windows jobs for the latest PR
-   revision. Rerun interrupted jobs and investigate failures. A missing
-   result needs verification.
+   revision. For a documentation-only PR all three run on Linux, and
+   their summaries list what they skipped. Rerun interrupted jobs and
+   investigate failures. A missing result needs verification.
 3. Squash with the reviewed PR title. Check the resulting commit on
    `main` and its hosted results before removing the temporary branch.
 

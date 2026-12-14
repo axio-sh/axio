@@ -56,9 +56,10 @@ guards only the offline core. Values are starting / stretch.
   each supported wire format over plain HTTP and over TLS with a private
   certificate authority. It controls token timing, pauses between phases
   and records when each request byte arrives.
-- **A size ledger.** Every pull request records stripped size per
-  executable against its base. An increase above 50 KB needs a reason in
-  the pull request, and an increase above 5% needs owner approval.
+- **A size ledger.** Every pull request that changes more than
+  documentation records stripped size per executable against its base.
+  An increase above 50 KB needs a reason in the pull request, and an
+  increase above 5% needs owner approval.
   [CI](../.github/ci/size.py) builds each workspace executable with the
   `ship` profile in the root manifest: opt-level `z`, fat LTO, one
   codegen unit and stripped symbols. It builds the head, then the first
@@ -72,8 +73,9 @@ guards only the offline core. Values are starting / stretch.
   (see approval labels below). Pushes to `main` and manual runs report
   without failing. Offline baseline runs skip it.
   The step took 6 to 10 s per platform when it was introduced.
-- **Allocation counters.** Every pull request counts allocation requests
-  and requested bytes for fixed synthetic workloads against its base. A
+- **Allocation counters.** Every pull request that changes more than
+  documentation counts allocation requests and requested bytes for fixed
+  synthetic workloads against its base. A
   Core turn's scripted provider streams 60 and 1,000 text deltas, and the
   Responses decoder reads a stream of 60 and 1,000 text deltas into a
   turn. Both sinks discard the output. [CI](../.github/ci/allocations.py)
@@ -123,11 +125,14 @@ guards only the offline core. Values are starting / stretch.
   a usable artifact the job fails and asks for a full rerun from the
   Actions page. A label event never cancels a full run. Any other label
   skips the job, which then reports one check named `check` that no rule
-  requires.
+  requires. A pull request that changes only documentation measures
+  nothing and saves no artifact, so an approval label on it repeats the
+  documentation-only checks instead
+  ([Verification](../CONTRIBUTING.md#verification)).
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
-| Every pull request | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
+| Every pull request except documentation-only | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
 | When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
 | Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
 | Release | All of the above | Manual | The full record for release notes and budget changes |

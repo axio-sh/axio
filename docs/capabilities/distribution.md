@@ -161,8 +161,9 @@ see [target architecture](../target-architecture.md#distribution).
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 3
   hold: the `check` job in `.github/workflows/ci.yml` runs
   `cargo test --locked --workspace` on three platforms with the
-  toolchain pinned in `rust-toolchain.toml`. No install command is
-  documented. · **Docs.** [Development setup](../../CONTRIBUTING.md#development-setup)
+  toolchain pinned in `rust-toolchain.toml` for every change except a
+  documentation-only pull request, which builds nothing. No install
+  command is documented. · **Docs.** [Development setup](../../CONTRIBUTING.md#development-setup)
 
 ## DST-008 · Build without the terminal interface
 
@@ -235,8 +236,9 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 07 · **Status.** Partially implemented. Statement 1 holds:
   the `check` job in `.github/workflows/ci.yml` runs on
-  `ubuntu-latest` (x86-64) and `macos-latest` (arm64). No release
-  builds exist. · **Docs.** [Baseline](../performance.md#baseline--12-december-2026-utc)
+  `ubuntu-latest` (x86-64) and `macos-latest` (arm64) for every change
+  except a documentation-only pull request, which runs on Linux and
+  builds nothing. No release builds exist. · **Docs.** [Baseline](../performance.md#baseline--12-december-2026-utc)
 
 ## DST-012 · Native Windows
 
@@ -258,7 +260,8 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check of the hosted CI run; pseudo-terminal
   script; manual check.
 - **Stage.** 07 · **Status.** Partially implemented. Statements 1 and 2
-  hold: `.github/workflows/ci.yml` runs on `windows-latest`, and
+  hold: `.github/workflows/ci.yml` runs on `windows-latest` for every
+  change except a documentation-only pull request, and
   `interrupt_terminal_without_another_key_or_mode_change` in
   `src/interrupt/stdio.rs` checks the console mode, using
   `src/stdio/windows.rs`. · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)
