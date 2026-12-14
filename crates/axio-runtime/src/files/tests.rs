@@ -9,14 +9,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axio_core::script::{self, Step};
 use axio_core::{Effect, Item, Status, turn};
+
+use crate::Cancel;
+use crate::files::walk::Stopped;
 use serde_json::{Value, json};
 
 use super::*;
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Scratch {
+    pub(super) fn new() -> Scratch {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -31,11 +34,11 @@ impl Scratch {
         Scratch(dir)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    fn put(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+    pub(super) fn put(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(name);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -87,7 +90,7 @@ impl Drop for Scratch {
 
 fn run(files: &mut Files, name: &str, arguments: Value) -> Result<String, Failure> {
     files
-        .call(name, &arguments.to_string())
+        .call(name, &arguments.to_string(), &Cancel::new())
         .expect("a file tool")
         .map(|done| done.output)
 }
@@ -133,7 +136,8 @@ fn declarations_mark_reads_read_only_and_changes_mutating() {
         [
             (READ, Effect::ReadOnly),
             (EDIT, Effect::Mutating),
-            (WRITE, Effect::Mutating)
+            (WRITE, Effect::Mutating),
+            (FIND, Effect::ReadOnly)
         ]
     );
     assert!(
@@ -142,6 +146,17 @@ fn declarations_mark_reads_read_only_and_changes_mutating() {
             .is_ok()
     );
     assert!(tools[1].validate(r#"{"path":"a","old_text":"x"}"#).is_err());
+    assert!(
+        tools[3]
+            .validate(r#"{"pattern":"**/*.rs","path":"src","limit":5,"count_only":true}"#)
+            .is_ok()
+    );
+    assert!(tools[3].validate(r#"{"path":"src"}"#).is_err());
+    assert!(
+        tools[3]
+            .validate(r#"{"pattern":"*","count_only":"yes"}"#)
+            .is_err()
+    );
 }
 
 #[test]
@@ -298,7 +313,11 @@ fn a_preview_shows_the_change_a_call_would_make_and_writes_nothing() {
     assert!(files.changes().is_empty());
 
     // The call then applies the same change.
-    let output = files.call(EDIT, &arguments).unwrap().unwrap().output;
+    let output = files
+        .call(EDIT, &arguments, &Cancel::new())
+        .unwrap()
+        .unwrap()
+        .output;
     assert!(output.ends_with(&preview.diff), "{output}");
 
     // A new file is shown whole.
@@ -465,10 +484,11 @@ fn each_completed_call_names_the_file_and_the_content_the_model_saw() {
     let root = files.root().to_owned();
     let mut seen = |name: &str, arguments: Value| {
         files
-            .call(name, &arguments.to_string())
+            .call(name, &arguments.to_string(), &Cancel::new())
             .unwrap()
             .unwrap()
             .seen
+            .expect("a file the call saw")
     };
     let a = root.join("a.txt");
     assert_eq!(
@@ -751,7 +771,7 @@ fn a_failure_after_the_temporary_file_is_written_removes_it() {
 fn unknown_tools_are_not_file_tools() {
     let scratch = Scratch::new();
     let mut files = scratch.files();
-    assert!(files.call("shell", "{}").is_none());
+    assert!(files.call("shell", "{}", &Cancel::new()).is_none());
 }
 
 fn call(call_id: &str, name: &str, arguments: Value) -> Step {
@@ -900,4 +920,335 @@ fn locate_names_the_file_a_call_would_reach() {
         std::os::unix::fs::symlink(&scratch.0, scratch.path("work/up")).unwrap();
         assert_eq!(files.locate("up/outside.txt").unwrap(), outside);
     }
+}
+
+// ---- find_files -------------------------------------------------------------
+
+/// A repository's top, so no ignore file of a folder above it applies.
+fn repository() -> Scratch {
+    let scratch = Scratch::new();
+    scratch.put(".git/HEAD", "ref: refs/heads/main\n");
+    scratch
+}
+
+fn search(files: &mut Files, arguments: Value) -> Result<Done, Failure> {
+    files
+        .call(FIND, &arguments.to_string(), &Cancel::new())
+        .expect("a file tool")
+}
+
+fn found(files: &mut Files, arguments: Value) -> String {
+    let done = search(files, arguments).unwrap();
+    assert_eq!(done.seen, None);
+    done.output
+}
+
+#[test]
+fn a_search_skips_what_git_ignores_and_keeps_hidden_files() {
+    let scratch = repository();
+    scratch.put(".gitignore", "target/\n*.log\n");
+    for name in [
+        ".env",
+        ".github/workflows/ci.yml",
+        "README.md",
+        "src/main.rs",
+        "src/lib.rs",
+        "target/debug/build.rs",
+        "debug.log",
+    ] {
+        scratch.put(name, "x");
+    }
+    let mut files = scratch.files();
+    let done = search(&mut files, json!({ "pattern": "**/*" })).unwrap();
+    assert_eq!(
+        done.output,
+        ".env\n.github/workflows/ci.yml\n.gitignore\nREADME.md\nsrc/lib.rs\nsrc/main.rs\n\
+         [6 files match **/*.]"
+    );
+    assert_eq!(
+        done.found,
+        Some(Found {
+            matched: 6,
+            listed: 6,
+            stopped: None
+        })
+    );
+    assert_eq!(
+        found(&mut files, json!({ "pattern": "**/*.rs" })),
+        "src/lib.rs\nsrc/main.rs\n[2 files match **/*.rs.]"
+    );
+    assert_eq!(
+        found(
+            &mut files,
+            json!({ "pattern": "./{src,.github}/**/*.{rs,yml}" })
+        ),
+        ".github/workflows/ci.yml\nsrc/lib.rs\nsrc/main.rs\n\
+         [3 files match ./{src,.github}/**/*.{rs,yml}.]"
+    );
+}
+
+#[test]
+fn above_the_cap_the_result_says_how_many_were_not_listed() {
+    let scratch = repository();
+    for index in 0..510 {
+        scratch.put(&format!("notes/{index:03}.txt"), "x");
+    }
+    let mut files = scratch.files();
+    let done = search(&mut files, json!({ "pattern": "notes/*.txt" })).unwrap();
+    let lines: Vec<&str> = done.output.lines().collect();
+    assert_eq!(lines.len(), FIND_PATHS + 1);
+    assert_eq!(lines[0], "notes/000.txt");
+    assert_eq!(lines[499], "notes/499.txt");
+    assert_eq!(
+        lines[500],
+        "[Listed 500 of the 510 files that match notes/*.txt; 10 more are not listed. To \
+         see them, narrow the pattern or path.]"
+    );
+    assert_eq!(
+        done.found,
+        Some(Found {
+            matched: 510,
+            listed: 500,
+            stopped: None
+        })
+    );
+    let output = found(
+        &mut files,
+        json!({ "pattern": "**/*.txt", "path": "notes", "limit": 2 }),
+    );
+    assert_eq!(
+        output,
+        "notes/000.txt\nnotes/001.txt\n[Listed 2 of the 510 files that match **/*.txt in \
+         notes; 508 more are not listed. To see them, raise limit (at most 500) or narrow \
+         the pattern or path.]"
+    );
+}
+
+#[test]
+fn long_paths_stop_the_list_at_the_byte_cap() {
+    let scratch = repository();
+    let folder = "f".repeat(100);
+    for index in 0..330 {
+        let name = format!("{folder}/{index:03}{}", "x".repeat(97));
+        scratch.put(&name, "x");
+    }
+    let mut files = scratch.files();
+    let done = search(&mut files, json!({ "pattern": "**" })).unwrap();
+    let listed = done.found.unwrap().listed;
+    assert_eq!(listed, READ_BYTES / 202);
+    let (paths, note) = done.output.rsplit_once('\n').unwrap();
+    assert!(paths.len() < READ_BYTES, "{}", paths.len());
+    assert!(
+        note.starts_with(&format!("[Listed {listed} of the 330 files that match **;")),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_count_returns_only_the_number_of_matches() {
+    let scratch = repository();
+    for name in ["a.txt", "b.txt", "c.md", "sub/d.txt"] {
+        scratch.put(name, "x");
+    }
+    let mut files = scratch.files();
+    let count = |files: &mut Files, pattern: &str| {
+        found(files, json!({ "pattern": pattern, "count_only": true }))
+    };
+    assert_eq!(count(&mut files, "**/*.txt"), "3 files match **/*.txt.");
+    assert_eq!(count(&mut files, "*.md"), "1 file matches *.md.");
+    let done = search(
+        &mut files,
+        json!({ "pattern": "**/*.txt", "count_only": true }),
+    )
+    .unwrap();
+    assert_eq!(
+        done.found,
+        Some(Found {
+            matched: 3,
+            listed: 0,
+            stopped: None
+        })
+    );
+}
+
+#[test]
+fn a_search_below_a_folder_matches_from_it_and_lists_from_the_root() {
+    let scratch = repository();
+    scratch.put(".gitignore", "target/\n");
+    for name in ["src/main.rs", "src/lib.rs", "src/deep/x.rs", "top.rs"] {
+        scratch.put(name, "x");
+    }
+    scratch.put("target/debug/gen.rs", "x");
+    let mut files = scratch.files();
+    assert_eq!(
+        found(&mut files, json!({ "pattern": "*.rs", "path": "src" })),
+        "src/lib.rs\nsrc/main.rs\n[2 files match *.rs in src.]"
+    );
+    let absolute = scratch.path("src");
+    assert_eq!(
+        found(
+            &mut files,
+            json!({ "pattern": "deep/*", "path": absolute.to_str().unwrap() })
+        ),
+        "src/deep/x.rs\n[1 file matches deep/* in src.]"
+    );
+    // A folder named in path is searched even when a rule ignores it.
+    assert_eq!(
+        found(
+            &mut files,
+            json!({ "pattern": "**/*.rs", "path": "target" })
+        ),
+        "target/debug/gen.rs\n[1 file matches **/*.rs in target.]"
+    );
+}
+
+#[test]
+fn a_search_that_finds_nothing_says_why_it_may_have_missed() {
+    let scratch = repository();
+    scratch.put("src/main.rs", "x");
+    let mut files = scratch.files();
+    assert_eq!(
+        found(&mut files, json!({ "pattern": "*.rs" })),
+        "[No files match *.rs. * and ? stay within one name, so this searched only the \
+         folder itself; use **/*.rs to search its subfolders too. Ignored paths are \
+         skipped; name an ignored folder in path to search it.]"
+    );
+    assert_eq!(
+        found(&mut files, json!({ "pattern": "**/*.py" })),
+        "[No files match **/*.py. Ignored paths are skipped; name an ignored folder in path \
+         to search it.]"
+    );
+}
+
+#[test]
+fn unusable_patterns_folders_and_options_are_refused() {
+    let scratch = repository();
+    scratch.put("work/.git/HEAD", "x");
+    scratch.put("work/notes.txt", "x");
+    scratch.put("outside/secret.txt", "x");
+    let mut files = Files::new(scratch.path("work")).unwrap();
+    let refused = |files: &mut Files, arguments: Value| {
+        class(search(files, arguments).map(|done| done.output))
+    };
+    let cases = [
+        (
+            json!({ "pattern": "" }),
+            Class::Invalid,
+            "the pattern is empty",
+        ),
+        (
+            json!({ "pattern": "./" }),
+            Class::Invalid,
+            "the pattern is empty",
+        ),
+        (
+            json!({ "pattern": "/etc/*" }),
+            Class::Invalid,
+            "/etc/* is absolute, but patterns match paths below path; put the folder in path \
+             and a relative pattern, such as **/*.rs, in pattern",
+        ),
+        (
+            json!({ "pattern": "../outside/*" }),
+            Class::Invalid,
+            "../outside/* leaves the searched folder; put the folder to search in path",
+        ),
+        (
+            json!({ "pattern": "src/" }),
+            Class::Invalid,
+            "src/ ends with /, so it could match only folders, and find_files lists files; \
+             use src/** for the files below it",
+        ),
+        (
+            json!({ "pattern": "[abc" }),
+            Class::Invalid,
+            "[abc is not a usable pattern: a [ has no closing ]",
+        ),
+        (
+            json!({ "pattern": "*", "path": "../outside" }),
+            Class::Invalid,
+            "../outside is outside the working directory, and searches stay inside it",
+        ),
+        (
+            json!({ "pattern": "*", "path": ".git" }),
+            Class::Protected,
+            ".git is inside version-control internals, which searches skip",
+        ),
+        (
+            json!({ "pattern": "*", "path": "missing" }),
+            Class::Missing,
+            "missing does not exist",
+        ),
+        (
+            json!({ "pattern": "*", "path": "notes.txt" }),
+            Class::Invalid,
+            "notes.txt is a file, not a folder",
+        ),
+        (
+            json!({ "pattern": "*", "limit": 0 }),
+            Class::Invalid,
+            "limit counts from 1",
+        ),
+        (
+            json!({ "pattern": "*", "count_only": "yes" }),
+            Class::Invalid,
+            "count_only must be true or false",
+        ),
+    ];
+    for (arguments, expected, message) in cases {
+        assert_eq!(
+            refused(&mut files, arguments.clone()),
+            (expected, message.to_owned()),
+            "{arguments}"
+        );
+    }
+    assert_eq!(files.folder("").unwrap(), files.root());
+    assert_eq!(
+        files.folder("../outside").unwrap_err().class,
+        Class::Invalid
+    );
+}
+
+#[test]
+fn a_cancelled_search_says_it_was_stopped() {
+    let scratch = repository();
+    scratch.put("a.txt", "x");
+    let mut files = scratch.files();
+    let cancel = Cancel::new();
+    cancel.cancel();
+    let done = files
+        .call(FIND, r#"{"pattern":"**"}"#, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        done.output,
+        "[No files match ** before the search stopped. The search was stopped, so more \
+         files may match.]"
+    );
+    assert_eq!(done.found.unwrap().stopped, Some(Stopped::Cancelled));
+}
+
+#[test]
+fn a_scripted_turn_finds_a_file_then_reads_it_by_the_path_it_was_given() {
+    let scratch = repository();
+    scratch.put("notes/todo.txt", "one\n");
+    scratch.put("notes/done.md", "two\n");
+    let mut files = scratch.files();
+    let items = scripted(
+        &mut files,
+        vec![
+            vec![call("f", FIND, json!({ "pattern": "**/*.txt" }))],
+            vec![call("r", READ, json!({ "path": "notes/todo.txt" }))],
+        ],
+        |_| {},
+    );
+    let results = results(&items);
+    assert_eq!(
+        results[0],
+        (
+            Status::Done,
+            "notes/todo.txt\n[1 file matches **/*.txt.]".to_owned()
+        )
+    );
+    assert_eq!(results[1].0, Status::Done, "{results:?}");
+    assert!(results[1].1.contains("     1\tone"), "{results:?}");
 }

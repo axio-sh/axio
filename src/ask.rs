@@ -534,14 +534,23 @@ fn answer(
         if name == shell::NAME {
             shell.answer(runtime, batch, index, scope)?;
         } else {
-            let result = match files.call(&name, call.arguments) {
+            // A search stops early when the turn is interrupted.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = match files.call(&name, call.arguments, &cancel) {
                 Some(Ok(done)) => {
-                    host.borrow_mut().session.seen(&call_id, &done.seen);
+                    if let Some(seen) = &done.seen {
+                        host.borrow_mut().session.seen(&call_id, seen);
+                    }
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
+            drop(registration);
             batch.report(index, result)?;
         }
     }
@@ -585,6 +594,22 @@ pub(crate) fn gate(
             } else {
                 rules.check(name, Action::Change(target))
             }
+        }
+        // A search reads names below one folder, so rules judge it as a
+        // read of that folder; no path searches the working directory.
+        files::FIND => {
+            let folder = files
+                .folder(text("path").unwrap_or(""))
+                .map_err(|failure| failure.to_string())?;
+            let absolute = slashes(&folder);
+            let relative = folder.strip_prefix(files.root()).ok().map(slashes);
+            rules.check(
+                name,
+                Action::Read(Target {
+                    absolute: &absolute,
+                    relative: relative.as_deref(),
+                }),
+            )
         }
         _ => rules.check(name, Action::Other),
     };

@@ -1,4 +1,6 @@
-# Test certificate authority
+# Runtime test fixtures
+
+## Test certificate authority
 
 These files are synthetic fixtures for the loopback TLS tests in
 `crates/axio-runtime`. They protect nothing. Never install or trust them
@@ -21,7 +23,7 @@ date, even when it chains to a private root. Linux and Windows do not
 apply that limit. RSA keys are used because the Windows TLS backend
 imports PKCS#8 server keys only as RSA.
 
-## Regenerating
+### Regenerating
 
 Run in an empty temporary directory with OpenSSL 3.4 or later, which
 supports `-not_before` and `-not_after`. Then copy the four files here
@@ -55,3 +57,20 @@ openssl verify -CAfile ca.crt server.crt
 
 To issue a new server certificate from the existing root, run only the
 second block with the checked-in `ca.crt` and `ca-key.pkcs8`.
+
+## Ignore cases
+
+`gitignore.txt` holds the cases that
+`the_gitignore_cases_agree_with_git` in `src/files/walk/tests.rs` runs
+through the file walker: a set of files and ignore files, and which
+files a walk returns. Its header explains the format. Each case was
+checked against Git, so the tests need no Git at run time. After
+changing a case, check them all again with Git:
+
+```sh
+python3 -B gitignore.py
+```
+
+The script builds each case in a new repository in a temporary folder,
+asks `git -c core.ignorecase=false check-ignore` about every listed
+file, prints each disagreement and exits 1 if there is any.
