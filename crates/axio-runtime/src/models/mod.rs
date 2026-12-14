@@ -204,6 +204,26 @@ impl Model {
     pub fn cost(&self, usage: &Usage) -> Option<u64> {
         self.prices.as_ref()?.cost(usage)
     }
+
+    /// The context use, in tokens, over which Axio compacts before a
+    /// request, when a reply may use up to `reply` output tokens: nine
+    /// tenths of the room for input. That room is the context window less
+    /// the reply, the model's output limit or `reply`, whichever is less,
+    /// and at most the model's input limit. A request at the threshold so
+    /// has room for its whole reply, and the tenth left absorbs the error
+    /// of the estimate and the step that crosses the threshold, so the
+    /// summary request, which carries no more than what it replaces, fits
+    /// too. `None` without a context window, or with no room left.
+    pub fn threshold(&self, reply: u64) -> Option<u64> {
+        let window = self.context_window?;
+        let reply = self.max_output.map_or(reply, |most| most.min(reply));
+        let mut room = window.saturating_sub(reply);
+        if let Some(most) = self.max_input {
+            room = room.min(most);
+        }
+        let threshold = (u128::from(room) * 9 / 10) as u64;
+        (threshold > 0).then_some(threshold)
+    }
 }
 
 impl Prices {

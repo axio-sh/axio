@@ -52,12 +52,15 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 
 - **Need.** A change that breaks one platform must be caught before it
   reaches main.
-- **Behaviour.** Every push to main and every pull request that changes
-  more than documentation runs lint and the workspace tests on Linux,
-  macOS and Windows, and checks formatting. A failure on one platform
-  does not cancel the others. A pull request that changes only Markdown
+- **Behaviour.** Every pull request that changes more than
+  documentation runs lint and the workspace tests on Linux, macOS and
+  Windows, and checks formatting. A failure on one platform does not
+  cancel the others. A pull request that changes only Markdown
   documentation keeps the three check names, checks privacy and the CI
-  scripts on Linux and lists in each job summary what it skipped.
+  scripts on Linux and lists in each job summary what it skipped. A push
+  to main does the same, unless the same tree on the same runner images
+  already passed in full, or only documentation was added to such a
+  tree. A nightly run then checks main's head in full.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -68,6 +71,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   5. A pull request takes the shorter documentation check only when Git
      shows every changed file is documentation. Any other change, an
      empty diff, a doubt or an error runs everything.
+  6. A push to main skips the build and tests on a platform only when
+     the Actions API shows a full run of the same tree, from this
+     repository's workflow, on that platform's runner image, and the
+     push changes nothing under `.github/`. A tree that differs from
+     such a run's tree only in documentation counts too, and is never
+     itself evidence. Any doubt runs everything, and main's head gets a
+     full run of its own each night unless it has one.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
@@ -77,7 +87,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   Linux. Statement 5: the `classify` job runs `.github/ci/changes.py`.
   Tests in `.github/ci/test_changes.py` cover each rule, the fallback to
   full CI and the job summary, and fail if a Rust or Python source
-  starts reading Markdown. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  starts reading Markdown. Statement 6: the `classify` and `check` jobs
+  run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
+  cover what counts as full platform evidence, its cross-checks against
+  the API and runner logs, the image comparison, documentation on top
+  of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
@@ -798,10 +812,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
   Statements 1 to 5 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
-  its development endpoints. Evidence: in `scripts/test_live.py`,
+  its development endpoints. Statements 3 and 4 hold with automatic
+  compaction too: a summary request's usage counts toward the allowance
+  and the record, and one that failed counts at its worst case.
+  Evidence: in `scripts/test_live.py`,
   `test_a_dry_run_spends_nothing`,
   `test_a_request_costs_at_most_its_largest_input_and_output_at_the_dearest_rates`,
-  `test_a_run_costs_at_most_its_allowance_and_two_requests_or_the_step_limit`,
+  `test_a_run_costs_at_most_its_allowance_and_two_requests`,
   `test_the_limits_match_axio`,
   `test_refuses_when_the_worst_case_exceeds_what_is_left`,
   `test_only_runs_started_this_calendar_month_count`,
@@ -812,7 +829,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_the_run_is_recorded_at_its_worst_case_before_axio_starts`,
   `test_a_crash_leaves_the_run_counted_at_its_worst_case`,
   `test_a_run_cut_off_mid_reply_counts_that_request_at_its_worst_case`,
-  `test_axio_does_the_task_with_each_provider_at_its_estimated_cost` and
+  `test_axio_does_the_task_with_each_provider_at_its_estimated_cost`,
+  `test_a_compaction_request_counts_toward_the_spend_the_allowance_and_the_record`,
+  `test_a_failed_compaction_counts_its_request_at_its_worst_case`,
+  `test_axio_compacts_within_the_bound_and_the_record_counts_the_summary`,
+  `test_a_failed_compaction_counts_at_its_worst_case_and_the_task_goes_on`,
+  `test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance` and
   `test_each_provider_gets_only_its_own_key_and_no_key_is_shown` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)

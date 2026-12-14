@@ -12,7 +12,8 @@ the model catalogue's prices and Axio's limits, and refuses to start if
 that could take the month's spending past the cap. Each run is recorded
 in a spending record outside the repository: at its worst case before
 Axio starts, then at the cost Axio estimated for each reply. A request
-cut off mid-reply reports no usage, so it counts at its worst case.
+cut off mid-reply reports no usage, so it counts at its worst case, and
+so does a compaction's summary request that failed.
 
 `python3 scripts/live.py --help` lists the options. The contributing
 guide says how to run it, and the architecture document how the bound
@@ -205,7 +206,8 @@ def run_worst_case(allowance, request):
     the allowance, so it spends less than the allowance before the reply
     that reaches it, that reply, and the request Axio may already have sent
     when it stops: the allowance and two requests. This holds however many
-    requests a turn sends, compaction summaries included."""
+    requests a turn sends, compaction summaries included, since a summary
+    request that failed counts toward the allowance as a whole request."""
     return allowance + 2 * request
 
 
@@ -438,6 +440,10 @@ class Watched:
     result: dict = None
     # Why the check stopped Axio: "allowance", "time" or "interrupt".
     stopped: str = None
+    # Whether a compaction has started without its summary request's usage.
+    compacting: bool = False
+    # Summary requests that failed, and so reported no usage.
+    failed: int = 0
     errors: collections.deque = field(default_factory=lambda: collections.deque(maxlen=20))
 
 
@@ -473,6 +479,15 @@ def watch(process, request, allowance):
     for reader in readers:
         reader.start()
     deadline = time.monotonic() + TIMEOUT
+
+    def spend(cost):
+        nonlocal deadline
+        seen.spent += cost
+        if seen.stopped is None and seen.spent >= allowance:
+            stop(process)
+            seen.stopped = "allowance"
+            deadline = time.monotonic()
+
     while True:
         try:
             try:
@@ -499,12 +514,20 @@ def watch(process, request, allowance):
             if kind == "turn.started":
                 seen.started = True
             elif kind == "step.usage":
+                if event.get("purpose") == "compaction":
+                    seen.compacting = False
                 seen.replies += 1
-                seen.spent += reply_cost(event.get("cost"), request)
-                if seen.stopped is None and seen.spent >= allowance:
-                    stop(process)
-                    seen.stopped = "allowance"
-                    deadline = time.monotonic()
+                spend(reply_cost(event.get("cost"), request))
+            elif kind == "compaction.started":
+                seen.compacting = True
+            elif kind == "compaction.completed":
+                # The turn goes on after a summary request that failed, so
+                # only this counts it. An interrupted one ends the turn,
+                # which counts it as cut off.
+                if seen.compacting and event.get("outcome") == "failed":
+                    seen.failed += 1
+                    spend(request)
+                seen.compacting = False
             elif kind == "result":
                 seen.result = event
         except KeyboardInterrupt:
@@ -557,6 +580,10 @@ def settle(seen, plan, allowance, returncode, notes):
         outcome, reason = "failed", f"failed: {TASK_FILE} was not changed to two"
     else:
         outcome, reason = "passed", f"passed in {seen.replies} replies"
+    if seen.failed == 1:
+        reason += ", with a failed compaction request counted at its worst case"
+    elif seen.failed:
+        reason += f", with {seen.failed} failed compaction requests counted at their worst case"
     if cut:
         reason += ", with one request that may have been cut off counted at its worst case"
     return outcome, cost, reason

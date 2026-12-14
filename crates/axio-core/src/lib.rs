@@ -10,7 +10,7 @@ mod step;
 pub mod summary;
 mod tool;
 
-pub use context::{Entry, History, Prompt};
+pub use context::{Entry, History, Measure, Prompt};
 pub use item::{Event, Item, ItemId, Kind, Reason, Status};
 pub use step::{Batch, Call, Ended, Request, STEP_LIMIT};
 pub use tool::{Effect, Tool};

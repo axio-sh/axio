@@ -2,14 +2,16 @@
 //! the approval rules allow run; calls that need approval are refused,
 //! because no one can answer, and reported to the model and the user.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 
 use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
-use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
+use axio_core::{
+    Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
+};
 use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Store, Writer};
@@ -19,6 +21,7 @@ use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
+use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
 use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
@@ -291,15 +294,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     }
     let mut latest = branch.reasoning;
     let recorded = reasoning::record(&provider, &mut session, &mut latest)
-        .and_then(|()| session.prompt(&prompt).map(drop));
-    if let Err(error) = recorded {
-        return abandon(turn, 1, &format!("Could not record the session: {error}."));
-    }
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
+        Ok(seq) => seq,
+        Err(error) => {
+            return abandon(turn, 1, &format!("Could not record the session: {error}."));
+        }
+    };
     let runtime = match Runtime::start(Config::default()) {
         Ok(runtime) => runtime,
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let run = Run {
+        threshold: provider.threshold(&applied),
+        seq,
         rules: Rules::new(applied.rules()),
         shell: Shell::new(files.root(), provider::environment(&applied)),
         files,
@@ -325,6 +333,10 @@ struct Run {
     /// The conversation a continued session holds, with its compactions
     /// applied.
     history: History,
+    /// The context use over which the turn compacts first, if any.
+    threshold: Option<u64>,
+    /// The sequence number of the prompt's record.
+    seq: u64,
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
@@ -404,18 +416,39 @@ impl Run {
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
+        // A run has no count from a provider yet, so its first request is
+        // estimated whole.
+        let measure = Measure::estimated(instructions, &tools, self.history.entries(), prompt, 0);
+        let mut automatic = Automatic::new(
+            self.threshold,
+            &self.history,
+            &self.runtime,
+            measure,
+            self.seq,
+        );
         let prompt = Prompt {
             instructions,
             history: self.history.entries(),
             text: prompt,
         };
+        let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
             |request, stream| {
-                self.provider.step(&self.runtime, request, stream)?;
-                if let Some(spent) = self.provider.spent(usage::TURN) {
+                automatic.check(
+                    request,
+                    stream,
+                    &mut self.provider,
+                    &session,
+                    &mut |progress| host.borrow_mut().compaction(progress),
+                )?;
+                self.provider
+                    .step(&self.runtime, &automatic.request(request), stream)?;
+                let spent = self.provider.spent(usage::TURN);
+                automatic.replied(request.items, spent.as_ref());
+                if let Some(spent) = spent {
                     host.borrow_mut().spent(request.step, &spent);
                 }
                 Ok(())
@@ -637,6 +670,50 @@ impl Host<'_> {
         self.spent.add(spent);
         if self.json {
             self.replies.push(json::step_usage(step, spent));
+        }
+    }
+
+    /// Reports an automatic compaction: as events, or as lines on stderr.
+    /// Its summary request counts toward the turn and the session.
+    fn compaction(&mut self, progress: Progress<'_>) {
+        let report = match progress {
+            Progress::Started {
+                step,
+                tokens,
+                threshold,
+            } => {
+                if self.json {
+                    let _ = self.replied();
+                    let _ = self.out.line(&json!({
+                        "type": "compaction.started",
+                        "step": step,
+                        "automatic": true,
+                        "tokens": tokens,
+                        "threshold": threshold,
+                    }));
+                }
+                return;
+            }
+            Progress::Ended(report) => report,
+        };
+        if let Some(used) = &report.used {
+            self.turn.add(used);
+            self.spent.add(used);
+            if self.json {
+                let _ = self.out.line(&json::step_usage(report.step, used));
+            }
+        }
+        if let Some(problem) = &report.unrecorded {
+            self.session_error.get_or_insert_with(|| problem.clone());
+        }
+        if self.json {
+            let _ = self.out.line(&json::compaction(report));
+            return;
+        }
+        let (title, body, _) = report.row();
+        stdio::diagnostic(&title);
+        if !body.is_empty() {
+            stdio::diagnostic(&body);
         }
     }
 

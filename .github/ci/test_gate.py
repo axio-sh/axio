@@ -314,8 +314,11 @@ class GateTests(unittest.TestCase):
         )
         folder.mkdir()
         (folder / "size.json").write_text(json.dumps(sizes(1_000_000)))
+        def run(arguments, **options):
+            raise FileNotFoundError(arguments[0])
+
         with contextlib.redirect_stdout(io.StringIO()):
-            gate.record(self.env)
+            gate.record(self.env, run=run)
         record = json.loads((folder / gate.RECORD).read_text())
         self.assertEqual(record["head"], HEAD)
         self.assertEqual(record["tested"], "b" * 40)

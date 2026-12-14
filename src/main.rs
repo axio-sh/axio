@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use axio_core::Turn;
 
 mod ask;
+mod compaction;
 mod context;
 mod interactive;
 mod provider;
@@ -23,8 +24,9 @@ changing files or running commands. Esc stops a command, Ctrl+C stops
 the turn, and Ctrl+D or Ctrl+C twice exits. /resume lists this folder's
 other sessions to continue one. /branch goes back to before an earlier
 prompt to revise it. /compact, with an optional note on what to keep,
-summarises older work. /reasoning shows the model's reasoning levels and
-the one in effect, and /reasoning LEVEL changes it from the next
+summarises older work, and a turn near a known model's context limit
+does so on its own first. /reasoning shows the model's reasoning levels
+and the one in effect, and /reasoning LEVEL changes it from the next
 request. Otherwise it shows this help.
 
 Requests carry AGENTS.md instruction files: a personal one from

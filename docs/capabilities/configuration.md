@@ -50,8 +50,8 @@ live is part of the open data-location decision under
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Implemented for the settings that exist:
   the model, the reasoning level, the allow, ask and deny rules, the two
-  instruction limits and the user's model endpoints. The user file, the
-  project file and its local overrides are
+  instruction limits, the user's model endpoints and compaction
+  thresholds. The user file, the project file and its local overrides are
   JSON with working names; `AXIO_MODEL` is the environment layer, and
   `--model`, `--reasoning`, `--allow`, `--ask` and `--deny` are the
   flags. The project
@@ -96,10 +96,12 @@ live is part of the open data-location decision under
   yet, so a project file that names them gets the unknown-key notice
   and they have no effect. Model endpoints, with the variables their
   keys come from, are the user's alone: a project's `endpoints` are
-  ignored with the same notice, and keys stay in the environment. A
-  trusted project may choose the reasoning level, as it may the model:
-  it sets what requests cost, within the levels the model accepts, and
-  cannot widen permissions, route requests elsewhere or move a key.
+  ignored with the same notice, and keys stay in the environment. So
+  are compaction thresholds, since a low one would compact before every
+  request at the cost of a summary request each time. A trusted project
+  may choose the reasoning level, as it may the model: it sets what
+  requests cost, within the levels the model accepts, and cannot widen
+  permissions, route requests elsewhere or move a key.
   Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `a_project_cannot_set_user_only_keys_and_one_notice_names_them`,
   `a_project_cannot_set_instruction_limits`,
@@ -111,7 +113,9 @@ live is part of the open data-location decision under
   `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`;
   `crates/axio-runtime/src/settings/tests.rs`
   `only_the_user_defines_endpoints_and_a_project_may_choose_among_them`
-  and `a_project_may_choose_the_reasoning_level_once_trusted` ·
+  `only_the_user_sets_compaction_thresholds_for_each_model` and
+  `a_project_may_choose_the_reasoning_level_once_trusted`;
+  `tests/cli/compaction.rs` `a_project_cannot_set_a_threshold` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-003 · Relocatable user directory

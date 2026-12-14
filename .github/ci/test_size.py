@@ -1,8 +1,15 @@
+import json
+import sys
+import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
 
+import size
 from size import (
-    compare, config_arguments, executables, judge, needs_approval, needs_reason,
-    profile_settings, render, verdict,
+    build, compare, config_arguments, executables, judge, measure, needs_approval,
+    needs_reason, profile_settings, render, verdict,
 )
 
 MANIFEST = """
@@ -140,3 +147,87 @@ class SizeTests(unittest.TestCase):
         text, failures = judge(dict(saved, base_sizes=None), gated=True, approved=unread)
         self.assertEqual(failures, [])
         self.assertIn("| `axio` | - | 1,060,000 | - | - |", text)
+
+
+APP = "path+file:///synthetic/base#axio@0.0.1"
+CORE = "path+file:///synthetic/base/crates/axio-core#0.0.1"
+DEPENDENCY = "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.0"
+METADATA = {
+    "workspace_members": [APP, CORE],
+    "packages": [
+        {"id": APP, "name": "axio", "targets": [{"name": "axio", "kind": ["bin"]}]},
+        {"id": CORE, "name": "axio-core", "targets": [{"name": "axio_core", "kind": ["lib"]}]},
+    ],
+}
+
+
+def artifact(package, name, fresh, executable=None):
+    kind = "bin" if executable else "lib"
+    return json.dumps(dict(
+        reason="compiler-artifact", package_id=package, target=dict(name=name, kind=[kind]),
+        fresh=fresh, filenames=[f"/synthetic/target/ship/deps/{name}"], executable=executable,
+    ))
+
+
+class BuildTests(unittest.TestCase):
+    """Each size must come from a build of the revision in this run."""
+
+    def build(self, *messages):
+        """Build with Cargo replaced by one that reports these artifacts."""
+        calls = []
+
+        def cargo(*args, cwd=None, **env):
+            calls.append(args)
+            if args[1] == "metadata":
+                return json.dumps(METADATA)
+            # Without a JSON message format Cargo prints nothing on stdout.
+            if "--message-format=json-render-diagnostics" not in args:
+                return ""
+            return "\n".join(messages)
+
+        with tempfile.TemporaryDirectory() as target:
+            suffix = ".exe" if sys.platform == "win32" else ""
+            (Path(target) / "ship").mkdir()
+            (Path(target) / "ship" / f"axio{suffix}").write_bytes(b"\0" * 4096)
+            with patch("size.command", side_effect=cargo):
+                sizes = build(Path("base"), target, {}, False, "1.0.0")
+        return sizes, calls
+
+    def test_members_built_in_this_run_are_measured(self):
+        sizes, calls = self.build(
+            artifact(DEPENDENCY, "serde_json", True),
+            artifact(CORE, "axio_core", False),
+            artifact(APP, "axio", False, "/synthetic/target/ship/axio"),
+        )
+        self.assertEqual(sizes, {"axio": 4096})
+        self.assertEqual([call[1] for call in calls], ["metadata", "build"])
+
+    def test_a_member_cargo_reused_from_another_build_is_not_measured(self):
+        # Two checkouts that share a target directory: Cargo judges the
+        # older checkout's library fresh and links the other checkout's build.
+        with self.assertRaisesRegex(Exception, "Cargo reused `axio_core`") as raised:
+            self.build(
+                artifact(CORE, "axio_core", True),
+                artifact(APP, "axio", False, "/synthetic/target/ship/axio"),
+            )
+        # The base's build errors only skip the comparison. This must fail.
+        self.assertNotIsInstance(raised.exception, (RuntimeError, ValueError))
+
+    def test_an_executable_cargo_did_not_report_building_is_not_measured(self):
+        with self.assertRaisesRegex(Exception, "did not report building `axio`") as raised:
+            self.build(artifact(CORE, "axio_core", False))
+        self.assertNotIsInstance(raised.exception, (RuntimeError, ValueError))
+
+    def test_a_reused_base_fails_the_ledger_instead_of_skipping_the_comparison(self):
+        @contextmanager
+        def checkout(path, sha):
+            path.mkdir()
+            (path / "Cargo.toml").write_text(MANIFEST, encoding="utf-8")
+            yield
+
+        reused = size.Unverified("Cargo reused `axio_core`.")
+        with tempfile.TemporaryDirectory() as root, \
+                patch("size.checkout", checkout), \
+                patch("size.build", side_effect=[{"axio": 1}, reused]):
+            with self.assertRaises(size.Unverified):
+                measure(Path(root), {}, "1.0.0", "a" * 40, [])

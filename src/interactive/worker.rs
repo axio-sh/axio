@@ -4,27 +4,27 @@
 //! conversation, which compaction shortens on request. It reports what
 //! happens to the interface thread as owned [`Update`]s.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axio_core::permission::{Decision, Rules};
 use axio_core::{
-    Batch, Entry, Event, History, Item, Kind, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
-    summary,
+    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
 use axio_runtime::files::{Files, Preview};
 use axio_runtime::reasoning::Level;
-use axio_runtime::session::{Branch, Checkpoint, Point, Store, Writer};
+use axio_runtime::session::{Branch, Point, Store, Writer};
 use axio_runtime::shell::Shell;
-use axio_runtime::usage::{self, Spent, Totals};
+use axio_runtime::usage::{self, Totals};
 use axio_runtime::{Cancel, Runtime};
 
 use super::Message;
 use super::wording::{self, Call, Shade};
+use crate::compaction::{self, Automatic, Progress, Uncompacted};
 use crate::provider::Provider;
 use crate::{ask, context, reasoning};
 
@@ -33,10 +33,6 @@ const DECLINED: &str = "Declined: the user said no to this call, so nothing ran.
                         the same call again unless the user asks for it.";
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
-/// The most estimated tokens compaction keeps verbatim at the end of the
-/// conversation. It keeps at most a quarter of it, so a short
-/// conversation still has older entries to replace.
-const KEEP: u64 = 20_000;
 
 /// Work for the worker. A prompt and a compaction come with the turn
 /// that can stop them.
@@ -70,8 +66,15 @@ pub(super) enum Update {
     },
     /// A call waits for the user.
     Approval(Approval),
-    /// A compaction ended: the done row's title, or why it did not happen.
-    Compacted(Result<String, Uncompacted>),
+    /// An automatic compaction started, with its row's title.
+    Compacting(String),
+    /// A compaction ended: its row's title, the text below it and whether
+    /// it failed.
+    Compacted {
+        title: String,
+        body: String,
+        failed: bool,
+    },
     /// The turn ended. `failure` says why, when it failed, and `usage`
     /// what its replies used and cost.
     Ended {
@@ -88,16 +91,6 @@ pub(super) enum Update {
         failure: Option<String>,
         spent: Option<String>,
     },
-}
-
-/// Why a compaction did not happen.
-pub(super) enum Uncompacted {
-    /// Nothing older than the entries kept as they are could be replaced.
-    Nothing,
-    /// The summary would not be smaller than the entries it replaces.
-    Larger,
-    /// It stopped, or failed and the turn's failure says why.
-    Stopped,
 }
 
 /// A call that needs the user's approval.
@@ -164,6 +157,12 @@ pub(super) struct Worker {
     pub(super) instructions: String,
     /// What every reply of the session used and cost, earlier runs too.
     pub(super) spent: Totals,
+    /// The context use over which a turn compacts first, if any.
+    pub(super) threshold: Option<u64>,
+    /// The context use the latest turn ended with, as its replies counted
+    /// it. `None` until a turn ends, and after a compaction or a branch,
+    /// when the next turn's first request is estimated whole.
+    pub(super) context: Option<u64>,
 }
 
 /// The executor's state, kept across turns so the file ledger guards
@@ -263,16 +262,26 @@ impl Worker {
             tools,
             instructions,
             spent,
+            threshold,
+            context,
             ..
         } = self;
         let mut replies = Totals::default();
         let out = tools.out.clone();
         let runtime = &*runtime;
-        let mut problem = None;
+        let problem = RefCell::new(None);
         let mut ended = false;
+        let measure = match context.take() {
+            Some(tokens) => Measure::new(tokens.saturating_add(Measure::estimate(prompt.len())), 0),
+            None => {
+                Measure::estimated(instructions, declared, branch.history.entries(), &prompt, 0)
+            }
+        };
+        let mut automatic = Automatic::new(*threshold, &branch.history, runtime, measure, seq);
         // The executor notes what each file call saw, and the events write
         // it with the call's result, so both need the writer.
         let recorder = RefCell::new(&mut *session);
+        let writer = || RefMut::map(recorder.borrow_mut(), |writer| &mut **writer);
         let result = turn.run_steps(
             Prompt {
                 instructions,
@@ -282,8 +291,13 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                provider.step(runtime, request, stream)?;
-                if let Some(reply) = provider.spent(usage::TURN) {
+                automatic.check(request, stream, provider, &writer, &mut |progress| {
+                    compacting(&out, progress, &mut replies, &problem);
+                })?;
+                provider.step(runtime, &automatic.request(request), stream)?;
+                let reply = provider.spent(usage::TURN);
+                automatic.replied(request.items, reply.as_ref());
+                if let Some(reply) = reply {
                     recorder.borrow_mut().usage(&reply);
                     replies.add(&reply);
                 }
@@ -292,17 +306,20 @@ impl Worker {
             |batch| tools.answer(batch, runtime, &recorder),
             |event| {
                 if let Err(error) = recorder.borrow_mut().record(event) {
-                    problem.get_or_insert_with(|| error.to_string());
+                    problem
+                        .borrow_mut()
+                        .get_or_insert_with(|| error.to_string());
                 }
                 ended |= matches!(event, Event::TurnEnded { .. });
                 show(&out, event);
                 // A step that cannot be recorded must not go on to run tools.
-                match problem {
+                match *problem.borrow() {
                     Some(_) => Err(io::Error::other("the session could not be recorded")),
                     None => Ok(()),
                 }
             },
         );
+        let mut problem = problem.into_inner();
         if !ended {
             // A turn stopped before it started reports no events.
             let event = Event::TurnEnded {
@@ -315,9 +332,21 @@ impl Worker {
         if let Err(error) = session.commit() {
             problem.get_or_insert_with(|| error.to_string());
         }
-        // The next turn continues from what the log holds.
-        branch.history.push(seq, Entry::Prompt(prompt));
-        for (item, seq) in result.items.into_iter().zip(session.turn_items()) {
+        // The next turn continues from what the log holds, with what the
+        // turn compacted.
+        *context = Some(automatic.tokens(&result.items));
+        let synced = match automatic.into_compacted() {
+            Some((history, synced)) => {
+                branch.history = history;
+                synced
+            }
+            None => {
+                branch.history.push(seq, Entry::Prompt(prompt));
+                0
+            }
+        };
+        let items = result.items.into_iter().zip(session.turn_items());
+        for (item, seq) in items.skip(synced) {
             branch.history.push(*seq, Entry::Item(item));
         }
         branch.prompts.push(Point { seq, parent });
@@ -341,6 +370,7 @@ impl Worker {
         let log = self.store.read(self.session.id())?;
         self.session.branch(point.parent)?;
         self.branch = log.branch_from(point.parent);
+        self.context = None;
         self.tools.files.restore(&self.branch.seen);
         Ok(())
     }
@@ -349,14 +379,8 @@ impl Worker {
     /// model writes, and records the checkpoint. The summary request has
     /// no tools and no part in the conversation.
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
-        let started = Instant::now();
-        let before = self.branch.history.tokens();
-        let Some(cut) = self.branch.history.plan(KEEP.min(before / 4)) else {
-            let _ = turn.reject();
-            self.tools
-                .send(Update::Compacted(Err(Uncompacted::Nothing)));
-            return (Ok(()), None);
-        };
+        // A level chosen since the last request is recorded before the
+        // summary request, which carries it.
         let recorded = reasoning::record(
             &self.provider,
             &mut self.session,
@@ -364,161 +388,101 @@ impl Worker {
         );
         if let Err(error) = recorded {
             let stop = turn.reject();
-            self.tools
-                .send(Update::Compacted(Err(Uncompacted::Stopped)));
+            self.tools.send(Update::Compacted {
+                title: "Did not compact the conversation".into(),
+                body: String::new(),
+                failed: true,
+            });
             return (
                 Err(stop),
                 Some(format!("Could not record the session: {error}.")),
             );
         }
-        let entries = &self.branch.history.entries()[..cut];
-        let previous = entries.iter().rev().find_map(|entry| match entry {
-            Entry::Summary(text) => Some(text.as_str()),
-            _ => None,
-        });
-        let request = summary::request(entries, note);
-        let provider = &mut self.provider;
-        let runtime = &self.runtime;
-        let mut used: Option<Spent> = None;
-        let result = turn.run_steps(
-            Prompt {
-                instructions: summary::INSTRUCTIONS,
-                history: &[],
-                text: &request,
-            },
-            &[],
-            1,
-            |request, stream| {
-                provider.step(runtime, request, stream)?;
-                used = provider.spent(usage::COMPACTION);
-                Ok(())
-            },
-            |_| Err(Stop::Tool),
-            |_| Ok(()),
+        let compaction = compaction::compact(
+            &self.branch.history,
+            note,
+            turn,
+            &mut self.provider,
+            &self.runtime,
+            &mut self.session,
         );
-        // A summary request costs the same whether or not it is kept.
-        if let Some(used) = &used {
-            self.session.usage(used);
+        if let Some(used) = &compaction.used {
             self.spent.add(used);
         }
-        let reply = result.items.iter().rev().find_map(|item| match item {
-            Item::Message { text } if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        });
-        let reply = match (result.outcome, reply) {
-            (Ok(()), Some(reply)) => reply,
-            (outcome, _) => {
-                self.tools
-                    .send(Update::Compacted(Err(Uncompacted::Stopped)));
-                let failure = match outcome {
-                    Ok(()) => Some("The model wrote no summary, so nothing was compacted.".into()),
-                    Err(Stop::Cancelled) => None,
-                    Err(Stop::StepLimit | Stop::Tool) => Some(
-                        "The model called a tool instead of writing the summary, so nothing \
-                         was compacted."
-                            .into(),
-                    ),
-                    Err(stop) => Some(ask::stopped(stop, &self.provider)),
-                };
-                let recorded = self.record_usage();
-                let failure = failure.or(recorded);
-                return (outcome.and(Err(Stop::Provider)), failure);
+        let (title, failed) = match &compaction.result {
+            Ok(done) => {
+                let tokens = (done.checkpoint.before, done.checkpoint.after);
+                let used = compaction.used.as_ref();
+                let title = compaction::done(done.dropped, false, tokens, compaction.elapsed, used);
+                (title, false)
+            }
+            Err(Uncompacted::Nothing) => (
+                "Nothing older than the recent work to compact.".into(),
+                false,
+            ),
+            Err(Uncompacted::Larger) => (
+                "Not compacted: the summary would not be smaller than what it replaces.".into(),
+                false,
+            ),
+            Err(Uncompacted::Failed(_) | Uncompacted::Stopped) => {
+                ("Did not compact the conversation".into(), true)
             }
         };
-        let text = summary::summary(reply, previous);
-        let mark = self.session.next_seq();
-        let boundary = self
-            .branch
-            .history
-            .marks()
-            .get(cut)
-            .copied()
-            .unwrap_or(mark);
-        let mut after = self.branch.history.clone();
-        after.compact(cut, mark, text.clone());
-        // A summary that outweighs what it replaces would only lengthen
-        // every later request.
-        if after.tokens() >= before {
-            self.tools.send(Update::Compacted(Err(Uncompacted::Larger)));
-            return match self.record_usage() {
-                Some(failure) => (Err(Stop::Output), Some(failure)),
-                None => (Ok(()), None),
-            };
-        }
-        let checkpoint = Checkpoint {
-            boundary,
-            before,
-            after: after.tokens(),
-            summary: text,
+        self.tools.send(Update::Compacted {
+            title,
+            body: String::new(),
+            failed,
+        });
+        let failure = match compaction.result {
+            Ok(done) => {
+                self.branch.history = done.history;
+                self.context = None;
+                None
+            }
+            Err(Uncompacted::Failed(reason)) => Some(reason),
+            Err(_) => None,
         };
-        let recorded = self
-            .session
-            .compaction(&checkpoint)
-            .and_then(|_| self.session.commit());
-        if let Err(error) = recorded {
-            self.tools
-                .send(Update::Compacted(Err(Uncompacted::Stopped)));
-            return (
-                Err(Stop::Output),
-                Some(format!("Could not record the session: {error}.")),
-            );
-        }
-        let items = |history: &History| {
-            history
-                .entries()
-                .iter()
-                .filter(|entry| matches!(entry, Entry::Item(_)))
-                .count()
-        };
-        let dropped = items(&self.branch.history) - items(&after);
-        self.branch.history = after;
-        let title = done(
-            dropped,
-            checkpoint.before,
-            checkpoint.after,
-            started.elapsed(),
-            used.as_ref(),
-        );
-        self.tools.send(Update::Compacted(Ok(title)));
-        (Ok(()), None)
-    }
-
-    /// Commits a compaction's usage when no checkpoint does, and returns
-    /// the failure if it cannot be recorded.
-    fn record_usage(&mut self) -> Option<String> {
-        self.session
-            .commit()
-            .err()
-            .map(|error| format!("Could not record the session: {error}."))
+        let unrecorded = compaction
+            .unrecorded
+            .map(|problem| format!("Could not record the session: {problem}."));
+        (compaction.outcome, failure.or(unrecorded))
     }
 }
 
-/// The done row of a compaction, with what its summary request used and
-/// cost.
-fn done(
-    dropped: usize,
-    before: u64,
-    after: u64,
-    elapsed: Duration,
-    reply: Option<&Spent>,
-) -> String {
-    let items = if dropped == 1 { "item" } else { "items" };
-    let mut title = format!(
-        "Compacted {dropped} {items} · ~{} → ~{} tokens · {:.1} s",
-        context::grouped(before),
-        context::grouped(after),
-        elapsed.as_secs_f64()
-    );
-    if let Some(reply) = reply
-        && let Some(usage) = reply.usage
-    {
-        title.push_str(&format!(
-            " · used {} tokens · {}",
-            context::grouped(usage.total),
-            crate::usage::cost(reply.cost)
-        ));
-    }
-    title
+/// Shows an automatic compaction as a row, and counts its summary request
+/// with the turn's replies.
+fn compacting(
+    out: &Sender<Message>,
+    progress: Progress<'_>,
+    replies: &mut Totals,
+    problem: &RefCell<Option<String>>,
+) {
+    let update = match progress {
+        Progress::Started {
+            tokens, threshold, ..
+        } => Update::Compacting(format!(
+            "Compacting automatically: ~{} tokens, over the threshold of {}",
+            context::grouped(tokens),
+            context::grouped(threshold)
+        )),
+        Progress::Ended(report) => {
+            if let Some(used) = &report.used {
+                replies.add(used);
+            }
+            if let Some(unrecorded) = &report.unrecorded {
+                problem
+                    .borrow_mut()
+                    .get_or_insert_with(|| unrecorded.clone());
+            }
+            let (title, body, failed) = report.row();
+            Update::Compacted {
+                title,
+                body,
+                failed,
+            }
+        }
+    };
+    let _ = out.send(Message::Worker(update));
 }
 
 /// Passes assistant text on as it streams.

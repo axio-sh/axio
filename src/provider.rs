@@ -460,6 +460,49 @@ impl Provider {
         applied
     }
 
+    /// The context use over which a turn compacts before its next
+    /// request: the user's threshold for the model, from the highest layer
+    /// that sets one, or else the registry's for the most output a request
+    /// asks for. `None` for a model with neither, which never compacts on
+    /// its own.
+    pub(crate) fn threshold(&self, settings: &Settings) -> Option<u64> {
+        let set = settings
+            .thresholds()
+            .into_iter()
+            .rev()
+            .find(|(id, _)| self.named(id));
+        if let Some((_, tokens)) = set {
+            return Some(tokens);
+        }
+        let reply = match self {
+            Provider::Responses { .. } => axio_runtime::provider::MAX_OUTPUT_TOKENS,
+            Provider::Messages { .. } => anthropic::MAX_TOKENS,
+            Provider::Script { .. } | Provider::Chat { .. } => return None,
+        };
+        self.known()?.threshold(u64::from(reply))
+    }
+
+    /// Whether `id`, as the model setting takes it, names this model.
+    fn named(&self, id: &str) -> bool {
+        let (provider, id) = if let Some(id) = id.strip_prefix(ANTHROPIC) {
+            (PROVIDER_ANTHROPIC, id)
+        } else if let Some(id) = id.strip_prefix(OPENAI) {
+            (PROVIDER_OPENAI, id)
+        } else {
+            match (self, id.split_once(':')) {
+                (Provider::Chat { endpoint, .. }, Some((name, id))) if name == endpoint => {
+                    (name, id)
+                }
+                _ => (PROVIDER_OPENAI, id),
+            }
+        };
+        provider == self.name()
+            && (self.model() == Some(id)
+                || self.known().is_some_and(|known| {
+                    known.id == id || known.aliases.iter().any(|alias| alias == id)
+                }))
+    }
+
     /// The latest reply, for `purpose`: the usage it reported and its
     /// estimated cost. Call it after a step that returned `Ok`. `None` for
     /// the script, which has no model.

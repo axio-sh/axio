@@ -227,8 +227,9 @@ def measure_base(root, base, env, details):
         details.append("No parent commit, so there is no base to compare.")
         return None
     source = root / "base"
-    # Cargo names workspace members' artifacts by relative path, so the base
-    # needs its own target directory or it would replace the head's builds.
+    # Cargo names workspace members' artifacts by relative path and judges
+    # them fresh by file times, so the base builds in a new target directory
+    # of its own rather than replacing or reusing the head's builds.
     env = dict(env, CARGO_TARGET_DIR=root / "target")
     try:
         with checkout(source, base):
