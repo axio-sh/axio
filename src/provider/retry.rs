@@ -14,6 +14,7 @@ pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) 
     let cause = match retry.reason {
         Reason::RateLimit => format!("Rate limited by {name}"),
         Reason::Overloaded => format!("{name} is overloaded"),
+        Reason::Server => format!("{name} had a server error"),
         Reason::Network => format!("Connection to {name} failed"),
     };
     // A stream that reported the failure came with status 200, which says
@@ -78,6 +79,15 @@ mod tests {
                 true
             ),
             "anthropic is overloaded · retrying now (attempt 2 of 4)"
+        );
+        assert_eq!(
+            retrying(
+                "openai",
+                &retry(Reason::Server, Some(502)),
+                Duration::from_secs(4),
+                true
+            ),
+            "openai had a server error (status 502) · retrying in 4 s (attempt 2 of 4)"
         );
         assert_eq!(
             retrying(

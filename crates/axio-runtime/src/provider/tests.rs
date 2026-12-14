@@ -442,6 +442,20 @@ fn classifies_failures_without_bodies_or_the_key() {
                 class: Class::Server,
             },
         ),
+        // A server error that blames the request would fail again.
+        (
+            Reply::status(
+                500,
+                "application/json",
+                &format!(
+                    r#"{{"error":{{"message":"{KEY}","type":"invalid_request_error","code":"unsupported_value"}}}}"#
+                ),
+            ),
+            Failure::Status {
+                status: 500,
+                class: Class::Invalid,
+            },
+        ),
         (
             Reply::status(503, "text/plain", "busy"),
             Failure::Status {

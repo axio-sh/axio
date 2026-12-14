@@ -838,8 +838,8 @@ I/O thread carries it out. See the
 
 ## RUN-033 · Retry transient provider errors
 
-- **Need.** Overloads, rate limits and dropped connections are common and
-  usually pass.
+- **Need.** Overloads, rate limits, server and gateway errors and dropped
+  connections are common and usually pass.
 - **Behaviour.** Transient failures before any output are retried with
   capped exponential backoff and jitter, honouring server retry hints up
   to the cap. Quota, plan, authentication and invalid-request errors are
@@ -848,22 +848,27 @@ I/O thread carries it out. See the
 - **Scope.** Model requests. Tool calls are never retried (RUN-030).
 - **Depends on.** RUN-005
 - **Acceptance.**
-  1. Scripted 429, 503 and dropped-connection failures are retried; 401,
-     400 and quota failures are not.
+  1. Scripted 429, 500, 502, 503, 504 and dropped-connection failures
+     are retried; 401, 400, quota failures and a 500 whose error blames
+     the request are not.
   2. A retry hint is honoured up to the cap.
   3. Each wait is shown, such as `Rate limited by openai · retrying in
-     8 s (attempt 2 of 4)`, and Ctrl+C ends it at once.
+     8 s (attempt 2 of 4)` or `openai had a server error (status 502) ·
+     retrying in 3 s (attempt 2 of 4)`, and Ctrl+C ends it at once.
   4. When the window is exhausted, the turn ends with the last error
      class.
   5. The retry planner is pure and tested with a controllable clock.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 03 · **Status.** Implemented. One policy in the runtime's
   provider layer sends a request again for every provider: status 408,
-  a 429 that is not a used-up quota, 503 and 529, a rate limit or
-  overload the stream reports before any output, and a connection that
-  fails or times out before the response head. Nothing is sent again
-  once any part of the reply has reached Core, nor after an
-  authentication, quota, context-length or other 4xx or 5xx failure. A
+  a 429 that is not a used-up quota, 503 and 529, a server or gateway
+  error with status 500, 502 or 504, a rate limit or overload the
+  stream reports before any output, and a connection that fails or
+  times out before the response head. Nothing is sent again once any
+  part of the reply has reached Core, nor after an authentication,
+  quota, context-length or other 4xx failure, a 5xx whose error code or
+  type blames the request, such as `invalid_request_error`, or another
+  5xx such as 501. A
   `Retry-After` hint, in seconds or as an HTTP date, is waited for as
   given up to 60 s, and a longer one ends the turn at once. Otherwise
   the wait is exponential backoff with full jitter from 2 s up to 30 s.
@@ -876,6 +881,7 @@ I/O thread carries it out. See the
   number of attempts. Evidence: in
   `crates/axio-runtime/src/provider/retry/tests.rs`,
   `every_failure_has_one_decision`,
+  `server_and_gateway_errors_are_transient`,
   `a_hint_is_waited_for_exactly_up_to_its_cap`,
   `backoff_doubles_from_the_first_wait_up_to_the_most`,
   `the_attempts_are_bounded`, `the_waits_are_bounded_in_all`,
@@ -884,6 +890,7 @@ I/O thread carries it out. See the
   5); in `crates/axio-runtime/src/provider/tests/retry.rs`, against
   each wire format, `a_rate_limit_is_sent_again_after_its_hint_and_completes`,
   `overloads_are_sent_again_after_a_backoff`,
+  `server_and_gateway_errors_are_sent_again_after_a_backoff`,
   `a_dropped_connection_is_sent_again_and_may_have_been_sent`,
   `a_stream_that_reports_a_limit_before_any_output_is_sent_again`,
   `rejections_quotas_and_keys_are_never_sent_again`,
@@ -892,6 +899,7 @@ I/O thread carries it out. See the
   `stopping_the_turn_during_a_wait_ends_it_at_once` (1, 3 and 4); in
   `tests/cli/retry.rs`,
   `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`,
+  `server_and_gateway_errors_are_sent_again`,
   `when_the_attempts_run_out_the_failure_says_how_many`,
   `a_rejected_request_is_not_sent_again` and, on Unix,
   `ctrl_c_during_a_wait_ends_the_run_at_once`; in

@@ -101,14 +101,16 @@ names, such as `AXIO_DIR`, may change before the first release.
   evaluation build apart from development checkouts, with its own
   `AXIO_DIR`, to use Axio on real work
   ([#57](https://github.com/axio-sh/axio/pull/57)).
-- A rate limit, an overload or a dropped connection before any of the
-  reply arrives no longer ends the turn. Axio waits and sends the
+- A rate limit, an overload, a server or gateway error (500, 502 or 504)
+  or a dropped connection before any of the reply arrives no longer ends
+  the turn. Axio waits and sends the
   request again, up to four attempts, honouring the provider's
   `Retry-After` up to 60 seconds. Each wait counts down in the
   interactive session, is written to `axio ask`'s stderr and, with
   `--json`, is a `step.retrying` event. Esc or Ctrl+C stops it at once.
   When the attempts run out, the error says how many were made. Quota,
-  key and rejected-request errors still end the turn at once
+  key and rejected-request errors, including a server error that blames
+  the request, still end the turn at once
   ([#60](https://github.com/axio-sh/axio/pull/60)).
 
 ### Removed

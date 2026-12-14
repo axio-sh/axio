@@ -362,15 +362,19 @@ describes.
   break, a size limit or a body that ended early. An error status is
   classified as authentication, rate limit, quota, context length,
   invalid request, overload, server error or other, from the status and
-  the error's structured code in the first 16 KiB of the body. A
-  `rate_limit_exceeded` error event before any output item is a rate
-  limit. The message text is never read, and nothing reported holds the
+  the error's structured code, or its type when it has none, in the
+  first 16 KiB of the body. A 5xx whose code or type blames the request,
+  such as `invalid_request_error`, `not_found_error` or
+  `request_too_large` in any of the three formats, is an invalid
+  request. A `rate_limit_exceeded` error event before any output item is
+  a rate limit. The message text is never read, and nothing reported holds the
   body or the key.
 - **Retries.** A transient failure before any of the reply reached Core
   sends the same request again: status 408, a 429 that is not a used-up
-  quota, 503 and 529, a rate limit or overload the stream reported
-  before any output, and a connection that failed or timed out before
-  the response head. One [`Policy`](../crates/axio-runtime/src/provider/retry.rs),
+  quota, 503 and 529, a server or gateway error with status 500, 502 or
+  504 that does not blame the request, a rate limit or overload the
+  stream reported before any output, and a connection that failed or
+  timed out before the response head. One [`Policy`](../crates/axio-runtime/src/provider/retry.rs),
   shared by every provider, decides from the failure, the server's
   hint, the attempts made and the time already waited. It is pure: the
   caller supplies the jitter and reads the hint against its own clock.
@@ -389,7 +393,8 @@ describes.
   fails with the last failure, and `failure` adds how many attempts were
   made. Nothing is sent again once any part of the reply has reached
   Core, nor after an authentication, quota, context-length or other
-  4xx or 5xx failure. A failed attempt reports no usage and Core sees
+  4xx failure, a 5xx that blames the request, or any other 5xx, such as
+  501. A failed attempt reports no usage and Core sees
   only the attempt that succeeded, so the session log and the usage
   totals count the step once, and a retry never runs a tool again.
 
@@ -403,9 +408,10 @@ each failure and check that no failure or debug output shows the key.
 The [retry tests](../crates/axio-runtime/src/provider/tests/retry.rs)
 run each wire format against the same server with millisecond waits: a
 429 with its hint, then a reply sent from the same bytes; 503 then 529;
-four overloads that end the turn with the count; a bad request, a
-refused key, a used-up quota, a too-long conversation, a server error
-and a hint past the cap, each sent once; a failure after output began;
+the format's own 500, a gateway's 502 page and an empty 504, then a
+reply; four overloads that end the turn with the count; a bad request,
+a refused key, a used-up quota, a too-long conversation, a 500 that
+blames the request, a 501 and a hint past the cap, each sent once; a failure after output began;
 a limit the stream reported first; a connection dropped after the
 request and one refused before it; and stopping during a 30-second
 wait. The [planner's tests](../crates/axio-runtime/src/provider/retry/tests.rs)
@@ -1833,7 +1839,8 @@ the run starts.
 **Provider failures.** A request the provider [sends
 again](#responses-provider) writes one stderr line before each wait,
 such as `Rate limited by openai (status 429) · retrying in 8 s (attempt
-2 of 4)`, and with `--json` a `step.retrying` event. Ctrl+C during the
+2 of 4)` or `openai had a server error (status 502) · retrying in 3 s
+(attempt 2 of 4)`, and with `--json` a `step.retrying` event. Ctrl+C during the
 wait ends the run at once with exit code 130. A failed request ends the
 run with exit code 1 and one stderr line, which is also the result's
 `error`. A rejected key (401 or 403) names the provider's key variable.
@@ -1881,7 +1888,7 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
-| `step.retrying` | Before the provider waits to send the step's request again: `step`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
+| `step.retrying` | Before the provider waits to send the step's request again: `step`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
 | `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. Not written for the script |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
@@ -1954,19 +1961,22 @@ test server, which replays the codec's
 [fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
 an edit under approval rules across three requests, the model and usage
 in the result, the session log of the turn, a missing key, an invalid
-model or endpoint, replies with status 401, a used-up quota's 429 and
-500 and, on Unix, Ctrl+C during a streaming reply. The
-[retry tests](../tests/cli/retry.rs) send a rate-limited request again
-and check its stderr line, its `step.retrying` event and a session log
-and usage that count the turn once; send a request again after two tool
-calls without running either again; run out of attempts against the
+model or endpoint, replies with status 401, a used-up quota's 429, a
+500 that blames the request and 501 and, on Unix, Ctrl+C during a
+streaming reply. The [retry tests](../tests/cli/retry.rs) send a
+rate-limited request again and check its stderr line, its
+`step.retrying` event and a session log and usage that count the turn
+once; send a request again after a 500, a gateway's 502 and an empty
+504; send a request again after two tool calls without running either
+again; run out of attempts against the
 Messages provider; send a rejected request once; and, on Unix, end a
 30-second wait with Ctrl+C. They check that the key reaches only
 the authorization header. The Messages provider's command tests replay
 its [fixtures](../crates/axio-anthropic/tests/fixtures) the same way:
 the edit with a model chosen by flag and by variable, summed usage, a
 key from the other provider that is never sent, missing keys, invalid
-models and endpoints, and replies with status 401, 402 and 500. The
+models and endpoints, and replies with status 401, 402 and a 500 that
+blames the request. The
 [usage tests](../tests/cli/usage.rs) price the Responses edit task and
 an Anthropic edit with cache writes from a
 [test catalogue](../tests/fixtures/models.json), with one reply over a

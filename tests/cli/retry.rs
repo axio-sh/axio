@@ -108,6 +108,54 @@ fn a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once() {
 }
 
 #[test]
+fn server_and_gateway_errors_are_sent_again() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![
+        Reply::status(
+            500,
+            "application/json",
+            r#"{"error":{"message":"synthetic","type":"server_error","code":null}}"#,
+        )
+        .header("retry-after", "0"),
+        Reply::status(502, "text/html", "<html>Bad gateway</html>").header("retry-after", "0"),
+        Reply::status(504, "text/plain", "").header("retry-after", "0"),
+        Reply::stream(TEXT),
+    ]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &["--json", "--model", "fixture-model", "Say hello"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "openai had a server error (status 500) · retrying now (attempt 2 of 4)\n\
+         openai had a server error (status 502) · retrying now (attempt 3 of 4)\n\
+         openai had a server error (status 504) · retrying now (attempt 4 of 4)\n"
+    );
+    let events = events(&output);
+    let retrying: Vec<Value> = events
+        .iter()
+        .filter(|event| event["type"] == "step.retrying")
+        .map(|event| json!([event["reason"], event["status"], event["sent"]]))
+        .collect();
+    assert_eq!(
+        retrying,
+        [500, 502, 504].map(|status| json!(["server_error", status, true]))
+    );
+    assert_eq!(result(&events)["outcome"], "completed");
+    let bodies: Vec<Value> = (0..4)
+        .map(|_| {
+            let (_, body) = request_parts(&server.request());
+            server.closed();
+            body
+        })
+        .collect();
+    assert!(bodies.iter().all(|body| *body == bodies[0]));
+    assert!(server.finish().is_empty());
+}
+
+#[test]
 fn a_request_sent_again_after_tool_calls_runs_no_tool_again() {
     let workspace = Workspace::new();
     workspace.put("work/notes.txt", "one\n");

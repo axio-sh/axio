@@ -92,9 +92,20 @@ fn every_failure_has_one_decision() {
         (status(400, Class::ContextLength), None),
         (status(400, Class::Invalid), None),
         (status(404, Class::Invalid), None),
-        (status(500, Class::Server), None),
-        (status(502, Class::Server), None),
-        (status(504, Class::Server), None),
+        (
+            status(500, Class::Server),
+            Some((Reason::Server, Some(500), true)),
+        ),
+        (
+            status(502, Class::Server),
+            Some((Reason::Server, Some(502), true)),
+        ),
+        (
+            status(504, Class::Server),
+            Some((Reason::Server, Some(504), true)),
+        ),
+        (status(501, Class::Server), None),
+        (status(500, Class::Invalid), None),
         (status(302, Class::Other), None),
         (Failure::Key, None),
         (Failure::Endpoint, None),
@@ -115,6 +126,34 @@ fn every_failure_has_one_decision() {
             .map(|retry| (retry.reason, retry.status, retry.sent));
         assert_eq!(planned, expected, "{failure:?}");
     }
+}
+
+#[test]
+fn server_and_gateway_errors_are_transient() {
+    let plan = |status, class| {
+        Policy::DEFAULT
+            .plan(
+                Failure::Status { status, class },
+                None,
+                1,
+                Duration::ZERO,
+                0.5,
+            )
+            .map(|retry| (retry.status, retry.sent))
+    };
+    for status in [500, 502, 504] {
+        assert_eq!(
+            plan(status, Class::Server),
+            Some((Some(status), true)),
+            "{status}"
+        );
+    }
+    // Not implemented, or any other server error, fails the same way again,
+    // as does one that blames the request.
+    for status in [501, 505, 599] {
+        assert_eq!(plan(status, Class::Server), None, "{status}");
+    }
+    assert_eq!(plan(500, Class::Invalid), None);
 }
 
 #[test]

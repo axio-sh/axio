@@ -1,8 +1,8 @@
 //! When a failed request is sent again, shared by every provider.
 //!
-//! A rate limit, an overload, a request timeout or a lost connection
-//! before any of the reply reached Core is transient: the same request
-//! may succeed a little later. [`Policy::plan`] decides from the failure,
+//! A rate limit, an overload, a server or gateway error, a request timeout
+//! or a lost connection before any of the reply reached Core is transient:
+//! the same request may succeed a little later. [`Policy::plan`] decides from the failure,
 //! the server's hint, the attempts made and the time already waited
 //! whether to wait and send it again, and for how long. It is pure: the
 //! caller supplies the jitter and the hint, read against its own clock,
@@ -111,6 +111,9 @@ pub enum Reason {
     /// Status 503 or 529, or an overload the stream reported before any
     /// output.
     Overloaded,
+    /// Status 500, 502 or 504, from the provider or a gateway in front of
+    /// it, unless the error blames the request.
+    Server,
     /// The connection failed or timed out before a response head, or the
     /// server answered 408.
     Network,
@@ -148,6 +151,10 @@ fn transient(failure: Failure) -> Option<(Reason, Option<u16>, bool)> {
             status,
             class: Class::Overloaded,
         } => Some((Reason::Overloaded, Some(status), true)),
+        Failure::Status {
+            status: status @ (500 | 502 | 504),
+            class: Class::Server,
+        } => Some((Reason::Server, Some(status), true)),
         Failure::Status { status: 408, .. } => Some((Reason::Network, Some(408), true)),
         Failure::Busy { class } => {
             let reason = match class {

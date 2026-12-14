@@ -4,8 +4,9 @@
 //! [`Responses::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
 //! Core items as the body arrives. Core's stop token cancels the request in
-//! every phase. A rate limit, an overload or a lost connection before any
-//! of the reply arrived sends the request again, as [`retry`] plans. The
+//! every phase. A rate limit, an overload, a server error or a lost
+//! connection before any of the reply arrived sends the request again, as
+//! [`retry`] plans. The
 //! key travels only in the authorization header of this provider's own
 //! requests, and nothing it reports holds a key or a response body. Plain
 //! HTTP reaches only loopback: the transport checks the address it
@@ -144,11 +145,12 @@ pub enum Class {
     Quota,
     /// The transcript is too long for the model.
     ContextLength,
-    /// Another 4xx status: the request or model is not accepted.
+    /// Another 4xx status, or a 5xx whose error blames the request: the
+    /// request or model is not accepted.
     Invalid,
     /// 503 or 529: the service is overloaded.
     Overloaded,
-    /// Another 5xx status.
+    /// Another 5xx status. 500, 502 and 504 are sent again.
     Server,
     /// Any other status.
     Other,
@@ -474,8 +476,8 @@ fn open(
         let hint = response
             .header("retry-after")
             .and_then(|value| retry::retry_after(value, SystemTime::now()));
-        let code = error_code(&mut response, &bridge);
-        let class = classify(status, code.as_deref());
+        let (code, kind) = error_code(&mut response, &bridge);
+        let class = classify(status, code.as_deref(), kind.as_deref());
         return Err(
             match bridge.fail(stream, Failure::Status { status, class }) {
                 Outcome::Failed(failure) => Outcome::Refused(failure, hint),
@@ -622,7 +624,7 @@ fn loopback(host: &str) -> bool {
 
 /// The error's structured code or type, from the start of the body. The
 /// body itself is dropped here.
-fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
+fn error_code(response: &mut Response, bridge: &Bridge) -> (Option<String>, Option<String>) {
     #[derive(serde::Deserialize)]
     struct Body {
         error: Detail,
@@ -637,25 +639,50 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
 
     let mut body = Vec::new();
     while body.len() < ERROR_LIMIT {
-        let wake = bridge.arm().ok()?;
+        let Ok(wake) = bridge.arm() else {
+            return (None, None);
+        };
         let chunk = response.chunk();
         drop(wake);
         let Ok(Some(chunk)) = chunk else { break };
         let room = ERROR_LIMIT - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
-    let error = serde_json::from_slice::<Body>(&body).ok()?.error;
+    let Ok(Body { error }) = serde_json::from_slice::<Body>(&body) else {
+        return (None, None);
+    };
     let code = error.code.as_ref().and_then(serde_json::Value::as_str);
-    code.map(str::to_owned).or(error.kind)
+    (code.map(str::to_owned), error.kind)
 }
 
-fn classify(status: u16, code: Option<&str>) -> Class {
-    match (status, code) {
+/// Error types that blame the request itself in the formats Axio speaks:
+/// the Messages types, the Responses `type`, and the types compatible
+/// servers send. A server error that names one would fail again.
+const BLAMED: [&str; 6] = [
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "not_found_error",
+    "request_too_large",
+    "not_supported_error",
+];
+
+/// The class of an error status, from the error's structured `code`, or
+/// its `type` when it has none. A server error whose code or type blames
+/// the request is an invalid request.
+fn classify(status: u16, code: Option<&str>, kind: Option<&str>) -> Class {
+    let named = code.or(kind);
+    let blamed = [code, kind]
+        .into_iter()
+        .flatten()
+        .any(|name| BLAMED.contains(&name));
+    match (status, named) {
         (401 | 403, _) => Class::Authentication,
         (429, Some("insufficient_quota")) | (_, Some("billing_error")) => Class::Quota,
         (429, _) => Class::RateLimit,
-        (400..=499, Some("context_length_exceeded")) => Class::ContextLength,
+        (400..=599, Some("context_length_exceeded")) => Class::ContextLength,
         (400..=499, _) => Class::Invalid,
+        (500..=599, _) if blamed => Class::Invalid,
         (503 | 529, _) => Class::Overloaded,
         (500..=599, _) => Class::Server,
         _ => Class::Other,

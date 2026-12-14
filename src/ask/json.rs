@@ -136,6 +136,7 @@ pub(super) fn step_retrying(step: u32, retry: &Retry) -> Value {
         "reason": match retry.reason {
             provider::Reason::RateLimit => "rate_limit",
             provider::Reason::Overloaded => "overloaded",
+            provider::Reason::Server => "server_error",
             provider::Reason::Network => "network",
         },
         "status": retry.status,

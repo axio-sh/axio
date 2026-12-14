@@ -1,5 +1,5 @@
-//! Requests sent again after a rate limit, an overload or a dropped
-//! connection, in each wire format, against the loopback server. Waits are
+//! Requests sent again after a rate limit, an overload, a server error or
+//! a dropped connection, in each wire format, against the loopback server. Waits are
 //! a millisecond or two, or a `Retry-After` of zero, so no test sleeps.
 
 use std::net::TcpListener;
@@ -143,6 +143,14 @@ impl Wire {
             Wire::Messages => MESSAGES_ERROR,
             Wire::Chat => CHAT_ERROR,
         })
+    }
+
+    /// A server error in the format's own shape.
+    fn server_error(self) -> Reply {
+        match self {
+            Wire::Messages => self.error(500, "api_error"),
+            Wire::Responses | Wire::Chat => self.error(500, "server_error"),
+        }
     }
 
     fn overload_status(self) -> u16 {
@@ -294,6 +302,42 @@ fn overloads_are_sent_again_after_a_backoff() {
 }
 
 #[test]
+fn server_and_gateway_errors_are_sent_again_after_a_backoff() {
+    for wire in WIRES {
+        let server = Server::start(vec![
+            wire.server_error(),
+            // A gateway in front of the provider answers in its own shape,
+            // or with no body at all.
+            Reply::status(502, "text/html", "<html>Bad gateway</html>"),
+            Reply::status(504, "text/plain", ""),
+            wire.text(),
+        ]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, text) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Ok(()), "{wire:?} {:?}", subject.failure());
+        assert!(text.starts_with("Hello, world."), "{wire:?} {text}");
+        let shown: Vec<_> = retries
+            .iter()
+            .map(|retry| (retry.reason, retry.status, retry.attempt, retry.sent))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Reason::Server, Some(500), 2, true),
+                (Reason::Server, Some(502), 3, true),
+                (Reason::Server, Some(504), 4, true),
+            ],
+            "{wire:?}"
+        );
+        assert_eq!(subject.attempts(), 4, "{wire:?}");
+        let bodies = requests(server, 4);
+        assert!(bodies.iter().all(|body| *body == bodies[0]), "{wire:?}");
+        released(runtime);
+    }
+}
+
+#[test]
 fn the_last_attempt_ends_the_turn_with_its_failure_and_the_count() {
     for wire in WIRES {
         let status = wire.overload_status();
@@ -329,7 +373,10 @@ fn rejections_quotas_and_keys_are_never_sent_again() {
             wire.error(401, "authentication_error"),
             wire.quota(),
             wire.error(400, "context_length_exceeded"),
-            wire.error(500, "server_error"),
+            // A server error that blames the request, and one that is
+            // neither transient nor a gateway's.
+            wire.error(500, "invalid_request_error"),
+            wire.error(501, "server_error"),
             // A wait longer than the cap would only fail again sooner.
             wire.rate_limit().header("retry-after", "61"),
         ];

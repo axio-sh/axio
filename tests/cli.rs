@@ -1442,13 +1442,23 @@ fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
             ),
             ["429", "quota"],
         ),
+        // Server errors are sent again, unless they blame the request or
+        // the server cannot do it at all.
         (
             Reply::status(
                 500,
                 "application/json",
+                &body("invalid_request_error", "unsupported_value"),
+            ),
+            ["500", "rejected"],
+        ),
+        (
+            Reply::status(
+                501,
+                "application/json",
                 &body("server_error", "server_error"),
             ),
-            ["500", "server"],
+            ["501", "server"],
         ),
     ];
     for (reply, expected) in cases {
@@ -1761,9 +1771,10 @@ fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
     };
     for (status, kind, expected) in [
         (401, "authentication_error", ["401", DEV_KEY]),
-        // A rate limit or an overload is sent again; these are not.
+        // A rate limit, an overload or a server error is sent again; these
+        // are not.
         (402, "billing_error", ["402", "quota"]),
-        (500, "api_error", ["500", "server error"]),
+        (500, "invalid_request_error", ["500", "rejected"]),
     ] {
         let workspace = Workspace::new();
         let server = Server::start(vec![Reply::status(status, "application/json", &body(kind))]);
