@@ -104,7 +104,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   `compaction.completed` JSON events. A tool call always stays with its
   result. `compaction.thresholds` in `user-settings.json` changes a
   model's threshold, or gives one to an endpoint's model
-  ([#52](https://github.com/axio-sh/axio/pull/52)).
+  ([#54](https://github.com/axio-sh/axio/pull/54)).
 
 ### Removed
 
