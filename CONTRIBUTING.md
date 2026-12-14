@@ -215,8 +215,9 @@ documentation, each `check (…)` job runs on Linux under its usual name.
 It checks privacy, runs the CI scripts' tests and lists in its job
 summary the files and every step it skipped, with the reason. Anything
 else, including an empty diff or any doubt or error, runs full CI.
-A push to `main` checks a documentation-only change in full, which
-catches a change classified wrongly once it merges. A test in
+`main` checks a documentation-only change in full once it merges, on
+the push or in the nightly run, which catches a change classified
+wrongly. A test in
 [test_changes.py](.github/ci/test_changes.py) fails if a Rust or Python
 source starts reading Markdown. An approval label on a
 documentation-only PR repeats these checks, since nothing was measured
@@ -227,7 +228,11 @@ when Git and the Actions API show that its tree already passed full CI
 ([decision 24](docs/decisions.md#24--equivalent-runs-on-main)). The
 `classify` job looks for the last full run of the pull request that
 merged as the commit, or of an earlier commit on `main` with a
-byte-identical tree. Only a run of this repository's `ci.yml` whose
+byte-identical tree. A push whose every change since the nearest
+earlier commit with such a run is documentation, by the rules above,
+reuses that commit's run instead. Its summary says so and never calls
+it evidence for the push's own tree, and a later push compares with
+that commit, not with the push. Only a run of this repository's `ci.yml` whose
 three `check (…)` jobs ran in full on their own hosted runners and
 passed every step counts. Documentation-only checks, approval-label
 rejudgements and runs that reused evidence never do, and a push that

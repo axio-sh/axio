@@ -9,8 +9,9 @@ Documentation-only checks, approval-label rejudgements and runs that
 reused evidence never count.
 
 `decide` runs in the classify job. On a push to main it looks for full
-platform evidence of the pushed tree, and on a nightly run it checks
-whether main's head has a full run of its own. `compare` runs first in
+platform evidence of the pushed tree, or of the nearest earlier commit
+on main when every file changed since is documentation. On a nightly run
+it checks whether main's head has a full run of its own. `compare` runs first in
 each check job and reuses the evidence only when that job's runner image
 is the one the evidence recorded. Any doubt or error runs full CI.
 
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import gate
-from changes import ROOT, append, git, parse
+from changes import LISTED, ROOT, STATUS, append, cell, git, needs_full_ci, parse
 
 WORKFLOW = ".github/workflows/ci.yml"
 PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
@@ -45,6 +46,9 @@ REQUIRED = (
 LINUX_REQUIRED = ("Check repository privacy", "Check formatting")
 # Steps that a full check job skips.
 MAY_SKIP = (REUSE_STEP, "Report a documentation-only change", "Measure offline baselines")
+# Lets a push whose changes since a fully verified commit are all
+# documentation reuse that commit's evidence. False rebuilds such pushes.
+DOCUMENTATION_ONLY = True
 # Events whose runs check out a commit on main itself.
 MAIN_EVENTS = ("push", "schedule", "workflow_dispatch")
 # How far back on main to look for an equivalent tree, and how many runs
@@ -326,14 +330,18 @@ def push_case(search, before, head):
     ancestors = ancestors.split()[1:]
     for commit in ancestors:
         changes = search.diff(commit, head)
-        if changes:
-            reasons.append(f"Since `{commit[:12]}` on `main`, `{changes[0].path}` changed, so "
-                           "no earlier commit has the same tree.")
+        refused = needs_full_ci(changes) if changes else None
+        if changes and not DOCUMENTATION_ONLY:
+            reasons.append(f"Since `{commit[:12]}` on `main`, `{changes[0].path}` changed, and "
+                           "reuse for documentation-only changes is switched off.")
+            break
+        if refused:
+            reasons.append(f"Since `{commit[:12]}` on `main`: {refused}")
             break
         try:
-            return "A", search.evidence_for(commit), []
+            return ("B" if changes else "A"), search.evidence_for(commit), changes
         except NoEvidence as error:
-            reasons.append(f"`{commit[:12]}`, with the same tree: {error}")
+            reasons.append(f"`{commit[:12]}`: {error}")
     else:
         reasons.append(f"None of the {len(ancestors)} commits before it on `main` has "
                        "evidence for an equivalent tree.")
@@ -347,8 +355,29 @@ def images(found):
     return "\n".join(lines)
 
 
-def reuse_summary(case, found, head):
+def reuse_summary(case, found, head, changes):
     linked = f"[run {found.run}, attempt {found.attempt}]({found.url})"
+    if case == "B":
+        base = f"`{found.commit[:12]}`"
+        lines = [f"| {STATUS[change.status]} | {cell(change.path)} |"
+                 for change in changes[:LISTED]]
+        if len(changes) > LISTED:
+            lines.append(f"| … | {len(changes) - LISTED} more |")
+        return (
+            f"### Documentation-only change on top of {base}\n\n"
+            f"Every file that changed from {base} to `{head[:12]}` is documentation, so both "
+            f"build and run the same code. {linked} passed every step of all three "
+            f"`check (…)` jobs for {base}'s tree, each on its own platform's GitHub-hosted "
+            f"runner, for {found.source}. The push changed nothing under `.github/`.\n\n"
+            f"This run reuses that evidence. It is not full platform evidence for "
+            f"`{head[:12]}`'s own tree, and a later push compares with {base}, not with this "
+            "commit. Each `check (…)` job compares its runner image with the one that run "
+            "recorded. Where they match, it builds and tests nothing, and Linux still checks "
+            "privacy and the CI scripts. Where they differ, it runs in full. A nightly run "
+            "verifies `main`'s head in full unless the head has a full run of its own.\n\n"
+            f"Changed files since {base}:\n\n| Change | File |\n| --- | --- |\n"
+            + "\n".join(lines) + f"\n\n{images(found)}\n"
+        )
     return (
         f"### Same tree as run {found.run}\n\n"
         f"`{head[:12]}` has the tree `{found.tree[:12]}`, byte for byte the tree that {linked} "
@@ -394,7 +423,7 @@ def decide(env, cwd=ROOT, github=None):
                 raise NoEvidence("The push has no earlier commit to compare with.")
             case, evidence, changes = push_case(search, before, head)
             found = dict(case=case, head=head, **evidence._asdict())
-            summary = reuse_summary(case, evidence, head)
+            summary = reuse_summary(case, evidence, head, changes)
     except NoEvidence as error:
         summary = f"### Full CI\n\n{error}\n\nEvery `check (…)` job runs in full.\n"
     except Exception as error:
@@ -430,12 +459,18 @@ def compare(env):
         if same:
             linux = (" Linux still checks repository privacy and runs the CI scripts' tests."
                      if platform == "ubuntu-latest" else "")
+            if found.get("case") == "B":
+                why = (f"for `{found['commit'][:12]}`, and every file changed since is "
+                       "documentation. This is not full platform evidence for this commit's "
+                       "own tree.")
+            else:
+                why = f"for the tree `{found['tree'][:12]}`, which this commit has too."
             summary = (
                 f"### Reused platform evidence · {heading}\n\n"
                 f"This runner's image is {describe(here)}, the image {linked} recorded for "
                 f"this platform, so this job built and tested nothing.{linux} That run passed "
-                f"every step of `{heading}` for the tree `{found['tree'][:12]}`, which this "
-                "commit has too. See the classify job's summary for why it applies.\n"
+                f"every step of `{heading}` {why} The classify job's summary says why the "
+                "evidence applies.\n"
             )
         else:
             summary = (
@@ -446,9 +481,11 @@ def compare(env):
     append(env, "GITHUB_STEP_SUMMARY", summary)
     append(env, "GITHUB_OUTPUT", f"reused={'true' if same else 'false'}\n")
     if same:
+        what = (f"`{found['commit'][:12]}`, and this commit adds only documentation to it,"
+                if found.get("case") == "B" else "this tree")
         print(
             f"::notice title=Reused platform evidence::Built and tested nothing: run "
-            f"{found['run']} passed every step for this tree on the same {platform} runner "
+            f"{found['run']} passed every step for {what} on the same {platform} runner "
             "image. The job summary has the details."
         )
 

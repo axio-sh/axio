@@ -58,7 +58,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   documentation keeps the three check names, checks privacy and the CI
   scripts on Linux and lists in each job summary what it skipped. A push
   to main does the same, unless the same tree on the same runner images
-  already passed in full. A nightly run then checks main's head in full.
+  already passed in full, or only documentation was added to such a
+  tree. A nightly run then checks main's head in full.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -72,9 +73,10 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   6. A push to main skips the build and tests on a platform only when
      the Actions API shows a full run of the same tree, from this
      repository's workflow, on that platform's runner image, and the
-     push changes nothing under `.github/`. Any doubt runs everything,
-     and main's head gets a full run of its own each night unless it
-     has one.
+     push changes nothing under `.github/`. A tree that differs from
+     such a run's tree only in documentation counts too, and is never
+     itself evidence. Any doubt runs everything, and main's head gets a
+     full run of its own each night unless it has one.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
@@ -87,8 +89,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   starts reading Markdown. Statement 6: the `classify` and `check` jobs
   run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
   cover what counts as full platform evidence, its cross-checks against
-  the API and runner logs, the image comparison, the nightly run and
-  the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  the API and runner logs, the image comparison, documentation on top
+  of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
