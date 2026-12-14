@@ -5,6 +5,8 @@
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
 use serde_json::{Value, json};
 
+use crate::provider::Usage;
+
 /// The stream's version, in its first event and in the result.
 pub(super) const VERSION: u32 = 1;
 
@@ -35,6 +37,17 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::ToolResult => "tool_result",
         _ => "unknown",
     }
+}
+
+/// Token counts as the result reports them.
+pub(super) fn usage(usage: Usage) -> Value {
+    json!({
+        "input_tokens": usage.input,
+        "output_tokens": usage.output,
+        "total_tokens": usage.total,
+        "cached_tokens": usage.cached,
+        "reasoning_tokens": usage.reasoning,
+    })
 }
 
 /// The status, and the reason a call was not run, as the session log

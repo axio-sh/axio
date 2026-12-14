@@ -6,6 +6,7 @@ use axio_core::script::{self, Step};
 use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 
 mod ask;
+mod provider;
 mod stdio;
 
 const HELP: &str = "Axio
@@ -15,6 +16,8 @@ Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
     --json         Write events as JSON Lines (experimental)
+    --model ID     Answer with this OpenAI model instead of AXIO_MODEL.
+                   The API key comes from OPENAI_API_KEY
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE

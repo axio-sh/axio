@@ -1,9 +1,10 @@
 # Responses stream fixtures
 
 Synthetic server-sent event streams in the shape the Responses API
-sends, for the codec's [item tests](../../src/tests/items.rs) and the
-runtime's [provider tests](../../../axio-runtime/src/provider/tests.rs),
-which serve them from a loopback server. They were written for these
+sends, for the codec's [item tests](../../src/tests/items.rs), the
+runtime's [provider tests](../../../axio-runtime/src/provider/tests.rs)
+and the [command tests](../../../../tests/cli.rs) of `axio ask`. The
+last two serve them from a loopback server. They were written for these
 tests, not captured from a live provider, and hold no real identifiers,
 keys or output. Each event has its name line and consecutive sequence
 numbers, and its fields include a few that the decoder ignores.
