@@ -244,12 +244,32 @@ class GateTests(unittest.TestCase):
         github.jobs[801] = [dict(name="check (ubuntu-latest)", status="in_progress"),
                             dict(name=JOB, status="completed")]
         github.add(802, status="in_progress")
-        github.jobs[802] = [dict(name="check", status="completed")]
+        github.jobs[802] = [dict(name="classify", status="completed"),
+                            dict(name="check", status="completed")]
 
         def sleep(_):
             raise AssertionError("waited without need")
 
         self.assertEqual(self.judge(github, sleep=sleep)[1], [])
+
+    def test_a_run_still_classifying_its_changes_is_awaited(self):
+        # A run creates its check jobs only once the classify job finishes.
+        github = FakeGitHub(labels={"size-approved"}, runs=[(800, saved())])
+        github.add(801, status="in_progress")
+        github.jobs[801] = [dict(name="classify", status="in_progress")]
+        failed = saved(run_id=801)
+        failed["steps"]["lint"] = "failure"
+        naps = []
+
+        def sleep(seconds):
+            naps.append(seconds)
+            github.jobs[801].append(dict(name=JOB, status="completed"))
+            github.upload(801, failed, created="2026-12-14T11:00:00Z")
+            github.finish(801)
+
+        with self.assertRaisesRegex(gate.Failure, "Run 801 cannot be approved"):
+            self.judge(github, sleep=sleep, clock=lambda: 0)
+        self.assertEqual(naps, [gate.POLL_SECONDS])
 
     def test_the_wait_is_bounded(self):
         github = FakeGitHub(labels={"size-approved"}, runs=[(800, saved())])
