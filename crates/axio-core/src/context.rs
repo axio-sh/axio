@@ -100,14 +100,12 @@ impl History {
     /// that fit are kept. When even the latest turn does not fit, it is
     /// cut after a tool result or between other items, so its older part
     /// is summarised and its newer part kept. No cut leaves a tool call on
-    /// one side and its result on the other. `None` when the entries
-    /// before every possible cut would all be kept anyway, as prompts,
-    /// final answers and earlier summaries, so there is nothing to drop.
+    /// one side and its result on the other. `None` when there is nothing
+    /// older than what is kept to drop: every entry before the cut would
+    /// be kept anyway, as a prompt, a final answer or an earlier summary.
     pub fn plan(&self, keep: u64) -> Option<usize> {
         let finals = self.finals();
         let length = self.entries.len();
-        // Position of the first droppable entry: the earliest cut that
-        // drops something is just after it.
         let first = (0..length).find(|&index| droppable(&self.entries[index], finals[index]))?;
         // Walk back from the end, tracking calls whose results are kept.
         let mut kept = 0;
@@ -119,7 +117,7 @@ impl History {
             .iter()
             .rposition(|entry| matches!(entry, Entry::Prompt(_)))
             .unwrap_or(0);
-        for cut in (first + 1..length).rev() {
+        for cut in (1..length).rev() {
             let entry = &self.entries[cut];
             kept += entry.tokens();
             match entry {
@@ -141,11 +139,12 @@ impl History {
                 best_within = cut;
             }
         }
-        Some(if best_boundary < length {
+        let cut = if best_boundary < length {
             best_boundary
         } else {
             best_within
-        })
+        };
+        (cut > first).then_some(cut)
     }
 
     /// The position a recorded boundary names: the first prompt or item

@@ -699,10 +699,16 @@ Compaction content and the model's view of history are shared with
   3. It is refused while a turn is running, with a reason.
 - **Verification.** Scripted provider fixture; PTY script.
 - **Stage.** 07 · **Status.** Implemented: `/compact` in the interactive
-  session, including a resumed one. Protocol hosts gain the command with
-  the protocol. Evidence: `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
-  and `compact_waits_for_something_to_compact_and_is_refused_mid_turn` ·
+  session, including a resumed one. A compaction that would not shorten
+  the conversation is refused with a reason and records nothing: when
+  nothing is older than the entries kept, no summary is requested, and
+  a summary no smaller than what it replaces is dropped. Protocol hosts
+  gain the command with the protocol. Evidence:
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
+  `compact_waits_for_something_to_compact_and_is_refused_mid_turn`,
+  `compact_refuses_when_nothing_older_than_the_recent_work_could_go` and
+  `compact_refuses_a_summary_no_smaller_than_what_it_replaces` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-034 · Recent turns kept at safe cut points
@@ -723,7 +729,8 @@ Compaction content and the model's view of history are shared with
 - **Stage.** 07 · **Status.** Implemented. Evidence:
   `crates/axio-core/src/tests/context.rs`
   `no_cut_separates_a_call_from_its_result`,
-  `the_newest_turns_within_the_budget_stay_unchanged` and
+  `the_newest_turns_within_the_budget_stay_unchanged`,
+  `nothing_older_than_the_kept_window_means_nothing_to_compact` and
   `a_turn_larger_than_the_budget_is_compacted_in_parts` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
@@ -830,9 +837,11 @@ Compaction content and the model's view of history are shared with
 - **Stage.** 07 · **Status.** Partially implemented: compaction shows one
   running row and one done row with the items replaced, estimated
   tokens before and after, the tokens the summary request used and the
-  elapsed time. Cost waits for model prices, and turns have no timer
-  yet (statement 2). Evidence: `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` ·
+  elapsed time, or why nothing was compacted. Cost waits for model
+  prices, and turns have no timer yet (statement 2). Evidence:
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
+  and `compact_refuses_a_summary_no_smaller_than_what_it_replaces` ·
   **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## SES-041 · Append-only context edits

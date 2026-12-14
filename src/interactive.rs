@@ -777,7 +777,15 @@ impl Session {
                     .unwrap_or_else(|| self.transcript.output(""));
                 let (title, outcome) = match result {
                     Ok(title) => (title, Outcome::Done),
-                    Err(Uncompacted::Nothing) => ("Nothing to compact yet.".into(), Outcome::Done),
+                    Err(Uncompacted::Nothing) => (
+                        "Nothing older than the recent work to compact.".into(),
+                        Outcome::Done,
+                    ),
+                    Err(Uncompacted::Larger) => (
+                        "Not compacted: the summary would not be smaller than what it replaces."
+                            .into(),
+                        Outcome::Done,
+                    ),
                     Err(Uncompacted::Stopped) => {
                         ("Did not compact the conversation".into(), Outcome::Failed)
                     }

@@ -884,8 +884,9 @@ summaries, each marked with its record's sequence number.
   the latest turn alone is over the budget, it cuts inside that turn,
   so its older part is summarised. No cut separates a tool call from its
   result. Before the cut, every prompt and each turn's final answer stay
-  word for word; other items, and earlier summaries, are replaced. With
-  nothing to replace, nothing happens.
+  word for word; other items, and earlier summaries, are replaced. When
+  the entries kept already reach back past everything that could be
+  replaced, there is nothing older to compact, and nothing happens.
 - **Summary.** [The request](../crates/axio-core/src/summary.rs) sends
   the replaced entries as a bounded transcript, with the user's note,
   under its own instructions and with no tools. Axio keeps the reply as
@@ -894,7 +895,9 @@ summaries, each marked with its record's sequence number.
   The ledger lists rules, facts and decisions one per line. Axio
   carries every entry of the previous summary's ledger forward itself,
   then adds the new ones, so none is lost when the model leaves one
-  out.
+  out. A summary that would not make the conversation smaller than it
+  was is refused: nothing is recorded and the conversation stays as it
+  was.
 - **Record.** A `compaction` record holds the `boundary`, the sequence
   number of the first record kept as it was, or the checkpoint's own
   when none was; `before` and `after`, the estimated tokens of the
@@ -905,7 +908,7 @@ summaries, each marked with its record's sequence number.
 
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
-nothing to drop and replaying a
+nothing to drop, nothing older than the entries kept and replaying a
 boundary. Loader tests use synthetic
 repositories with a private home and data folder.
 
@@ -954,7 +957,10 @@ compacts the conversation between turns, as
 [below](#instructions-and-compaction) describes. While it runs, a row
 says `Compacting the conversation` and Esc or Ctrl+C stops it; the row
 then ends as `Compacted 3 items · ~4,210 → ~1,050 tokens · 2.1 s ·
-used 3,900 tokens`, or says why nothing changed. Sent while a turn runs, the command stays in the draft with a
+used 3,900 tokens`, or says why nothing changed: there is nothing older
+than the work kept as it is, without asking the model, or the summary
+would not be smaller than what it replaces, and then nothing is
+recorded. Sent while a turn runs, the command stays in the draft with a
 notice to send it again when the turn ends. Before a session's first
 turn there is nothing to compact, and the session says so; a resumed
 session can compact before its next prompt. Compaction does not start
@@ -1029,10 +1035,12 @@ and Ctrl+C twice. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
-and that the log gains one checkpoint. With scripted replies, they
-check that the script's summary is recorded in its sections with its
-ledger, and that `/compact` before the first turn and during one
-changes nothing. After
+and that the log gains one checkpoint. They also check that a summary
+no smaller than what it replaces is refused, records nothing and leaves
+the next request unchanged. With scripted replies, they check that the
+script's summary is recorded in its sections with its ledger, and that
+`/compact` before the first turn, during one, and when nothing is older
+than the work kept changes nothing and asks the model for nothing. After
 each exit they compare the terminal's settings and modes with those
 before launch, and they read the session log.
 [Resume tests](../tests/cli/interactive/resume.rs) run the printed exit

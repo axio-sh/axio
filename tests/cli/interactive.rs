@@ -732,7 +732,11 @@ fn without_a_model_the_session_says_so_and_keeps_the_draft() {
 fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
     let workspace = Workspace::new();
     workspace.put("work/AGENTS.md", "Indent with tabs.\n");
-    workspace.put("work/notes.txt", "one\n");
+    // Long enough that the summary is smaller than the read it replaces.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(100)),
+    );
     let server = Server::start(vec![
         Reply::stream(READ),
         Reply::stream(ANSWER),
@@ -821,14 +825,13 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
         .unwrap();
     let boundary = checkpoint["body"]["boundary"].as_u64().unwrap();
     assert_eq!(records[boundary as usize]["body"]["type"], "message");
-    // The counts are estimates; in a conversation this short the summary
-    // outweighs what it replaced.
-    for count in ["before", "after"] {
-        assert!(
-            checkpoint["body"][count].as_u64().unwrap() > 0,
-            "{checkpoint}"
-        );
-    }
+    // The counts are estimates, and compaction only ever shortens.
+    let after = checkpoint["body"]["after"].as_u64().unwrap();
+    assert!(after > 0, "{checkpoint}");
+    assert!(
+        after < checkpoint["body"]["before"].as_u64().unwrap(),
+        "{checkpoint}"
+    );
     assert!(
         checkpoint["body"]["summary"]
             .as_str()
@@ -858,10 +861,104 @@ fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
     assert!(records.iter().all(|record| record["kind"] != "compaction"));
 }
 
+/// When the work kept as it is already reaches back past everything
+/// compaction could replace, `/compact` asks the model for nothing.
+#[test]
+fn compact_refuses_when_nothing_older_than_the_recent_work_could_go() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let story = "Once upon a time. ".repeat(120);
+    workspace.put(
+        "window.json",
+        &format!(
+            r#"{{"replies": [
+                [{{"text": "{story}"}}],
+                [{{"tool_call": {{"id": "read", "name": "read_file", "arguments": {{"path": "notes.txt"}}}}}}],
+                [{{"text": "It says one."}}],
+                [{{"text": "Still one."}}]
+            ]}}"#
+        ),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("window.json")));
+    session.type_until(b"Tell a story\r", "Once upon a time.");
+    session.idle();
+    session.type_until(b"Read the notes\r", "It says one.");
+    session.idle();
+    session.type_until(
+        b"/compact\r",
+        "Nothing older than the recent work to compact.",
+    );
+    session.idle();
+    // No summary request took a reply.
+    session.type_until(b"And now?\r", "Still one.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
+}
+
+/// A summary that would not be smaller than what it replaces is thrown
+/// away: nothing is recorded and the next request is unchanged.
+#[test]
+fn compact_refuses_a_summary_no_smaller_than_what_it_replaces() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(
+        b"/compact\r",
+        "Not compacted: the summary would not be smaller than what it replaces.",
+    );
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(requests[2].get("tools").is_none(), "the summary request");
+    // The next request carries the turn as it was, with no summary.
+    let kinds: Vec<&str> = requests[3]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "message",
+            "function_call",
+            "function_call_output",
+            "message",
+            "message"
+        ]
+    );
+    assert_eq!(requests[3]["input"][4]["content"], "Say hello");
+    assert!(server.finish().is_empty());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
+}
+
 #[test]
 fn a_scripted_summary_replaces_the_older_items_with_its_ledger() {
     let workspace = Workspace::new();
-    workspace.put("work/notes.txt", "one\n");
+    // Long enough that the summary is smaller than the read it replaces.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(100)),
+    );
     workspace.put(
         "compact.json",
         r###"{"replies": [

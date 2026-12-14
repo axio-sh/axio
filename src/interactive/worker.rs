@@ -31,8 +31,8 @@ const DECLINED: &str = "Declined: the user said no to this call, so nothing ran.
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
 /// The most estimated tokens compaction keeps verbatim at the end of the
-/// conversation. It keeps at most a quarter of it, so compacting a short
-/// conversation still shortens it.
+/// conversation. It keeps at most a quarter of it, so a short
+/// conversation still has older entries to replace.
 const KEEP: u64 = 20_000;
 
 /// Work for the worker. A prompt and a compaction come with the turn
@@ -84,6 +84,8 @@ pub(super) enum Update {
 pub(super) enum Uncompacted {
     /// Nothing older than the entries kept as they are could be replaced.
     Nothing,
+    /// The summary would not be smaller than the entries it replaces.
+    Larger,
     /// It stopped, or failed and the turn's failure says why.
     Stopped,
 }
@@ -350,6 +352,12 @@ impl Worker {
             .unwrap_or(mark);
         let mut after = self.branch.history.clone();
         after.compact(cut, mark, text.clone());
+        // A summary that outweighs what it replaces would only lengthen
+        // every later request.
+        if after.tokens() >= before {
+            self.tools.send(Update::Compacted(Err(Uncompacted::Larger)));
+            return (Ok(()), None);
+        }
         let checkpoint = Checkpoint {
             boundary,
             before,

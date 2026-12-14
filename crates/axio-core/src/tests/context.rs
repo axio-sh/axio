@@ -249,6 +249,28 @@ fn nothing_to_drop_means_nothing_to_compact() {
 }
 
 #[test]
+fn nothing_older_than_the_kept_window_means_nothing_to_compact() {
+    // Long earlier work that compaction keeps anyway, then a short read.
+    let history = history(vec![
+        prompt(&"p".repeat(400)),
+        message(&"m".repeat(400)),
+        prompt("Read a.txt"),
+        call("a", r#"{"path":"a.txt"}"#),
+        result("a", "alpha"),
+        message("It says alpha."),
+    ]);
+    let latest: u64 = history.entries()[2..].iter().map(Entry::tokens).sum();
+    // The window holds the whole latest turn, the only one with anything
+    // to drop, so there is nothing older to replace.
+    assert_eq!(history.plan(latest), None);
+    assert_eq!(history.plan(history.tokens() / 4), None);
+    // It still holds the call and its result without the prompt.
+    assert_eq!(history.plan(latest - 3), None);
+    // With room only for the answer, the read is older than the window.
+    assert_eq!(history.plan(4), Some(5));
+}
+
+#[test]
 fn a_record_boundary_finds_the_same_cut_again() {
     let history = three_turns();
     // Room for the last two messages only: the cut falls inside the turn.
