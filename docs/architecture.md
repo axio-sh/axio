@@ -557,7 +557,8 @@ first; the [interactive session](#interactive-session) also asks.
   with the old file's line endings and byte-order mark.
 - **Find.** Files below a folder of the working directory whose paths
   match a glob, listed from the working directory, by the
-  [walker](#file-walker) below. `path` names the folder, the working
+  [walker](#file-walker) below, without what the host's deny rules
+  [withhold](#headless-tasks). `path` names the folder, the working
   directory by default, and the pattern matches paths relative to it:
   `*` and `?` stay within a name, `**` as a whole segment crosses
   folders, `[...]` takes sets, ranges, POSIX classes and `!` or `^`,
@@ -613,7 +614,10 @@ the folder and loads the ignore rules above it once. `run` calls a
 visitor with each file and lets the caller skip a folder before it is
 read, which is how a search prunes folders its pattern cannot reach;
 `paths` collects every path for a quick candidate list. Both return how
-the walk ended.
+the walk ended. The walker knows nothing of approval rules:
+[`Withheld`](../crates/axio-runtime/src/files/withheld.rs) turns the
+host's rules into a check for each folder and file, which a search
+applies through `run`'s callbacks and other listings can too.
 
 - **Confinement.** The folder must be inside the working directory and
   outside version-control internals. Folder links are never followed. A
@@ -1815,8 +1819,14 @@ headless run cannot ask, so it refuses those calls.
   it searches, resolved through links, or of the workspace when it names
   none, so it runs by default and `find_files:vendor` matches a search
   of `vendor`. A folder outside the workspace or inside
-  version-control internals fails without asking. Read rules do not
-  filter the names a search lists.
+  version-control internals fails without asking. A search then leaves
+  out every path that a `read_file` or `find_files` deny rule matches,
+  name and count included, and a link whose target such a rule
+  matches. It does not read a folder when such a rule matches every
+  path below it, which `Rules::denies_below` finds for a pattern that
+  ends in `**`, such as `secret/**`, or a rule without a pattern. The
+  result says how many matching files and folders were withheld. Ask
+  rules withhold nothing, since listing a name is not reading the file.
 - **Commands.** A POSIX command line is split at `;`, `&&`, `||`, `|`,
   `&` and line breaks, respecting quotes and escapes, and each simple
   command is judged by its words joined with single spaces. A pattern

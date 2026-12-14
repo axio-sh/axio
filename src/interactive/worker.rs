@@ -710,7 +710,9 @@ impl Tools {
             });
             self.running.begin(cancel.clone());
         }
-        let result = self.files.call(&call.name, &call.arguments, &cancel);
+        let result = self
+            .files
+            .call(&call.name, &call.arguments, &cancel, &self.rules);
         let by_user = search && self.running.end();
         drop(registration);
         let result = match result {

@@ -344,14 +344,17 @@ the target architecture.
 - **Need.** The model must find files by name across a repository.
 - **Behaviour.** Finds paths by glob, respecting ignore files and
   including hidden files unless ignored. Results are capped and a count
-  mode returns only the number of matches.
+  mode returns only the number of matches. A path that a deny rule for
+  reading or searching covers is left out, name included.
 - **Scope.** Paths inside the readable roots.
-- **Depends on.** RUN-018
+- **Depends on.** RUN-018, SEC-004
 - **Acceptance.**
   1. A path matched by `.gitignore` is not returned.
   2. A hidden file that is not ignored is returned.
   3. Above the result cap, the result says how many paths were omitted.
   4. The search runs without starting a child process.
+  5. With a deny rule for `secret/**`, no search names a file under
+     `secret/` or counts it, and the folder is not read.
 - **Verification.** Unit test; hosted benchmark
 - **Stage.** 04 · **Status.** Implemented, without the hosted
   benchmark: the `find_files` tool in
@@ -370,6 +373,14 @@ the target architecture.
   `above_the_cap_the_result_says_how_many_were_not_listed` and
   `long_paths_stop_the_list_at_the_byte_cap`. Statement 4: the search is
   in-process code, and the `axio ask` test runs it with an empty `PATH`.
+  Statement 5, for `read_file` and `find_files` deny rules from flags and
+  settings: `deny_rules_keep_the_paths_they_cover_out_of_every_search`
+  in `tests/cli/find.rs`,
+  `a_search_never_names_what_a_deny_rule_covers` in
+  `tests/cli/interactive/withheld.rs`, and
+  `deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole`
+  and `a_link_is_withheld_when_a_read_of_it_would_be_denied` in
+  `crates/axio-runtime/src/files/tests.rs`.
   The interactive row is checked by
   `a_search_runs_without_asking_and_says_what_it_found` in
   `tests/cli/interactive/find.rs`. A local measurement is in the pull

@@ -457,6 +457,8 @@ mod resume;
 mod scenario;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/withheld.rs"]
+mod withheld;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {

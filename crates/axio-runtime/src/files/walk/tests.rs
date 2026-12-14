@@ -420,8 +420,8 @@ fn the_visitor_can_stop_the_walk_and_enter_can_skip_folders() {
     let ended = walk.run(
         &Cancel::new(),
         |folder| {
-            entered.push(folder.to_owned());
-            folder != "skip"
+            entered.push(folder.within().to_owned());
+            folder.within() != "skip"
         },
         |file| {
             found.push(file.path().to_owned());
@@ -436,6 +436,20 @@ fn the_visitor_can_stop_the_walk_and_enter_can_skip_folders() {
 
     let ended = walk.run(&Cancel::new(), |_| true, |_| ControlFlow::Break(()));
     assert_eq!(ended.stopped, Some(Stopped::Visitor));
+
+    // A folder is named from the working directory and from the walk.
+    scratch.put("take/inner/e", "x");
+    let mut named = Vec::new();
+    Walk::new(&scratch.0, "take", Limits::SEARCH).unwrap().run(
+        &Cancel::new(),
+        |folder| {
+            named.push((folder.path().to_owned(), folder.within().to_owned()));
+            assert!(folder.full().ends_with("take/inner"));
+            true
+        },
+        |_| ControlFlow::Continue(()),
+    );
+    assert_eq!(named, [("take/inner".to_owned(), "inner".to_owned())]);
 }
 
 #[cfg(unix)]
@@ -570,7 +584,7 @@ fn walking_fifty_thousand_files() {
         let mut found = 0;
         walk.run(
             &Cancel::new(),
-            |folder| folder.matches('/').count() == 0 || folder.ends_with("/mod3"),
+            |folder| !folder.path().contains('/') || folder.path().ends_with("/mod3"),
             |_| {
                 found += 1;
                 ControlFlow::Continue(())
@@ -589,6 +603,7 @@ fn walking_fifty_thousand_files() {
                 crate::files::FIND,
                 r#"{"pattern": "**/*.rs", "count_only": true}"#,
                 &Cancel::new(),
+                &axio_core::permission::Rules::default(),
             )
             .unwrap()
             .unwrap();

@@ -61,7 +61,8 @@ edit_file, write_file, find_files and shell; a find_files pattern
 matches the folder searched. Deny wins over ask, and ask over allow.
 By default reads and searches inside the working directory run, and
 other calls need approval, which a headless run cannot give, so it
-refuses them.
+refuses them. A search never lists a path that a read_file or
+find_files deny rule matches.
 
 Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 

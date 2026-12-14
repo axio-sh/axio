@@ -123,6 +123,30 @@ impl File<'_> {
     }
 }
 
+/// A folder the walk is about to enter.
+pub struct Folder<'w> {
+    path: &'w str,
+    within: usize,
+    full: &'w Path,
+}
+
+impl Folder<'_> {
+    /// The path from the working directory, with `/` between names.
+    pub fn path(&self) -> &str {
+        self.path
+    }
+
+    /// The path from the walked folder, with `/` between names.
+    pub fn within(&self) -> &str {
+        &self.path[self.within..]
+    }
+
+    /// Where the folder is.
+    pub fn full(&self) -> &Path {
+        self.full
+    }
+}
+
 /// One walk's folder, rules and bounds, ready to run.
 pub struct Walk {
     root: PathBuf,
@@ -219,13 +243,14 @@ impl Walk {
     }
 
     /// Visits each file in order. `enter` is asked about each folder that
-    /// is not ignored, by its path from the walked folder, before the walk
-    /// looks inside it; a folder it declines is skipped. The walk stops
+    /// is not ignored before the walk looks inside it; a folder it declines
+    /// is skipped unread. A caller filters what it is shown, such as by
+    /// approval rules, through `enter` and `visit`. The walk stops
     /// when `visit` breaks or a bound is reached.
     pub fn run(
         &self,
         cancel: &Cancel,
-        mut enter: impl FnMut(&str) -> bool,
+        mut enter: impl FnMut(&Folder<'_>) -> bool,
         mut visit: impl FnMut(&File<'_>) -> ControlFlow<()>,
     ) -> Ended {
         let mut walker = Walker {
@@ -352,7 +377,7 @@ struct Walker<'w> {
 impl Walker<'_> {
     fn walk(
         &mut self,
-        enter: &mut impl FnMut(&str) -> bool,
+        enter: &mut impl FnMut(&Folder<'_>) -> bool,
         visit: &mut impl FnMut(&File<'_>) -> ControlFlow<()>,
     ) -> Result<(), Stopped> {
         let within = if self.path.is_empty() {
@@ -401,7 +426,12 @@ impl Walker<'_> {
             self.path.push_str(&name.to_string_lossy());
             if kind == Kind::Folder {
                 self.above.push(bytes.into_owned());
-                if !enter(&self.path[within..]) || !self.open(Some(length), was_exact)? {
+                let entered = enter(&Folder {
+                    path: &self.path,
+                    within,
+                    full: &self.full,
+                });
+                if !entered || !self.open(Some(length), was_exact)? {
                     self.leave(length);
                     exact = was_exact;
                 }

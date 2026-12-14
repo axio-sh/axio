@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use axio_core::permission::Rules;
 use axio_core::script::{self, Step};
 use axio_core::{Item, Status, Stop};
 use serde_json::{Value, json};
@@ -74,7 +75,7 @@ fn run(writer: &mut Writer, files: &mut Files, prompt: &str, calls: &[(&str, Val
                 let call = batch.calls()[index];
                 let call_id = call.call_id.to_owned();
                 let result = match files
-                    .call(call.name, call.arguments, &Cancel::new())
+                    .call(call.name, call.arguments, &Cancel::new(), &Rules::default())
                     .unwrap()
                 {
                     Ok(done) => {
@@ -98,7 +99,12 @@ fn run(writer: &mut Writer, files: &mut Files, prompt: &str, calls: &[(&str, Val
 fn edit(files: &mut Files, path: &str, old: &str, new: &str) -> Result<String, Failure> {
     let arguments = json!({ "path": path, "old_text": old, "new_text": new });
     files
-        .call(EDIT, &arguments.to_string(), &Cancel::new())
+        .call(
+            EDIT,
+            &arguments.to_string(),
+            &Cancel::new(),
+            &Rules::default(),
+        )
         .unwrap()
         .map(|done| done.output)
 }
@@ -212,7 +218,7 @@ fn a_file_changed_since_is_stale_after_a_resume_and_left_alone() {
     // A file removed since may not be created again unread.
     let write = json!({ "path": "a.txt", "content": "uno\n" }).to_string();
     let removed = files
-        .call(WRITE, &write, &Cancel::new())
+        .call(WRITE, &write, &Cancel::new(), &Rules::default())
         .unwrap()
         .unwrap_err();
     assert_eq!(removed.class, Class::Stale);
@@ -478,7 +484,7 @@ fn a_call_that_failed_or_was_interrupted_records_no_read() {
                 let call = batch.calls()[index];
                 let call_id = call.call_id.to_owned();
                 let result = match files
-                    .call(call.name, call.arguments, &Cancel::new())
+                    .call(call.name, call.arguments, &Cancel::new(), &Rules::default())
                     .unwrap()
                 {
                     Ok(done) => {

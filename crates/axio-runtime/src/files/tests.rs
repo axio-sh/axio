@@ -3,15 +3,17 @@
 //! that changes or refuses a change checks that no temporary file is left.
 
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::script::{self, Step};
 use axio_core::{Effect, Item, Status, turn};
 
 use crate::Cancel;
-use crate::files::walk::Stopped;
+use crate::files::walk::{Limits, Stopped, Walk};
 use serde_json::{Value, json};
 
 use super::*;
@@ -90,7 +92,12 @@ impl Drop for Scratch {
 
 fn run(files: &mut Files, name: &str, arguments: Value) -> Result<String, Failure> {
     files
-        .call(name, &arguments.to_string(), &Cancel::new())
+        .call(
+            name,
+            &arguments.to_string(),
+            &Cancel::new(),
+            &Rules::default(),
+        )
         .expect("a file tool")
         .map(|done| done.output)
 }
@@ -314,7 +321,7 @@ fn a_preview_shows_the_change_a_call_would_make_and_writes_nothing() {
 
     // The call then applies the same change.
     let output = files
-        .call(EDIT, &arguments, &Cancel::new())
+        .call(EDIT, &arguments, &Cancel::new(), &Rules::default())
         .unwrap()
         .unwrap()
         .output;
@@ -484,7 +491,12 @@ fn each_completed_call_names_the_file_and_the_content_the_model_saw() {
     let root = files.root().to_owned();
     let mut seen = |name: &str, arguments: Value| {
         files
-            .call(name, &arguments.to_string(), &Cancel::new())
+            .call(
+                name,
+                &arguments.to_string(),
+                &Cancel::new(),
+                &Rules::default(),
+            )
             .unwrap()
             .unwrap()
             .seen
@@ -771,7 +783,11 @@ fn a_failure_after_the_temporary_file_is_written_removes_it() {
 fn unknown_tools_are_not_file_tools() {
     let scratch = Scratch::new();
     let mut files = scratch.files();
-    assert!(files.call("shell", "{}", &Cancel::new()).is_none());
+    assert!(
+        files
+            .call("shell", "{}", &Cancel::new(), &Rules::default())
+            .is_none()
+    );
 }
 
 fn call(call_id: &str, name: &str, arguments: Value) -> Step {
@@ -933,7 +949,12 @@ fn repository() -> Scratch {
 
 fn search(files: &mut Files, arguments: Value) -> Result<Done, Failure> {
     files
-        .call(FIND, &arguments.to_string(), &Cancel::new())
+        .call(
+            FIND,
+            &arguments.to_string(),
+            &Cancel::new(),
+            &Rules::default(),
+        )
         .expect("a file tool")
 }
 
@@ -1216,7 +1237,7 @@ fn a_cancelled_search_says_it_was_stopped() {
     let cancel = Cancel::new();
     cancel.cancel();
     let done = files
-        .call(FIND, r#"{"pattern":"**"}"#, &cancel)
+        .call(FIND, r#"{"pattern":"**"}"#, &cancel, &Rules::default())
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1251,4 +1272,99 @@ fn a_scripted_turn_finds_a_file_then_reads_it_by_the_path_it_was_given() {
     );
     assert_eq!(results[1].0, Status::Done, "{results:?}");
     assert!(results[1].1.contains("     1\tone"), "{results:?}");
+}
+
+fn deny(rules: &[&str]) -> Rules {
+    Rules::new(
+        rules
+            .iter()
+            .map(|rule| Rule::parse(Decision::Deny, rule).unwrap())
+            .collect(),
+    )
+}
+
+fn search_with(scratch: &Scratch, arguments: Value, rules: &Rules) -> String {
+    Files::new(&scratch.0)
+        .unwrap()
+        .call(FIND, &arguments.to_string(), &Cancel::new(), rules)
+        .unwrap()
+        .unwrap()
+        .output
+}
+
+#[test]
+fn deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole() {
+    let scratch = repository();
+    for name in ["a.txt", "app/.env", "app/main.rs", "secret/key.txt"] {
+        scratch.put(name, "x");
+    }
+    for n in 0..40 {
+        scratch.put(&format!("secret/many/{n}.txt"), "x");
+    }
+    let rules = deny(&["read_file:secret/**", "find_files:**/.env"]);
+    assert_eq!(
+        search_with(&scratch, json!({"pattern": "**"}), &rules),
+        "a.txt\napp/main.rs\n[2 files match **. 1 matching file and 1 folder withheld by \
+         deny rules.]"
+    );
+    assert_eq!(
+        search_with(
+            &scratch,
+            json!({"pattern": "**", "count_only": true}),
+            &rules
+        ),
+        "2 files match **. 1 matching file and 1 folder withheld by deny rules."
+    );
+    // Only folders the pattern could reach count.
+    assert_eq!(
+        search_with(&scratch, json!({"pattern": "app/*"}), &rules),
+        "app/main.rs\n[1 file matches app/*. 1 matching file withheld by deny rules.]"
+    );
+    // A search of a folder the rules cover whole reads nothing.
+    assert!(
+        search_with(&scratch, json!({"pattern": "**", "path": "secret"}), &rules)
+            .starts_with("[No files match ** in secret. 1 folder withheld by deny rules.")
+    );
+    assert_eq!(
+        search_with(&scratch, json!({"pattern": "**"}), &Rules::default())
+            .lines()
+            .count(),
+        45
+    );
+
+    // The walk never reads the covered folder: the root's four entries
+    // and app's two are all it looks at.
+    let walk = Walk::new(&scratch.0, "", Limits::SEARCH).unwrap();
+    let withheld = Withheld::new(&rules, walk.root());
+    let mut seen = Vec::new();
+    let ended = walk.run(
+        &Cancel::new(),
+        |folder| !withheld.folder(folder.path()),
+        |file| {
+            if !withheld.file(file) {
+                seen.push(file.path().to_owned());
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    assert_eq!(seen, ["a.txt", "app/main.rs"]);
+    assert_eq!(ended.entries, 6);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_withheld_when_a_read_of_it_would_be_denied() {
+    let scratch = repository();
+    scratch.put("notes.txt", "x");
+    scratch.put("secret/key.txt", "x");
+    std::os::unix::fs::symlink(scratch.path("secret/key.txt"), scratch.path("key.txt")).unwrap();
+    std::os::unix::fs::symlink(scratch.path("notes.txt"), scratch.path("more.txt")).unwrap();
+    assert_eq!(
+        search_with(
+            &scratch,
+            json!({"pattern": "*.txt"}),
+            &deny(&["read_file:secret/**"])
+        ),
+        "more.txt\nnotes.txt\n[2 files match *.txt. 1 matching file withheld by deny rules.]"
+    );
 }

@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
-use std::path::Path;
 use std::time::Duration;
 
 use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
@@ -540,7 +539,7 @@ fn answer(
                 let cancel = cancel.clone();
                 move || cancel.cancel()
             })?;
-            let result = match files.call(&name, call.arguments, &cancel) {
+            let result = match files.call(&name, call.arguments, &cancel, rules) {
                 Some(Ok(done)) => {
                     if let Some(seen) = &done.seen {
                         host.borrow_mut().session.seen(&call_id, seen);
@@ -583,8 +582,11 @@ pub(crate) fn gate(
                 return Ok(rules.check(name, Action::Other));
             };
             let resolved = files.locate(path).map_err(|failure| failure.to_string())?;
-            let absolute = slashes(&resolved);
-            let relative = resolved.strip_prefix(files.root()).ok().map(slashes);
+            let absolute = files::rule_path(&resolved);
+            let relative = resolved
+                .strip_prefix(files.root())
+                .ok()
+                .map(files::rule_path);
             let target = Target {
                 absolute: &absolute,
                 relative: relative.as_deref(),
@@ -601,8 +603,8 @@ pub(crate) fn gate(
             let folder = files
                 .folder(text("path").unwrap_or(""))
                 .map_err(|failure| failure.to_string())?;
-            let absolute = slashes(&folder);
-            let relative = folder.strip_prefix(files.root()).ok().map(slashes);
+            let absolute = files::rule_path(&folder);
+            let relative = folder.strip_prefix(files.root()).ok().map(files::rule_path);
             rules.check(
                 name,
                 Action::Read(Target {
@@ -614,16 +616,6 @@ pub(crate) fn gate(
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
-}
-
-/// A path as rules see it: `/` between folders and no Windows verbatim
-/// prefix.
-fn slashes(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    match text.strip_prefix("//?/") {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    }
 }
 
 impl Host<'_> {

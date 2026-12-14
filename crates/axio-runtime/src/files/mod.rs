@@ -9,13 +9,15 @@
 //! and its folder as they were.
 //!
 //! A search runs on [`walk`], the bounded walk that skips what Git
-//! ignores, in this process.
+//! ignores, in this process, and leaves out what the host's deny rules
+//! withhold ([`Withheld`]).
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use axio_core::permission::Rules;
 use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Map, Value, json};
 
@@ -28,9 +30,11 @@ mod ignore;
 mod ledger;
 mod text;
 pub mod walk;
+mod withheld;
 
 use ledger::{Ledger, fail};
 use text::Ending;
+pub use withheld::{Withheld, rule_path};
 
 /// The tool names, as the model calls them.
 pub const READ: &str = "read_file";
@@ -304,19 +308,22 @@ impl Files {
     }
 
     /// Runs one call. `None` when `name` is not a file tool. A search
-    /// stops early when `cancel` is cancelled; other calls finish.
+    /// stops early when `cancel` is cancelled, and leaves out the paths
+    /// that the deny rules among `rules` withhold; other calls finish, and
+    /// the host checks them against its rules before it runs them.
     pub fn call(
         &mut self,
         name: &str,
         arguments: &str,
         cancel: &Cancel,
+        rules: &Rules,
     ) -> Option<Result<Done, Failure>> {
         if ![READ, EDIT, WRITE, FIND].contains(&name) {
             return None;
         }
         Some(Arguments::parse(arguments).and_then(|arguments| {
             if name == FIND {
-                return find::find(&self.root, &arguments, cancel);
+                return find::find(&self.root, &arguments, cancel, rules);
             }
             let path = arguments.text("path")?;
             match name {
@@ -332,8 +339,8 @@ impl Files {
     }
 
     /// An executor for [`axio_core::Turn::run_steps`]: runs each call of the
-    /// batch in order and reports it. A call to another tool fails, and
-    /// stopping the turn stops a search.
+    /// batch in order, without approval rules, and reports it. A call to
+    /// another tool fails, and stopping the turn stops a search.
     pub fn execute(&mut self, batch: &mut Batch<'_>) -> Result<(), Stop> {
         let cancel = Cancel::new();
         let _stop = batch.stop_token().register({
@@ -343,7 +350,7 @@ impl Files {
         for index in 0..batch.calls().len() {
             batch.check()?;
             let call = batch.calls()[index];
-            let result = match self.call(call.name, call.arguments, &cancel) {
+            let result = match self.call(call.name, call.arguments, &cancel, &Rules::default()) {
                 Some(result) => result
                     .map(|done| done.output)
                     .map_err(|failure| failure.to_string()),

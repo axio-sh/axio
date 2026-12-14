@@ -45,7 +45,9 @@ names, such as `AXIO_DIR`, may change before the first release.
   what `.gitignore` files and `.git/info/exclude` ignore, keeps hidden
   files, stays inside the working directory, lists at most 500 paths and
   says how many matched. It runs without approval, as a read does, and
-  `find_files:PATTERN` rules match the folder it searches
+  `find_files:PATTERN` rules match the folder it searches. It never
+  names or counts a path that a `read_file` or `find_files` deny rule
+  matches, and skips a folder such a rule covers whole
   ([#60](https://github.com/axio-sh/axio/pull/60)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`

@@ -102,6 +102,39 @@ impl Rule {
         }
     }
 
+    /// Whether the rule matches every path below the folder `folder`: it
+    /// has no pattern, or its pattern ends in `**` after a part that
+    /// matches the start of the folder's path and a `/`. Other patterns
+    /// that cover a whole folder, such as `secret/**/*`, are not found.
+    fn covers_below(&self, folder: Target<'_>) -> bool {
+        let Some(pattern) = &self.pattern else {
+            return true;
+        };
+        let Some(head) = pattern.strip_suffix("**") else {
+            return false;
+        };
+        if head.ends_with('*') {
+            return false;
+        }
+        let path = if absolute(pattern) {
+            Some(folder.absolute)
+        } else {
+            folder.relative
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        let below = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", path.trim_end_matches('/'))
+        };
+        // The final `**` matches the rest of the path, whatever it is.
+        reach(head, &below, Some('/'))
+            .into_iter()
+            .any(|matched| matched)
+    }
+
     fn matches_command(&self, command: &str) -> bool {
         match &self.pattern {
             None => true,
@@ -178,6 +211,26 @@ impl Rules {
 
     pub fn rules(&self) -> &[Rule] {
         &self.0
+    }
+
+    /// Whether a deny rule for `tool` matches the path `target`, so the
+    /// host keeps it from the model even in a listing.
+    pub fn denies(&self, tool: &str, target: Target<'_>) -> bool {
+        self.denying(tool).any(|rule| rule.matches_path(target))
+    }
+
+    /// Whether a deny rule for `tool` matches every path below the folder
+    /// `folder`, so a listing can skip the folder without reading it. It
+    /// may miss a rule that covers a folder in an unusual way; a listing
+    /// still checks each path it reads with [`Rules::denies`].
+    pub fn denies_below(&self, tool: &str, folder: Target<'_>) -> bool {
+        self.denying(tool).any(|rule| rule.covers_below(folder))
+    }
+
+    fn denying<'r>(&'r self, tool: &'r str) -> impl Iterator<Item = &'r Rule> {
+        self.0
+            .iter()
+            .filter(move |rule| rule.tool == tool && rule.decision == Decision::Deny)
     }
 
     /// Decides one call to `tool`.
@@ -509,6 +562,13 @@ fn absolute(pattern: &str) -> bool {
 /// `**` matches any run including it and `**/` also matches nothing.
 /// Runs in time proportional to the product of the two lengths.
 fn glob(pattern: &str, text: &str, separator: Option<char>) -> bool {
+    *reach(pattern, text, separator)
+        .last()
+        .expect("one entry per prefix")
+}
+
+/// For each prefix of `text`, shortest first, whether `pattern` matches it.
+fn reach(pattern: &str, text: &str, separator: Option<char>) -> Vec<bool> {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let n = text.len();
@@ -561,5 +621,5 @@ fn glob(pattern: &str, text: &str, separator: Option<char>) -> bool {
         }
         reach = next;
     }
-    reach[n]
+    reach
 }

@@ -3,14 +3,22 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::time::Duration;
+
+use axio_core::permission::Rules;
 
 use super::glob::Glob;
 use super::ledger::fail;
-use super::walk::{Limits, Stopped, Walk};
-use super::{Arguments, Class, Done, FIND_PATHS, Failure, Found, READ_BYTES};
+use super::walk::{Ended, Limits, Stopped, Walk};
+use super::{Arguments, Class, Done, FIND_PATHS, Failure, Found, READ_BYTES, Withheld};
 use crate::Cancel;
 
-pub(super) fn find(root: &Path, arguments: &Arguments, cancel: &Cancel) -> Result<Done, Failure> {
+pub(super) fn find(
+    root: &Path,
+    arguments: &Arguments,
+    cancel: &Cancel,
+    rules: &Rules,
+) -> Result<Done, Failure> {
     let pattern = arguments.text("pattern")?;
     let folder = arguments.optional("path")?.unwrap_or("");
     let limit = arguments
@@ -23,32 +31,59 @@ pub(super) fn find(root: &Path, arguments: &Arguments, cancel: &Cancel) -> Resul
     let count_only = arguments.flag("count_only")?.unwrap_or(false);
     let glob = compile(pattern)?;
     let walk = Walk::new(root, folder, Limits::SEARCH)?;
+    let withheld = Withheld::new(rules, walk.root());
     let mut listed = String::new();
     let mut shown = 0;
     let mut matched = 0;
     let mut full = count_only;
     let mut inexact = false;
-    let ended = walk.run(
-        cancel,
-        |folder| glob.may_hold(folder.split('/').map(str::as_bytes)),
-        |file| {
-            if !glob.matches(file.within().split('/').map(str::as_bytes)) {
-                return ControlFlow::Continue(());
-            }
-            matched += 1;
-            if !full {
-                if shown == limit || listed.len() + file.path().len() + 1 > READ_BYTES {
-                    full = true;
-                } else {
-                    listed.push_str(file.path());
-                    listed.push('\n');
-                    shown += 1;
-                    inexact |= !file.is_exact();
+    // Withheld files that match, and folders that could hold a match.
+    let mut withheld_files = 0;
+    let mut withheld_folders = 0;
+    let ended = if withheld.folder(walk.folder()) {
+        withheld_folders = 1;
+        Ended {
+            stopped: None,
+            entries: 0,
+            unreadable: 0,
+            elapsed: Duration::ZERO,
+        }
+    } else {
+        walk.run(
+            cancel,
+            |folder| {
+                if !glob.may_hold(folder.within().split('/').map(str::as_bytes)) {
+                    return false;
                 }
-            }
-            ControlFlow::Continue(())
-        },
-    );
+                if withheld.folder(folder.path()) {
+                    withheld_folders += 1;
+                    return false;
+                }
+                true
+            },
+            |file| {
+                if !glob.matches(file.within().split('/').map(str::as_bytes)) {
+                    return ControlFlow::Continue(());
+                }
+                if withheld.file(file) {
+                    withheld_files += 1;
+                    return ControlFlow::Continue(());
+                }
+                matched += 1;
+                if !full {
+                    if shown == limit || listed.len() + file.path().len() + 1 > READ_BYTES {
+                        full = true;
+                    } else {
+                        listed.push_str(file.path());
+                        listed.push('\n');
+                        shown += 1;
+                        inexact |= !file.is_exact();
+                    }
+                }
+                ControlFlow::Continue(())
+            },
+        )
+    };
     let scope = match walk.folder() {
         "" => String::new(),
         folder => format!(" in {folder}"),
@@ -84,6 +119,16 @@ pub(super) fn find(root: &Path, arguments: &Arguments, cancel: &Cancel) -> Resul
             matched - shown
         ));
     }
+    if withheld_files + withheld_folders > 0 {
+        let mut parts = Vec::new();
+        if withheld_files > 0 {
+            parts.push(plural(withheld_files, "matching file", "matching files"));
+        }
+        if withheld_folders > 0 {
+            parts.push(plural(withheld_folders, "folder", "folders"));
+        }
+        notes.push(format!("{} withheld by deny rules.", parts.join(" and ")));
+    }
     match stopped {
         Some(Stopped::Entries) => notes.push(format!(
             "The search stopped at its limit of {} entries, so more files may match; search \
@@ -111,11 +156,7 @@ pub(super) fn find(root: &Path, arguments: &Arguments, cancel: &Cancel) -> Resul
             .push("Ignored paths are skipped; name an ignored folder in path to search it.".into());
     }
     if ended.unreadable > 0 {
-        let folders = if ended.unreadable == 1 {
-            "1 folder".into()
-        } else {
-            format!("{} folders", ended.unreadable)
-        };
+        let folders = plural(ended.unreadable, "folder", "folders");
         notes.push(format!("{folders} could not be read."));
     }
     if inexact {
@@ -150,6 +191,14 @@ fn files(count: usize, stopped: Option<Stopped>) -> String {
         (_, Some(_)) => ("files", "matched"),
     };
     format!("{count} {noun} {verb}")
+}
+
+/// "1 folder" or "3 folders".
+fn plural(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
 }
 
 /// Checks a search pattern and compiles it. A pattern is matched below the

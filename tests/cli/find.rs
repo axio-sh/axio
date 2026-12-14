@@ -1,6 +1,7 @@
 //! `find_files` through `axio ask` with the scripted provider: it runs
 //! without approval inside the workspace, skips what Git ignores, starts
-//! no process and answers to the approval rules by the folder it searches.
+//! no process, answers to the approval rules by the folder it searches
+//! and never names a path that a deny rule covers.
 
 use std::process::Output;
 
@@ -15,11 +16,13 @@ fn workspace() -> Workspace {
     workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
     workspace.put("work/.gitignore", "target/\n");
     for name in [
+        "work/notes.txt",
         "work/src/main.rs",
         "work/src/lib.rs",
         "work/.hidden/tool.rs",
         "work/target/debug/build.rs",
         "work/secret/keys.txt",
+        "work/secret/nested/deep.txt",
     ] {
         workspace.put(name, "x\n");
     }
@@ -29,9 +32,13 @@ fn workspace() -> Workspace {
 /// Runs the find fixture with no `PATH`, so the search cannot reach a
 /// program even if it tried to start one.
 fn find(workspace: &Workspace, rules: &[&str]) -> Output {
+    run(workspace, "find.json", rules)
+}
+
+fn run(workspace: &Workspace, script: &str, rules: &[&str]) -> Output {
     let mut args = rules.to_vec();
-    args.extend(["--json", "Find the Rust files"]);
-    let mut command = ask_command(workspace, Some(&fixture("find.json")), &args);
+    args.extend(["--json", "Find the files"]);
+    let mut command = ask_command(workspace, Some(&fixture(script)), &args);
     command.env("PATH", "");
     start(&mut command)
         .wait_with_output()
@@ -105,4 +112,55 @@ fn rules_refuse_searches_by_the_folder_they_search() {
         .collect();
     assert_eq!(refused, ["find-1", "find-2"]);
     assert_eq!(answer(&all, "find-3")["status"], "failed");
+}
+
+#[test]
+fn deny_rules_keep_the_paths_they_cover_out_of_every_search() {
+    let workspace = workspace();
+    for rule in ["read_file:secret/**", "find_files:secret/**"] {
+        let output = run(&workspace, "withheld.json", &["--deny", rule]);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let stdout = text(&output.stdout);
+        for name in ["keys.txt", "deep.txt", "nested"] {
+            assert!(
+                !stdout.contains(name),
+                "{rule} let {name} through: {stdout}"
+            );
+        }
+        let events = events(&output);
+        assert!(result(&events)["refusals"].as_array().unwrap().is_empty());
+        assert_eq!(
+            answer(&events, "all")["output"],
+            ".gitignore\n.hidden/tool.rs\nnotes.txt\nsrc/lib.rs\nsrc/main.rs\n\
+             [5 files match **. 1 folder withheld by deny rules.]",
+            "{rule}"
+        );
+        let inside = answer(&events, "inside")["output"].as_str().unwrap();
+        assert!(
+            inside.starts_with("[No files match ** in secret. 1 folder withheld by deny rules."),
+            "{rule}: {inside}"
+        );
+        assert_eq!(
+            answer(&events, "count")["output"],
+            "1 file matches **/*.txt. 1 folder withheld by deny rules.",
+            "{rule}"
+        );
+    }
+
+    // Listing a name is not reading the file, so an ask rule hides nothing.
+    let output = run(
+        &workspace,
+        "withheld.json",
+        &["--ask", "read_file:secret/**"],
+    );
+    let events = events(&output);
+    assert_eq!(
+        answer(&events, "count")["output"],
+        "3 files match **/*.txt."
+    );
+    let all = answer(&events, "all")["output"].as_str().unwrap();
+    assert!(
+        all.contains("secret/keys.txt\nsecret/nested/deep.txt\n"),
+        "{all}"
+    );
 }
