@@ -10,6 +10,8 @@ use serde_json::Value;
 
 #[path = "cli/compaction.rs"]
 mod compaction;
+#[path = "cli/controls.rs"]
+mod controls;
 #[path = "cli/endpoints.rs"]
 mod endpoints;
 #[cfg(unix)]
