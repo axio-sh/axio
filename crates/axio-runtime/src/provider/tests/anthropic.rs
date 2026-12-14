@@ -194,6 +194,71 @@ fn runs_a_file_task_across_three_requests() {
     released(runtime);
 }
 
+/// Earlier turns come before the prompt without their thinking, which
+/// carries no signature once its turn is over. A prompt after a turn that
+/// ended in tool results joins their user message, after them.
+#[test]
+fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = provider(&server);
+    let history = [
+        Exchange {
+            prompt: "Read notes.txt.".into(),
+            items: vec![
+                Item::Reasoning {
+                    text: "Reading it.".into(),
+                },
+                Item::ToolCall {
+                    call_id: "toolu_read".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"notes.txt"}"#.into(),
+                },
+                Item::ToolResult {
+                    call_id: "toolu_read".into(),
+                    status: Status::Interrupted,
+                    output: "may have partly run".into(),
+                },
+            ],
+        },
+        Exchange {
+            prompt: "Try again.".into(),
+            items: vec![Item::Message {
+                text: "It says one.".into(),
+            }],
+        },
+    ];
+    let (turn, _) = turn();
+    let ended = turn.run_steps_after(
+        &history,
+        "Say hello.",
+        &[],
+        4,
+        |request, stream| provider.step(&runtime, request, stream),
+        |_| unreachable!("no tools"),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (_, body) = split(&server.request());
+    server.closed();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user", "content":[{"type":"text", "text":"Read notes.txt."}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"toolu_read",
+             "name":"read_file", "input":{"path":"notes.txt"}}]},
+            {"role":"user", "content":[
+                {"type":"tool_result", "tool_use_id":"toolu_read",
+                 "content":"may have partly run", "is_error":true},
+                {"type":"text", "text":"Try again."}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"It says one."}]},
+            {"role":"user", "content":[{"type":"text", "text":"Say hello."}]},
+        ])
+    );
+    released(runtime);
+}
+
 #[test]
 fn classifies_failures_without_bodies_or_the_key() {
     let error = |kind: &str| {

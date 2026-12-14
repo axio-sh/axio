@@ -146,10 +146,12 @@ impl Messages {
         }
     }
 
-    /// Encodes the request. The n-th reasoning item of the transcript is
-    /// the n-th thinking block this provider decoded in the turn; it is
-    /// sent back only while its text is unchanged. Blank messages are left
-    /// out, since the API refuses blank text.
+    /// Encodes the request: the earlier turns, the prompt, then this turn's
+    /// items. The n-th reasoning item of the turn is the n-th thinking
+    /// block this provider decoded in it; it is sent back only while its
+    /// text is unchanged. Earlier turns' thinking is left out, as its
+    /// signature is not kept. Blank messages are left out, since the API
+    /// refuses blank text.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
         let tools: Vec<Tool<'_>> = request
             .tools
@@ -160,48 +162,58 @@ impl Messages {
                 input_schema: tool.parameters(),
             })
             .collect();
-        let mut input = Vec::with_capacity(request.items.len() + 1);
-        input.push(Input::User(request.prompt));
-        let mut replay = self.replay.iter();
-        for item in request.items {
-            match item {
-                Item::Message { text } if !text.trim().is_empty() => {
-                    input.push(Input::Assistant(text))
-                }
-                Item::Reasoning { text } => {
-                    if let Some(thinking) = replay.next()
-                        && thinking.matches(text)
-                    {
-                        input.push(Input::Thinking(thinking));
-                    }
-                }
-                Item::ToolCall {
-                    call_id,
-                    name,
-                    arguments,
-                } => input.push(Input::Call {
-                    call_id,
-                    name,
-                    arguments,
-                }),
-                Item::ToolResult {
-                    call_id,
-                    status,
-                    output,
-                } => input.push(Input::Output {
-                    call_id,
-                    output,
-                    error: *status != Status::Done,
-                }),
-                _ => {}
-            }
+        let mut input = Vec::new();
+        for earlier in request.history {
+            input.push(Input::User(&earlier.prompt));
+            push_items(&mut input, &earlier.items, None);
         }
+        input.push(Input::User(request.prompt));
+        push_items(&mut input, request.items, Some(&mut self.replay.iter()));
         let options = Options {
             model: &self.model,
             system: self.system.as_deref(),
             max_tokens: self.max_tokens,
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// Appends a turn's items as input. Thinking is sent only from `replay`.
+fn push_items<'a>(
+    input: &mut Vec<Input<'a>>,
+    items: &'a [Item],
+    mut replay: Option<&mut std::slice::Iter<'a, Thinking>>,
+) {
+    for item in items {
+        match item {
+            Item::Message { text } if !text.trim().is_empty() => input.push(Input::Assistant(text)),
+            Item::Reasoning { text } => {
+                if let Some(thinking) = replay.as_mut().and_then(|replay| replay.next())
+                    && thinking.matches(text)
+                {
+                    input.push(Input::Thinking(thinking));
+                }
+            }
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => input.push(Input::Call {
+                call_id,
+                name,
+                arguments,
+            }),
+            Item::ToolResult {
+                call_id,
+                status,
+                output,
+            } => input.push(Input::Output {
+                call_id,
+                output,
+                error: *status != Status::Done,
+            }),
+            _ => {}
+        }
     }
 }
 

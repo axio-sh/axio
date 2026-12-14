@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use axio_core::permission::{Decision, Rules};
-use axio_core::{Batch, Event, Item, Kind, STEP_LIMIT, Stop, StopToken, Tool, Turn};
+use axio_core::{Batch, Event, Exchange, Item, Kind, STEP_LIMIT, Stop, StopToken, Tool, Turn};
 use axio_runtime::files::{Files, Preview};
-use axio_runtime::session::Writer;
+use axio_runtime::session::{History, Point, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::{Cancel, Runtime};
 
@@ -27,10 +27,13 @@ const DECLINED: &str = "Declined: the user said no to this call, so nothing ran.
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
 
-/// A prompt to run as one turn.
-pub(super) struct Job {
-    pub(super) prompt: String,
-    pub(super) turn: Turn,
+/// What the interface asks of the worker.
+pub(super) enum Job {
+    /// A prompt to run as one turn after the earlier ones.
+    Prompt { prompt: String, turn: Turn },
+    /// Go back to just before the prompt at this position of the active
+    /// branch. The next prompt starts a branch there.
+    Branch(usize),
 }
 
 /// What the worker tells the interface.
@@ -55,6 +58,8 @@ pub(super) enum Update {
         outcome: Result<(), Stop>,
         failure: Option<String>,
     },
+    /// Something failed outside a turn.
+    Failure(String),
     /// The worker stopped, after its commands and the session closed.
     Closed {
         lingering: bool,
@@ -115,6 +120,8 @@ impl Running {
 pub(super) struct Worker {
     pub(super) provider: Provider,
     pub(super) session: Writer,
+    /// The turns of the active branch, which every request carries.
+    pub(super) history: History,
     pub(super) runtime: Runtime,
     pub(super) tools: Tools,
 }
@@ -137,8 +144,22 @@ impl Worker {
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
         let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
         for job in jobs {
-            let (outcome, failure) = self.turn(job, &declared);
-            self.tools.send(Update::Ended { outcome, failure });
+            match job {
+                Job::Prompt { prompt, turn } => {
+                    let (outcome, failure) = self.turn(prompt, turn, &declared);
+                    self.tools.send(Update::Ended { outcome, failure });
+                }
+                Job::Branch(index) => {
+                    let Some(point) = self.history.prompts.get(index).copied() else {
+                        continue;
+                    };
+                    self.history.truncate(index);
+                    if let Err(error) = self.session.branch(point.parent) {
+                        let failure = format!("Could not record the session: {error}.");
+                        self.tools.send(Update::Failure(failure));
+                    }
+                }
+            }
         }
         let failure = self
             .session
@@ -149,18 +170,27 @@ impl Worker {
         self.tools.send(Update::Closed { lingering, failure });
     }
 
-    fn turn(&mut self, job: Job, declared: &[Tool]) -> (Result<(), Stop>, Option<String>) {
-        let Job { prompt, turn } = job;
-        if let Err(error) = self.session.prompt(&prompt) {
-            let stop = turn.reject();
-            return (
-                Err(stop),
-                Some(format!("Could not record the session: {error}.")),
-            );
-        }
+    fn turn(
+        &mut self,
+        prompt: String,
+        turn: Turn,
+        declared: &[Tool],
+    ) -> (Result<(), Stop>, Option<String>) {
+        let parent = self.session.head();
+        let seq = match self.session.prompt(&prompt) {
+            Ok(seq) => seq,
+            Err(error) => {
+                let stop = turn.reject();
+                return (
+                    Err(stop),
+                    Some(format!("Could not record the session: {error}.")),
+                );
+            }
+        };
         let Worker {
             provider,
             session,
+            history,
             runtime,
             tools,
         } = self;
@@ -168,7 +198,8 @@ impl Worker {
         let runtime = &*runtime;
         let mut problem = None;
         let mut ended = false;
-        let result = turn.run_steps(
+        let result = turn.run_steps_after(
+            &history.exchanges,
             &prompt,
             declared,
             STEP_LIMIT,
@@ -204,6 +235,11 @@ impl Worker {
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
+        history.exchanges.push(Exchange {
+            prompt,
+            items: result.items,
+        });
+        history.prompts.push(Point { seq, parent });
         (result.outcome, failure)
     }
 }

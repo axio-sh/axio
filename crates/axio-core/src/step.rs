@@ -10,10 +10,22 @@ use crate::{Event, Item, ItemId, Reason, State, Status, Stop, StopToken, Stream,
 /// A finite default for the number of requests in one turn.
 pub const STEP_LIMIT: u32 = 50;
 
+/// An earlier turn of the conversation, as the model saw it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Exchange {
+    pub prompt: String,
+    /// Every item of the turn in order, each tool call followed by its
+    /// result.
+    pub items: Vec<Item>,
+}
+
 /// What the provider receives for one step.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Request<'a> {
+    /// The earlier turns of the conversation, oldest first. They come
+    /// before this turn's prompt.
+    pub history: &'a [Exchange],
     pub prompt: &'a str,
     pub tools: &'a [Tool],
     /// Every finished item of the turn so far, in order. Each tool call
@@ -143,6 +155,23 @@ impl Turn {
         prompt: &str,
         tools: &[Tool],
         limit: u32,
+        provider: impl FnMut(&Request<'_>, &mut Stream<'_>) -> Result<(), Stop>,
+        executor: impl FnMut(&mut Batch<'_>) -> Result<(), Stop>,
+        emit: impl FnMut(Event<'_>) -> io::Result<()>,
+    ) -> Ended {
+        self.run_steps_after(&[], prompt, tools, limit, provider, executor, emit)
+    }
+
+    /// Runs a turn that continues a conversation, as [`Turn::run_steps`]
+    /// does. Every request carries `history` before the prompt.
+    /// [`Ended::items`] holds only this turn's items.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_steps_after(
+        self,
+        history: &[Exchange],
+        prompt: &str,
+        tools: &[Tool],
+        limit: u32,
         mut provider: impl FnMut(&Request<'_>, &mut Stream<'_>) -> Result<(), Stop>,
         mut executor: impl FnMut(&mut Batch<'_>) -> Result<(), Stop>,
         mut emit: impl FnMut(Event<'_>) -> io::Result<()>,
@@ -156,6 +185,7 @@ impl Turn {
         }
         let mut run = Run {
             state: &self.0,
+            history,
             emit: &mut emit,
             next: 1,
             steps: 0,
@@ -179,6 +209,7 @@ type Executor<'p> = dyn FnMut(&mut Batch<'_>) -> Result<(), Stop> + 'p;
 
 struct Run<'a> {
     state: &'a Arc<State>,
+    history: &'a [Exchange],
     emit: &'a mut dyn FnMut(Event<'_>) -> io::Result<()>,
     next: u32,
     steps: u32,
@@ -258,6 +289,7 @@ impl Run<'_> {
         provider: &mut Provider<'_>,
     ) -> Result<Vec<ItemId>, Stop> {
         let request = Request {
+            history: self.history,
             prompt,
             tools,
             items: &self.items,

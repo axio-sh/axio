@@ -57,7 +57,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
 | TUI-047 | Session status summary |  | 13 | Planned |
 | TUI-048 | Settings picker | ✓ | 07 | Planned |
-| TUI-049 | Exit line with resume command | ✓ | 06 | Planned |
+| TUI-049 | Exit line with resume command | ✓ | 06 | Implemented |
 | TUI-050 | Terminal title |  | 07 | Planned |
 | TUI-051 | Terminal progress reports |  | 07 | Planned |
 | TUI-052 | Agent state reports to the terminal |  | 13 | Deferred |
@@ -1123,7 +1123,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   1. Running the printed line resumes the same session.
   2. A resumed session does not reprint its transcript.
 - **Verification.** PTY script; Command test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Implemented. After the terminal is
+  restored, a session with a log prints
+  `Resume this session with: axio --session <id>`. Running that command
+  resumes the same session, which shows its last prompt and answer but
+  not the earlier turns (`tests/cli/interactive/resume.rs`
+  `the_exit_line_resumes_the_session_without_reprinting_it`). The
+  summary of what changed since you left is partial (SES-048). · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## TUI-050 · Terminal title
 

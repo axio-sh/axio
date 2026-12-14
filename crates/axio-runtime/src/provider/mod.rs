@@ -305,9 +305,10 @@ impl Responses {
         }
     }
 
-    /// Encodes the request. The n-th reasoning item of the transcript is
-    /// the n-th this provider decoded in the turn; it is sent back only
-    /// while its text is unchanged and it carries encrypted content.
+    /// Encodes the request: the earlier turns, the prompt, then this turn's
+    /// items. The n-th reasoning item of the turn is the n-th this provider
+    /// decoded in it; it is sent back only while its text is unchanged and
+    /// it carries encrypted content. Earlier turns' reasoning has none.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
         let tools: Vec<Function<'_>> = request
             .tools
@@ -318,35 +319,13 @@ impl Responses {
                 parameters: tool.parameters(),
             })
             .collect();
-        let mut input = Vec::with_capacity(request.items.len() + 1);
-        input.push(Input::User(request.prompt));
-        let mut replay = self.replay.iter();
-        for item in request.items {
-            match item {
-                Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
-                Item::Reasoning { text } => {
-                    if let Some(reasoning) = replay.next()
-                        && reasoning.encrypted.is_some()
-                        && reasoning.matches(text)
-                    {
-                        input.push(Input::Reasoning(reasoning));
-                    }
-                }
-                Item::ToolCall {
-                    call_id,
-                    name,
-                    arguments,
-                } => input.push(Input::Call {
-                    call_id,
-                    name,
-                    arguments,
-                }),
-                Item::ToolResult {
-                    call_id, output, ..
-                } => input.push(Input::Output { call_id, output }),
-                _ => {}
-            }
+        let mut input = Vec::new();
+        for earlier in request.history {
+            input.push(Input::User(&earlier.prompt));
+            push_items(&mut input, &earlier.items, None);
         }
+        input.push(Input::User(request.prompt));
+        push_items(&mut input, request.items, Some(&mut self.replay.iter()));
         let options = Options {
             model: &self.model,
             cache_key: self.cache_key.as_deref(),
@@ -354,6 +333,40 @@ impl Responses {
             reasoning: self.reasoning,
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// Appends a turn's items as input. Reasoning is sent only from `replay`.
+fn push_items<'a>(
+    input: &mut Vec<Input<'a>>,
+    items: &'a [Item],
+    mut replay: Option<&mut std::slice::Iter<'a, Reasoning>>,
+) {
+    for item in items {
+        match item {
+            Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
+            Item::Reasoning { text } => {
+                if let Some(reasoning) = replay.as_mut().and_then(|replay| replay.next())
+                    && reasoning.encrypted.is_some()
+                    && reasoning.matches(text)
+                {
+                    input.push(Input::Reasoning(reasoning));
+                }
+            }
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => input.push(Input::Call {
+                call_id,
+                name,
+                arguments,
+            }),
+            Item::ToolResult {
+                call_id, output, ..
+            } => input.push(Input::Output { call_id, output }),
+            _ => {}
+        }
     }
 }
 

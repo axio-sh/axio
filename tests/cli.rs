@@ -11,6 +11,8 @@ use serde_json::Value;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/resume.rs"]
+mod resume;
 
 /// A new child holds copies of this process's descriptors until it runs
 /// its program. Tests start children while holding this lock, so a test
@@ -813,7 +815,7 @@ const ANSWER: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/answe
 const TEXT: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/text.sse");
 
 /// A synthetic key. Tests check it reaches only the authorization header.
-const KEY: &str = "sk-synthetic-cli-test-0123456789";
+pub(crate) const KEY: &str = "sk-synthetic-cli-test-0123456789";
 
 /// `axio ask` against the loopback server with a synthetic key. The model
 /// comes from `--model` or the variable, as each test chooses.

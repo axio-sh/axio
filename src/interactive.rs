@@ -15,9 +15,11 @@
 //! every platform. The worker thread runs turns and blocks on approvals.
 //! Input and updates arrive on one channel.
 //!
-//! Each prompt is a turn of its own: there is no history across prompts
-//! yet. A draft sent while Axio works waits as a follow-up and is sent
-//! when the turn ends, since a turn cannot take steering yet.
+//! Each prompt is a turn that continues the earlier ones of the session's
+//! active branch. A resumed session shows only its last prompt, the
+//! folded answer and how it ended, and `/branch` goes back to before an
+//! earlier prompt. A draft sent while Axio works waits as a follow-up and
+//! is sent when the turn ends, since a turn cannot take steering yet.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -26,10 +28,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use axio_core::Stop;
 use axio_core::permission::Rules;
+use axio_core::{Item, Stop};
 use axio_runtime::files::Files;
-use axio_runtime::session::Store;
+use axio_runtime::session::{Ending, History, Store, Writer};
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::{Config, Runtime};
 use axio_term::{
@@ -38,6 +40,7 @@ use axio_term::{
 };
 
 use crate::provider::{self, Provider};
+use crate::session::{self, Choice, Found, Opened};
 use crate::{report, stdio};
 
 mod wording;
@@ -58,6 +61,9 @@ const WARNING: Duration = Duration::from_secs(2);
 /// How long exit waits for the worker to stop its commands and close the
 /// session before restoring the terminal anyway.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+/// Lines of the last answer a resumed session shows.
+const RESUMED_LINES: usize = 12;
+const BRANCH: &str = "/branch";
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -77,6 +83,15 @@ struct Model {
     provider: Provider,
     store: Store,
     files: Files,
+    log: Log,
+}
+
+/// The session log the worker will record into.
+enum Log {
+    /// Create one at the first prompt, with this id if one was chosen.
+    New(Option<String>),
+    /// Continue an opened session.
+    Continue(Writer, History),
 }
 
 enum Backend {
@@ -102,11 +117,14 @@ struct Pending {
     printed: bool,
 }
 
-pub(crate) fn main() -> u8 {
+pub(crate) fn main(choice: Choice) -> u8 {
     let caps = Capabilities::from_env(|name| std::env::var_os(name), false);
     if caps.plain {
         return report(2, DUMB);
     }
+    let mut transcript = Transcript::new();
+    let mut prompts = Vec::new();
+    let mut session_id = None;
     // Nothing is read or created until a model is set up. The provider is
     // chosen as `axio ask` chooses it, without a flag.
     let backend = match provider::choose(None) {
@@ -127,11 +145,44 @@ pub(crate) fn main() -> u8 {
                 Ok(files) => files,
                 Err(_) => return report(1, "Could not open the working directory."),
             };
-            Backend::Ready(Box::new(Model {
-                provider,
-                store,
-                files,
-            }))
+            let workspace = files.root().to_string_lossy().into_owned();
+            let log = match session::find(&store, choice, &workspace) {
+                Ok(Found::New(id)) => Ok(Log::New(id)),
+                Ok(Found::NoLatest) => {
+                    transcript.notice(
+                        Notice::Info,
+                        "No earlier session in this folder, so this one is new.",
+                    );
+                    Ok(Log::New(None))
+                }
+                Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
+                    Ok(opened) => {
+                        resumed(&mut transcript, &opened);
+                        prompts = opened
+                            .history
+                            .exchanges
+                            .iter()
+                            .map(|exchange| exchange.prompt.clone())
+                            .collect();
+                        // A session that opens read-only takes no prompts.
+                        opened.writer.map(|writer| {
+                            session_id = Some(opened.id);
+                            Log::Continue(writer, opened.history)
+                        })
+                    }
+                    Err(message) => return report(1, &message),
+                },
+                Err(message) => return report(2, &message),
+            };
+            match log {
+                Ok(log) => Backend::Ready(Box::new(Model {
+                    provider,
+                    store,
+                    files,
+                    log,
+                })),
+                Err(read_only) => Backend::Broken(read_only),
+            }
         }
         Err(message) if message == provider::NO_MODEL => Backend::None,
         Err(message) => return report(2, &message),
@@ -145,7 +196,7 @@ pub(crate) fn main() -> u8 {
     let mut session = Session {
         terminal,
         inline: Inline::new(size, caps),
-        transcript: Transcript::new(),
+        transcript,
         control: Control::new(),
         decoder: Decoder::new(),
         waiting_since: None,
@@ -161,10 +212,16 @@ pub(crate) fn main() -> u8 {
         warned: None,
         closing: false,
         closed: None,
+        prompts,
+        picker: None,
+        session_id,
     };
     let result = session.run();
     let Session {
-        terminal, closed, ..
+        terminal,
+        closed,
+        session_id,
+        ..
     } = session;
     let restored = terminal.restore();
     let mut code = 0;
@@ -179,7 +236,79 @@ pub(crate) fn main() -> u8 {
             code = report(1, &failure);
         }
     }
+    if let Some(id) = session_id {
+        let _ = writeln!(
+            io::stdout().lock(),
+            "Resume this session with: axio --session {id}"
+        );
+    }
     code
+}
+
+/// What a resumed session shows instead of its transcript: the last
+/// prompt, the folded answer and how the session ended.
+fn resumed(transcript: &mut Transcript, opened: &Opened) {
+    let history = &opened.history;
+    let turns = history.exchanges.len();
+    let plural = if turns == 1 { "" } else { "s" };
+    transcript.notice(
+        Notice::Info,
+        &format!(
+            "Resumed session {} after {turns} turn{plural}. Earlier turns are not shown again.",
+            opened.id
+        ),
+    );
+    if let Some(last) = history.exchanges.last() {
+        transcript.prompt(&last.prompt);
+        let answer = last.items.iter().rev().find_map(|item| match item {
+            Item::Message { text } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        });
+        if let Some(answer) = answer {
+            let lines: Vec<&str> = answer.trim_end().lines().collect();
+            let mut text = lines[..lines.len().min(RESUMED_LINES)].join("\n");
+            if lines.len() > RESUMED_LINES {
+                text.push_str(&format!("\n… {} more lines", lines.len() - RESUMED_LINES));
+            }
+            let id = transcript.text();
+            transcript.append(id, &text);
+            transcript.finish(id, Outcome::Done);
+        }
+    }
+    let ending = match history.ending {
+        Ending::Stopped(Stop::Cancelled) => "The last turn was stopped.",
+        Ending::Stopped(_) => "The last turn ended early.",
+        Ending::Unfinished => "Axio exited before the last turn ended.",
+        _ => "",
+    };
+    if !ending.is_empty() {
+        transcript.notice(Notice::Info, ending);
+    }
+    for (id, name, arguments) in session::uncertain(history) {
+        let call = wording::Call::new(id, name, arguments);
+        transcript.notice(
+            Notice::Failure,
+            &format!(
+                "May have partly run: {}. It was not run again.",
+                wording::action(&call)
+            ),
+        );
+    }
+    if history.unknown > 0 {
+        let count = history.unknown;
+        let (records, are) = if count == 1 {
+            ("record", "is")
+        } else {
+            ("records", "are")
+        };
+        transcript.notice(
+            Notice::Info,
+            &format!("{count} {records} from a newer version of Axio {are} not shown."),
+        );
+    }
+    if let Err(reason) = &opened.writer {
+        transcript.notice(Notice::Failure, reason);
+    }
 }
 
 struct Session {
@@ -208,6 +337,12 @@ struct Session {
     closing: bool,
     /// What the worker reported when it stopped.
     closed: Option<(bool, Option<String>)>,
+    /// The prompts of the session's active branch, oldest first.
+    prompts: Vec<String>,
+    /// The picked row of the open `/branch` picker, newest prompt first.
+    picker: Option<usize>,
+    /// The session the exit line resumes.
+    session_id: Option<String>,
 }
 
 impl Session {
@@ -330,7 +465,9 @@ impl Session {
                 out.flush()?;
                 self.terminal.suspend()?;
             }
-            Command::Redraw | Command::ClosePicker | Command::PickerKey(_) => {}
+            Command::ClosePicker => self.picker = None,
+            Command::PickerKey(key) => self.pick(key.code),
+            Command::Redraw => {}
         }
         Ok(false)
     }
@@ -351,6 +488,10 @@ impl Session {
             self.control.editor_mut().set_text(&text);
             return;
         }
+        if text.trim() == BRANCH {
+            self.open_branches();
+            return;
+        }
         if text.len() > crate::MAX_PROMPT {
             self.control.editor_mut().set_text(&text);
             self.transcript.notice(
@@ -359,6 +500,24 @@ impl Session {
             );
             return;
         }
+        let (turn, cancel) = axio_core::turn();
+        let job = Job::Prompt {
+            prompt: text.clone(),
+            turn,
+        };
+        if !self.send(job) {
+            self.control.editor_mut().set_text(&text);
+            return;
+        }
+        self.transcript.prompt(&text);
+        self.prompts.push(text);
+        self.turn = Some(cancel);
+        self.control.set_work(Work::Responding);
+    }
+
+    /// Sends a job to the worker, starting it first if need be. When it
+    /// cannot, says why and returns false.
+    fn send(&mut self, job: Job) -> bool {
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         let started = match backend {
             Backend::Ready(model) => self.start(*model),
@@ -366,42 +525,73 @@ impl Session {
             Backend::None => Err(NO_MODEL.to_owned()),
             Backend::Broken(problem) => Err(problem),
         };
-        let (jobs, thread) = match started {
-            Ok(started) => started,
-            Err(problem) => {
-                self.control.editor_mut().set_text(&text);
-                self.transcript.notice(
-                    if problem == NO_MODEL {
-                        Notice::Info
-                    } else {
-                        Notice::Failure
-                    },
-                    &problem,
-                );
-                self.backend = if problem == NO_MODEL {
-                    Backend::None
-                } else {
-                    Backend::Broken(problem)
-                };
-                return;
+        let problem = match started {
+            Ok((jobs, thread)) => {
+                let sent = jobs.send(job).is_ok();
+                self.backend = Backend::Started { jobs, thread };
+                if sent {
+                    return true;
+                }
+                "The session stopped. Exit and start Axio again.".to_owned()
             }
+            Err(problem) => problem,
         };
-        let (turn, cancel) = axio_core::turn();
-        let job = Job {
-            prompt: text.clone(),
-            turn,
+        let notice = if problem == NO_MODEL {
+            Notice::Info
+        } else {
+            Notice::Failure
         };
-        if jobs.send(job).is_err() {
-            self.control.editor_mut().set_text(&text);
-            let problem = "The session stopped. Exit and start Axio again.".to_owned();
-            self.transcript.notice(Notice::Failure, &problem);
-            self.backend = Backend::Broken(problem);
+        self.transcript.notice(notice, &problem);
+        self.backend = if problem == NO_MODEL {
+            Backend::None
+        } else {
+            Backend::Broken(problem)
+        };
+        false
+    }
+
+    /// Opens the picker of earlier prompts to branch before.
+    fn open_branches(&mut self) {
+        if self.prompts.is_empty() {
+            self.transcript
+                .notice(Notice::Info, "There is no earlier prompt to branch from.");
             return;
         }
-        self.backend = Backend::Started { jobs, thread };
-        self.transcript.prompt(&text);
-        self.turn = Some(cancel);
-        self.control.set_work(Work::Responding);
+        if let Backend::Broken(problem) = &self.backend {
+            self.transcript.notice(Notice::Failure, problem);
+            return;
+        }
+        self.picker = Some(0);
+        self.control.open_picker();
+    }
+
+    fn pick(&mut self, key: KeyCode) {
+        let Some(row) = self.picker else {
+            return;
+        };
+        let count = self.prompts.len();
+        match key {
+            KeyCode::Up => self.picker = Some(row.saturating_sub(1)),
+            KeyCode::Down => self.picker = Some((row + 1).min(count.saturating_sub(1))),
+            KeyCode::Enter => {
+                self.picker = None;
+                self.control.close();
+                let index = count - 1 - row;
+                if self.send(Job::Branch(index)) {
+                    let text = self.prompts.split_off(index).swap_remove(0);
+                    let first = text.lines().next().unwrap_or("");
+                    self.transcript.notice(
+                        Notice::Info,
+                        &format!(
+                            "Branched before “{first}”. Revise it and press Enter; the earlier \
+                             branch stays in the session log."
+                        ),
+                    );
+                    self.control.editor_mut().set_text(&text);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Opens the session log and starts the worker, at the first prompt.
@@ -410,11 +600,22 @@ impl Session {
             provider,
             store,
             files,
+            log,
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let session = store
-            .create(&workspace)
-            .map_err(|error| format!("Could not start a session: {error}."))?;
+        let (session, history) = match log {
+            Log::Continue(writer, history) => (writer, history),
+            Log::New(id) => {
+                let created = match id {
+                    Some(id) => store.create_named(&id, &workspace),
+                    None => store.create(&workspace),
+                };
+                let writer =
+                    created.map_err(|error| format!("Could not start a session: {error}."))?;
+                (writer, History::default())
+            }
+        };
+        self.session_id = Some(session.id().to_owned());
         let provider = provider.session(session.id());
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
@@ -422,6 +623,7 @@ impl Session {
         let worker = Worker {
             provider,
             session,
+            history,
             runtime,
             tools: Tools {
                 rules: Rules::new(Vec::new()),
@@ -482,6 +684,9 @@ impl Session {
                 }
             }
             Update::Approval(approval) => self.open(approval),
+            Update::Failure(failure) => {
+                self.transcript.notice(Notice::Failure, &failure);
+            }
             Update::Ended { outcome, failure } => self.ended(outcome, failure),
             Update::Closed { lingering, failure } => {
                 self.backend = Backend::Broken("The session has closed.".into());
@@ -602,7 +807,22 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
-        if let Some(pending) = &self.approval {
+        if let Some(picked) = self.picker {
+            above.push(vec![("Branch before which prompt?".into(), BOLD)]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            let count = self.prompts.len();
+            for row in start..count.min(start + room) {
+                let text = &self.prompts[count - 1 - row];
+                let first = text.lines().next().unwrap_or("");
+                let style = if row == picked { CHOSEN } else { Style::PLAIN };
+                above.push(vec![(format!("  {first}"), style)]);
+            }
+            above.push(vec![(
+                "↑ ↓ choose · Enter branches before it · Esc closes".into(),
+                DIM,
+            )]);
+        } else if let Some(pending) = &self.approval {
             let guarded = self.control.guarded();
             let fixed = 3 + usize::from(guarded) + 1;
             let room = half.saturating_sub(above.len() + fixed);

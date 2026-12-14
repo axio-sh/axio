@@ -9,7 +9,7 @@ mod step;
 mod tool;
 
 pub use item::{Event, Item, ItemId, Kind, Reason, Status};
-pub use step::{Batch, Call, Ended, Request, STEP_LIMIT};
+pub use step::{Batch, Call, Ended, Exchange, Request, STEP_LIMIT};
 pub use tool::{Effect, Tool};
 
 /// Why a turn ended early. The first stop recorded wins.
