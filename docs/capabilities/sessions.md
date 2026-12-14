@@ -95,7 +95,13 @@ Compaction content and the model's view of history are shared with
   leaves the counter at 1 and keeps the completed read (`tests/cli/resume.rs`
   `continuing_after_a_kill_never_runs_the_interrupted_command_again`),
   and the interactive session names it on resume (`tests/cli/interactive/resume.rs`
-  `a_resumed_session_names_a_call_that_may_have_partly_run`).
+  `a_resumed_session_names_a_call_that_may_have_partly_run`). The first
+  usable fixture does the same for `axio ask` on Linux, macOS and
+  Windows: killed while its tests run, then continued, the run is named
+  as possibly partly run, the tests' log of runs shows it ran once, and
+  every completed step, including an edit, is kept and not repeated
+  (`tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`).
   Statements 2 to 4 hold for the runtime's session store. Evidence: `crates/axio-runtime/src/session/tests.rs`
   (`a_fault_at_every_write_and_byte_leaves_exactly_the_written_records`,
   `every_line_is_json_with_a_checksum_a_reader_can_verify`,
@@ -981,7 +987,13 @@ Compaction content and the model's view of history are shared with
   `calls_that_may_have_partly_run_are_reported_after_a_compaction`). `axio ask`
   writes one stderr line per such call rather than an event
   (`tests/cli/resume.rs`
-  `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`),
+  on Windows too (`tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`). After
+  Ctrl+C stopped a turn during a command, the resumed session says the
+  last turn was stopped and names the command
+  (`tests/cli/interactive/scenario.rs`
+  `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue`).
   Changes, commits, checks and approvals are not summarised yet. · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
 
 ## SES-049 · Pending requests survive a restart

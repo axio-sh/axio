@@ -1189,7 +1189,10 @@ loopback server they also compact, exit and continue with `axio
 --continue` and then `axio ask --continue`, checking that both send the
 summary and not the read it replaced, compact a resumed session before
 its next prompt, and branch before a compaction, checking that the
-request holds the read again in full and no summary. The
+request holds the read again in full and no summary. The [first usable
+fixture](../tests/cli/interactive/scenario.rs) runs the headless
+fixture's task interactively, approving each diff with `y`, stopping
+the tests with Ctrl+C and finishing it after `axio --continue`. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 
@@ -1399,8 +1402,17 @@ sessions by id, prefix and path, refuse an ambiguous prefix and a
 chosen id in use, leave a newer-format log unchanged and, on Unix, kill
 a run with SIGKILL while its command increments a counter, then
 continue it: the counter stays at 1 and the call is recorded as
-interrupted. Other command tests run the Responses provider against
-the runtime's loopback test server, which replays the codec's
+interrupted. The [first usable fixture](../tests/cli/scenario.rs) runs
+a whole task against the loopback Responses server on every platform.
+In a synthetic repository the model searches for a bug, reads the code
+and its tests, explains the bug and edits it; Axio is killed while the
+tests run and continued with `--continue`; the model reads the test
+failure, corrects its fix, sees the tests pass and summarises. The
+fixture checks every request, the events, the files and the session
+log, that each edit lands once and the interrupted run is never run
+again, and that no process, lock or temporary file is left. Other
+command tests run the Responses provider against the runtime's loopback
+test server, which replays the codec's
 [fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
 an edit under approval rules across three requests, the model and usage
 in the result, the session log of the turn, a missing key, an invalid

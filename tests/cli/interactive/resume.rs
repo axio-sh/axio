@@ -15,7 +15,7 @@ use super::super::{
 use super::{Session, session_log};
 
 /// The id in the exit line, which names the command that resumes.
-fn exit_line(session: &mut Session) -> String {
+pub(super) fn exit_line(session: &mut Session) -> String {
     let contents = session.contents();
     let line = contents
         .lines()
