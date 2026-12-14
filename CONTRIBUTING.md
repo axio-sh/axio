@@ -80,7 +80,7 @@ Check commit subjects and trailers for personal details before sharing.
 | `just status` | This checkout, its branch and local changes | Git's |
 | `just review [base]` | Commits, names, trailers and files changed since the branch split from the base (default `main`) | Git's |
 | `just worktrees` | Every worktree of the repository | Git's |
-| `just check` | Formatting, lint and tests for the whole workspace, stopping at the first failure | The failing command's |
+| `just check` | The commit, then formatting, lint and tests for the whole workspace, stopping at the first failure | The failing command's, or 1 for a build folder outside the checkout or a moved `HEAD` |
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
 | `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap; `--dry-run` spends nothing | 0 when every run passed |
@@ -100,10 +100,13 @@ git fetch origin
 git worktree add --no-track -b fix-help ../axio-fix-help origin/main
 ```
 
-A new worktree needs no setup. Let the tool that created it handle
-cleanup. After the pull request merges, run `cargo clean` in its
-worktree: ignored build output counts as local files and can stop the
-tool from removing the worktree. For a manual worktree, follow the
+A new worktree needs no setup. It builds into its own ignored `target`
+folder; do not share one build folder between checkouts (see
+[local checks](#local-checks)). Let the tool that created it handle
+cleanup. Once its work is handed off or its pull request merges, run
+`cargo clean` in the worktree: each checkout's build output can take
+gigabytes, and as ignored local files it can stop the tool from
+removing the worktree. For a manual worktree, follow the
 [merge checks](#merging) and confirm no one is using it and no local
 work remains, including ignored files, before running
 `git worktree remove ../axio-fix-help`.
@@ -121,9 +124,24 @@ cargo test --locked --workspace
 
 It exits with the failing command's status. It never rewrites files or
 installs a toolchain; run `cargo fmt --all` yourself to apply formatting.
-It uses at most four build jobs and test threads, and builds into the
-checkout's ignored `target` directory, so each worktree keeps its own
-build cache.
+It uses at most four build jobs and test threads.
+
+Before building, it asks `cargo metadata` where Cargo will build, which
+accounts for `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+`CARGO_BUILD_BUILD_DIR` and every Cargo configuration file. It stops if
+that folder is outside the checkout, even through a symbolic link:
+Cargo judges freshness by file times, so in a folder shared with
+another checkout, this checkout's older sources can look fresh against
+the other's outputs, and the tests would run the other checkout's code.
+Each worktree therefore keeps its own build cache in its ignored
+`target` folder. The script prints the commit it checks and whether
+tracked files have uncommitted changes, and fails if `HEAD` moves
+during the run. At the end it prints the build folder's size as a
+reminder to run `cargo clean` once the work is handed off.
+
+The script runs on macOS and Linux. It compares POSIX paths, so under
+Git Bash on Windows it refuses every build folder; on Windows, run the
+three commands above directly from the checkout.
 
 Local checks are fast feedback on one platform. GitHub Actions remains
 authoritative: it runs on Linux, macOS and Windows, checks privacy and
