@@ -306,19 +306,38 @@ the target architecture.
      applies without another read.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Implemented in the change ledger that
-  `read_file`, `edit_file` and `write_file` share. The ledger lasts as
-  long as the host keeps its `Files` value, so it does not survive a
-  resume: a continued session refuses the first change to a file the
-  model read before as unread, writing nothing, until the model reads
-  it again (`tests/cli/scenario.rs`
-  `a_bug_is_found_fixed_and_tested_across_an_interruption`). Evidence:
+  `read_file`, `edit_file` and `write_file` share. The session log
+  records the path and content hash each completed call left in the
+  ledger, never the contents, and a continued session restores the
+  ledger from it, in `axio ask` and the interactive session alike. An
+  unchanged file the model read or wrote before the interruption is
+  changed without another read, and one changed since fails as stale
+  and writes nothing. A branch restores the ledger as it was at its
+  fork point. A log written before these hashes were recorded resumes
+  with an empty ledger, so its files must be read again. Evidence:
   `crates/axio-runtime/src/files/tests.rs`
   `a_stale_edit_or_write_leaves_the_file_untouched`,
   `a_change_to_a_file_the_model_has_not_read_is_refused`,
   `a_second_change_applies_without_another_read`,
-  `a_change_made_while_writing_is_kept_and_the_temporary_file_removed`
-  and `a_scripted_edit_after_the_file_changed_leaves_it_untouched` ·
-  **Docs.** [Tools](../target-architecture.md#tools)
+  `a_change_made_while_writing_is_kept_and_the_temporary_file_removed`,
+  `a_scripted_edit_after_the_file_changed_leaves_it_untouched` and
+  `a_restored_ledger_guards_changes_as_the_reads_it_holds`;
+  `crates/axio-runtime/src/session/tests/reads.rs`
+  `an_unchanged_file_is_changed_after_a_resume_without_another_read`,
+  `a_file_changed_since_is_stale_after_a_resume_and_left_alone`,
+  `a_branch_holds_what_the_model_saw_at_its_fork_point`,
+  `an_older_log_resumes_with_nothing_read` and
+  `a_call_that_failed_or_was_interrupted_records_no_read`;
+  `tests/cli/resume.rs`
+  `a_continued_session_edits_what_the_model_saw_unless_it_changed` and
+  `an_older_log_continues_with_nothing_read`; `tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`; on Linux
+  and macOS, `tests/cli/interactive/scenario.rs`
+  `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue` and
+  `tests/cli/interactive/resume.rs`
+  `a_branch_keeps_what_the_model_saw_at_its_fork_point` ·
+  **Docs.** [Tools](../target-architecture.md#tools),
+  [File tools](../architecture.md#file-tools)
 
 ## TOOL-011 · File search by glob
 

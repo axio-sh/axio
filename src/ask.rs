@@ -154,7 +154,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(places) => places,
         Err(error) => return report(2, &format!("{error}.")),
     };
-    let files = match std::env::current_dir().and_then(Files::new) {
+    let mut files = match std::env::current_dir().and_then(Files::new) {
         Ok(files) => files,
         Err(_) => return report(1, "Could not open the working directory."),
     };
@@ -237,6 +237,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         }
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
+    files.restore(&branch.seen);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \
@@ -513,7 +514,11 @@ fn answer(
             shell.answer(runtime, batch, index, scope)?;
         } else {
             let result = match files.call(&name, call.arguments) {
-                Some(result) => result.map_err(|failure| failure.to_string()),
+                Some(Ok(done)) => {
+                    host.borrow_mut().session.seen(&call_id, &done.seen);
+                    Ok(done.output)
+                }
+                Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
             batch.report(index, result)?;

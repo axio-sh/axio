@@ -298,6 +298,134 @@ fn continuing_after_a_kill_never_runs_the_interrupted_command_again() {
     );
 }
 
+/// Each tool call of a `--json` run with its status.
+fn statuses(output: &Output) -> Vec<(String, String)> {
+    result(&events(output))["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            (
+                call["call_id"].as_str().unwrap().to_owned(),
+                call["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The output a session log records for a call.
+pub(super) fn recorded_output(records: &[Value], call_id: &str) -> String {
+    records
+        .iter()
+        .find(|record| {
+            record["body"]["type"] == "tool_result" && record["body"]["call_id"] == call_id
+        })
+        .and_then(|record| record["body"]["output"].as_str())
+        .unwrap_or_else(|| panic!("no result for {call_id}"))
+        .to_owned()
+}
+
+/// A scripted reply that edits `notes.txt`.
+pub(super) fn edit_notes(id: &str, old: &str, new: &str) -> Value {
+    json!([{"tool_call": {"id": id, "name": "edit_file", "arguments": {
+        "path": "notes.txt", "old_text": old, "new_text": new
+    }}}])
+}
+
+/// A continued session keeps what the model read and changed: an edit of
+/// a file still as the model last saw it applies without another read,
+/// and an edit of one changed since fails as stale and writes nothing.
+#[test]
+fn a_continued_session_edits_what_the_model_saw_unless_it_changed() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let run = |name: &str, replies: Value, args: &[&str]| {
+        workspace.put(name, &json!({ "replies": replies }).to_string());
+        let script = workspace.0.join(name);
+        let model = ["--json", "--allow", "edit_file"];
+        ask(&workspace, Some(&script), &[&model[..], args].concat())
+    };
+    let read = json!([
+        [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+        [{"text": "Read.\n"}]
+    ]);
+    let first = run(
+        "read.json",
+        read,
+        &["--new-session", "notes", "Read the notes"],
+    );
+    assert_eq!(session(&first), "notes");
+
+    let finish = json!([edit_notes("edit-1", "draft", "final"), [{"text": "Edited.\n"}]]);
+    let edited = run("finish.json", finish, &["--continue", "Finish them"]);
+    assert_eq!(session(&edited), "notes");
+    assert_eq!(statuses(&edited), [("edit-1".into(), "done".into())]);
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+
+    // Someone else changes the file the model last saw as its own edit
+    // left it.
+    workspace.put("work/notes.txt", "a final, checked\n");
+    let done = json!([edit_notes("edit-2", "final", "done"), [{"text": "Stale.\n"}]]);
+    let stale = run("done.json", done, &["--continue", "Mark them done"]);
+    assert_eq!(session(&stale), "notes");
+    assert_eq!(statuses(&stale), [("edit-2".into(), "failed".into())]);
+    assert_eq!(workspace.get("work/notes.txt"), "a final, checked\n");
+    let output = recorded_output(&records(&workspace, "notes"), "edit-2");
+    assert!(output.starts_with("stale: "), "{output}");
+}
+
+/// A log an earlier Axio wrote records no file versions. It continues as
+/// before: the model must read a file again before changing it.
+#[test]
+fn an_older_log_continues_with_nothing_read() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let work = fs::canonicalize(workspace.work()).unwrap();
+    let header = json!({"format": 1, "id": "older", "created": 0, "workspace": work});
+    let call = json!({
+        "type": "tool_call", "call_id": "read-1", "name": "read_file",
+        "arguments": r#"{"path":"notes.txt"}"#
+    });
+    let output = "     1\ta draft\n[Lines 1-1 of 1, the end of the file.]";
+    let done =
+        json!({"type": "tool_result", "call_id": "read-1", "status": "done", "output": output});
+    let log = [
+        line(0, "session", &header.to_string()),
+        line(1, "prompt", r#"{"text":"Read the notes"}"#),
+        line(2, "item", &call.to_string()),
+        line(3, "commit", "{}"),
+        line(4, "item", &done.to_string()),
+        line(5, "item", r#"{"type":"message","text":"Read."}"#),
+        line(6, "commit", "{}"),
+    ]
+    .concat();
+    workspace.put("data/sessions/older.jsonl", &log);
+    let finish =
+        json!({"replies": [edit_notes("edit-1", "draft", "final"), [{"text": "Unread.\n"}]]});
+    workspace.put("finish.json", &finish.to_string());
+
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("finish.json")),
+        &[
+            "--json",
+            "--allow",
+            "edit_file",
+            "--session",
+            "older",
+            "Finish them",
+        ],
+    );
+    assert_eq!(session(&output), "older");
+    assert_eq!(statuses(&output), [("edit-1".into(), "failed".into())]);
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    let records = records(&workspace, "older");
+    let output = recorded_output(&records, "edit-1");
+    assert!(output.starts_with("unread: "), "{output}");
+    assert_eq!(prompts(&records), ["Read the notes", "Finish them"]);
+    assert!(workspace.get("data/sessions/older.jsonl").starts_with(&log));
+}
+
 #[test]
 fn continuing_interactively_needs_a_terminal() {
     for args in [

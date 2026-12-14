@@ -13,6 +13,7 @@ use super::format::crc32c;
 use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer, storage};
 
 mod history;
+mod reads;
 
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);
@@ -91,7 +92,7 @@ fn items(log: &Log) -> Vec<Item> {
     log.records
         .iter()
         .filter_map(|record| match &record.body {
-            Body::Item(item) => Some(item.clone()),
+            Body::Item(item, _) => Some(item.clone()),
             _ => None,
         })
         .collect()
@@ -924,7 +925,7 @@ const DOCUMENTED: &str = r#"{"seq":0,"parent":null,"kind":"session","body":{"for
 {"seq":1,"parent":0,"kind":"prompt","body":{"text":"Read a.txt"},"crc":"703ec4ab"}
 {"seq":2,"parent":1,"kind":"item","body":{"type":"tool_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"},"crc":"91589b5e"}
 {"seq":3,"parent":2,"kind":"commit","body":{},"crc":"4b6926ea"}
-{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","output":"hello"},"crc":"bb39b674"}
+{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","seen":{"path":"/work/project/a.txt","sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},"output":"hello"},"crc":"66ad597c"}
 {"seq":5,"parent":4,"kind":"item","body":{"type":"message","text":"It says hello."},"crc":"2e6af9d5"}
 {"seq":6,"parent":5,"kind":"commit","body":{},"crc":"9c61fb2a"}
 "#;
@@ -939,6 +940,14 @@ fn the_documented_example_is_what_the_writer_produces() {
         .item(&call("c1", "read_file", r#"{"path":"a.txt"}"#))
         .unwrap();
     writer.commit().unwrap();
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"hello\n").into();
+    writer.seen(
+        "c1",
+        &crate::files::Seen {
+            path: "/work/project/a.txt".into(),
+            digest: crate::files::Digest(digest),
+        },
+    );
     writer.item(&result("c1", Status::Done, "hello")).unwrap();
     writer
         .item(&Item::Message {

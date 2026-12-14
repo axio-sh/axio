@@ -76,9 +76,14 @@ names, such as `AXIO_DIR`, may change before the first release.
   `.axio/project-settings.json` and `.axio/local-settings.json` would
   apply, whether or not Git tracks them. When either changes what it
   would apply, `axio` asks again and `axio ask` leaves both off until you
-  do. A decision recorded before this change is
-  asked about once more. No trust is used, with a notice saying why,
-  from a trust record that cannot be read, or on Unix from a record or
-  data folder that other users can change, or when `HOME` is unset.
-  Sessions are refused from such a data folder too
-  ([#43](https://github.com/axio-sh/axio/pull/43)).
+  do. A decision recorded before this change is asked about once more.
+  No trust is used, with a notice saying why, from a trust record that
+  cannot be read, or on Unix from a record or data folder that other
+  users can change, or when `HOME` is unset. Sessions are refused from
+  such a data folder too ([#43](https://github.com/axio-sh/axio/pull/43)).
+- A continued session keeps what the model read and wrote, so it can
+  edit a file that has not changed since without reading it again; a
+  file changed since is still refused as stale. A branch keeps what the
+  model had seen where it starts. Session logs record each such file's
+  path and content hash, never its contents, and older logs continue as
+  before ([#45](https://github.com/axio-sh/axio/pull/45)).

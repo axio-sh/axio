@@ -4,11 +4,13 @@
 //! continues, with each compaction recorded on the branch applied where
 //! it was recorded.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
 use super::{Body, Log, Record};
+use crate::files::{self, Digest, Seen};
 
 /// What the model is told about a call whose result the log lacks.
 pub const SETTLED: &str = "Axio stopped while this call was running, so its outcome is unknown \
@@ -34,6 +36,10 @@ pub struct Branch {
     /// Records on the branch this version cannot interpret, written by a
     /// newer Axio.
     pub unknown: usize,
+    /// What the model last saw of each file on the branch, as its file
+    /// calls recorded it when the branch was rebuilt, sorted by path: the
+    /// change ledger a resumed session or a branch starts with.
+    pub seen: Vec<Seen>,
     /// The calls of the latest turn that may have partly run.
     uncertain: Vec<Item>,
     /// Results the latest turn lacks in the log, which
@@ -100,7 +106,11 @@ fn project(chain: &[&Record]) -> Branch {
     let mut stop = None;
     // Where the latest turn's records start in the chain.
     let mut latest = chain.len();
+    let mut reads = Reads::default();
     for (index, record) in chain.iter().enumerate() {
+        if let Body::Item(item, seen) = &record.body {
+            reads.track(item, seen.as_ref());
+        }
         match &record.body {
             Body::Prompt { text } => {
                 close(&mut branch.history);
@@ -112,10 +122,10 @@ fn project(chain: &[&Record]) -> Branch {
                 latest = index + 1;
                 stop = None;
             }
-            Body::Item(item) if !branch.prompts.is_empty() => {
+            Body::Item(item, _) if !branch.prompts.is_empty() => {
                 branch.history.push(record.seq, Entry::Item(item.clone()));
             }
-            Body::Item(_) | Body::Unknown { .. } => branch.unknown += 1,
+            Body::Item(..) | Body::Unknown { .. } => branch.unknown += 1,
             Body::Interrupted(reason) => stop = Some(*reason),
             Body::Compaction(checkpoint) => {
                 let cut = branch.history.cut_at(checkpoint.boundary);
@@ -127,10 +137,11 @@ fn project(chain: &[&Record]) -> Branch {
         }
     }
     branch.missing = close(&mut branch.history);
+    branch.seen = reads.seen();
     let turn = chain.get(latest..).unwrap_or_default();
     branch.uncertain = uncertain(turn);
     let last = turn.iter().rev().find_map(|record| match &record.body {
-        Body::Item(item) => Some(item.kind()),
+        Body::Item(item, _) => Some(item.kind()),
         _ => None,
     });
     branch.ending = match (branch.prompts.is_empty(), stop) {
@@ -143,6 +154,66 @@ fn project(chain: &[&Record]) -> Branch {
         },
     };
     branch
+}
+
+/// What the model last saw of each file along a chain, as the change
+/// ledger held it. Each `done` result of a file call records the file the
+/// call read or changed, in the order the calls ran.
+#[derive(Default)]
+struct Reads<'a> {
+    seen: HashMap<&'a Path, Digest>,
+    /// The tool each call on the chain called, by call id.
+    tools: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> Reads<'a> {
+    fn track(&mut self, item: &'a Item, seen: Option<&'a Seen>) {
+        match (item, seen) {
+            (Item::ToolCall { call_id, name, .. }, _) => {
+                self.tools.insert(call_id, name);
+            }
+            (
+                Item::ToolResult {
+                    status: Status::Done,
+                    ..
+                },
+                Some(seen),
+            ) => {
+                self.seen.insert(&seen.path, seen.digest);
+            }
+            // A file call that records nothing, as an earlier Axio writes
+            // them, leaves what the model last saw unknown, so nothing
+            // recorded before it counts.
+            (
+                Item::ToolResult {
+                    call_id,
+                    status: Status::Done,
+                    ..
+                },
+                None,
+            ) if self
+                .tools
+                .get(call_id.as_str())
+                .is_some_and(|name| [files::READ, files::EDIT, files::WRITE].contains(name)) =>
+            {
+                self.seen.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn seen(self) -> Vec<Seen> {
+        let mut seen: Vec<Seen> = self
+            .seen
+            .into_iter()
+            .map(|(path, digest)| Seen {
+                path: path.to_owned(),
+                digest,
+            })
+            .collect();
+        seen.sort_by(|a, b| a.path.cmp(&b.path));
+        seen
+    }
 }
 
 /// Answers each call of the latest turn of `history` that has no result,
@@ -189,9 +260,12 @@ fn uncertain(turn: &[&Record]) -> Vec<Item> {
     let mut answered = HashSet::new();
     let mut interrupted = HashSet::new();
     for record in turn {
-        if let Body::Item(Item::ToolResult {
-            call_id, status, ..
-        }) = &record.body
+        if let Body::Item(
+            Item::ToolResult {
+                call_id, status, ..
+            },
+            _,
+        ) = &record.body
         {
             answered.insert(call_id.as_str());
             if *status == Status::Interrupted {
@@ -201,7 +275,7 @@ fn uncertain(turn: &[&Record]) -> Vec<Item> {
     }
     turn.iter()
         .filter_map(|record| match &record.body {
-            Body::Item(item @ Item::ToolCall { call_id, .. })
+            Body::Item(item @ Item::ToolCall { call_id, .. }, _)
                 if interrupted.contains(call_id.as_str())
                     || !answered.contains(call_id.as_str()) =>
             {

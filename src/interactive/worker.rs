@@ -4,6 +4,7 @@
 //! conversation, which compaction shortens on request. It reports what
 //! happens to the interface thread as owned [`Update`]s.
 
+use std::cell::RefCell;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -155,7 +156,8 @@ pub(super) struct Worker {
 }
 
 /// The executor's state, kept across turns so the file ledger guards
-/// later changes with earlier reads.
+/// later changes with earlier reads. A branch restores the ledger as the
+/// log holds it at the branch's start.
 pub(super) struct Tools {
     pub(super) rules: Rules,
     pub(super) files: Files,
@@ -224,6 +226,9 @@ impl Worker {
         let runtime = &*runtime;
         let mut problem = None;
         let mut ended = false;
+        // The executor notes what each file call saw, and the events write
+        // it with the call's result, so both need the writer.
+        let recorder = RefCell::new(&mut *session);
         let result = turn.run_steps(
             Prompt {
                 instructions,
@@ -233,9 +238,9 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| provider.step(runtime, request, stream),
-            |batch| tools.answer(batch, runtime),
+            |batch| tools.answer(batch, runtime, &recorder),
             |event| {
-                if let Err(error) = session.record(event) {
+                if let Err(error) = recorder.borrow_mut().record(event) {
                     problem.get_or_insert_with(|| error.to_string());
                 }
                 ended |= matches!(event, Event::TurnEnded { .. });
@@ -284,6 +289,7 @@ impl Worker {
         let log = self.store.read(self.session.id())?;
         self.session.branch(point.parent)?;
         self.branch = log.branch_from(point.parent);
+        self.tools.files.restore(&self.branch.seen);
         Ok(())
     }
 
@@ -445,7 +451,12 @@ impl Tools {
 
     /// The executor: checks each call against the rules, asks the user
     /// about calls that need approval and runs what is allowed.
-    fn answer(&mut self, batch: &mut Batch<'_>, runtime: &Runtime) -> Result<(), Stop> {
+    fn answer(
+        &mut self,
+        batch: &mut Batch<'_>,
+        runtime: &Runtime,
+        session: &RefCell<&mut Writer>,
+    ) -> Result<(), Stop> {
         for index in 0..batch.calls().len() {
             batch.check()?;
             let call = batch.calls()[index];
@@ -510,7 +521,7 @@ impl Tools {
             if call.is_shell() {
                 self.command(batch, index, key, &call, runtime)?;
             } else {
-                self.file(batch, index, key, &call, preview.as_ref())?;
+                self.file(batch, index, key, &call, preview.as_ref(), session)?;
             }
         }
         Ok(())
@@ -612,9 +623,14 @@ impl Tools {
         key: u64,
         call: &Call,
         preview: Option<&Preview>,
+        session: &RefCell<&mut Writer>,
     ) -> Result<(), Stop> {
         let result = match self.files.call(&call.name, &call.arguments) {
-            Some(result) => result.map_err(|failure| failure.to_string()),
+            Some(Ok(done)) => {
+                session.borrow_mut().seen(&call.id, &done.seen);
+                Ok(done.output)
+            }
+            Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
         match &result {
