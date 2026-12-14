@@ -64,7 +64,7 @@ mod worker;
 
 use sessions::{RESUME, Sessions};
 use wording::Shade;
-use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
+use worker::{Answer, Approval, Job, Retrying, Running, Tools, Uncompacted, Update, Worker};
 
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
@@ -249,6 +249,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         text: None,
         rows: HashMap::new(),
         compacting: None,
+        retrying: None,
         approval: None,
         queued: Vec::new(),
         warned: None,
@@ -488,6 +489,8 @@ struct Session {
     rows: HashMap<u64, BlockId>,
     /// The row of the compaction under way.
     compacting: Option<BlockId>,
+    /// The wait before the provider sends its request again.
+    retrying: Option<Retrying>,
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
     queued: Vec<String>,
@@ -1171,7 +1174,10 @@ impl Session {
     }
 
     fn update(&mut self, update: Update) {
+        // Whatever else the worker reports, the wait is over.
+        self.retrying = None;
         match update {
+            Update::Retrying(retrying) => self.retrying = Some(retrying),
             Update::Text(delta) => {
                 let id = *self.text.get_or_insert_with(|| self.transcript.text());
                 self.transcript.append(id, &delta);
@@ -1488,7 +1494,17 @@ impl Session {
         } else {
             match self.control.work() {
                 Work::Idle => {}
-                Work::Responding => above.push(vec![("Working · Esc stops".into(), DIM)]),
+                Work::Responding => {
+                    let row = match &self.retrying {
+                        Some(Retrying { name, retry, until }) => {
+                            let left = until.saturating_duration_since(Instant::now());
+                            let line = crate::provider::retrying(name, retry, left, false);
+                            format!("{line} · Esc stops")
+                        }
+                        None => "Working · Esc stops".into(),
+                    };
+                    above.push(vec![(row, DIM)]);
+                }
                 Work::Tool => above.push(vec![(
                     "Esc stops the command · Ctrl+C stops the turn".into(),
                     DIM,

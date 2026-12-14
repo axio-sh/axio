@@ -19,6 +19,7 @@ use crate::files::Files;
 
 mod anthropic;
 mod chat;
+mod retry;
 mod server;
 
 use server::{BOUND, Event, Reply, Server};
@@ -37,6 +38,12 @@ const BUDGET: Duration = Duration::from_millis(100);
 /// From cancellation to the server seeing the connection close.
 const TAIL: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(1);
+/// One attempt per request, for tests that classify a failure rather than
+/// send it again.
+const ONCE: Policy = Policy {
+    attempts: 1,
+    ..Policy::DEFAULT
+};
 
 fn provider(server: &Server) -> Responses {
     Responses::new("fixture-model", Key::new(KEY).unwrap())
@@ -455,7 +462,7 @@ fn classifies_failures_without_bodies_or_the_key() {
     let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     let server = Server::start(replies);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = provider(&server);
+    let mut provider = provider(&server).retries(ONCE);
     for failure in expected {
         let ended = ask(&runtime, &mut provider);
         assert_eq!(ended.outcome, Err(Stop::Provider));

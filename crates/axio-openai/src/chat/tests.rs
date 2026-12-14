@@ -6,7 +6,7 @@ use axio_core::{Event, Item};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{Error, Function, Input, Reasoning, Usage};
+use crate::{Busy, Error, Function, Input, Reasoning, Usage};
 
 const TEXT: &[u8] = include_bytes!("../../tests/fixtures/chat/text.sse");
 const REASONING: &[u8] = include_bytes!("../../tests/fixtures/chat/reasoning.sse");
@@ -589,5 +589,46 @@ fn refuses_requests_it_cannot_encode() {
     assert_eq!(
         refused(options(), &[], &[Input::User(&big)]),
         Some(Error::Limit)
+    );
+}
+
+#[test]
+fn a_rate_limit_or_overload_before_any_delta_is_busy() {
+    let error = |error: Value| json!({"error": error}).to_string();
+    for (body, busy) in [
+        (
+            json!({"message":"synthetic", "type":"requests", "code":"rate_limit_exceeded"}),
+            Busy::RateLimit,
+        ),
+        (
+            json!({"message":"synthetic", "type":"rate_limit_error"}),
+            Busy::RateLimit,
+        ),
+        (
+            json!({"message":"synthetic", "type":"overloaded_error"}),
+            Busy::Overloaded,
+        ),
+        // Some servers give the status as a numeric code.
+        (json!({"message":"synthetic", "code":429}), Busy::RateLimit),
+        (json!({"message":"synthetic", "code":503}), Busy::Overloaded),
+        (json!({"message":"synthetic", "code":529}), Busy::Overloaded),
+    ] {
+        let stream = frames(&[error(body.clone())]);
+        assert_eq!(
+            decoded([&stream[..]]),
+            (Err(Error::Busy(busy)), vec![]),
+            "{body}"
+        );
+    }
+    // Another error is a failure, and so is any once a delta has arrived.
+    let server = frames(&[error(json!({"message":"synthetic", "type":"server_error"}))]);
+    assert_eq!(decoded([&server[..]]).0, Err(Error::Failed));
+    let late = frames(&[
+        delta(json!({"role": "assistant", "content": "Hel"})),
+        error(json!({"message":"synthetic", "code":"rate_limit_exceeded"})),
+    ]);
+    assert_eq!(
+        decoded([&late[..]]),
+        (Err(Error::Failed), vec![message("Hel")])
     );
 }

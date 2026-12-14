@@ -23,7 +23,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-012 | Limit on sleeps in tests | | 04 | Planned |
 | OPS-013 | Model evaluation suites | | 13 | Planned |
 | OPS-014 | Enforced module boundaries | | 04 | Planned |
-| OPS-015 | Deterministic recovery planner | | 03 | Planned |
+| OPS-015 | Deterministic recovery planner | | 03 | Partially implemented |
 | OPS-016 | Launch budget | | 05 | Partially implemented |
 | OPS-017 | Launch phase timings | | 13 | Planned |
 | OPS-018 | Interactive latency budgets | | 05 | Planned |
@@ -359,7 +359,17 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. Repeated runs with the same inputs give the same plan.
   3. Every error class has a test of the planner's decision.
 - **Verification.** Unit test.
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 to 3
+  hold for provider retries. `Policy::plan` decides from the failure,
+  the server's hint, the attempts made, the time already waited and a
+  jitter share its caller supplies, with no I/O and no clock of its own,
+  and `retry_after` reads a hint against a clock it is given.
+  Continuation and resume have no planner yet. Evidence: in
+  `crates/axio-runtime/src/provider/retry/tests.rs`,
+  `every_failure_has_one_decision`, `the_same_inputs_give_the_same_plan`
+  and `retry_after_reads_an_http_date_against_the_clock` · **Docs.**
+  [Execution model](../target-architecture.md#execution-model),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## OPS-016 · Launch budget
 

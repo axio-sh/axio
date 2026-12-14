@@ -5,7 +5,7 @@ use axio_core::{Item as Core, ItemId};
 use serde::Deserialize;
 
 use super::fields::{ITEM_LIMIT, Object, Str, Text, content, optional, outputs};
-use super::{Error, Reasoning, Reply, SEPARATOR, Stream, Usage, valid_id};
+use super::{Busy, Error, Reasoning, Reply, SEPARATOR, Stream, Usage, valid_id};
 
 /// Streamed output of one reply, counting text, function arguments and
 /// reasoning summaries together.
@@ -227,7 +227,7 @@ impl State {
         );
 
         match event.kind.as_ref() {
-            "error" => return Err(Error::Failed),
+            "error" => return Err(self.fault(data)),
             "response.created" if self.phase == Start => {
                 let response = event.response.ok_or(Error::Protocol)?;
                 if !valid_id(&response.id)
@@ -469,7 +469,7 @@ impl State {
             }
             "response.failed" => {
                 self.response(event.response, "failed")?;
-                return Err(Error::Failed);
+                return Err(self.fault(data));
             }
             "response.incomplete" => {
                 self.response(event.response, "incomplete")?;
@@ -478,6 +478,40 @@ impl State {
             _ => return Err(Error::Protocol),
         }
         Ok(Continue(()))
+    }
+
+    /// An error event or a failed response. A rate limit before any item
+    /// began left nothing in Core, so the request can be sent again;
+    /// anything else is a failure. Only the error's code is read, never
+    /// its message.
+    fn fault(&self, data: &str) -> Error {
+        #[derive(Deserialize)]
+        struct Reported<'a> {
+            #[serde(borrow, default)]
+            code: Option<Str<'a>>,
+            #[serde(borrow, default)]
+            response: Option<Failed<'a>>,
+        }
+        #[derive(Deserialize)]
+        struct Failed<'a> {
+            #[serde(borrow, default)]
+            error: Option<Code<'a>>,
+        }
+        #[derive(Deserialize)]
+        struct Code<'a> {
+            #[serde(borrow, default)]
+            code: Option<Str<'a>>,
+        }
+        let reported = serde_json::from_str::<Reported<'_>>(data).ok();
+        let code =
+            reported.and_then(|reported| reported.code.or_else(|| reported.response?.error?.code));
+        match (
+            self.slots.is_empty(),
+            code.as_ref().map(|code| code.0.as_ref()),
+        ) {
+            (true, Some("rate_limit_exceeded")) => Error::Busy(Busy::RateLimit),
+            _ => Error::Failed,
+        }
     }
 
     fn add(&mut self, event: Event<'_>, stream: &mut Stream<'_>) -> Result<(), Error> {

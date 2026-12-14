@@ -15,6 +15,8 @@ mod endpoints;
 mod interactive;
 #[path = "cli/resume.rs"]
 mod resume;
+#[path = "cli/retry.rs"]
+mod retry;
 #[path = "cli/scenario.rs"]
 mod scenario;
 #[path = "cli/settings.rs"]
@@ -1431,13 +1433,14 @@ fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
             ),
             ["401", DEV_KEY],
         ),
+        // A rate limit or an overload is sent again; a used-up quota is not.
         (
             Reply::status(
                 429,
                 "application/json",
-                &body("requests", "rate_limit_exceeded"),
+                &body("insufficient_quota", "insufficient_quota"),
             ),
-            ["429", "rate limit"],
+            ["429", "quota"],
         ),
         (
             Reply::status(
@@ -1476,7 +1479,7 @@ fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
     let server = Server::start(vec![Reply::status(
         429,
         "application/json",
-        &body("requests", "rate_limit_exceeded"),
+        &body("insufficient_quota", "insufficient_quota"),
     )]);
     let output = ask_responses(
         &workspace,
@@ -1758,8 +1761,9 @@ fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
     };
     for (status, kind, expected) in [
         (401, "authentication_error", ["401", DEV_KEY]),
-        (429, "rate_limit_error", ["429", "rate limit"]),
-        (529, "overloaded_error", ["529", "overloaded"]),
+        // A rate limit or an overload is sent again; these are not.
+        (402, "billing_error", ["402", "quota"]),
+        (500, "api_error", ["500", "server error"]),
     ] {
         let workspace = Workspace::new();
         let server = Server::start(vec![Reply::status(status, "application/json", &body(kind))]);

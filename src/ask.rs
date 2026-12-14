@@ -12,6 +12,7 @@ use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
 use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
 use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
+use axio_runtime::provider::Retry;
 use axio_runtime::session::{Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
@@ -382,12 +383,16 @@ impl Run {
             history: self.history.entries(),
             text: prompt,
         };
+        let name = self.provider.name().to_owned();
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
             |request, stream| {
-                self.provider.step(&self.runtime, request, stream)?;
+                let step = request.step;
+                let mut notice = |retry: &Retry| host.borrow_mut().retrying(step, &name, retry);
+                self.provider
+                    .step(&self.runtime, request, stream, &mut notice)?;
                 if let Some(spent) = self.provider.spent(usage::TURN) {
                     host.borrow_mut().spent(request.step, &spent);
                 }
@@ -691,6 +696,15 @@ impl Host<'_> {
             return Err(io::Error::other("the session could not be recorded"));
         }
         shown
+    }
+
+    /// Reports that the step's request is sent again after a wait.
+    fn retrying(&mut self, step: u32, name: &str, retry: &Retry) {
+        if self.json {
+            let _ = self.replied();
+            let _ = self.out.line(&json::step_retrying(step, retry));
+        }
+        stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
     }
 
     /// Reports a refusal to the user and returns what the model is told.

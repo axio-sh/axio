@@ -12,7 +12,8 @@ the model catalogue's prices and Axio's limits, and refuses to start if
 that could take the month's spending past the cap. Each run is recorded
 in a spending record outside the repository: at its worst case before
 Axio starts, then at the cost Axio estimated for each reply. A request
-cut off mid-reply reports no usage, so it counts at its worst case.
+cut off mid-reply reports no usage, so it counts at its worst case, and
+so does each attempt Axio sent again that the provider may have billed.
 
 `python3 scripts/live.py --help` lists the options. The contributing
 guide says how to run it, and the architecture document how the bound
@@ -199,11 +200,14 @@ def request_worst_case(model):
 
 
 def run_worst_case(allowance, request):
-    """The most a run can cost. The check stops Axio once its replies cost
-    the allowance, so it spends less than the allowance before the reply
-    that reaches it, that reply, and the request Axio may already have sent
-    when it stops: the allowance and two requests. This holds however many
-    requests a turn sends, compaction summaries included."""
+    """The most a run can cost. The check stops Axio once its requests
+    cost the allowance: each reply at its estimate, and each attempt Axio
+    sent again that may have been billed at a request's worst case. So it
+    spends less than the allowance before the request that reaches it,
+    that request, and the request Axio may already have sent when it
+    stops: the allowance and two requests. This holds however many
+    requests a turn sends, compaction summaries and attempts sent again
+    included."""
     return allowance + 2 * request
 
 
@@ -432,6 +436,8 @@ def child_environment(env, plan, folder):
 class Watched:
     started: bool = False
     replies: int = 0
+    # Attempts Axio sent again that may have been billed.
+    retried: int = 0
     spent: int = 0
     result: dict = None
     # Why the check stopped Axio: "allowance", "time" or "interrupt".
@@ -447,6 +453,14 @@ def reply_cost(cost, request):
     return request
 
 
+def billed(event):
+    """Whether an attempt Axio sends again may have been billed: one that
+    was sent, or may have been, and that no error status refused."""
+    status = event.get("status")
+    refused = isinstance(status, int) and not isinstance(status, bool) and status >= 400
+    return event.get("sent") is not False and not refused
+
+
 def stop(process):
     with contextlib.suppress(OSError):
         process.kill()
@@ -460,7 +474,7 @@ def pump(stream, put, end=False):
 
 
 def watch(process, request, allowance):
-    """Reads Axio's events as they arrive and stops it once its replies
+    """Reads Axio's events as they arrive and stops it once its requests
     cost the allowance, after the time limit, or on Ctrl+C."""
     seen = Watched()
     lines = queue.Queue()
@@ -493,18 +507,22 @@ def watch(process, request, allowance):
                 continue
             if not isinstance(event, dict):
                 continue
+            spent = seen.spent
             kind = event.get("type")
             if kind == "turn.started":
                 seen.started = True
             elif kind == "step.usage":
                 seen.replies += 1
                 seen.spent += reply_cost(event.get("cost"), request)
-                if seen.stopped is None and seen.spent >= allowance:
-                    stop(process)
-                    seen.stopped = "allowance"
-                    deadline = time.monotonic()
+            elif kind == "step.retrying" and billed(event):
+                seen.retried += 1
+                seen.spent += request
             elif kind == "result":
                 seen.result = event
+            if seen.spent > spent and seen.stopped is None and seen.spent >= allowance:
+                stop(process)
+                seen.stopped = "allowance"
+                deadline = time.monotonic()
         except KeyboardInterrupt:
             stop(process)
             seen.stopped = "interrupt"
@@ -525,7 +543,8 @@ def watch(process, request, allowance):
 
 def settle(seen, plan, allowance, returncode, notes):
     """The run's outcome, what it cost and how to describe it. A request
-    that may have been cut off mid-reply counts at its worst case."""
+    that may have been cut off mid-reply counts at its worst case, as
+    `watch` counted each attempt sent again that may have been billed."""
     result = seen.result
     cut = (seen.started and result is None) or (
         result is not None and result.get("stop") in ("provider", "cancelled"))
@@ -537,7 +556,7 @@ def settle(seen, plan, allowance, returncode, notes):
         outcome, reason = "interrupted", "interrupted"
     elif result is None and seen.stopped == "allowance":
         outcome = "stopped"
-        reason = (f"stopped once its replies cost {dollars(seen.spent)}, past its allowance of "
+        reason = (f"stopped once its requests cost {dollars(seen.spent)}, past its allowance of "
                   f"{dollars(allowance)}")
     elif result is None and seen.stopped == "time":
         outcome, reason = "stopped", f"stopped after {TIMEOUT:g} seconds"
@@ -555,6 +574,10 @@ def settle(seen, plan, allowance, returncode, notes):
         outcome, reason = "failed", f"failed: {TASK_FILE} was not changed to two"
     else:
         outcome, reason = "passed", f"passed in {seen.replies} replies"
+    if seen.retried:
+        counted = ("1 retried request at its" if seen.retried == 1
+                   else f"{seen.retried} retried requests at their")
+        reason += f", counting {counted} worst case"
     if cut:
         reason += ", with one request that may have been cut off counted at its worst case"
     return outcome, cost, reason
@@ -633,7 +656,7 @@ def parse(argv):
         parser.add_argument(f"--{provider.name}-model", metavar="ID",
                             help=f"the {provider.name} model (default: {provider.model})")
     parser.add_argument("--allowance", type=allowance_value, default=ALLOWANCE, metavar="USD",
-                        help="stop a run once its replies cost this much (default: 0.05)")
+                        help="stop a run once its requests cost this much (default: 0.05)")
     parser.add_argument("--axio", metavar="PATH",
                         help="the axio executable (default: target/debug/axio, built from "
                              "this checkout)")
@@ -673,7 +696,7 @@ def check(args, env, clock, say):
         where = ", development endpoint" if plan.development else ""
         say(f"{plan.provider.name} {plan.model}{where}: at most {dollars(plan.worst)}. One "
             f"request costs at most {dollars(plan.request)}, and the run stops once its "
-            f"replies cost {dollars(args.allowance)}.")
+            f"requests cost {dollars(args.allowance)}.")
     say(f"This check could cost at most {dollars(worst)}.")
     if problems:
         for problem in problems:

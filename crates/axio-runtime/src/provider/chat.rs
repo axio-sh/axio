@@ -4,7 +4,8 @@
 //!
 //! [`Chat::step`] encodes the turn's transcript and tool declarations like
 //! the Responses provider, sends them with [`Runtime::fetch`] and decodes
-//! the streamed chunks into Core items as the body arrives. A key, when
+//! the streamed chunks into Core items as the body arrives, sending a
+//! request again as the Responses provider does. A key, when
 //! the endpoint has one, travels only in the authorization header. A local
 //! endpoint connects only to loopback addresses: the transport checks
 //! every address its name resolves to and the peer of the connection.
@@ -14,8 +15,10 @@ use std::net::IpAddr;
 use axio_core::{Stop, Stream};
 use axio_openai::chat::{Decoder, Options, encode};
 
-use super::{Failure, Key, Outcome, decoded, functions, open, post, settle, transcript};
-use crate::{Request, Runtime};
+use super::{
+    Failure, Key, Outcome, Policy, Retry, decoded, functions, open, post, retry, settle, transcript,
+};
+use crate::{Bytes, Request, Runtime};
 
 pub use axio_openai::Usage;
 
@@ -61,6 +64,9 @@ pub struct Chat {
     model: String,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
+    retry: Policy,
+    /// The attempts the latest step made.
+    attempts: u32,
 }
 
 impl Chat {
@@ -85,7 +91,20 @@ impl Chat {
             model,
             usage: Vec::new(),
             failure: None,
+            retry: Policy::DEFAULT,
+            attempts: 0,
         })
+    }
+
+    /// How a failed request is sent again; [`Policy::DEFAULT`] unless set.
+    pub fn retries(mut self, policy: Policy) -> Chat {
+        self.retry = policy;
+        self
+    }
+
+    /// The attempts the latest step made: 1 unless it was sent again.
+    pub fn attempts(&self) -> u32 {
+        self.attempts
     }
 
     /// The URL requests go to.
@@ -114,26 +133,45 @@ impl Chat {
         request: &axio_core::Request<'_>,
         stream: &mut Stream<'_>,
     ) -> Result<(), Stop> {
+        self.step_with(runtime, request, stream, &mut |_| {})
+    }
+
+    /// [`Chat::step`], telling `notice` before each wait to send the
+    /// request again.
+    pub fn step_with(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+        notice: &mut dyn FnMut(&Retry),
+    ) -> Result<(), Stop> {
         if request.step == 1 {
             self.usage.clear();
         }
-        let outcome = self.exchange(runtime, request, stream);
+        let options = Options {
+            model: &self.model,
+            max_tokens: None,
+            instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
+        };
+        let outcome = encode(&options, &functions(request), &transcript(request, None))
+            .map(Bytes::from)
+            .map_err(|_| Outcome::Failed(Failure::Request));
+        let (policy, mut made) = (self.retry, 0);
+        let outcome = outcome.and_then(|body| {
+            retry::retried(&policy, &mut made, stream, notice, |stream| {
+                self.exchange(runtime, &body, stream)
+            })
+        });
+        self.attempts = made;
         settle(outcome, &mut self.failure)
     }
 
     fn exchange(
         &mut self,
         runtime: &Runtime,
-        request: &axio_core::Request<'_>,
+        body: &Bytes,
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
-        let options = Options {
-            model: &self.model,
-            max_tokens: None,
-            instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
-        };
-        let body = encode(&options, &functions(request), &transcript(request, None))
-            .map_err(|_| Outcome::Failed(Failure::Request))?;
         let mut http = post(&self.url, self.local)?;
         if let Some(key) = &self.key {
             http = http
@@ -141,7 +179,7 @@ impl Chat {
                 .map_err(|_| Outcome::Failed(Failure::Key))?;
         }
 
-        let (bridge, mut response) = open(runtime, http.body(body), stream)?;
+        let (bridge, mut response) = open(runtime, http.body(body.clone()), stream)?;
         let mut decoder = Decoder::new();
         loop {
             let chunk = bridge.chunk(&mut response, stream)?;

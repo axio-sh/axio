@@ -406,7 +406,7 @@ fn classifies_failures_without_bodies_or_the_key() {
     let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     let server = Server::start(replies);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = provider(&server);
+    let mut provider = provider(&server).retries(ONCE);
     for failure in expected {
         let ended = ask(&runtime, &mut provider);
         assert_eq!(ended.outcome, Err(Stop::Provider));

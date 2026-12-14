@@ -108,6 +108,14 @@ def usage(step, usd):
                      "cost": None if usd is None else {"usd": usd, "source": "estimate"}}}
 
 
+def retrying(status, sent, attempt=2):
+    """An attempt Axio sends again: refused with `status`, or with no status
+    when the connection failed, after it was `sent` or before."""
+    reason = "network" if status is None else "rate_limit"
+    return {"line": {"type": "step.retrying", "step": 1, "attempt": attempt, "attempts": 4,
+                     "delay_ms": 0, "reason": reason, "status": status, "sent": sent}}
+
+
 def result(outcome="completed", stop=None, error=None, done=True):
     calls = [{"call_id": "call_read", "name": "read_file", "status": "done" if done else "failed"}]
     return {"line": {"type": "result", "version": 1, "outcome": outcome, "stop": stop,
@@ -417,7 +425,7 @@ class Check(Folder):
         # Two replies, and the request that may have been on its way.
         self.assertEqual(run["cost_usd"], Decimal("0.022"))
         self.assertEqual(run["worst_case_usd"], Decimal("0.034"))
-        self.assertIn("stopped once its replies cost $0.0080, past its allowance of $0.0060", out)
+        self.assertIn("stopped once its requests cost $0.0080, past its allowance of $0.0060", out)
 
     def test_the_time_limit_stops_a_run(self):
         with mock.patch.object(live, "TIMEOUT", 0.3):
@@ -448,6 +456,35 @@ class Check(Folder):
         code, out, err = self.check("--provider", "openai", *FIXTURE, steps=steps)
         self.assertEqual(self.runs()[1]["cost_usd"], Decimal("0.015"))
         self.assertIn("failed: The provider failed, with one request", out)
+
+    def test_a_retried_attempt_that_may_have_been_billed_counts_at_its_worst_case(self):
+        # Sent with no status, or after its reply began, it may have been
+        # billed. Refused with an error status, or never sent, it was not.
+        steps = [STARTED, retrying(None, True), retrying(429, True, 3), retrying(None, False, 4),
+                 retrying(200, True, 2), usage(1, 0.001), {"edit": True}, result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "1",
+                                    steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        # Two attempts at $0.014 each, and the reply.
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.029")))
+        self.assertIn("passed in 1 replies, counting 2 retried requests at their worst case. "
+                      "Counted $0.0290.", out)
+
+    def test_a_retried_attempt_counts_toward_the_allowance(self):
+        steps = [STARTED, usage(1, 0.004), retrying(None, True), {"sleep": 30}, usage(2, 0.001),
+                 result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "0.01",
+                                    steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(0))
+        [run] = self.runs()
+        # The reply, the retried request and the one that may have been on
+        # its way, within the allowance and two requests.
+        self.assertEqual(run["outcome"], "stopped")
+        self.assertEqual(run["cost_usd"], Decimal("0.032"))
+        self.assertLessEqual(run["cost_usd"], run["worst_case_usd"])
+        self.assertIn("stopped once its requests cost $0.0180, past its allowance of $0.0100", out)
 
     def test_a_run_that_never_started_a_turn_costs_nothing(self):
         runs = [{"steps": [{"stderr": "OPENAI_API_KEY is not set to a usable API key."}],
@@ -541,9 +578,9 @@ class Check(Folder):
             f"Spending record: {self.record}",
             "December 2026: $0.0000 spent, $10.00 left.",
             "openai fixture-model: at most $0.0780. One request costs at most $0.0140, and the "
-            "run stops once its replies cost $0.0500.",
+            "run stops once its requests cost $0.0500.",
             "anthropic fixture-model: at most $0.1100. One request costs at most $0.0300, and "
-            "the run stops once its replies cost $0.0500.",
+            "the run stops once its requests cost $0.0500.",
             "This check could cost at most $0.1880.",
             "Dry run: nothing was started or recorded.",
         ):
@@ -594,10 +631,15 @@ def binary():
     return path if path.is_file() else None
 
 
+# A reply that reads the request and closes the connection unanswered.
+DROP = b"drop"
+
+
 class Loopback:
     """Answers each request on 127.0.0.1 with the next reply for its path,
     as a chunked event stream, and records it. With no reply left, it
-    answers nothing until the client closes."""
+    answers nothing until the client closes. `DROP` closes the connection
+    without an answer, as a provider that went away mid-request would."""
 
     def __init__(self, replies):
         self.replies = replies
@@ -624,6 +666,8 @@ class Loopback:
                     outer.requests.append((head + b"\r\n\r\n" + body).decode("utf-8", "replace"))
                     waiting = outer.replies.get(path, [])
                     reply = waiting.pop(0) if waiting else None
+                if reply is DROP:
+                    return
                 if reply is not None:
                     tcp.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
                                 b"transfer-encoding: chunked\r\n\r\n")
@@ -704,6 +748,22 @@ class EndToEnd(Folder):
         # Two replies at $0.00094, and the third request at its worst case.
         self.assertEqual((run["outcome"], run["cost_usd"]), ("stopped", Decimal("0.01588")))
         self.assertIn("past its allowance of $0.0010", out)
+
+    def test_a_request_dropped_after_it_was_sent_counts_at_its_worst_case(self):
+        # The first request is read and its connection closed unanswered, so
+        # the provider may have billed it. Axio sends it again.
+        names = ("read-call", "edit-call", "answer")
+        replies = {"/v1/responses": [DROP] + [fixture("axio-openai", name) for name in names]}
+        code, out, err, requests = self.run_check(replies, "--provider", "openai",
+                                                  "--allowance", "1")
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        # The fixtures' replies, $0.002314, and the dropped request at $0.014.
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.016314")))
+        self.assertIn("counting 1 retried request at its worst case", out)
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(requests[0].partition("\r\n\r\n")[2],
+                         requests[1].partition("\r\n\r\n")[2])
 
 
 if __name__ == "__main__":

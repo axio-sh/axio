@@ -4,22 +4,30 @@
 //! [`Responses::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
 //! Core items as the body arrives. Core's stop token cancels the request in
-//! every phase. The key travels only in the authorization header of this
-//! provider's own requests, and nothing it reports holds a key or a
-//! response body. Plain HTTP reaches only loopback: the transport checks
-//! the address it connects to, not just the name.
+//! every phase. A rate limit, an overload or a lost connection before any
+//! of the reply arrived sends the request again, as [`retry`] plans. The
+//! key travels only in the authorization header of this provider's own
+//! requests, and nothing it reports holds a key or a response body. Plain
+//! HTTP reaches only loopback: the transport checks the address it
+//! connects to, not just the name.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::net::IpAddr;
+use std::time::{Duration, SystemTime};
 
 use axio_core::{Entry, Item, Registration, Stop, StopToken, Stream};
-use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
+use axio_openai::{
+    Busy, Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode,
+};
 
 use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
 
 pub mod anthropic;
 pub mod chat;
+pub mod retry;
+
+pub use retry::{Policy, Reason, Retry};
 
 /// The environment variable that holds the API key. Only this provider
 /// reads it, and child processes never inherit it.
@@ -110,6 +118,9 @@ pub enum Failure {
     Incomplete,
     /// The stream reported an error, or the response failed.
     Failed,
+    /// The stream reported a rate limit or an overload, in this class,
+    /// before any of the reply arrived.
+    Busy { class: Class },
     /// The stream broke the protocol: unknown or out-of-order events,
     /// malformed frames or inconsistent snapshots.
     Protocol,
@@ -174,6 +185,10 @@ impl fmt::Display for Failure {
             Failure::Refusal => f.write_str("the model refused"),
             Failure::Incomplete => f.write_str("the reply was incomplete"),
             Failure::Failed => f.write_str("the provider reported a failure"),
+            Failure::Busy {
+                class: Class::RateLimit,
+            } => f.write_str("the stream reported a rate limit"),
+            Failure::Busy { .. } => f.write_str("the stream reported an overload"),
             Failure::Protocol => f.write_str("the reply broke the stream protocol"),
             Failure::Limit => f.write_str("the reply passed a size limit"),
             Failure::Truncated => f.write_str("the reply ended early"),
@@ -200,11 +215,16 @@ pub struct Responses {
     replay: Vec<Reasoning>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
+    retry: Policy,
+    /// The attempts the latest step made.
+    attempts: u32,
 }
 
 enum Outcome {
     Stopped(Stop),
     Failed(Failure),
+    /// An error status, with the wait its `Retry-After` asked for.
+    Refused(Failure, Option<Duration>),
 }
 
 impl Responses {
@@ -222,6 +242,8 @@ impl Responses {
             replay: Vec::new(),
             usage: Vec::new(),
             failure: None,
+            retry: Policy::DEFAULT,
+            attempts: 0,
         }
     }
 
@@ -250,6 +272,17 @@ impl Responses {
         self
     }
 
+    /// How a failed request is sent again; [`Policy::DEFAULT`] unless set.
+    pub fn retries(mut self, policy: Policy) -> Responses {
+        self.retry = policy;
+        self
+    }
+
+    /// The attempts the latest step made: 1 unless it was sent again.
+    pub fn attempts(&self) -> u32 {
+        self.attempts
+    }
+
     /// Usage reported by each reply of the latest turn, in order. `None`
     /// for a reply that reported none. Core has no place for usage yet.
     pub fn usage(&self) -> &[Option<Usage>] {
@@ -271,25 +304,43 @@ impl Responses {
         request: &axio_core::Request<'_>,
         stream: &mut Stream<'_>,
     ) -> Result<(), Stop> {
+        self.step_with(runtime, request, stream, &mut |_| {})
+    }
+
+    /// [`Responses::step`], telling `notice` before each wait to send the
+    /// request again.
+    pub fn step_with(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+        notice: &mut dyn FnMut(&Retry),
+    ) -> Result<(), Stop> {
         if request.step == 1 {
             self.replay.clear();
             self.usage.clear();
         }
-        let outcome = self.exchange(runtime, request, stream);
+        let outcome = self.body(request).map(Bytes::from).map_err(Outcome::Failed);
+        let (policy, mut made) = (self.retry, 0);
+        let outcome = outcome.and_then(|body| {
+            retry::retried(&policy, &mut made, stream, notice, |stream| {
+                self.exchange(runtime, &body, stream)
+            })
+        });
+        self.attempts = made;
         settle(outcome, &mut self.failure)
     }
 
     fn exchange(
         &mut self,
         runtime: &Runtime,
-        request: &axio_core::Request<'_>,
+        body: &Bytes,
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
-        let body = self.body(request).map_err(Outcome::Failed)?;
         let http = post(&self.endpoint, self.loopback)?
             .header("authorization", &format!("Bearer {}", self.key.0))
             .map_err(|_| Outcome::Failed(Failure::Key))?
-            .body(body);
+            .body(body.clone());
 
         let (bridge, mut response) = open(runtime, http, stream)?;
         let mut decoder = Decoder::new();
@@ -420,9 +471,17 @@ fn open(
         return Err(bridge.fail(stream, Failure::Redirect { status }));
     }
     if !(200..300).contains(&status) {
+        let hint = response
+            .header("retry-after")
+            .and_then(|value| retry::retry_after(value, SystemTime::now()));
         let code = error_code(&mut response, &bridge);
         let class = classify(status, code.as_deref());
-        return Err(bridge.fail(stream, Failure::Status { status, class }));
+        return Err(
+            match bridge.fail(stream, Failure::Status { status, class }) {
+                Outcome::Failed(failure) => Outcome::Refused(failure, hint),
+                outcome => outcome,
+            },
+        );
     }
     let streamed = response.header("content-type").is_some_and(|kind| {
         kind.get(..17)
@@ -471,7 +530,7 @@ fn settle(outcome: Result<(), Outcome>, failure: &mut Option<Failure>) -> Result
     match outcome {
         Ok(()) => Ok(()),
         Err(Outcome::Stopped(stop)) => Err(stop),
-        Err(Outcome::Failed(failed)) => {
+        Err(Outcome::Failed(failed) | Outcome::Refused(failed, _)) => {
             *failure = Some(failed);
             Err(Stop::Provider)
         }
@@ -530,11 +589,21 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Refusal => Failure::Refusal,
         Wire::Incomplete => Failure::Incomplete,
         Wire::Failed => Failure::Failed,
+        Wire::Busy(busy) => Failure::Busy {
+            class: busy_class(busy),
+        },
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,
     };
     settled(stream, failure)
+}
+
+fn busy_class(busy: Busy) -> Class {
+    match busy {
+        Busy::RateLimit => Class::RateLimit,
+        Busy::Overloaded => Class::Overloaded,
+    }
 }
 
 /// A stop of the turn wins over the failure it caused.

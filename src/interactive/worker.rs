@@ -17,6 +17,7 @@ use axio_core::{
     summary,
 };
 use axio_runtime::files::{Files, Preview};
+use axio_runtime::provider::Retry;
 use axio_runtime::session::{Branch, Checkpoint, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::usage::{self, Spent, Totals};
@@ -55,6 +56,8 @@ pub(super) enum Update {
     Text(String),
     /// The assistant message ended.
     TextEnd,
+    /// The provider sends its request again after a wait.
+    Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
     /// A call ended, or was refused or declined, with text below its row.
@@ -84,6 +87,14 @@ pub(super) enum Update {
         failure: Option<String>,
         spent: Option<String>,
     },
+}
+
+/// A request the provider sends again: its name, the wait and when the
+/// wait ends.
+pub(super) struct Retrying {
+    pub(super) name: String,
+    pub(super) retry: Retry,
+    pub(super) until: Instant,
 }
 
 /// Why a compaction did not happen.
@@ -246,6 +257,7 @@ impl Worker {
         } = self;
         let mut replies = Totals::default();
         let out = tools.out.clone();
+        let name = provider.name().to_owned();
         let runtime = &*runtime;
         let mut problem = None;
         let mut ended = false;
@@ -261,7 +273,9 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                provider.step(runtime, request, stream)?;
+                provider.step(runtime, request, stream, &mut |retry| {
+                    retrying(&out, &name, retry)
+                })?;
                 if let Some(reply) = provider.spent(usage::TURN) {
                     recorder.borrow_mut().usage(&reply);
                     replies.add(&reply);
@@ -344,6 +358,8 @@ impl Worker {
         let request = summary::request(entries, note);
         let provider = &mut self.provider;
         let runtime = &self.runtime;
+        let out = &self.tools.out;
+        let name = provider.name().to_owned();
         let mut used: Option<Spent> = None;
         let result = turn.run_steps(
             Prompt {
@@ -354,7 +370,9 @@ impl Worker {
             &[],
             1,
             |request, stream| {
-                provider.step(runtime, request, stream)?;
+                provider.step(runtime, request, stream, &mut |retry| {
+                    retrying(out, &name, retry)
+                })?;
                 used = provider.spent(usage::COMPACTION);
                 Ok(())
             },
@@ -484,6 +502,16 @@ fn done(
         ));
     }
     title
+}
+
+/// Tells the interface that the request is sent again after a wait.
+fn retrying(out: &Sender<Message>, name: &str, retry: &Retry) {
+    let update = Update::Retrying(Retrying {
+        name: name.to_owned(),
+        retry: *retry,
+        until: Instant::now() + retry.delay,
+    });
+    let _ = out.send(Message::Worker(update));
 }
 
 /// Passes assistant text on as it streams.

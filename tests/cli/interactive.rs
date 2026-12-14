@@ -810,6 +810,47 @@ fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_retry_wait_counts_down_and_escape_stops_the_turn() {
+    let workspace = Workspace::new();
+    let limited = Reply::status(
+        429,
+        "application/json",
+        r#"{"error":{"message":"synthetic","type":"requests","code":"rate_limit_exceeded"}}"#,
+    )
+    .header("retry-after", "30");
+    let server = Server::start(vec![limited, Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Say hello\r", "› Say hello");
+    session.shows("Rate limited by openai · retrying in 30 s (attempt 2 of 4) · Esc stops");
+    // The row counts down once a second.
+    session.shows("Rate limited by openai · retrying in 28 s (attempt 2 of 4)");
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    assert!(!session.contents().contains("Rate limited"));
+    server.request();
+    server.closed();
+    // The next prompt is the next request: nothing was sent again.
+    session.type_until(b"Again\r", "Hello, world. 雪🌱");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(
+        body["input"].as_array().unwrap().last().unwrap()["content"],
+        "Again"
+    );
+    server.closed();
+    assert!(server.finish().is_empty());
+
+    let records = session_log(&workspace);
+    let stopped = records
+        .iter()
+        .find(|record| record["kind"] == "interrupted")
+        .expect("the stopped turn is recorded");
+    assert_eq!(stopped["body"]["stop"], "cancelled");
+}
+
+#[test]
 fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);

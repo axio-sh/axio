@@ -273,14 +273,16 @@ permission modes keep working names until the first terminal release.
   4. The stream's version appears in its first event.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1, 2 and
-  4 hold for turn, step, item, tool result, refusal, reply usage and
-  result events, documented and marked experimental. Statement 3 waits
-  for a decoder of the stream, and queue, compaction and retry events
+  4 hold for turn, step, item, tool result, refusal, reply usage, retry
+  and result events, documented and marked experimental. Statement 3
+  waits for a decoder of the stream, and queue and compaction events
   for the features that emit them. Evidence: `tests/cli.rs`
   `json_events_are_keyed_by_item_and_end_with_a_result`, whose events
-  helper parses every line in each JSON test, and `tests/cli/usage.rs`
+  helper parses every line in each JSON test, `tests/cli/usage.rs`
   `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
-  for `step.usage` · **Docs.**
+  for `step.usage` and `tests/cli/retry.rs`
+  `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`
+  for `step.retrying` · **Docs.**
   [Event stream](../architecture.md#event-stream)
 
 ## AUT-009 · Machine-readable output for every command
