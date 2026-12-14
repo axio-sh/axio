@@ -715,11 +715,11 @@ watcher for each command would fork again for every command that runs
 beside another, and costs the same when commands run one at a time.
 Starting `axio` again in a hidden mode would need every host to
 dispatch that mode first, and the executable to stay at its path for
-the whole run. The Linux parent-death signal
-reaches only the direct child, not its group, and macOS has no
-equivalent. A forked watcher shares Axio's memory copy-on-write and
-keeps its own copy of any page Axio changes afterwards; exiting with
-the last command bounds that copy to the time commands run.
+the whole run. The Linux parent-death signal reaches only the direct
+child, not its group, and macOS has no equivalent. A forked watcher
+shares Axio's memory copy-on-write and keeps its own copy of any page
+Axio changes afterwards; exiting with the last command bounds that copy
+to the time commands run.
 
 A group that stops on SIGTERM ends a few milliseconds after Axio
 dies: 2 to 5 ms after the test host is killed, on macOS and Linux, and
@@ -1571,18 +1571,17 @@ sessions by id, prefix and path, refuse an ambiguous prefix and a
 chosen id in use, leave a newer-format log unchanged and, on Unix, kill
 a run with SIGKILL while its command increments a counter, wait for
 the watcher to end the command's group, then continue it: the counter
-stays at 1 and the call is recorded as interrupted. They also continue a session whose file the model read,
-editing it without another read and, once someone else changed it,
-refusing the next edit as stale, and continue a log written before
-files were recorded, whose edit still needs a read. The
-[first usable fixture](../tests/cli/scenario.rs) runs
+stays at 1 and the call is recorded as interrupted. They also continue
+a session whose file the model read, editing it without another read
+and, once someone else changed it, refusing the next edit as stale, and
+continue a log written before files were recorded, whose edit still
+needs a read. The [first usable fixture](../tests/cli/scenario.rs) runs
 a whole task against the loopback Responses server on every platform.
 In a synthetic repository the model searches for a bug, reads the code
 and its tests, explains the bug and edits it; Axio is killed while the
 tests run, the watcher ends them on Unix, and the task is continued
-with `--continue`; the model reads the test
-failure, corrects its fix without reading the code again, sees the
-tests pass and summarises. The
+with `--continue`; the model reads the test failure, corrects its fix
+without reading the code again, sees the tests pass and summarises. The
 fixture checks every request, the events, the files and the session
 log, that each edit lands once and the interrupted run is never run
 again, and that no process, lock or temporary file is left. Other
