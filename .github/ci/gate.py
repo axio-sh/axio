@@ -12,6 +12,7 @@ import functools
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import allocations
 import size
+from changes import ROOT, git
 
 GATES = {"size": size, "allocations": allocations}
 # Step ids in ci.yml. Each must succeed before an approval label can pass.
@@ -54,7 +56,7 @@ class GitHub:
         self.root += env["GITHUB_REPOSITORY"]
         self.token = env["GH_TOKEN"]
 
-    def fetch(self, path, params):
+    def fetch(self, path, params, limit=LIMIT, truncate=False):
         url = f"{self.root}/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -68,9 +70,11 @@ class GitHub:
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
-                    data = response.read(LIMIT + 1)
-                if len(data) > LIMIT:
-                    raise Failure(f"GitHub returned more than {LIMIT:,} bytes for {path}.")
+                    data = response.read(limit + 1)
+                if len(data) > limit:
+                    if truncate:
+                        return data[:limit]
+                    raise Failure(f"GitHub returned more than {limit:,} bytes for {path}.")
                 return data
             except urllib.error.HTTPError as error:
                 if error.code < 500 or attempt == 2:
@@ -85,6 +89,10 @@ class GitHub:
 
     def download(self, path):
         return self.fetch(path, {})
+
+    def head(self, path, size):
+        """The first `size` bytes, such as the runner's header at the start of a job log."""
+        return self.fetch(path, {}, size, truncate=True)
 
 
 def labels(github, number):
@@ -127,8 +135,32 @@ def judge_here(env, github):
     return judge(records, gated, lambda: labels(github, number))
 
 
-def record(env):
-    """Save this platform's results for a later label-only judgement."""
+def revision(cwd, name):
+    try:
+        return git(cwd, "rev-parse", "--verify", name).decode().strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def toolchain(cwd, run=subprocess.run):
+    """The Rust compiler that built and tested the tree, from `rustc -vV`."""
+    try:
+        output = run(["rustc", "-vV"], cwd=cwd, capture_output=True, text=True, check=True,
+                     timeout=300).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    fields = dict(line.split(": ", 1) for line in output.splitlines() if ": " in line)
+    if not fields.get("release") or not fields.get("commit-hash"):
+        return None
+    return dict(release=fields["release"], commit=fields["commit-hash"], host=fields.get("host"))
+
+
+def record(env, cwd=ROOT, run=subprocess.run):
+    """Save this platform's results for a later label-only judgement.
+
+    The tree, runner image and toolchain let a later run on main check
+    whether this run is full platform evidence for its tree.
+    """
     pull = event(env).get("pull_request") or {}
     steps = json.loads(env["STEPS"])
     folder = size.measurements(env)
@@ -143,6 +175,11 @@ def record(env):
         run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
         steps={name: steps.get(name, {}).get("outcome") for name in [*CORRECTNESS, *GATES]},
         **{name: load(folder / f"{name}.json") for name in GATES},
+        tree=revision(cwd, "HEAD^{tree}"),
+        workflow=revision(cwd, "HEAD:.github"),
+        image=dict(os=env.get("ImageOS"), version=env.get("ImageVersion"),
+                   arch=env.get("RUNNER_ARCH")),
+        toolchain=toolchain(cwd, run),
     )
     folder.mkdir(parents=True, exist_ok=True)
     (folder / RECORD).write_text(json.dumps(data, indent=1), encoding="utf-8")

@@ -406,4 +406,7 @@ class WorkflowTests(unittest.TestCase):
                     "github.event_name == 'workflow_dispatch'",
                     # Runs only after the tests, which a documentation-only change skips.
                     "steps.tests.outcome == 'success'",
+                    # Runs only when a push to main found platform evidence. A pull
+                    # request never looks for any.
+                    "env.EVIDENCE != ''",
                 )), steps[name])
