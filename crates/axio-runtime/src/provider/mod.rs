@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::net::IpAddr;
 
-use axio_core::{Item, Registration, Stop, StopToken, Stream};
+use axio_core::{Entry, Item, Registration, Stop, StopToken, Stream};
 use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
 
 use crate::{Cancel, Error, Kind, Phase, Request, Response, Runtime};
@@ -332,9 +332,12 @@ impl Responses {
         }
     }
 
-    /// Encodes the request. The n-th reasoning item of the transcript is
-    /// the n-th this provider decoded in the turn; it is sent back only
-    /// while its text is unchanged and it carries encrypted content.
+    /// Encodes the request: the instructions, then the conversation before
+    /// the turn, the prompt and the turn's items. Prompts and summaries go
+    /// as user messages. Reasoning from earlier turns is left out, as its
+    /// encrypted content is not kept. The n-th reasoning item of the turn
+    /// is the n-th this provider decoded in it; it is sent back only while
+    /// its text is unchanged and it carries encrypted content.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
         let tools: Vec<Function<'_>> = request
             .tools
@@ -345,42 +348,60 @@ impl Responses {
                 parameters: tool.parameters(),
             })
             .collect();
-        let mut input = Vec::with_capacity(request.items.len() + 1);
+        let mut input = Vec::with_capacity(request.history.len() + request.items.len() + 1);
+        for entry in request.history {
+            match entry {
+                Entry::Prompt(text) | Entry::Summary(text) => input.push(Input::User(text)),
+                Entry::Item(item) => push(&mut input, item, None),
+                _ => {}
+            }
+        }
         input.push(Input::User(request.prompt));
         let mut replay = self.replay.iter();
         for item in request.items {
-            match item {
-                Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
-                Item::Reasoning { text } => {
-                    if let Some(reasoning) = replay.next()
-                        && reasoning.encrypted.is_some()
-                        && reasoning.matches(text)
-                    {
-                        input.push(Input::Reasoning(reasoning));
-                    }
-                }
-                Item::ToolCall {
-                    call_id,
-                    name,
-                    arguments,
-                } => input.push(Input::Call {
-                    call_id,
-                    name,
-                    arguments,
-                }),
-                Item::ToolResult {
-                    call_id, output, ..
-                } => input.push(Input::Output { call_id, output }),
-                _ => {}
-            }
+            push(&mut input, item, Some(&mut replay));
         }
         let options = Options {
             model: &self.model,
             cache_key: self.cache_key.as_deref(),
             max_output_tokens: self.max_output_tokens,
             reasoning: self.reasoning,
+            instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// Adds one finished item to the input. Reasoning is sent back only from
+/// `replay`, the reasoning decoded in this turn, in order.
+fn push<'a>(
+    input: &mut Vec<Input<'a>>,
+    item: &'a Item,
+    replay: Option<&mut std::slice::Iter<'a, Reasoning>>,
+) {
+    match item {
+        Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
+        Item::Reasoning { text } => {
+            if let Some(reasoning) = replay.and_then(Iterator::next)
+                && reasoning.encrypted.is_some()
+                && reasoning.matches(text)
+            {
+                input.push(Input::Reasoning(reasoning));
+            }
+        }
+        Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => input.push(Input::Call {
+            call_id,
+            name,
+            arguments,
+        }),
+        Item::ToolResult {
+            call_id, output, ..
+        } => input.push(Input::Output { call_id, output }),
+        _ => {}
     }
 }
 

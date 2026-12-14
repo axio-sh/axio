@@ -3,8 +3,10 @@
 //! know.
 
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
+use axio_runtime::instructions::Instructions;
 use serde_json::{Value, json};
 
+use crate::context;
 use crate::provider::Usage;
 
 /// The stream's version, in its first event and in the result.
@@ -37,6 +39,35 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::ToolResult => "tool_result",
         _ => "unknown",
     }
+}
+
+/// The instruction files the run loaded and left out.
+pub(super) fn instructions(found: &Instructions) -> Value {
+    let files: Vec<Value> = found
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "name": file.name,
+                "source": context::source(file.source),
+                "bytes": file.text.len(),
+                "size": file.size,
+                "truncated": file.truncated,
+            })
+        })
+        .collect();
+    let skipped: Vec<Value> = found
+        .skipped
+        .iter()
+        .map(|skipped| {
+            json!({
+                "name": skipped.name,
+                "source": context::source(skipped.source),
+                "reason": context::reason(skipped.reason),
+            })
+        })
+        .collect();
+    json!({"type": "instructions", "files": files, "skipped": skipped})
 }
 
 /// Token counts as the result reports them.

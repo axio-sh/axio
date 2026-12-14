@@ -25,8 +25,11 @@ const MODEL_LIMIT: usize = 256;
 pub(crate) enum Provider {
     Script {
         replies: script::Replies,
+        /// How many requests the session has made, across its turns, so
+        /// each gets the next reply.
+        next: usize,
         /// The request the script had no reply for.
-        missing: Option<u32>,
+        missing: Option<usize>,
     },
     Responses {
         provider: Responses,
@@ -53,6 +56,7 @@ pub(crate) fn choose(model: Option<&str>) -> Result<Provider, String> {
     if let Some(replies) = script::load()? {
         return Ok(Provider::Script {
             replies,
+            next: 0,
             missing: None,
         });
     }
@@ -110,12 +114,17 @@ impl Provider {
         stream: &mut Stream<'_>,
     ) -> Result<(), Stop> {
         match self {
-            Provider::Script { replies, missing } => {
+            Provider::Script {
+                replies,
+                next,
+                missing,
+            } => {
                 *missing = None;
-                match replies.get(request.step as usize - 1) {
+                *next += 1;
+                match replies.get(*next - 1) {
                     Some(steps) => axio_core::script::play(steps, stream),
                     None => {
-                        *missing = Some(request.step);
+                        *missing = Some(*next);
                         Err(Stop::Provider)
                     }
                 }

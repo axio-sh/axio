@@ -6,6 +6,7 @@ use axio_core::script::{self, Step};
 use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 
 mod ask;
+mod context;
 mod interactive;
 mod provider;
 mod stdio;
@@ -17,7 +18,13 @@ Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. Otherwise it shows this help.
+the turn, and Ctrl+D or Ctrl+C twice exits. /compact, with an optional
+note on what to keep, summarises older work. Otherwise it shows this
+help.
+
+Requests carry AGENTS.md instruction files: a personal one from
+~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
+the repository root to the working directory.
 
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin

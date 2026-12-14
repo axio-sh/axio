@@ -20,7 +20,7 @@ use std::fs::{File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use axio_core::{Event, Item, ItemId, Status, Stop};
+use axio_core::{Entry as Said, Event, History, Item, ItemId, Status, Stop};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -71,11 +71,46 @@ pub enum Body {
     Item(Item),
     /// The turn stopped early for this reason.
     Interrupted(Stop),
+    /// The instruction files the session loaded, and those it left out.
+    Instructions(Vec<Listed>),
+    /// Earlier prompts and items were compacted into a summary.
+    Compaction(Checkpoint),
     /// Every earlier record was synced before anything after this one was
     /// written.
     Commit,
     /// A record this build does not understand, written by a newer Axio.
     Unknown { kind: String },
+}
+
+/// One instruction file as a session lists it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Listed {
+    pub path: String,
+    /// `personal` or `project`.
+    pub source: String,
+    /// `loaded`, `truncated`, or why the file was left out: `link`,
+    /// `total`, `text` or `unreadable`.
+    pub state: String,
+    /// Bytes of the file sent to the model.
+    pub bytes: u64,
+    /// The file's size, when it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// A compaction: the model's view of the conversation before `boundary`
+/// became the prompts and final answers there, followed by `summary`.
+/// Every earlier record stays in the log.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Checkpoint {
+    /// The first record kept as it was. When it is the checkpoint's own
+    /// sequence number, nothing was.
+    pub boundary: u64,
+    /// The estimated tokens of the conversation before compaction.
+    pub before: u64,
+    /// The estimated tokens of the conversation after it.
+    pub after: u64,
+    pub summary: String,
 }
 
 /// The records of one log.
@@ -92,6 +127,27 @@ pub struct Log {
     /// The first damaged line. Only [`Store::read`] returns a log with
     /// damage; it holds the records before it.
     pub damage: Option<Damage>,
+}
+
+impl Log {
+    /// The conversation as the model saw it after the last record: each
+    /// prompt and item in order, with every compaction applied where it
+    /// was recorded. Marks are sequence numbers.
+    pub fn history(&self) -> History {
+        let mut history = History::new();
+        for record in &self.records {
+            match &record.body {
+                Body::Prompt { text } => history.push(record.seq, Said::Prompt(text.clone())),
+                Body::Item(item) => history.push(record.seq, Said::Item(item.clone())),
+                Body::Compaction(checkpoint) => {
+                    let cut = history.cut_at(checkpoint.boundary);
+                    history.compact(cut, record.seq, checkpoint.summary.clone());
+                }
+                _ => {}
+            }
+        }
+        history
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,6 +282,8 @@ pub struct Writer {
     /// Items completed since the last durability point, kept until then
     /// so they can be written in transcript order.
     done: Vec<(ItemId, Item)>,
+    /// The sequence numbers of the items written since the last prompt.
+    items: Vec<u64>,
     line: Vec<u8>,
 }
 
@@ -324,6 +382,7 @@ impl Store {
             pending: false,
             failed: false,
             done: Vec::new(),
+            items: Vec::new(),
             line: Vec::new(),
         };
         writer.append(&Entry::Header(&header))?;
@@ -368,6 +427,7 @@ impl Store {
             pending: log.committed < log.records.len(),
             failed: false,
             done: Vec::new(),
+            items: Vec::new(),
             line: Vec::new(),
         };
         Ok((log, writer))
@@ -456,14 +516,39 @@ impl Writer {
         Ok(())
     }
 
+    /// The sequence number the next record gets.
+    pub fn next_seq(&self) -> u64 {
+        self.next
+    }
+
     /// Appends the user's prompt and returns its sequence number.
     pub fn prompt(&mut self, text: &str) -> Result<u64, Error> {
-        self.append(&Entry::Prompt(text))
+        let seq = self.append(&Entry::Prompt(text))?;
+        self.items.clear();
+        Ok(seq)
     }
 
     /// Appends a finished item and returns its sequence number.
     pub fn item(&mut self, item: &Item) -> Result<u64, Error> {
-        self.append(&Entry::Item(item))
+        let seq = self.append(&Entry::Item(item))?;
+        self.items.push(seq);
+        Ok(seq)
+    }
+
+    /// The sequence numbers of the item records written since the latest
+    /// prompt, in order, so a host can mark the turn's items as recorded.
+    pub fn turn_items(&self) -> &[u64] {
+        &self.items
+    }
+
+    /// Lists the instruction files the session loaded and left out.
+    pub fn instructions(&mut self, files: &[Listed]) -> Result<u64, Error> {
+        self.append(&Entry::Instructions(files))
+    }
+
+    /// Appends a compaction checkpoint and returns its sequence number.
+    pub fn compaction(&mut self, checkpoint: &Checkpoint) -> Result<u64, Error> {
+        self.append(&Entry::Compaction(checkpoint))
     }
 
     /// Records that the turn stopped early.

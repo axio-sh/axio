@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 
-use crate::tool::{Entry, Planned, plan};
+use crate::context::{Entry, Prompt};
+use crate::tool::{Entry as Planning, Planned, plan};
 use crate::{Event, Item, ItemId, Reason, State, Status, Stop, StopToken, Stream, Tool, Turn};
 
 /// A finite default for the number of requests in one turn.
@@ -14,6 +15,11 @@ pub const STEP_LIMIT: u32 = 50;
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Request<'a> {
+    /// Standing instructions, such as the system prompt and instruction
+    /// files. Empty when the host gives none.
+    pub instructions: &'a str,
+    /// The conversation before this turn's prompt, in order.
+    pub history: &'a [Entry],
     pub prompt: &'a str,
     pub tools: &'a [Tool],
     /// Every finished item of the turn so far, in order. Each tool call
@@ -125,7 +131,7 @@ impl Turn {
     /// time in order. A tool call the provider leaves open when its reply
     /// ends was cut off: it is completed as it stands and never runs.
     /// Every call gets a result item, and the next request carries the
-    /// whole transcript. The turn ends when a reply has no tool
+    /// whole transcript after the prompt's instructions and history. The turn ends when a reply has no tool
     /// calls, when the reply of request number `limit` still has some
     /// ([`Stop::StepLimit`]), or at the first stop. A limit of 0 sends no
     /// request.
@@ -138,9 +144,9 @@ impl Turn {
     /// why. Events follow [`Turn::run_events`], with `StepStarted` before
     /// each request; result items start as [`Status::Running`] when their
     /// batch is handed over.
-    pub fn run_steps(
+    pub fn run_steps<'p>(
         self,
-        prompt: &str,
+        prompt: impl Into<Prompt<'p>>,
         tools: &[Tool],
         limit: u32,
         mut provider: impl FnMut(&Request<'_>, &mut Stream<'_>) -> Result<(), Stop>,
@@ -163,7 +169,8 @@ impl Turn {
             step: Vec::new(),
             open: Vec::new(),
         };
-        let result = run.steps(prompt, tools, limit, &mut provider, &mut executor);
+        let prompt = prompt.into();
+        let result = run.steps(&prompt, tools, limit, &mut provider, &mut executor);
         let outcome = self.0.finish(result);
         run.close(outcome);
         Ended {
@@ -218,7 +225,7 @@ impl Run<'_> {
 
     fn steps(
         &mut self,
-        prompt: &str,
+        prompt: &Prompt<'_>,
         tools: &[Tool],
         limit: u32,
         provider: &mut Provider<'_>,
@@ -253,12 +260,14 @@ impl Run<'_> {
     /// the ids of tool calls among them are returned, as they were cut off.
     fn reply(
         &mut self,
-        prompt: &str,
+        prompt: &Prompt<'_>,
         tools: &[Tool],
         provider: &mut Provider<'_>,
     ) -> Result<Vec<ItemId>, Stop> {
         let request = Request {
-            prompt,
+            instructions: prompt.instructions,
+            history: prompt.history,
+            prompt: prompt.text,
             tools,
             items: &self.items,
             step: self.steps,
@@ -321,7 +330,7 @@ impl Run<'_> {
         for entry in entries {
             self.state.check()?;
             match entry {
-                Entry::Refuse {
+                Planning::Refuse {
                     call,
                     reason,
                     message,
@@ -334,7 +343,7 @@ impl Run<'_> {
                     })?;
                     self.complete(id)?;
                 }
-                Entry::Run(batch) => {
+                Planning::Run(batch) => {
                     let indices: Vec<_> = batch.iter().map(|&call| calls[call].0).collect();
                     self.batch(&indices, executor)?;
                 }

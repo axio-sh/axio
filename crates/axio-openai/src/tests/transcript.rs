@@ -9,6 +9,7 @@ fn options(cache_key: Option<&str>, reasoning: bool) -> Options<'_> {
         cache_key,
         max_output_tokens: 4096,
         reasoning,
+        instructions: None,
     }
 }
 
@@ -83,6 +84,45 @@ fn omits_optional_fields_when_unused() {
         actual,
         json!({"model":"fixture", "store":false, "stream":true, "max_output_tokens":4096,
                "input":[{"type":"message", "role":"user", "content":"hi"}]})
+    );
+}
+
+#[test]
+fn standing_instructions_lead_the_tools_and_input() {
+    let parameters = parameters();
+    let tools = [Function {
+        name: "read_file",
+        description: "Read a file.",
+        parameters: &parameters,
+    }];
+    let options = Options {
+        instructions: Some("Follow AGENTS.md."),
+        ..options(Some("session-1"), false)
+    };
+    let first = encode(&options, &tools, &[Input::User("hi")]).unwrap();
+    let text = String::from_utf8(first.clone()).unwrap();
+    assert!(
+        text.starts_with(
+            r#"{"model":"fixture","prompt_cache_key":"session-1","store":false,"stream":true,"max_output_tokens":4096,"instructions":"Follow AGENTS.md.","tools":["#
+        ),
+        "{text}"
+    );
+    // Later requests of the session extend the same prefix.
+    let second = encode(
+        &options,
+        &tools,
+        &[Input::User("hi"), Input::Assistant("Hello.")],
+    )
+    .unwrap();
+    assert!(second.starts_with(&first[..first.len() - "]}".len()]));
+    // Blank instructions are refused rather than sent.
+    let blank = Options {
+        instructions: Some(" "),
+        ..options
+    };
+    assert_eq!(
+        encode(&blank, &tools, &[Input::User("hi")]),
+        Err(Error::Input)
     );
 }
 

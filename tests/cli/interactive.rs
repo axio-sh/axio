@@ -19,7 +19,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace, fixture, spawning, start};
+use super::server::{Reply, Server};
+use super::{
+    ANSWER, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ, SCRIPT, TEXT, Workspace, fixture,
+    request_parts, spawning, start,
+};
 
 /// Bounds every wait for something the session should already be doing.
 const WATCHDOG: Duration = Duration::from_secs(20);
@@ -174,6 +178,25 @@ struct Session {
 
 impl Session {
     fn start(workspace: &Workspace, script: Option<&Path>) -> Session {
+        Session::launch(workspace, |command| {
+            if let Some(script) = script {
+                command.env(SCRIPT, script);
+            }
+        })
+    }
+
+    /// A session whose model is served by the loopback server, with a
+    /// synthetic key.
+    fn responses(workspace: &Workspace, server: &Server) -> Session {
+        Session::launch(workspace, |command| {
+            command
+                .env(MODEL, "fixture-model")
+                .env(KEY_VARIABLE, KEY)
+                .env(ENDPOINT, server.url());
+        })
+    }
+
+    fn launch(workspace: &Workspace, configure: impl FnOnce(&mut Command)) -> Session {
         let (master, slave) = open();
         let before = settings(&slave);
         let io = || Stdio::from(slave.try_clone().unwrap());
@@ -181,6 +204,7 @@ impl Session {
         command
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
+            .envs(workspace.home())
             // A developer's own key, model or endpoint must never reach a test.
             .env_remove(SCRIPT)
             .env_remove(MODEL)
@@ -191,9 +215,7 @@ impl Session {
             .stdin(io())
             .stdout(io())
             .stderr(io());
-        if let Some(script) = script {
-            command.env(SCRIPT, script);
-        }
+        configure(&mut command);
         // SAFETY: setpgid is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -402,6 +424,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
             Command::new(env!("CARGO_BIN_EXE_axio"))
                 .current_dir(workspace.work())
                 .env("AXIO_DIR", workspace.data())
+                .envs(workspace.home())
                 .env_remove(MODEL)
                 .env_remove(ENDPOINT)
                 .env_remove(KEY_VARIABLE)
@@ -689,4 +712,134 @@ fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     session.send(b"\x04");
     assert!(session.exit().success());
     assert!(!workspace.data().exists(), "no session without a model");
+}
+
+#[test]
+fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
+    let workspace = Workspace::new();
+    workspace.put("work/AGENTS.md", "Indent with tabs.\n");
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let mut session = Session::responses(&workspace, &server);
+    session.shows("Following the instructions in AGENTS.md");
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(b"/compact keep the file names\r", "Compacted 3 items");
+    // The done row has the estimates before and after and the tokens the
+    // summary request used.
+    session.shows(" tokens · ");
+    session.shows("used 18 tokens");
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    // Every turn's request carries the instructions; the earlier turn
+    // follows into the second request.
+    for n in [0, 1, 3] {
+        let instructions = requests[n]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("Indent with tabs."), "{instructions}");
+    }
+    // The summary request asks for the documented sections and holds the
+    // turn and the note, without tools.
+    let summary = &requests[2];
+    assert!(
+        summary["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("## Ledger")
+    );
+    assert!(summary.get("tools").is_none(), "{summary}");
+    let asked = summary["input"][0]["content"].as_str().unwrap();
+    assert!(asked.contains("Change one to two"), "{asked}");
+    assert!(asked.contains("keep the file names"), "{asked}");
+    // After compaction the prompt and the final answer are there word for
+    // word, the call and its result are replaced by the summary.
+    let input = requests[3]["input"].as_array().unwrap();
+    let shown: Vec<(&str, &str)> = input
+        .iter()
+        .map(|item| {
+            (
+                item["role"]
+                    .as_str()
+                    .unwrap_or(item["type"].as_str().unwrap()),
+                item["content"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown[0], ("user", "Change one to two"));
+    assert_eq!(shown[1].0, "user");
+    assert!(
+        shown[1].1.contains("## Progress\nHello, world."),
+        "{shown:?}"
+    );
+    assert_eq!(shown[2], ("assistant", "notes.txt now says two."));
+    assert_eq!(shown[3], ("user", "Say hello"));
+    assert!(server.finish().is_empty());
+
+    // The log keeps every record and adds one checkpoint with its boundary.
+    let records = session_log(&workspace);
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[1], "instructions");
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "compaction").count(),
+        1
+    );
+    assert_eq!(kinds.iter().filter(|kind| **kind == "prompt").count(), 2);
+    let checkpoint = records
+        .iter()
+        .find(|record| record["kind"] == "compaction")
+        .unwrap();
+    let boundary = checkpoint["body"]["boundary"].as_u64().unwrap();
+    assert_eq!(records[boundary as usize]["body"]["type"], "message");
+    // The counts are estimates; in a conversation this short the summary
+    // outweighs what it replaced.
+    for count in ["before", "after"] {
+        assert!(
+            checkpoint["body"][count].as_u64().unwrap() > 0,
+            "{checkpoint}"
+        );
+    }
+    assert!(
+        checkpoint["body"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("## Ledger")
+    );
+}
+
+#[test]
+fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies": [[{"text": "Working."}, {"pause_ms": 20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"/compact\r", "Nothing to compact yet");
+    session.type_until(b"Wait\r", "Working.");
+    session.type_until(b"/compact\r", "Compaction waits for the turn to end");
+    // The command stays in the draft to send again.
+    session.shows("› /compact");
+    session.type_until(b"\x03", "Stopped.");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
 }

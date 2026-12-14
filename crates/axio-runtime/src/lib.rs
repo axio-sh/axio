@@ -43,6 +43,7 @@ mod cancel;
 mod error;
 mod exchange;
 pub mod files;
+pub mod instructions;
 mod lookup;
 mod mailbox;
 pub mod process;

@@ -15,9 +15,12 @@
 //! every platform. The worker thread runs turns and blocks on approvals.
 //! Input and updates arrive on one channel.
 //!
-//! Each prompt is a turn of its own: there is no history across prompts
-//! yet. A draft sent while Axio works waits as a follow-up and is sent
-//! when the turn ends, since a turn cannot take steering yet.
+//! Every request carries the built-in prompt and the instruction files
+//! found at start, and each turn continues the conversation before it.
+//! `/compact`, with an optional note on what to keep, replaces older
+//! entries with a summary between turns; the log keeps every record. A
+//! draft sent while Axio works waits as a follow-up and is sent when the
+//! turn ends, since a turn cannot take steering yet.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -26,9 +29,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use axio_core::Stop;
 use axio_core::permission::Rules;
+use axio_core::{History, Stop};
 use axio_runtime::files::Files;
+use axio_runtime::instructions::Instructions;
 use axio_runtime::session::Store;
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::{Config, Runtime};
@@ -38,18 +42,20 @@ use axio_term::{
 };
 
 use crate::provider::{self, Provider};
-use crate::{report, stdio};
+use crate::{context, report, stdio};
 
 mod wording;
 mod worker;
 
 use wording::Shade;
-use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
+use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
 
 const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL and put an API key in \
                         OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
+const COMPACT: &str = "/compact";
+const BUSY: &str = "Compaction waits for the turn to end. Send /compact again when it has.";
 /// How often the loop wakes without input, to notice a resize, a resume
 /// and the end of the exit warning.
 const TICK: Duration = Duration::from_millis(250);
@@ -77,6 +83,7 @@ struct Model {
     provider: Provider,
     store: Store,
     files: Files,
+    found: Instructions,
 }
 
 enum Backend {
@@ -127,10 +134,12 @@ pub(crate) fn main() -> u8 {
                 Ok(files) => files,
                 Err(_) => return report(1, "Could not open the working directory."),
             };
+            let found = context::load(files.root());
             Backend::Ready(Box::new(Model {
                 provider,
                 store,
                 files,
+                found,
             }))
         }
         Err(message) if message == provider::NO_MODEL => Backend::None,
@@ -156,6 +165,7 @@ pub(crate) fn main() -> u8 {
         turn: None,
         text: None,
         rows: HashMap::new(),
+        compacting: None,
         approval: None,
         queued: Vec::new(),
         warned: None,
@@ -200,6 +210,8 @@ struct Session {
     text: Option<BlockId>,
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, BlockId>,
+    /// The row of the compaction under way.
+    compacting: Option<BlockId>,
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
     queued: Vec<String>,
@@ -224,8 +236,19 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
-        if matches!(self.backend, Backend::None) {
-            self.transcript.notice(Notice::Info, NO_MODEL);
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, NO_MODEL);
+            }
+            Backend::Ready(model) => {
+                if let Some(loaded) = context::loaded(&model.found) {
+                    self.transcript.notice(Notice::Info, &loaded);
+                }
+                for warning in context::warnings(&model.found) {
+                    self.transcript.notice(Notice::Failure, &warning);
+                }
+            }
+            _ => {}
         }
         let mut events = Vec::new();
         let mut commands = Vec::new();
@@ -290,6 +313,10 @@ impl Session {
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
             Command::Submit(text) => self.submit(text),
+            Command::Steer(text) | Command::Queue(text) if compaction(&text).is_some() => {
+                self.control.editor_mut().set_text(&text);
+                self.transcript.notice(Notice::Info, BUSY);
+            }
             Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
@@ -345,7 +372,8 @@ impl Session {
         self.control.close();
     }
 
-    /// Starts a turn for a prompt, or keeps the draft and says why not.
+    /// Starts a turn for a prompt, or a compaction for `/compact`, or
+    /// keeps the draft and says why not.
     fn submit(&mut self, text: String) {
         if text.trim().is_empty() {
             self.control.editor_mut().set_text(&text);
@@ -357,6 +385,12 @@ impl Session {
                 Notice::Failure,
                 "A prompt holds at most 65,536 bytes. Shorten it, then send it again.",
             );
+            return;
+        }
+        let note = compaction(&text).map(str::to_owned);
+        if note.is_some() && matches!(self.backend, Backend::Ready(_)) {
+            self.transcript
+                .notice(Notice::Info, "Nothing to compact yet.");
             return;
         }
         let backend = std::mem::replace(&mut self.backend, Backend::None);
@@ -387,9 +421,15 @@ impl Session {
             }
         };
         let (turn, cancel) = axio_core::turn();
-        let job = Job {
-            prompt: text.clone(),
-            turn,
+        let job = match &note {
+            Some(note) => Job::Compact {
+                note: note.clone(),
+                turn,
+            },
+            None => Job::Prompt {
+                prompt: text.clone(),
+                turn,
+            },
         };
         if jobs.send(job).is_err() {
             self.control.editor_mut().set_text(&text);
@@ -399,7 +439,11 @@ impl Session {
             return;
         }
         self.backend = Backend::Started { jobs, thread };
-        self.transcript.prompt(&text);
+        if note.is_some() {
+            self.compacting = Some(self.transcript.output("Compacting the conversation"));
+        } else {
+            self.transcript.prompt(&text);
+        }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
     }
@@ -410,11 +454,18 @@ impl Session {
             provider,
             store,
             files,
+            found,
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let session = store
+        let mut session = store
             .create(&workspace)
             .map_err(|error| format!("Could not start a session: {error}."))?;
+        let listing = context::listing(&found);
+        if !listing.is_empty() {
+            session
+                .instructions(&listing)
+                .map_err(|error| format!("Could not record the session: {error}."))?;
+        }
         let provider = provider.session(session.id());
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
@@ -431,6 +482,8 @@ impl Session {
                 out: self.sender.clone(),
                 next: 0,
             },
+            instructions: context::instructions(&found),
+            history: History::new(),
         };
         let thread = thread::Builder::new()
             .name("axio-turns".into())
@@ -482,6 +535,21 @@ impl Session {
                 }
             }
             Update::Approval(approval) => self.open(approval),
+            Update::Compacted(result) => {
+                let id = self
+                    .compacting
+                    .take()
+                    .unwrap_or_else(|| self.transcript.output(""));
+                let (title, outcome) = match result {
+                    Ok(title) => (title, Outcome::Done),
+                    Err(Uncompacted::Nothing) => ("Nothing to compact yet.".into(), Outcome::Done),
+                    Err(Uncompacted::Stopped) => {
+                        ("Did not compact the conversation".into(), Outcome::Failed)
+                    }
+                };
+                self.transcript.set_title(id, &title);
+                self.transcript.finish(id, outcome);
+            }
             Update::Ended { outcome, failure } => self.ended(outcome, failure),
             Update::Closed { lingering, failure } => {
                 self.backend = Backend::Broken("The session has closed.".into());
@@ -518,6 +586,9 @@ impl Session {
         }
         for (_, id) in self.rows.drain() {
             self.transcript.finish(id, Outcome::Done);
+        }
+        if let Some(id) = self.compacting.take() {
+            self.transcript.finish(id, Outcome::Failed);
         }
         if self.approval.take().is_some() {
             self.control.close();
@@ -692,6 +763,13 @@ impl Session {
         while self.inline.draw(&mut self.transcript, &mut out)? == Drawn::Pending {}
         out.flush()
     }
+}
+
+/// The note of a `/compact` command, empty when there is none, or `None`
+/// for any other text.
+fn compaction(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(COMPACT)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// Reads standard input until it ends, passing every byte on.

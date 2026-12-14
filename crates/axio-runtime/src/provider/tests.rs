@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use axio_core::{Ended, Event as Turned, Item, Status, Tool, turn};
+use axio_core::{Ended, Entry, Event as Turned, Item, Prompt, Status, Tool, turn};
 use serde_json::{Value, json};
 
 use super::*;
@@ -95,6 +95,64 @@ fn ask(runtime: &Runtime, provider: &mut Responses) -> Ended {
         |_| unreachable!("no tools"),
         |_| Ok(()),
     )
+}
+
+#[test]
+fn sends_the_instructions_and_the_conversation_before_the_prompt() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = provider(&server).cache_key("session-1");
+    let history = [
+        Entry::Prompt("Read a.txt".into()),
+        Entry::Item(Item::Reasoning {
+            text: "No encrypted content to replay.".into(),
+        }),
+        Entry::Item(Item::ToolCall {
+            call_id: "call_a".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        }),
+        Entry::Item(Item::ToolResult {
+            call_id: "call_a".into(),
+            status: Status::Done,
+            output: "1\talpha".into(),
+        }),
+        Entry::Item(Item::Message {
+            text: "It says alpha.".into(),
+        }),
+        Entry::Summary("## Goal\nRead files.".into()),
+    ];
+    let (turn, _) = turn();
+    let ended = turn.run_steps(
+        Prompt {
+            instructions: "Follow AGENTS.md.",
+            history: &history,
+            text: "Say hello.",
+        },
+        &[],
+        1,
+        |request, stream| provider.step(&runtime, request, stream),
+        |_| unreachable!("no tools"),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (_, body) = split(&server.request());
+    server.closed();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["instructions"], "Follow AGENTS.md.");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"message", "role":"user", "content":"Read a.txt"},
+            {"type":"function_call", "call_id":"call_a", "name":"read_file",
+             "arguments":"{\"path\":\"a.txt\"}"},
+            {"type":"function_call_output", "call_id":"call_a", "output":"1\talpha"},
+            {"type":"message", "role":"assistant", "content":"It says alpha."},
+            {"type":"message", "role":"user", "content":"## Goal\nRead files."},
+            {"type":"message", "role":"user", "content":"Say hello."},
+        ])
+    );
+    released(runtime);
 }
 
 #[test]
