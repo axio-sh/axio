@@ -308,6 +308,10 @@ cancellation and failure handling.
   transcript back as the n-th block decoded, with its signature or
   redacted data, only while its text is unchanged. Step 1 starts a new
   turn.
+- **Earlier turns.** A continued conversation sends each earlier turn's
+  prompt and items before the prompt, as the Responses provider does.
+  Their thinking is left out, since its signature is not kept. A prompt
+  after a turn that ended in tool results joins their user message.
 - **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
   this provider reads, under the same rules, and travels only in the
   `x-api-key` header. The endpoint rule is the same.
@@ -319,7 +323,8 @@ cancellation and failure handling.
 The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
 replay the Messages fixtures from the same loopback server: the file
 task across three requests with every header and body, the thinking
-replay and the byte-stable prefix; each error type; a redirect; unsafe
+replay and the byte-stable prefix; earlier turns before the prompt;
+each error type; a redirect; unsafe
 endpoints; cancellation during lookup, while waiting for the head and
 while reading the body; and a reply cut off mid-call.
 

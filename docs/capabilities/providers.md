@@ -374,8 +374,9 @@ router is set out in
   thinking and tool calls. Statement 3 holds for every request of a
   turn: the system prompt, or else the last tool, carries the fixed
   marker, the top-level automatic marker follows the conversation, and
-  each request extends the one before byte for byte. Requests carry
-  only the current turn until sessions resume earlier ones. Effort
+  each request extends the one before byte for byte. A later turn sends
+  the earlier turns first without their thinking, so its prefix matches
+  the previous turn's requests only up to the first thinking block. Effort
   settings wait for PRV-012, and no live run has been made
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
   `axio ask` runs the provider for a model id with the `anthropic:`
@@ -393,9 +394,10 @@ router is set out in
   `runs_a_file_task_across_three_requests`,
   `classifies_failures_without_bodies_or_the_key`,
   `cancels_during_name_lookup`,
-  `cancels_while_waiting_for_the_response_head` and
-  `cancels_while_reading_the_body`; in `tests/cli.rs`,
-  `an_anthropic_model_edits_a_file_through_the_messages_provider` and
+  `cancels_while_waiting_for_the_response_head`,
+  `cancels_while_reading_the_body` and
+  `a_later_turn_sends_the_earlier_turns_before_its_prompt`; in
+  `tests/cli.rs`, `an_anthropic_model_edits_a_file_through_the_messages_provider` and
   `anthropic_errors_are_reported_in_one_line_with_exit_code_1` ·
   **Docs.** [Offline Messages codec](../architecture.md#offline-messages-codec),
   [Messages provider](../architecture.md#messages-provider),
