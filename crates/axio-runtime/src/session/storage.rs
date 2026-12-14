@@ -110,6 +110,54 @@ pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Why others could change a file or folder with this `mode` and
+/// `owner`, when the current user is `user`.
+#[cfg(unix)]
+pub(crate) fn exposed(mode: u32, owner: u32, user: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("belongs to another user")
+    } else if mode & 0o022 != 0 {
+        Some("is writable by other users")
+    } else {
+        None
+    }
+}
+
+/// Refuses `path`, described by `metadata`, when someone besides the
+/// current user could change it. Only Unix modes and owners are checked;
+/// Windows access control lists are not.
+pub(crate) fn private(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let user = unsafe { libc::geteuid() };
+        if let Some(why) = exposed(metadata.mode(), metadata.uid(), user) {
+            let shown = path.display();
+            let fix = match metadata.uid() == user {
+                true => format!(". Remove their access with chmod go-w {shown}"),
+                false => String::new(),
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{shown} {why}, so Axio does not use it{fix}"),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, metadata);
+    Ok(())
+}
+
+/// Checks `path` with [`private`] when it exists, following links.
+pub(crate) fn private_if_present(path: &Path) -> io::Result<()> {
+    match fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(metadata) => private(path, &metadata),
+    }
+}
+
 /// Makes a newly created entry in `dir` durable.
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]

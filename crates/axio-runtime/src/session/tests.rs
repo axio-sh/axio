@@ -14,6 +14,7 @@ use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer,
 
 mod history;
 mod listing;
+mod reads;
 
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);
@@ -92,7 +93,7 @@ fn items(log: &Log) -> Vec<Item> {
     log.records
         .iter()
         .filter_map(|record| match &record.body {
-            Body::Item(item) => Some(item.clone()),
+            Body::Item(item, _) => Some(item.clone()),
             _ => None,
         })
         .collect()
@@ -760,6 +761,42 @@ fn locate(pairs: &[(&str, &str)]) -> io::Result<PathBuf> {
     })
 }
 
+/// The store `AXIO_DIR` names, with the checks the CLI's store gets.
+#[cfg(unix)]
+fn located(dir: &Path) -> io::Result<Store> {
+    let dir = OsString::from(dir);
+    Store::located(&|name| (name == "AXIO_DIR").then(|| dir.clone()))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_store_is_refused_in_a_data_folder_that_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let data = scratch.0.join("data");
+    let chmod = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    // Nothing exists yet, so nothing is refused or created.
+    let store = located(&data).unwrap();
+    assert_eq!(store.dir(), data.join("sessions"));
+    assert!(!data.exists());
+    store.create("/w").unwrap();
+    assert!(located(&data).is_ok());
+    for path in [data.clone(), data.join("sessions")] {
+        chmod(&path, 0o770);
+        let error = located(&data).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            error.to_string().contains(&path.display().to_string())
+                && error.to_string().contains("other users"),
+            "{error}"
+        );
+        chmod(&path, 0o700);
+    }
+    assert!(located(&data).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn the_location_follows_the_override_then_the_platform_data_directory() {
@@ -889,7 +926,7 @@ const DOCUMENTED: &str = r#"{"seq":0,"parent":null,"kind":"session","body":{"for
 {"seq":1,"parent":0,"kind":"prompt","body":{"text":"Read a.txt"},"crc":"703ec4ab"}
 {"seq":2,"parent":1,"kind":"item","body":{"type":"tool_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"},"crc":"91589b5e"}
 {"seq":3,"parent":2,"kind":"commit","body":{},"crc":"4b6926ea"}
-{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","output":"hello"},"crc":"bb39b674"}
+{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","seen":{"path":"/work/project/a.txt","sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},"output":"hello"},"crc":"66ad597c"}
 {"seq":5,"parent":4,"kind":"item","body":{"type":"message","text":"It says hello."},"crc":"2e6af9d5"}
 {"seq":6,"parent":5,"kind":"commit","body":{},"crc":"9c61fb2a"}
 "#;
@@ -904,6 +941,14 @@ fn the_documented_example_is_what_the_writer_produces() {
         .item(&call("c1", "read_file", r#"{"path":"a.txt"}"#))
         .unwrap();
     writer.commit().unwrap();
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"hello\n").into();
+    writer.seen(
+        "c1",
+        &crate::files::Seen {
+            path: "/work/project/a.txt".into(),
+            digest: crate::files::Digest(digest),
+        },
+    );
     writer.item(&result("c1", Status::Done, "hello")).unwrap();
     writer
         .item(&Item::Message {

@@ -19,7 +19,9 @@
 //! follows an earlier one than the record before it starts a branch, and
 //! [`Log::branch`] rebuilds the branch that ends at the last record as
 //! the conversation a resumed session continues, with each compaction
-//! checkpoint on that branch applied.
+//! checkpoint on that branch applied, and as the change ledger its file
+//! tools restore: each `done` file call records the file and content
+//! hash it left the model knowing, noted with [`Writer::seen`].
 
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -37,6 +39,7 @@ pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
+use crate::files::Seen;
 use format::Entry;
 pub use history::{Branch, Ending, Point, SETTLED};
 use storage::Access;
@@ -73,8 +76,10 @@ pub struct Record {
 pub enum Body {
     /// The user's prompt for a turn.
     Prompt { text: String },
-    /// A finished item, in transcript order.
-    Item(Item),
+    /// A finished item, in transcript order. A `done` result of a file
+    /// call also names the file and the content the call left the model
+    /// knowing.
+    Item(Item, Option<Seen>),
     /// The turn stopped early for this reason.
     Interrupted(Stop),
     /// The instruction files the session loaded, and those it left out.
@@ -308,6 +313,9 @@ pub struct Writer {
     /// Items completed since the last durability point, kept until then
     /// so they can be written in transcript order.
     done: Vec<(ItemId, Item)>,
+    /// What file calls left the model knowing, by call id, to record with
+    /// their `done` results.
+    seen: Vec<(String, Seen)>,
     /// The sequence numbers of the items written since the last prompt.
     items: Vec<u64>,
     line: Vec<u8>,
@@ -354,8 +362,19 @@ impl Store {
     }
 
     /// The store at the default location for this platform and environment.
+    /// It is refused when others could change the data folder or the
+    /// store's folder in it.
     pub fn locate() -> io::Result<Self> {
-        storage::locate(&|name| std::env::var_os(name)).map(Self::new)
+        Self::located(&|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn located(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
+        let dir = storage::locate(var)?;
+        if let Some(data) = dir.parent() {
+            storage::private_if_present(data)?;
+        }
+        storage::private_if_present(&dir)?;
+        Ok(Self::new(dir))
     }
 
     pub fn dir(&self) -> &Path {
@@ -419,6 +438,7 @@ impl Store {
             pending: false,
             failed: false,
             done: Vec::new(),
+            seen: Vec::new(),
             items: Vec::new(),
             line: Vec::new(),
         };
@@ -465,6 +485,7 @@ impl Store {
             pending: log.committed < log.records.len(),
             failed: false,
             done: Vec::new(),
+            seen: Vec::new(),
             items: Vec::new(),
             line: Vec::new(),
         };
@@ -745,9 +766,30 @@ impl Writer {
         Ok(seq)
     }
 
-    /// Appends a finished item and returns its sequence number.
+    /// Notes what a file call left the model knowing, so the call's
+    /// result records it. Only a `done` result records it: a note for a
+    /// call that failed, or whose result came too late for a stopped
+    /// turn, is dropped at the next durable point.
+    pub fn seen(&mut self, call_id: &str, seen: &Seen) {
+        self.seen.push((call_id.to_owned(), seen.clone()));
+    }
+
+    /// Appends a finished item and returns its sequence number. A `done`
+    /// result records what [`Writer::seen`] noted for its call.
     pub fn item(&mut self, item: &Item) -> Result<u64, Error> {
-        let seq = self.append(&Entry::Item(item))?;
+        let noted = match item {
+            Item::ToolResult {
+                call_id,
+                status: Status::Done,
+                ..
+            } => self
+                .seen
+                .iter()
+                .position(|(noted, _)| noted == call_id)
+                .map(|index| self.seen.remove(index).1),
+            _ => None,
+        };
+        let seq = self.append(&Entry::Item(item, noted.as_ref()))?;
         self.items.push(seq);
         Ok(seq)
     }
@@ -831,6 +873,9 @@ impl Writer {
         for (_, item) in std::mem::take(&mut self.done) {
             self.item(&item)?;
         }
+        // A host notes a call before reporting its result, so any note
+        // left belongs to a result that was not done.
+        self.seen.clear();
         Ok(())
     }
 }

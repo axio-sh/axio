@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
-use super::{Change, Class, Digest, FILE_LIMIT, Failure};
+use super::{Change, Class, Digest, FILE_LIMIT, Failure, Seen};
 
 /// Folders whose contents the tools never change.
 const PROTECTED: [&str; 4] = [".git", ".hg", ".jj", ".svn"];
@@ -56,8 +56,19 @@ impl Ledger {
         &self.changes
     }
 
-    pub fn saw(&mut self, path: &Path, digest: Digest) {
+    pub fn restore(&mut self, seen: &[Seen]) {
+        self.seen = seen
+            .iter()
+            .map(|seen| (seen.path.clone(), seen.digest))
+            .collect();
+    }
+
+    pub fn saw(&mut self, path: &Path, digest: Digest) -> Seen {
         self.seen.insert(path.to_owned(), digest);
+        Seen {
+            path: path.to_owned(),
+            digest,
+        }
     }
 
     /// Refuses a change unless the file is exactly what the model last
@@ -89,9 +100,10 @@ impl Ledger {
     }
 
     /// Writes `bytes` in place of the target through a temporary file in
-    /// the same folder, then records the change. The file keeps its
-    /// permissions. Nothing is left behind on failure.
-    pub fn replace(&mut self, shown: &str, target: Target, bytes: &[u8]) -> Result<(), Failure> {
+    /// the same folder, then records the change and returns what the
+    /// model now knows of the file. The file keeps its permissions.
+    /// Nothing is left behind on failure.
+    pub fn replace(&mut self, shown: &str, target: Target, bytes: &[u8]) -> Result<Seen, Failure> {
         let path = &target.path;
         let parent = path
             .parent()
@@ -121,11 +133,14 @@ impl Ledger {
         let after = digest(bytes);
         self.seen.insert(path.clone(), after);
         self.changes.push(Change {
-            path: target.path,
+            path: target.path.clone(),
             before,
             after,
         });
-        Ok(())
+        Ok(Seen {
+            path: target.path,
+            digest: after,
+        })
     }
 }
 
