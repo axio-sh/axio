@@ -68,6 +68,32 @@ before an earlier prompt to revise it, `/compact` summarises older
 work, with an optional note on what to keep, and `/reasoning` shows or
 changes the reasoning level.
 
+## Try it on real work
+
+Keep an evaluation build apart from the checkouts you develop in, so
+the version you use stays put while the code changes. From a checkout:
+
+```sh
+git worktree add --detach ../axio-eval origin/main
+cd ../axio-eval
+just build   # or: cargo build --locked --release
+```
+
+`target/release/axio --version` then names the commit it was built
+from, which belongs in every bug report. Run it by its full path, or
+define an alias of your own. `AXIO_DIR` gives it one folder for its
+settings, instruction file, sessions and trust decisions, apart from
+any other install:
+
+```sh
+alias axio-eval='AXIO_DIR="$HOME/.local/share/axio-eval" /path/to/axio-eval/target/release/axio'
+```
+
+Nothing here installs `axio`, changes your `PATH` or reads an earlier
+install's data. To move to a newer commit, run `git fetch` and
+`git switch --detach origin/main` in the evaluation checkout, then
+`just build` again.
+
 ## Run one task
 
 `axio ask "Fix the failing test"` runs one task without a terminal. The

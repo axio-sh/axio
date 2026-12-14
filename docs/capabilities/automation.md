@@ -343,7 +343,12 @@ permission modes keep working names until the first terminal release.
 - **Verification.** Unit test
 - **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
   hold on main; with a terminal on both stdin and stdout, no arguments
-  open the interactive session instead. Evidence: `tests/cli.rs`
+  open the interactive session instead. Statement 3 holds for a build
+  made with `just build`, which stamps the commit into `--version`; a
+  plain `cargo build` has no build script to find it and shows the
+  package version alone. Statement 4 is not started. Evidence:
+  `src/tests.rs` (`the_version_names_the_commit_a_build_was_stamped_with`),
+  `tests/cli.rs`
   (`version_matches_the_package`,
   `no_arguments_without_a_terminal_and_help_show_the_same_usage`) and
   `tests/cli/interactive.rs`

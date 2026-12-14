@@ -96,6 +96,11 @@ names, such as `AXIO_DIR`, may change before the first release.
   model, is unknown rather than zero. Session logs record each reply's
   usage, so totals survive resume and compaction
   ([#49](https://github.com/axio-sh/axio/pull/49)).
+- `just build` makes a release build stamped with its commit, which
+  `axio --version` then shows. The README explains how to keep such an
+  evaluation build apart from development checkouts, with its own
+  `AXIO_DIR`, to use Axio on real work
+  ([#57](https://github.com/axio-sh/axio/pull/57)).
 - Reasoning levels from off to max, chosen with `axio ask --reasoning
   LEVEL`, the `reasoning` setting, which a trusted project may set, or
   `/reasoning LEVEL` in a session, where `/reasoning` shows the
