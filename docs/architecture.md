@@ -1228,7 +1228,8 @@ log, and send a prompt to it at once; they check that an empty list, a
 session in use by another `axio` and one in a newer format are shown
 and refused, and that Esc keeps the current session; and they list 150
 sessions in a 40-column window, which shows the newest 100 cut to the
-width and counts the rest. Against the
+width and counts the rest, keeping the heading on screen there and in a
+full list with nothing older. Against the
 loopback server they also compact, exit and continue with `axio
 --continue` and then `axio ask --continue`, checking that both send the
 summary and not the read it replaced, compact a resumed session before

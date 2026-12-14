@@ -335,6 +335,11 @@ impl Session {
         }
     }
 
+    /// The visible screen only, without the scrollback above it.
+    fn visible(&self) -> String {
+        self.screen.screen().contents()
+    }
+
     /// Changes the window size, which the session notices within its tick.
     fn resize(&mut self, cols: u16, rows: u16) {
         self.pump();

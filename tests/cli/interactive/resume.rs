@@ -660,12 +660,15 @@ fn the_picker_keeps_to_narrow_windows_and_lists_the_newest_hundred() {
     session.resize(40, 30);
     session.type_until(b"/resume\r", "Resume which session?");
     session.shows("50 older sessions not listed");
-    // Each row is cut to the width rather than wrapped.
+    // Each row is cut to the width rather than wrapped, and the full list
+    // keeps the heading on screen.
     session.shows("1 h ago · 1 turn · Prompt number 0 wi…");
+    assert_heading(&session);
     for _ in 0..120 {
         session.send(b"\x1b[B");
     }
     session.shows("Prompt number 99 w…");
+    assert_heading(&session);
     let contents = session.contents();
     assert!(!contents.contains("Prompt number 100"), "{contents}");
     assert!(!contents.contains("never fit"), "{contents}");
@@ -680,4 +683,40 @@ fn the_picker_keeps_to_narrow_windows_and_lists_the_newest_hundred() {
         matches!(&events[..], [super::super::server::Event::Failed(_)]),
         "{events:?}"
     );
+}
+
+/// The picker's heading is on the visible screen, not only in scrollback.
+fn assert_heading(session: &Session) {
+    let visible = session.visible();
+    assert!(visible.contains("Resume which session?"), "{visible}");
+}
+
+#[test]
+fn a_full_list_without_older_sessions_keeps_the_heading_on_screen() {
+    let workspace = Workspace::new();
+    fs::create_dir_all(workspace.data().join("sessions")).unwrap();
+    for n in 0..20_u64 {
+        past_session(
+            &workspace,
+            &format!("s{n:02}"),
+            &[&format!("Prompt {n}")],
+            HOUR + Duration::from_secs(60 * n),
+        );
+    }
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/resume\r", "Prompt 0");
+    session.shows("Enter continues it");
+    assert_heading(&session);
+    for _ in 0..25 {
+        session.send(b"\x1b[B");
+    }
+    session.shows("Prompt 19");
+    assert_heading(&session);
+    assert!(!session.contents().contains("older session"));
+    session.send(b"\x1b");
+    session.until("the picker to close", |contents| {
+        !contents.contains("Enter continues it")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }

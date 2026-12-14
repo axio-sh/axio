@@ -383,7 +383,8 @@ Compaction content and the model's view of history are shared with
   (`resume_lists_this_folders_sessions_and_continues_the_chosen_one`,
   `the_picker_shows_no_sessions_one_in_use_and_a_newer_format_and_esc_keeps_the_session`,
   `the_picker_keeps_to_narrow_windows_and_lists_the_newest_hundred`,
-  which also shows that listing and choosing open no connection).
+  which also shows that listing and choosing open no connection, and
+  `a_full_list_without_older_sessions_keeps_the_heading_on_screen`).
   · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## SES-014 · Open a session by id or path

@@ -1361,8 +1361,9 @@ impl Session {
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
         if let Some(Picker::Sessions(sessions)) = &self.picker {
-            let room = half.saturating_sub(above.len() + 2).max(1);
-            above.extend(sessions.rows(room, std::time::SystemTime::now()));
+            // One row stays for the editor, as beside the branch picker.
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(sessions.rows(space, std::time::SystemTime::now()));
         } else if let Some(Picker::Branch(picked)) = self.picker {
             above.push(vec![("Branch before which prompt?".into(), BOLD)]);
             let room = half.saturating_sub(above.len() + 2).max(1);

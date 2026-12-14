@@ -101,8 +101,9 @@ impl Sessions {
         None
     }
 
-    /// The picker's rows, keeping the list to `room` rows.
-    pub(super) fn rows(&self, room: usize, now: SystemTime) -> Vec<Vec<(String, Style)>> {
+    /// The picker's rows, keeping to `space` rows with its heading, hint
+    /// and count of older sessions.
+    pub(super) fn rows(&self, space: usize, now: SystemTime) -> Vec<Vec<(String, Style)>> {
         let mut out = vec![vec![("Resume which session?".to_owned(), BOLD)]];
         let line = |text: &str, style| vec![(text.to_owned(), style)];
         match self {
@@ -127,7 +128,7 @@ impl Sessions {
                 picked,
                 note,
             } => {
-                let room = room.saturating_sub(usize::from(*more > 0)).max(1);
+                let room = space.saturating_sub(2 + usize::from(*more > 0)).max(1);
                 let start = picked.saturating_sub(room - 1);
                 let whens: Vec<String> = rows.iter().map(|row| ago(now, row.modified)).collect();
                 let sizes: Vec<String> = rows.iter().map(|row| turns(row.turns, row.cut)).collect();
