@@ -846,8 +846,10 @@ fn storage_is_private_and_refuses_symbolic_links() {
 
 /// Prints how long resuming a session of 1,000 turns takes: opening it
 /// for writing, which verifies every record, and rebuilding the
-/// conversation. The Stage 06 target is 50 ms; measure with
-/// `--release --ignored`.
+/// conversation. In an optimised build the median must stay within the
+/// Stage 06 target of 50 ms; CI runs it with `--release --ignored` after
+/// each merge, since wall time on shared runners is too noisy to gate
+/// pull requests.
 #[test]
 #[ignore]
 fn resuming_a_thousand_turns() {
@@ -865,11 +867,20 @@ fn resuming_a_thousand_turns() {
         assert_eq!(branch.prompts.len(), 1000);
     }
     times.sort();
+    let median = times[times.len() / 2];
     println!(
-        "resumed 1,000 turns ({size} bytes, 7,000 records): median {:?}, slowest {:?}",
-        times[times.len() / 2],
-        times[times.len() - 1]
+        "Resumed 1,000 turns ({size} bytes, 7,000 records) in a median of {:.1} ms, slowest {:.1} ms, over {} runs.",
+        median.as_secs_f64() * 1000.0,
+        times[times.len() - 1].as_secs_f64() * 1000.0,
+        times.len()
     );
+    // A debug build is several times slower and only reports.
+    if !cfg!(debug_assertions) {
+        assert!(
+            median <= std::time::Duration::from_millis(50),
+            "the median resume took {median:?}, over the 50 ms target"
+        );
+    }
 }
 
 /// The example in the architecture notes, byte for byte.

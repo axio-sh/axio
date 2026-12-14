@@ -523,8 +523,7 @@ acknowledged. The repaired file is a byte prefix of a clean run and
 accepts new records. Power loss, which can lose writes the operating
 system had accepted, is not simulated. Reading 1,000 turns (7,000
 records, 1 MB) took 7.5 ms in a local release build, against the
-Stage 06 resume target of 50 ms. A hosted measurement is still to be
-recorded.
+Stage 06 resume target of 50 ms.
 
 ### Resuming and branching
 
@@ -579,8 +578,11 @@ session per workspace and sessions by prefix, and refuse a chosen id in
 use. Resuming a 1,000-turn log (opening it for
 writing, which verifies every record, and rebuilding its branch) took a
 median of 36 ms in a local debug build and 5.2 ms in a local release
-build with `resuming_a_thousand_turns`, against the 50 ms target; a
-hosted measurement is still to be recorded.
+build with `resuming_a_thousand_turns`, against the 50 ms target. CI
+runs it in a release build on each platform after every merge to main,
+reports the median in the job summary and fails past 50 ms. Pull
+requests skip it, since wall time on shared runners is too noisy to
+gate them.
 
 ## Process door and shell tool
 
