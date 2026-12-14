@@ -183,14 +183,15 @@ fn open() -> (File, OwnedFd) {
     };
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: valid out-pointers; the descriptors are owned below. Some
-    // systems declare the settings and size as mutable.
+    // systems declare the size as mutable and others as constant, which a
+    // raw mutable pointer satisfies on both.
     let result = unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            &raw mut size,
         )
     };
     assert_eq!(result, 0, "openpty: {}", std::io::Error::last_os_error());
