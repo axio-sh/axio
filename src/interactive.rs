@@ -810,6 +810,11 @@ impl Session {
                 rows.push((format!("  {} = {}", entry.key, entry.value), Shade::Context));
             }
         }
+        // Short enough to show whole in an 80-column terminal.
+        rows.push((
+            "Trusting also lets Axio run Git here, with fsmonitor and filters off.".into(),
+            Shade::Note,
+        ));
         rows.push((
             "A project can choose the model, and with it the provider and API key, and add \
              ask and deny rules. The answer is kept for this folder until what its settings \

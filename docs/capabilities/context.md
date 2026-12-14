@@ -85,8 +85,10 @@ and the session records behind the model input are in
 - **Stage.** 04 · **Status.** Implemented, in `axio ask` and the
   interactive session alike. The section is gathered once when a session
   is created, recorded in its header and sent unchanged as the last
-  section of the instructions, including after resume. Values that
-  change during the session are not sent yet; that waits for CTX-014's
+  section of the instructions, including after resume, automatic
+  compaction and `/compact`, which replace only the conversation. The
+  summary request has its own instructions, so the section never enters
+  a summary. Values that change during the session are not sent yet; that waits for CTX-014's
   update notes. The branch comes from reading `HEAD` without running
   Git. Git reads the working tree only in a project whose settings the
   user trusted, with its configured fsmonitor hook and filters switched
@@ -101,10 +103,11 @@ and the session records behind the model input are in
   `configured_filter_drivers_never_run` and
   `the_branch_comes_from_head_and_an_untrusted_project_runs_no_git`;
   `tests/cli/environment.rs`
-  `the_environment_reaches_the_model_and_keeps_its_bytes_across_steps_and_resume`
+  `the_environment_reaches_the_model_and_keeps_its_bytes_across_steps_and_resume`,
+  `automatic_compaction_keeps_the_environment_once_in_the_instructions`
   and `a_trusted_repository_shows_its_working_tree`;
   `tests/cli/interactive/environment.rs`
-  `the_environment_is_gathered_once_and_sent_unchanged_after_resume` ·
+  `the_environment_is_gathered_once_and_kept_through_compaction_and_resume` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-003 · Point the model at Axio's documentation

@@ -1251,7 +1251,10 @@ listed.
 - **Recorded once.** The section is written when the session is created
   and kept in its header's `environment`. Every request of the session,
   including those after it is resumed, sends those bytes. A later
-  change of branch, date or model is not reflected. Update notes for
+  change of branch, date or model is not reflected. Automatic
+  compaction and `/compact` replace only the conversation, and the
+  summary request has its own instructions, so the section is neither
+  lost nor copied into a summary. Update notes for
   such changes are later work
   ([CTX-014](capabilities/context.md#ctx-014--context-changes-appended-as-notes)).
   The section ends the instructions rather than starting the
@@ -1391,8 +1394,10 @@ deadline. [Section tests](../src/context.rs) cover its wording, its
 budget with every value at its limit and a repository with 10,000
 untracked files. [CLI tests](../tests/cli/environment.rs) in both hosts
 check that the section reaches the loopback provider with every field
-and no variable's value, and that its bytes stay the same across steps
-and after resume.
+and no variable's value, and that its bytes stay the same across steps,
+automatic compaction in `axio ask`, `/compact` in the interactive
+session and resume, with the section once in each request and in the
+log and never in a summary request.
 
 ## Settings and trust
 
@@ -1579,7 +1584,10 @@ could not be kept or trusted.
   covers them, the session is set up without them and asks with the
   first frame. The
   question lists the folder, then each file and every setting it would
-  set, and highlights `No`. `y` trusts and records the folder, then sets
+  set, says that trusting also lets Axio run Git there with its
+  fsmonitor and filters off, as the [environment
+  section](#instructions-and-compaction) does, and highlights `No`. `y`
+  trusts and records the folder, then sets
   the session up again with the model, rules and instruction limits.
   `n`, or Enter on `No`, records that the folder is not trusted. Esc
   records nothing, so the next session asks again. The question takes

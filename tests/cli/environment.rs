@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::server::{Reply, Server};
 use super::settings::{decide, git};
 use super::{
-    ANSWER, READ, TEXT, Workspace, events, request_parts, responses_command, result, start, text,
+    ANSWER, MODELS, READ, TEXT, Workspace, events, request_parts, responses_command, result, start,
+    text,
 };
 
 /// A synthetic variable whose value must never reach the model.
@@ -192,4 +193,90 @@ fn a_trusted_repository_shows_its_working_tree() {
     ]
     .join("\n");
     assert!(section.ends_with(&tail), "{section}");
+}
+
+/// How many environment sections `text` holds.
+pub(super) fn sections(text: &str) -> usize {
+    text.matches("# Environment\n").count()
+}
+
+/// How many environment sections the strings within `value` hold.
+pub(super) fn sections_in(value: &Value) -> usize {
+    match value {
+        Value::String(text) => sections(text),
+        Value::Array(values) => values.iter().map(sections_in).sum(),
+        Value::Object(fields) => fields.values().map(sections_in).sum(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn automatic_compaction_keeps_the_environment_once_in_the_instructions() {
+    let workspace = Workspace::new();
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    // About 23,000 bytes of output: well over small-window-model's
+    // threshold of 6,300 tokens, so the second request compacts first.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let ask = |server: &Server, args: &[&str]| {
+        let mut command = responses_command(&workspace, server, args);
+        command.env(MODELS, super::usage::catalogue());
+        let output = start(&mut command).wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        output
+    };
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let output = ask(&server, &["--json", "--model", "small-window-model", "Go"]);
+    assert!(
+        events(&output)
+            .iter()
+            .any(|event| event["type"] == "compaction.completed"),
+        "no compaction"
+    );
+    let turn = bodies(server, 3);
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    ask(
+        &server,
+        &["--continue", "--model", "small-window-model", "Again"],
+    );
+    let continued = bodies(server, 1);
+
+    let instructions = turn[0]["instructions"].as_str().unwrap();
+    assert_eq!(sections(instructions), 1, "{instructions}");
+    let recorded = section(instructions);
+    // The request before the compaction, the one after it and the first
+    // of the continued session send the same instructions.
+    assert_eq!(turn[2]["instructions"], turn[0]["instructions"]);
+    assert_eq!(continued[0]["instructions"], turn[0]["instructions"]);
+    // The summary request has its own instructions, and the section never
+    // joins the conversation that compaction rewrites.
+    let summary = turn[1]["instructions"].as_str().unwrap();
+    assert_eq!(sections(summary), 0, "{summary}");
+    for body in turn.iter().chain(&continued) {
+        assert_eq!(sections_in(&body["input"]), 0, "{body}");
+    }
+    for body in [&turn[0], &turn[2], &continued[0]] {
+        assert_eq!(sections_in(body), 1, "{body}");
+    }
+    let id = result(&events(&output))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let log = workspace.get(&format!("data/sessions/{id}.jsonl"));
+    let header: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(header["body"]["environment"], recorded);
+    // The log holds it once, in the header, and has the checkpoint.
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().any(|record| record["kind"] == "compaction"));
+    let held: usize = records.iter().map(sections_in).sum();
+    assert_eq!(held, 1, "{log}");
 }

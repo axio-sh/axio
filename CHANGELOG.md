@@ -71,8 +71,9 @@ names, such as `AXIO_DIR`, may change before the first release.
   operating system, shell, date, model, what runs without approval, and
   the Git branch or commit, read from `HEAD` without running Git. In a
   project whose settings you trust, Git also summarises the working
-  tree, with its configured hooks and filters switched off. The section
-  is recorded when the session starts and sent unchanged after resume
+  tree, with its configured hooks and filters switched off, as the trust
+  question now says. The section is recorded when the session starts
+  and sent unchanged after resume
   ([#60](https://github.com/axio-sh/axio/pull/60)).
 - Settings files set the model, approval rules and instruction size
   limits: `user-settings.json` beside the personal instruction file,
