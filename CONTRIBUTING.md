@@ -265,6 +265,20 @@ run's summary says which case applied and why. A nightly run verifies
 [evidence.py](.github/ci/evidence.py) holds the rules, and its tests
 cover them.
 
+A job that no hosted runner acquires, as happens while GitHub's macOS
+runners are short of capacity, fails its run without running a step.
+The [Re-run unacquired jobs](.github/workflows/rerun.yml) workflow
+re-runs such jobs once
+([decision 26](docs/decisions.md#26--re-runs-after-runner-shortages)):
+only for the first attempt of a failed CI or Resume timing run, only
+when every job that did not pass has no runner, no steps and GitHub's
+annotation that no runner acquired it, and, for CI, only while the run
+still has its pull request's or `main`'s head. A job that started, a
+later attempt, a run started by hand or any doubt re-runs nothing, and
+the workflow's summary says why. If no runner acquires the re-run job
+either, re-run it by hand. [rerun.py](.github/ci/rerun.py) holds the
+rules, and its tests cover them.
+
 Live provider runs are [live checks](#live-checks): a maintainer starts
 them by hand from their own terminal, within the owner's monthly
 spending cap. Routine CI never calls a paid provider.
@@ -331,8 +345,10 @@ to authentication, data access, workflow permissions or publishing.
    still integrates with the current base.
 2. Verify successful Linux, macOS and Windows jobs for the latest PR
    revision. For a documentation-only PR all three run on Linux, and
-   their summaries list what they skipped. Rerun interrupted jobs and
-   investigate failures. A missing result needs verification.
+   their summaries list what they skipped. Jobs that no runner acquired
+   on the first attempt are re-run once automatically. Rerun other
+   interrupted jobs and investigate failures. A missing result needs
+   verification.
 3. Squash with the reviewed PR title. Check the resulting commit on
    `main` and its hosted results before removing the temporary branch.
 
