@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use axio_core::{Ended, Event as Turned, Item, Status, Tool, turn};
+use axio_core::{Ended, Event as Turned, Exchange, Item, Status, Tool, turn};
 use serde_json::{Value, json};
 
 use super::*;
@@ -262,6 +262,61 @@ fn runs_a_file_task_across_three_requests() {
         assert!(pair[1].1.starts_with(prefix));
     }
     assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+#[test]
+fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = provider(&server).reasoning(true);
+    let history = [Exchange {
+        prompt: "Read notes.txt.".into(),
+        items: vec![
+            // Reasoning from an earlier turn has no encrypted content to send.
+            Item::Reasoning {
+                text: "Reading it.".into(),
+            },
+            Item::ToolCall {
+                call_id: "call_read".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"notes.txt"}"#.into(),
+            },
+            Item::ToolResult {
+                call_id: "call_read".into(),
+                status: Status::Interrupted,
+                output: "may have partly run".into(),
+            },
+            Item::Message {
+                text: "It says one.".into(),
+            },
+        ],
+    }];
+    let (turn, _) = turn();
+    let ended = turn.run_steps_after(
+        &history,
+        "Say hello.",
+        &[],
+        4,
+        |request, stream| provider.step(&runtime, request, stream),
+        |_| unreachable!("no tools"),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (_, body) = split(&server.request());
+    server.closed();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"message", "role":"user", "content":"Read notes.txt."},
+            {"type":"function_call", "call_id":"call_read", "name":"read_file",
+             "arguments":"{\"path\":\"notes.txt\"}"},
+            {"type":"function_call_output", "call_id":"call_read", "output":"may have partly run"},
+            {"type":"message", "role":"assistant", "content":"It says one."},
+            {"type":"message", "role":"user", "content":"Say hello."},
+        ])
+    );
     released(runtime);
 }
 

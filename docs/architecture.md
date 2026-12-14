@@ -55,7 +55,9 @@ or never ran. Unlike a plain turn, a turn with tools keeps its finished
 items until it ends, because each request sends them again. An executor
 can also refuse a call, answering it as not run for a reason the
 model sees; `axio ask` refuses calls its
-[approval rules](#headless-tasks) do not allow.
+[approval rules](#headless-tasks) do not allow. `Turn::run_steps_after`
+runs a turn that continues a conversation: every request also carries
+the earlier turns, each a prompt with its items, before the prompt.
 
 ## Offline Responses codec
 
@@ -162,8 +164,10 @@ every phase.
 ## Responses provider
 
 [`Responses`](../crates/axio-runtime/src/provider/mod.rs) in the runtime
-is a provider for `Turn::run_steps`. For each step it maps the turn's
-transcript to the codec's input, sends one POST with `Runtime::fetch`
+is a provider for `Turn::run_steps`. For each step it maps the
+conversation to the codec's input: the earlier turns a continued
+session carries, the prompt, then the turn's transcript. It sends one
+POST with `Runtime::fetch`
 and feeds each body chunk to a decoder, so items reach Core as they
 arrive. It returns at the terminal event and drops the response, which
 closes the connection. Usage per reply is kept on the provider, since
@@ -180,7 +184,8 @@ configured, as [Headless tasks](#headless-tasks) describes.
   reasoning is kept for the rest of the turn. A later request sends the
   n-th reasoning item of the transcript back with its encrypted content
   only if it is the n-th one decoded and its text is unchanged.
-  Otherwise it is left out. Step 1 starts a new turn.
+  Otherwise it is left out. Step 1 starts a new turn. Reasoning of
+  earlier turns is never sent, since its encrypted content is not kept.
 - **Credentials.** `Key::from_env` reads `OPENAI_API_KEY`, which only
   this provider reads. A key must be visible ASCII, cannot be printed
   and travels only in the authorization header to the configured
@@ -271,8 +276,9 @@ edit a file, including one where the file changes between the two.
 
 The runtime's [session store](../crates/axio-runtime/src/session/mod.rs)
 keeps one append-only log per session, `<id>.jsonl`, with a lock file
-`<id>.lock` beside it. `axio ask` records each run. Resume, forks,
-blobs, the session index and command-line flags are later work.
+`<id>.lock` beside it. `axio ask` and the interactive session record
+every turn, and both can [continue a session](#resuming-and-branching).
+Blobs and the session index are later work.
 
 **Location.** When `AXIO_DIR` (a working name) is set, sessions live in
 `$AXIO_DIR/sessions`, and a relative value is an error. Otherwise they
@@ -301,7 +307,8 @@ this order:
 
 - `seq` counts records from 0, so it is the line number minus one.
 - `parent` is `null` for the first record. Otherwise it is the `seq` of
-  an earlier record, the previous one within a branch.
+  an earlier record, the previous one within a branch. A record whose
+  parent is not the record before it starts a branch.
 - `kind` names the body's shape, listed below.
 - `crc` is the CRC-32C (Castagnoli: reflected polynomial `0x82F63B78`,
   initial value and final XOR `0xFFFFFFFF`, so `123456789` gives
@@ -385,6 +392,50 @@ system had accepted, is not simulated. Reading 1,000 turns (7,000
 records, 1 MB) took 7.5 ms in a local release build, against the
 Stage 06 resume target of 50 ms. A hosted measurement is still to be
 recorded.
+
+### Resuming and branching
+
+Records form a tree through their parents. The active branch is the
+chain of parents from the last record, and `Log::history` rebuilds it
+as the conversation a resumed session continues: each prompt with the
+items after it, an `interrupted` record ending its turn early, and
+commit records skipped. Records of kinds this version does not know
+are counted, and the interactive session says how many it cannot show.
+Each request of a later turn carries every earlier turn of the branch
+before its prompt (`Turn::run_steps_after`), so the model sees the
+whole branch and nothing from other branches.
+
+- **Calls that may have partly run.** A tool call is durable before it
+  runs, so a process killed while a tool ran leaves the call without a
+  result. The rebuilt conversation answers such a call as
+  `interrupted`, saying its outcome is unknown and it was not run
+  again, and `Writer::settle` records those answers when the session
+  is opened for writing. Nothing is ever run again on resume. The
+  history also says how the latest turn ended: with an answer, stopped
+  early for a reason, or unfinished because Axio exited during it.
+- **Branches.** `Writer::branch` makes the next record follow an
+  earlier one, committing first anything not yet committed so it stays
+  on its own branch. A branch before a prompt follows that prompt's
+  parent. Earlier records are never changed, so the old branch still
+  rebuilds as it was (`Log::history_from` its last record); choosing it
+  again waits for a tree view.
+- **Finding a session.** `Store::latest` names the session of a
+  workspace whose log was written last, reading only each log's
+  header. `Store::find` lists the ids that start with a prefix, and an
+  exact id is the only match. `Store::create_named` starts a session
+  with a chosen id and refuses one in use. A log in a newer format, or
+  with damage before its final record, cannot be opened for writing;
+  the hosts then open it read-only, up to the damage.
+
+The [history tests](../crates/axio-runtime/src/session/tests/history.rs)
+rebuild turns and their endings, settle a call killed mid-run exactly
+once, branch before an earlier prompt and keep the old branch byte for
+byte, find the latest session per workspace and sessions by prefix, and
+refuse a chosen id in use. Resuming a 1,000-turn log (opening it for
+writing, which verifies every record, and rebuilding its history) took
+39 ms in a local debug build; `resuming_a_thousand_turns` measures it
+in release builds against the 50 ms target, and a hosted measurement
+is still to be recorded.
 
 ## Process door and shell tool
 
@@ -670,10 +721,10 @@ lasts the whole session, the shell tool, the runtime and the session
 writer, runs one turn at a time and sends owned updates back: text as
 it streams, call rows, approvals and the turn's end.
 
-**Turns.** Each prompt is a turn of its own; no history crosses
-prompts yet. The session log is created at the first prompt that can
-run, and each prompt appends a prompt record and its turn's items and
-commits as `axio ask` does. The provider comes from the same
+**Turns.** Each prompt is a turn that carries every earlier turn of
+the session's active branch. A new session's log is created at the
+first prompt that can run, and each prompt appends a prompt record and
+its turn's items and commits as `axio ask` does. The provider comes from the same
 [entry point](../src/provider.rs) as for `axio ask`, without a model
 flag: the development script when one is named, otherwise the Responses
 provider for `AXIO_MODEL`, with the session id as its prompt cache key.
@@ -716,6 +767,28 @@ as `axio ask` and commits the session, and then the live region is
 erased, leaving the transcript in scrollback, and the terminal is
 restored. Exit waits at most 5 s for the worker. Ctrl+Z suspends.
 
+**Resuming.** `axio --continue` continues the latest session in the
+folder, or starts a new one and says so when there is none.
+`axio --session ID` continues a session by its id, a unique start of
+it or the path of its log, and `axio --new-session ID` starts one with
+a chosen id. The session is found and opened before the terminal
+changes; an unknown or ambiguous id exits 2 and a session locked by
+another process exits 1. A resumed session does not reprint its
+transcript: it says how many turns it has, shows the last prompt and
+its answer folded to 12 lines, how the last turn ended, and each call
+that may have partly run, which was not run again. A log in a newer
+format or with damage opens read-only, and a prompt sent to it stays in
+the editor with the reason. On exit, once the session has a log, Axio
+prints `Resume this session with: axio --session <id>` after restoring
+the terminal.
+
+**Branching.** `/branch` sent as a prompt opens a picker of the active
+branch's prompts, newest first. Arrows choose, Enter branches and Esc
+closes. Choosing a prompt goes back to just before it: the worker
+drops it and later turns from the history and makes the next record
+follow the prompt's parent, and the prompt returns to the editor to
+revise. The old branch stays in the log. No file changes.
+
 **Windows.** The session builds and lints for Windows and uses the same
 threads; console modes come from `Terminal`. It has not been run in a
 Windows console or tested there, and Ctrl+Z does not suspend.
@@ -728,7 +801,12 @@ answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
 and Ctrl+C twice. After each exit they compare the terminal's settings
-and modes with those before launch, and they read the session log. The
+and modes with those before launch, and they read the session log.
+[Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
+line and `--continue`, check that a resumed session shows only its last
+turn, branch at the second of three prompts against the loopback
+Responses server and check the fourth request, open a newer-format log
+read-only, and resume a log killed during a command. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 
@@ -842,7 +920,16 @@ body.
 **Session.** The run is recorded through the [session store](#session-log)
 with its prompt and every item, refusals included. A step that cannot
 be recorded stops the run before its tools run, and the run fails with
-exit code 1. The session id is in the result.
+exit code 1. The session id is in the result. `--continue`, `--session`
+and `--new-session` choose the session as in the
+[interactive session](#interactive-session), and a continued run sends
+the earlier turns of the session's active branch with its prompt. The
+session is found before the prompt is read, so an unknown or ambiguous
+id, a chosen id in use, or `--continue` in a folder without a session,
+exits 2. It is opened once the prompt is accepted. A session that
+opens read-only, or is locked by another process, ends the run with
+exit code 1. Each call of the last turn that may have partly run gets
+one stderr line, and none is run again.
 
 ### Event stream
 
@@ -904,7 +991,13 @@ rules that allow it, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be
-gone afterwards. Other command tests run the Responses provider against
+gone afterwards. The [resume tests](../tests/cli/resume.rs) continue the
+latest session of a folder and check the continued request, name
+sessions by id, prefix and path, refuse an ambiguous prefix and a
+chosen id in use, leave a newer-format log unchanged and, on Unix, kill
+a run with SIGKILL while its command increments a counter, then
+continue it: the counter stays at 1 and the call is recorded as
+interrupted. Other command tests run the Responses provider against
 the runtime's loopback test server, which replays the codec's
 [fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
 an edit under approval rules across three requests, the model and usage

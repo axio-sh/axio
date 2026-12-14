@@ -174,11 +174,22 @@ struct Session {
 
 impl Session {
     fn start(workspace: &Workspace, script: Option<&Path>) -> Session {
+        Session::launch(workspace, script, &[], &[])
+    }
+
+    /// `axio` with these arguments and extra variables.
+    fn launch(
+        workspace: &Workspace,
+        script: Option<&Path>,
+        args: &[&str],
+        vars: &[(&str, &str)],
+    ) -> Session {
         let (master, slave) = open();
         let before = settings(&slave);
         let io = || Stdio::from(slave.try_clone().unwrap());
         let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
         command
+            .args(args)
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
             // A developer's own key, model or endpoint must never reach a test.
@@ -194,6 +205,7 @@ impl Session {
         if let Some(script) = script {
             command.env(SCRIPT, script);
         }
+        command.envs(vars.iter().copied());
         // SAFETY: setpgid is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -390,6 +402,9 @@ fn edit_script(workspace: &Workspace) -> PathBuf {
 const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
+
+#[path = "interactive/resume.rs"]
+mod resume;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {

@@ -120,6 +120,21 @@ pub(super) fn sync_directory(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The verified header of the log at `path` and when the log was last
+/// written, reading only its first line.
+pub(super) fn header(path: &Path) -> Option<(super::Header, std::time::SystemTime)> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = open(path, Access::Read).ok()?;
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let mut line = Vec::new();
+    BufReader::new(file.take(64 * 1024))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    super::format::parse(&line)
+        .header
+        .map(|header| (header, modified))
+}
+
 /// A fresh session id: milliseconds since the epoch, then 64 random bits.
 pub(super) fn new_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);

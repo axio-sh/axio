@@ -8,16 +8,24 @@ use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 mod ask;
 mod interactive;
 mod provider;
+mod session;
 mod stdio;
 
 const HELP: &str = "Axio
 
-Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
+Usage: axio [SESSION] | axio ask [OPTIONS] [PROMPT] | axio [demo | --help | --version]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. Otherwise it shows this help.
+the turn, and Ctrl+D or Ctrl+C twice exits. /branch goes back to before
+an earlier prompt to revise it. Otherwise it shows this help.
+
+SESSION chooses the session to record into, for axio and axio ask:
+  --continue       Continue the latest session in this folder
+  --session ID     Continue a session by its id, a unique start of it,
+                   or the path of its log
+  --new-session ID Start a session with this id, if it is unused
 
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
@@ -47,9 +55,29 @@ fn main() -> ExitCode {
     if first.as_ref().is_some_and(|command| command == "ask") {
         return ask::main(args).into();
     }
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if first.as_ref().is_some_and(|flag| {
+        flag.to_str()
+            .and_then(|flag| flag.split('=').next())
+            .is_some_and(|flag| ["--continue", "--session", "--new-session"].contains(&flag))
+    }) {
+        let choice = match session::parse(first.into_iter().chain(args)) {
+            Ok(choice) => choice,
+            Err(message) => return report(2, &message).into(),
+        };
+        if !terminal {
+            return report(
+                2,
+                "An interactive session needs a terminal. To continue a session without one, \
+                 use the same flag with axio ask and a prompt.",
+            )
+            .into();
+        }
+        return interactive::main(choice).into();
+    }
     let text = match (first, args.next()) {
-        (None, None) if io::stdin().is_terminal() && io::stdout().is_terminal() => {
-            return interactive::main().into();
+        (None, None) if terminal => {
+            return interactive::main(session::Choice::New).into();
         }
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,
