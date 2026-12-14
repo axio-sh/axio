@@ -16,13 +16,10 @@ use axio_runtime::shell::{self, Environment, Shell};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
+use crate::provider::{self, Provider};
 use crate::{report, stdio};
 
 mod json;
-pub(crate) mod script;
-
-const NO_MODEL: &str =
-    "No model is configured. Set up a provider and model before running axio ask.";
 
 /// The tools a rule may name.
 const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
@@ -42,6 +39,7 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 struct Options {
     help: bool,
     json: bool,
+    model: Option<String>,
     rules: Vec<Rule>,
     prompt: Option<String>,
 }
@@ -51,6 +49,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut options = Options {
         help: false,
         json: false,
+        model: None,
         rules: Vec::new(),
         prompt: None,
     };
@@ -77,9 +76,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     options.json = true;
                     continue;
                 }
-                "--allow" => Decision::Allow,
-                "--ask" => Decision::Ask,
-                "--deny" => Decision::Deny,
+                "--model" => None,
+                "--allow" => Some(Decision::Allow),
+                "--ask" => Some(Decision::Ask),
+                "--deny" => Some(Decision::Deny),
                 _ => return Err(unsupported()),
             };
             let value = match inline {
@@ -87,8 +87,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                 None => match args.next().map(OsString::into_string) {
                     Some(Ok(value)) => value,
                     Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                    None if decision.is_none() => return Err(format!("{flag} needs a model id.")),
                     None => return Err(format!("{flag} needs a rule, such as edit_file.")),
                 },
+            };
+            let Some(decision) = decision else {
+                options.model = Some(value);
+                continue;
             };
             let rule = Rule::parse(decision, &value)
                 .map_err(|problem| format!("Invalid {flag} rule: {problem}."))?;
@@ -135,9 +140,8 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(message) => return report(2, &message),
     };
     // Nothing else is read or created until a model is set up.
-    let replies = match script::load() {
-        Ok(Some(replies)) => replies,
-        Ok(None) => return report(2, NO_MODEL),
+    let provider = match provider::choose(options.model.as_deref()) {
+        Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
     let store = match Store::locate() {
@@ -190,7 +194,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         shell: Shell::new(files.root(), Environment::inherit(&[])),
         files,
         runtime,
-        replies,
+        provider: provider.session(session.id()),
     };
     run.execute(turn, &token, &prompt, options.json, session)
 }
@@ -200,7 +204,7 @@ struct Run {
     files: Files,
     shell: Shell,
     runtime: Runtime,
-    replies: script::Replies,
+    provider: Provider,
 }
 
 /// A call the rules did not let run.
@@ -258,19 +262,11 @@ impl Run {
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
-        let mut missing = None;
-        let replies = &self.replies;
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
-            |request, stream| match replies.get(request.step as usize - 1) {
-                Some(steps) => axio_core::script::play(steps, stream),
-                None => {
-                    missing = Some(request.step);
-                    Err(Stop::Provider)
-                }
-            },
+            |request, stream| self.provider.step(&self.runtime, request, stream),
             |batch| {
                 answer(
                     batch,
@@ -299,10 +295,10 @@ impl Run {
 
         let (mut code, message) = match ended.outcome {
             Ok(()) => (0, None),
-            Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, missing))),
+            Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, &self.provider))),
             Err(Stop::Output) if host.out.broken => (1, None),
             Err(Stop::Output) if host.session_error.is_some() => (1, None),
-            Err(stop) => (1, Some(stopped(stop, missing))),
+            Err(stop) => (1, Some(stopped(stop, &self.provider))),
         };
         let mut error = message.clone();
         if let Some(problem) = &host.session_error {
@@ -320,7 +316,13 @@ impl Run {
             stdio::diagnostic(message);
         }
         if json && !host.out.broken {
-            let result = host.result(ended.outcome, ended.steps, code, error.as_deref());
+            let result = host.result(
+                ended.outcome,
+                ended.steps,
+                code,
+                error.as_deref(),
+                &self.provider,
+            );
             let mut bytes = std::mem::take(&mut host.out.held);
             bytes.extend_from_slice(result.to_string().as_bytes());
             bytes.push(b'\n');
@@ -336,16 +338,14 @@ impl Run {
     }
 }
 
-/// Why a turn stopped, for the user. `missing` is the request the script
-/// had no reply for.
-pub(crate) fn stopped(stop: Stop, missing: Option<u32>) -> String {
+/// Why a turn stopped, for the user.
+pub(crate) fn stopped(stop: Stop, provider: &Provider) -> String {
     match stop {
         Stop::Cancelled => "Interrupted.".into(),
         Stop::Output => "Could not write the response.".into(),
-        Stop::Provider => match missing {
-            Some(step) => format!("The script has no reply for request {step}."),
-            None => "Provider failed.".into(),
-        },
+        Stop::Provider => provider
+            .failure()
+            .unwrap_or_else(|| "Provider failed.".into()),
         Stop::StepLimit => format!(
             "Reached the step limit of {STEP_LIMIT} requests; the last reply still called tools."
         ),
@@ -557,6 +557,7 @@ impl Host<'_> {
         steps: u32,
         code: u8,
         error: Option<&str>,
+        provider: &Provider,
     ) -> Value {
         let calls: Vec<Value> = self
             .calls
@@ -605,9 +606,9 @@ impl Host<'_> {
             "tool_calls": calls,
             "refusals": refusals,
             "session": self.session.id(),
-            "provider": "script",
-            "model": null,
-            "usage": null,
+            "provider": provider.name(),
+            "model": provider.model(),
+            "usage": provider.usage().map(json::usage),
         })
     }
 }

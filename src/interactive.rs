@@ -26,8 +26,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use axio_core::Stop;
 use axio_core::permission::Rules;
-use axio_core::{Request, Stop, Stream};
 use axio_runtime::files::Files;
 use axio_runtime::session::Store;
 use axio_runtime::shell::{Environment, Shell};
@@ -37,7 +37,7 @@ use axio_term::{
     KeyCode, Modifiers, Notice, Outcome, Size, Span, Style, Terminal, Transcript, Work,
 };
 
-use crate::ask::script::{self, Replies};
+use crate::provider::{self, Provider};
 use crate::{report, stdio};
 
 mod wording;
@@ -46,8 +46,8 @@ mod worker;
 use wording::Shade;
 use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
 
-const NO_MODEL: &str =
-    "No model is configured. Set up a provider and model to send prompts. Ctrl+D exits.";
+const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL and put an API key in \
+                        OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 /// How often the loop wakes without input, to notice a resize, a resume
@@ -64,24 +64,6 @@ const DIM: Style = Style::PLAIN.dim();
 const ADDED: Style = Style::PLAIN.fg(Colour::Green);
 const REMOVED: Style = Style::PLAIN.fg(Colour::Red);
 const CHOSEN: Style = Style::PLAIN.reverse();
-
-/// The model each turn talks to. Until a provider can be configured it is
-/// the development script, as in `axio ask`; switching providers changes
-/// this type, [`provider`] and [`respond`] only.
-type Provider = Replies;
-
-/// The configured provider, or `None` when there is none.
-fn provider() -> Result<Option<Provider>, String> {
-    script::load()
-}
-
-/// Answers one request of a turn.
-fn respond(provider: &Provider, request: &Request, stream: &mut Stream<'_>) -> Result<(), Stop> {
-    match provider.get(request.step as usize - 1) {
-        Some(steps) => axio_core::script::play(steps, stream),
-        None => Err(Stop::Provider),
-    }
-}
 
 /// What the interface thread waits for.
 enum Message {
@@ -100,7 +82,7 @@ struct Model {
 enum Backend {
     /// No model is configured.
     None,
-    Ready(Model),
+    Ready(Box<Model>),
     Started {
         jobs: Sender<Job>,
         thread: JoinHandle<()>,
@@ -125,9 +107,10 @@ pub(crate) fn main() -> u8 {
     if caps.plain {
         return report(2, DUMB);
     }
-    // Nothing is read or created until a model is set up.
-    let backend = match provider() {
-        Ok(Some(provider)) => {
+    // Nothing is read or created until a model is set up. The provider is
+    // chosen as `axio ask` chooses it, without a flag.
+    let backend = match provider::choose(None) {
+        Ok(provider) => {
             let store = match Store::locate() {
                 Ok(store) => store,
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -144,13 +127,13 @@ pub(crate) fn main() -> u8 {
                 Ok(files) => files,
                 Err(_) => return report(1, "Could not open the working directory."),
             };
-            Backend::Ready(Model {
+            Backend::Ready(Box::new(Model {
                 provider,
                 store,
                 files,
-            })
+            }))
         }
-        Ok(None) => Backend::None,
+        Err(message) if message == provider::NO_MODEL => Backend::None,
         Err(message) => return report(2, &message),
     };
     let terminal = match Terminal::enter() {
@@ -378,7 +361,7 @@ impl Session {
         }
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         let started = match backend {
-            Backend::Ready(model) => self.start(model),
+            Backend::Ready(model) => self.start(*model),
             Backend::Started { jobs, thread } => Ok((jobs, thread)),
             Backend::None => Err(NO_MODEL.to_owned()),
             Backend::Broken(problem) => Err(problem),
@@ -432,6 +415,7 @@ impl Session {
         let session = store
             .create(&workspace)
             .map_err(|error| format!("Could not start a session: {error}."))?;
+        let provider = provider.session(session.id());
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
         let (jobs, receiver) = mpsc::channel();

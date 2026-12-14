@@ -126,12 +126,17 @@ live is part of the open data-location decision under
   3. Every variable appears in the reference generated from the schema.
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Partially implemented: statement 2 holds
-  for the two variables `axio ask` reads. A relative `AXIO_DIR`, or an
-  `AXIO_DEV_SCRIPT` that does not name a readable script, stops the run
-  with exit code 2 and a message naming the variable and the expected
-  form. The settings schema and its reference (statements 1 and 3) are
-  later work. Evidence: `tests/cli.rs`
-  `invalid_settings_from_the_environment_exit_2_and_name_the_variable` ·
+  for the four variables `axio ask` reads, all working names. A relative
+  `AXIO_DIR`, an `AXIO_DEV_SCRIPT` that does not name a readable script,
+  an `AXIO_MODEL` that is not a model id and an `AXIO_OPENAI_ENDPOINT`
+  the provider refuses each stop the run with exit code 2 and a message
+  naming the variable and the expected form. Statement 1 holds for
+  `AXIO_MODEL`, which chooses the model for one process when no
+  `--model` flag does. The settings schema and its reference (statement
+  3) are later work. Evidence: `tests/cli.rs`
+  `invalid_settings_from_the_environment_exit_2_and_name_the_variable`,
+  `invalid_provider_settings_exit_2_and_name_the_setting` and
+  `the_json_result_names_the_model_and_sums_its_usage` ·
   **Docs.** [Headless tasks](../architecture.md#headless-tasks)
 
 ## CFG-006 · Settings validation with suggestions

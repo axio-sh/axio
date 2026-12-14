@@ -18,7 +18,7 @@ permission modes keep working names until the first terminal release.
 | AUT-002 | Stable exit codes | ✓ | 06 | Partially implemented |
 | AUT-003 | Several prompts in one invocation |  | 13 | Deferred |
 | AUT-004 | Attach files and images from the command line | ✓ | 08 | Planned |
-| AUT-005 | Per-run setting overrides |  | 07 | Planned |
+| AUT-005 | Per-run setting overrides |  | 07 | Partially implemented |
 | AUT-006 | Headless runs never wait for input | ✓ | 04 | Implemented |
 | AUT-007 | Structured JSON result | ✓ | 04 | Implemented |
 | AUT-008 | JSON Lines event stream | ✓ | 04 | Partially implemented |
@@ -81,9 +81,12 @@ permission modes keep working names until the first terminal release.
   4. A closed stdout ends the run quietly with exit code 1.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Implemented for `axio ask` with the
-  development-only scripted provider; output does not yet adapt to a
-  terminal on stdout. Evidence: `tests/cli.rs`
+  development-only scripted provider and with the OpenAI Responses
+  provider, tested against a loopback server; output does not yet adapt
+  to a terminal on stdout. Evidence: `tests/cli.rs`
   `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
+  `ask_edits_a_file_through_the_responses_provider_under_its_rules`
+  (statements 1 and 2),
   `ask_runs_a_task_that_its_rules_allow` and
   `ask_refuses_actions_outside_the_rules_and_says_why` (2),
   `ask_refuses_unusable_prompts_without_echoing_them` (3) and
@@ -118,9 +121,12 @@ permission modes keep working names until the first terminal release.
   `ask_stops_quietly_on_a_closed_pipe` for 1,
   `unsupported_input_fails_without_echoing_it` and
   `ask_refuses_unusable_prompts_without_echoing_them` for 2,
-  `interrupting_a_command_stops_its_process_tree_and_still_reports` for
-  130, and `no_arguments_without_a_terminal_and_help_show_the_same_usage`
-  for the codes in the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
+  `interrupting_a_command_stops_its_process_tree_and_still_reports` and
+  `interrupting_a_streaming_reply_exits_130_with_a_result` for 130,
+  `provider_errors_are_reported_in_one_line_with_exit_code_1` for
+  provider failures, and
+  `no_arguments_without_a_terminal_and_help_show_the_same_usage` for the
+  codes in the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
   for 130).
   · **Docs.** [Interruption](../architecture.md#interruption)
 
@@ -172,7 +178,14 @@ permission modes keep working names until the first terminal release.
   2. An unknown setting name is refused with exit code 2 and the closest
      valid name.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 07 · **Status.** Partially implemented: `axio ask --model`
+  (a working name) chooses the model for one run, over `AXIO_MODEL`.
+  No settings file exists yet to stay unchanged, and other settings and
+  the closest-name hint (statement 2) wait for the settings schema.
+  Evidence: `tests/cli.rs`
+  `the_json_result_names_the_model_and_sums_its_usage` · **Docs.**
+  [Configuration](../target-architecture.md#configuration),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## AUT-006 · Headless runs never wait for input
 
@@ -191,13 +204,14 @@ permission modes keep working names until the first terminal release.
      and the refusal with its reason is in the output.
   3. No headless run reads from the terminal device.
 - **Verification.** Scripted provider fixture
-- **Stage.** 04 · **Status.** Implemented. With no model configured,
-  `axio ask` prints one line naming what to set up; no setup command
-  exists yet for it to name. Calls the approval rules do not allow are
+- **Stage.** 04 · **Status.** Implemented. With no model configured, or
+  a model but no usable key, `axio ask` prints one line naming what to
+  set up; no setup command exists yet for it to name. Calls the approval rules do not allow are
   refused with their reason, in the model's tool result and on stderr.
   With no prompt argument and a terminal on stdin, it exits 2 instead of
   reading. Evidence: `tests/cli.rs`
-  `ask_without_a_model_prints_one_line_and_exits_2` (statement 1),
+  `ask_without_a_model_prints_one_line_and_exits_2` and
+  `ask_without_an_api_key_exits_2_before_reading_anything` (statement 1),
   `ask_refuses_actions_outside_the_rules_and_says_why` (2) and, on Linux
   and macOS, `ask_never_reads_a_terminal` (3) · **Docs.**
   [Launch and first run](../interaction.md#launch-and-first-run),
@@ -218,13 +232,19 @@ permission modes keep working names until the first terminal release.
      exiting 130.
   3. A refused action appears in the result's refusals with its reason.
 - **Verification.** Scripted provider fixture
-- **Stage.** 04 · **Status.** Implemented. `model` and `usage` are null
-  until a live provider exists, and `provider` is `script`. Evidence:
-  `tests/cli.rs` `json_events_are_keyed_by_item_and_end_with_a_result`
-  (statement 1), `interrupting_a_command_stops_its_process_tree_and_still_reports`
-  on Linux and macOS (2), `ask_refuses_actions_outside_the_rules_and_says_why`
+- **Stage.** 04 · **Status.** Implemented. With the Responses provider,
+  `provider` is `openai`, `model` is the model id and `usage` sums the
+  replies' token counts. With the development script, `provider` is
+  `script` and `model` and `usage` are null. Evidence: `tests/cli.rs`
+  `json_events_are_keyed_by_item_and_end_with_a_result` and
+  `the_json_result_names_the_model_and_sums_its_usage` (statement 1),
+  `interrupting_a_command_stops_its_process_tree_and_still_reports` and
+  `interrupting_a_streaming_reply_exits_130_with_a_result` on Linux and
+  macOS (2), `ask_refuses_actions_outside_the_rules_and_says_why`
   and `deny_rules_win_and_a_chain_needs_every_command_allowed` (3), and
-  `reaching_the_step_limit_is_reported_and_fails` for a failed run ·
+  `reaching_the_step_limit_is_reported_and_fails` and
+  `provider_errors_are_reported_in_one_line_with_exit_code_1` for a
+  failed run ·
   **Docs.** [Event stream](../architecture.md#event-stream)
 
 ## AUT-008 · JSON Lines event stream

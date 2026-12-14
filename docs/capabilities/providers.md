@@ -12,7 +12,7 @@ router is set out in
 | PRV-002 | Registry updates from a remote catalogue |  | 08 | Research required |
 | PRV-003 | Live model lists from provider endpoints |  | 08 | Planned |
 | PRV-004 | Interactive model picker | ✓ | 07 | Planned |
-| PRV-005 | Choose a model on the command line | ✓ | 07 | Planned |
+| PRV-005 | Choose a model on the command line | ✓ | 07 | Partially implemented |
 | PRV-006 | Saved default model | ✓ | 07 | Planned |
 | PRV-007 | Cycle through a short list of models |  | 13 | Planned |
 | PRV-008 | List models on the command line | ✓ | 07 | Planned |
@@ -48,7 +48,7 @@ router is set out in
 | PRV-038 | Deferred provider responses |  | 14 | Deferred |
 | PRV-039 | Image generation models |  | 14 | Deferred |
 | PRV-040 | Classifier and decision models |  | 14 | Deferred |
-| PRV-041 | API keys | ✓ | 07 | Planned |
+| PRV-041 | API keys | ✓ | 07 | Partially implemented |
 | PRV-042 | Credentials from environment references or helper commands |  | 08 | Planned |
 | PRV-043 | Sign-in and sign-out | ✓ | 07 | Planned |
 | PRV-044 | Secure credential storage | ✓ | 07 | Planned |
@@ -171,7 +171,16 @@ router is set out in
   3. A reasoning suffix the model does not support is clamped to the
      nearest level with a notice.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 07 · **Status.** Partially implemented: statement 1 holds
+  for `axio ask`, whose `--model` flag (a working name) passes an exact
+  id to the Responses provider, and `AXIO_MODEL` (a working name) does
+  the same without the flag. No registry exists, so partial matches,
+  providers and reasoning suffixes (statements 2 and 3) wait for
+  PRV-001. Evidence: `tests/cli.rs`
+  `the_json_result_names_the_model_and_sums_its_usage` and
+  `invalid_provider_settings_exit_2_and_name_the_setting` ·
+  **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## PRV-006 · Saved default model
 
@@ -401,9 +410,16 @@ router is set out in
   `runs_a_file_task_across_three_requests`,
   `cancels_during_name_lookup`,
   `cancels_while_waiting_for_the_response_head` and
-  `cancels_while_reading_the_body` ·
+  `cancels_while_reading_the_body`. `axio ask` runs the provider with a
+  configured model, and its command tests replay the same fixtures from
+  a loopback server: in `tests/cli.rs`,
+  `ask_edits_a_file_through_the_responses_provider_under_its_rules`,
+  `the_json_result_names_the_model_and_sums_its_usage`,
+  `provider_errors_are_reported_in_one_line_with_exit_code_1` and, on
+  Linux and macOS, `interrupting_a_streaming_reply_exits_130_with_a_result` ·
   **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec),
-  [Responses provider](../architecture.md#responses-provider)
+  [Responses provider](../architecture.md#responses-provider),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## PRV-018 · Chat Completions-compatible endpoints
 
@@ -778,7 +794,19 @@ router is set out in
      directory afterwards.
   4. Keys never appear in logs, events or diagnostics.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented: statement 2 holds
+  for OpenAI, whose key `axio ask` reads only from `OPENAI_API_KEY`, and
+  statement 4 holds for `axio ask`: a missing, unusable or rejected key
+  is reported without the key, and the key reaches only the
+  authorization header, never stdout, stderr, events or the session
+  log. Saved keys and keys passed for one run (statements 1 and 3) wait
+  for PRV-044. Evidence: `tests/cli.rs`
+  `ask_without_an_api_key_exits_2_before_reading_anything`,
+  `ask_edits_a_file_through_the_responses_provider_under_its_rules` and
+  `provider_errors_are_reported_in_one_line_with_exit_code_1`, and
+  `crates/axio-runtime/src/provider/tests.rs` · **Docs.**
+  [Launch and first run](../interaction.md#launch-and-first-run),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## PRV-042 · Credentials from environment references or helper commands
 

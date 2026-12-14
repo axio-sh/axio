@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{SCRIPT, Workspace, fixture, spawning, start};
+use super::{ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace, fixture, spawning, start};
 
 /// Bounds every wait for something the session should already be doing.
 const WATCHDOG: Duration = Duration::from_secs(20);
@@ -181,7 +181,11 @@ impl Session {
         command
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
+            // A developer's own key, model or endpoint must never reach a test.
             .env_remove(SCRIPT)
+            .env_remove(MODEL)
+            .env_remove(ENDPOINT)
+            .env_remove(KEY_VARIABLE)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -398,6 +402,9 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
             Command::new(env!("CARGO_BIN_EXE_axio"))
                 .current_dir(workspace.work())
                 .env("AXIO_DIR", workspace.data())
+                .env_remove(MODEL)
+                .env_remove(ENDPOINT)
+                .env_remove(KEY_VARIABLE)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)

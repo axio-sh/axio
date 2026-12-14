@@ -16,9 +16,10 @@ use axio_runtime::session::Writer;
 use axio_runtime::shell::Shell;
 use axio_runtime::{Cancel, Runtime};
 
+use super::Message;
 use super::wording::{self, Call, Shade};
-use super::{Message, Provider};
 use crate::ask;
+use crate::provider::Provider;
 
 /// What the model is told when the user declines a call.
 const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
@@ -164,20 +165,14 @@ impl Worker {
             tools,
         } = self;
         let out = tools.out.clone();
-        let mut missing = None;
+        let runtime = &*runtime;
         let mut problem = None;
         let mut ended = false;
         let result = turn.run_steps(
             &prompt,
             declared,
             STEP_LIMIT,
-            |request, stream| {
-                super::respond(provider, request, stream).inspect_err(|stop| {
-                    if *stop == Stop::Provider {
-                        missing = Some(request.step);
-                    }
-                })
-            },
+            |request, stream| provider.step(runtime, request, stream),
             |batch| tools.answer(batch, runtime),
             |event| {
                 if let Err(error) = session.record(event) {
@@ -207,7 +202,7 @@ impl Worker {
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
-            (None, Err(stop)) => Some(ask::stopped(stop, missing)),
+            (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
         (result.outcome, failure)
     }

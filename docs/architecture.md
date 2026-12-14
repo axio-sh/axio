@@ -11,8 +11,9 @@ the session store, the process door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
 terminal renderer. All five packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
-The CLI depends on Core and the runtime, not on the codec or the
-renderer yet. This page records what is built. The [target architecture](target-architecture.md)
+The CLI depends on Core and the runtime, and reaches the codec only
+through the runtime's Responses provider. It does not use the renderer
+yet. This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
 ## Data flow
@@ -166,7 +167,8 @@ transcript to the codec's input, sends one POST with `Runtime::fetch`
 and feeds each body chunk to a decoder, so items reach Core as they
 arrive. It returns at the terminal event and drops the response, which
 closes the connection. Usage per reply is kept on the provider, since
-Core has no place for it yet. The CLI does not offer it yet.
+Core has no place for it yet. `axio ask` runs it when a model is
+configured, as [Headless tasks](#headless-tasks) describes.
 
 - **Cancellation.** Core's stop token is bridged to the request's
   `Cancel`. The provider registers the wake before fetching and before
@@ -671,11 +673,14 @@ it streams, call rows, approvals and the turn's end.
 **Turns.** Each prompt is a turn of its own; no history crosses
 prompts yet. The session log is created at the first prompt that can
 run, and each prompt appends a prompt record and its turn's items and
-commits as `axio ask` does. Without a configured model the session
-opens, says so, and keeps a sent draft in the editor; nothing is
-created on disk. Until a provider can be configured the model is the
-`AXIO_DEV_SCRIPT` development script, and `provider` and `respond` in
-the session are the only code to change when one can. A draft sent
+commits as `axio ask` does. The provider comes from the same
+[entry point](../src/provider.rs) as for `axio ask`, without a model
+flag: the development script when one is named, otherwise the Responses
+provider for `AXIO_MODEL`, with the session id as its prompt cache key.
+Without a configured model the session opens, says so, and keeps a
+sent draft in the editor; nothing is created on disk. Any other
+provider setting it cannot use, such as a missing key, ends it before
+the terminal changes, with exit code 2, as `axio ask` does. A draft sent
 while Axio works, with Enter or Alt+Enter, waits in the live region as
 `queued` and is sent as the next prompt when the turn ends, because a
 turn cannot take steering yet. If the turn stops, the queued drafts
@@ -737,21 +742,37 @@ mode. With no prompt argument and a terminal on stdin, it exits 2
 instead of waiting for someone to type. Ctrl+C is registered before
 stdin is read.
 
-**Order.** Arguments come first, then the model, the data folder and the
-prompt. With no model configured, the run prints one stderr line and
-exits 2 before reading anything else. An unusable `AXIO_DIR` or script
-also exits 2 and names its variable. Once the prompt is accepted, the
+**Order.** Arguments come first, then the provider, the data folder and
+the prompt. With no model configured, or no usable key for it, the run
+prints one stderr line and exits 2 before reading anything else. An
+invalid model id or endpoint, or an unusable `AXIO_DIR` or script, also
+exits 2 and names its flag or variable without repeating the value. Once the prompt is accepted, the
 run creates a session, starts the runtime's I/O thread and runs
 `Turn::run_steps` in the current directory with the three file tools,
 the shell tool and Core's limit of 50 requests.
 
-**Provider.** No live provider exists yet. For development and tests,
-`AXIO_DEV_SCRIPT` names a [script file](../src/ask/script.rs) of
-replies, one per request, made of text and reasoning deltas, tool calls,
-pauses and failures. It replays the same replies whatever the prompt,
-and a request past the last reply fails the run. The variable and the
-scripted provider are temporary and go with `demo` before a public
-release. The [fixtures](../tests/fixtures/ask) are checked in.
+**Provider.** [One entry point](../src/provider.rs) chooses the
+provider for a turn, so every command that runs turns makes the same
+choice from the environment and an optional model flag.
+
+- **Script.** For development and tests, `AXIO_DEV_SCRIPT` names a
+  [script file](../src/provider/script.rs) of replies, one per request,
+  made of text and reasoning deltas, tool calls, pauses and failures.
+  It wins over any model. It replays the same replies whatever the
+  prompt, and a request past the last reply fails the run. The variable
+  and the scripted provider are temporary and go with `demo` before a
+  public release. The [fixtures](../tests/fixtures/ask) are checked in.
+- **Responses.** Otherwise `--model`, or `AXIO_MODEL` without the flag,
+  names a model, and the run uses the [Responses provider](#responses-provider)
+  with the key from `OPENAI_API_KEY`. Both names are working names. No
+  registry exists yet, so a model id is only checked for its form: 1 to
+  256 visible ASCII characters. `AXIO_OPENAI_ENDPOINT`, also a working
+  name, names a compatible server instead of the official endpoint,
+  under the provider's rule: HTTPS, or plain HTTP only to a loopback
+  address. Requests of one run send the session id as their prompt
+  cache key. Reasoning summaries are not requested, because nothing
+  records yet which models support them. The shell tool keeps the key
+  out of every command's environment.
 
 **Approvals.** Every call is checked against approval rules before it
 runs ([decision 6](decisions.md#6--default-approval-mode)).
@@ -800,12 +821,23 @@ are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
 stdout ends the run quietly with exit code 1.
 
-**Interruption and exit codes.** Ctrl+C cancels the turn. A running
-command and everything it started stop through the batch's stop token,
-and the runtime shuts down, with a 2-second grace, before the run
-reports. The run exits 130. Otherwise it exits 0 when the turn
-completes, 1 for a provider, tool, output, session or step-limit
-failure, and 2 for usage and input errors before the run starts.
+**Interruption and exit codes.** Ctrl+C cancels the turn. A request
+in flight is cancelled in any phase, including a streaming reply, whose
+connection is closed. A running command and everything it started stop
+through the batch's stop token, and the runtime shuts down, with a
+2-second grace, before the run reports. The run exits 130. Otherwise it
+exits 0 when the turn completes, 1 for a provider, tool, output, session
+or step-limit failure, and 2 for usage, setup and input errors before
+the run starts.
+
+**Provider failures.** A failed request ends the run with exit code 1
+and one stderr line, which is also the result's `error`. A rejected key
+(401 or 403) names `OPENAI_API_KEY`. A rate limit, a used-up quota, a
+too-long conversation, a rejected request, an overload and a server
+error each name their status, and say whether trying again later may
+help. Other failures, such as a lost connection or a broken stream,
+name their kind. No line holds the key, a header or the response
+body.
 
 **Session.** The run is recorded through the [session store](#session-log)
 with its prompt and every item, refusals included. A step that cannot
@@ -857,8 +889,9 @@ completes.
 | `tool_calls` | Each call's `call_id`, `name`, `status` and, when not run, `reason` |
 | `refusals` | Each refusal's `call_id`, `tool`, `decision` and `reason` |
 | `session` | The session id |
-| `provider` | `script` |
-| `model`, `usage` | null until a live provider exists |
+| `provider` | `openai` or `script` |
+| `model` | The model id, or null for the script |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` and `reasoning_tokens`, summed over the replies that reported usage. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
 
 Events are written as they happen. Once the turn has stopped, its last
 events and the result are written together within one second, and a
@@ -871,7 +904,16 @@ rules that allow it, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be
-gone afterwards. [Core's tests](../crates/axio-core/src/tests/permission.rs)
+gone afterwards. Other command tests run the Responses provider against
+the runtime's loopback test server, which replays the codec's
+[fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
+an edit under approval rules across three requests, the model and usage
+in the result, the session log of the turn, a missing key, an invalid
+model or endpoint, replies with status 401, 429 and 500 and, on Unix,
+Ctrl+C during a streaming reply. They check that the key reaches only
+the authorization header. Every command test removes `OPENAI_API_KEY`,
+`AXIO_MODEL` and `AXIO_OPENAI_ENDPOINT` from the child's environment,
+so a developer's own key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
 cover rule precedence, defaults, path patterns, chains and syntax that
 rules cannot check.
 
