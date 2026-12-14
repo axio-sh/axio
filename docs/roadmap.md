@@ -287,3 +287,19 @@ waits for the spending cap
 | 14 | [#39](https://github.com/axio-sh/axio/pull/39) | Layered settings with project trust |
 | 15 | [#40](https://github.com/axio-sh/axio/pull/40) | The Stage 07 task from start to finish as a fixture, with an interruption and a resume |
 | 16 | [#41](https://github.com/axio-sh/axio/pull/41) | The `demo` command removed; its scripted provider remains a regression fixture |
+
+### Ready for daily use
+
+The two weeks of use that complete Stage 07 need a session that
+behaves well after an interruption, trust that cannot drift and an easy
+way back into earlier work. These pull requests close the gaps the
+Stage 07 reviews found. Stage 08 starts after them. Its local
+Chat Completions servers wait on a decision about plain HTTP to
+localhost, and its live checks wait on the spending cap.
+
+| # | Pull request | Outcome | After |
+| ---: | --- | --- | --- |
+| 17 | `fix(session): keep read state across a resume` | A continued or forked session can edit an unchanged file the model read before the interruption, and an edit to a file changed since still fails as stale | — |
+| 18 | `fix(config): ask again when trusted project settings change` | Trust covers the settings that were trusted; a trust record or data folder others can write is refused; a damaged record or interrupted write leaves the folder untrusted, never trusted by mistake | — |
+| 19 | `feat(interactive): choose a session to resume` | The interactive session lists this folder's sessions to continue; the no-model notice names every supported provider's key; Ctrl+C stops a streaming Messages reply cleanly | — |
+| 20 | `fix(process): end a killed run's commands` | On Unix, no command Axio started keeps running after Axio itself is killed, matching the job objects on Windows | 17 |
