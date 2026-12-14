@@ -8,6 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[cfg(unix)]
+#[path = "cli/interactive.rs"]
+mod interactive;
+
 /// A new child holds copies of this process's descriptors until it runs
 /// its program. Tests start children while holding this lock, so a test
 /// that closes a pipe's reader under it knows no other child kept a copy.
@@ -22,10 +26,12 @@ fn start(command: &mut Command) -> Child {
     command.spawn().expect("start axio")
 }
 
+/// Runs `axio` with no terminal: stdin is empty and stdout a pipe.
 fn axio(args: &[&str]) -> Output {
     let child = start(
         Command::new(env!("CARGO_BIN_EXE_axio"))
             .args(args)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
@@ -45,13 +51,16 @@ fn version_matches_the_package() {
     }
 }
 
+/// With a terminal on both stdin and stdout, no arguments opens a
+/// session instead; the interactive tests cover that.
 #[test]
-fn no_arguments_and_help_show_the_same_usage() {
+fn no_arguments_without_a_terminal_and_help_show_the_same_usage() {
     let help = axio(&["--help"]);
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
     let usage = String::from_utf8_lossy(&help.stdout);
     assert!(usage.contains("--version"));
+    assert!(usage.contains("interactive session"));
     assert!(usage.contains("0 success, 1 failure, 2 usage or input error, 130 interrupted"));
     assert_eq!(axio(&[]), help);
     assert_eq!(axio(&["-h"]), help);

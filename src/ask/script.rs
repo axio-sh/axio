@@ -21,11 +21,11 @@ pub(super) const VARIABLE: &str = "AXIO_DEV_SCRIPT";
 
 const LIMIT: u64 = 1 << 20;
 
-pub(super) type Replies = Vec<Vec<Step>>;
+pub(crate) type Replies = Vec<Vec<Step>>;
 
 /// The replies of the script the variable names, or `None` when it is
 /// unset or empty.
-pub(super) fn load() -> Result<Option<Replies>, String> {
+pub(crate) fn load() -> Result<Option<Replies>, String> {
     let Some(path) = std::env::var_os(VARIABLE).filter(|path| !path.is_empty()) else {
         return Ok(None);
     };

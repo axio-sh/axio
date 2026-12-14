@@ -215,9 +215,13 @@ read-only. `edit_file` and `write_file` are mutating, so Core runs them
 one at a time in reply order. Relative paths resolve against the
 working directory and absolute paths are taken as they are. `locate`
 names the file a call would reach, following a final symbolic link, so
-a host can check the call before it runs. `axio ask` gives the current
-directory and checks every call against its
-[approval rules](#headless-tasks) first.
+a host can check the call before it runs. `preview` works out the change
+an edit or write call would make, checked as the call would be, and
+returns its counts, diff and the hash of the content it started from
+without writing anything, so a host can show it for approval and check
+that it still holds afterwards. `axio ask` gives the current directory
+and checks every call against its [approval rules](#headless-tasks)
+first; the [interactive session](#interactive-session) also asks.
 
 - **Read.** A UTF-8 file without NUL bytes, from a line offset, as
   numbered lines. A read stops at 2,000 lines or 64 KiB, whichever comes
@@ -455,8 +459,9 @@ in the terminal's normal screen, and reads keys into a prompt editor
 drawn below it. It depends on `unicode-width` and `unicode-segmentation`
 ([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator)),
 on `libc` for terminal settings and signals on Unix and on `windows-sys`
-for console modes on Windows, and on no other Axio package. Nothing
-links it yet. A host translates its events into a `Transcript`: the
+for console modes on Windows, and on no other Axio package. The
+[interactive session](#interactive-session) is its host. A host
+translates its events into a `Transcript`: the
 user's prompt, assistant text as it streams, activity rows, tool results
 and notices. Text is made terminal-safe as it arrives, so the transcript
 holds nothing untrusted.
@@ -549,7 +554,12 @@ allows no cleanup. One restore sequence, prepared before raw mode and
 starting with CAN to end any sequence a signal cut short, is written in
 a single write when the `Terminal` drops, on panic and on SIGTERM,
 SIGHUP, SIGINT and SIGQUIT, and the saved settings and descriptor flags
-go back. After a signal, its default action then runs. Handlers are
+go back. After a signal, its default action then runs. A signal that
+arrives while a restore is under way, on any thread, restores again in
+its handler rather than rely on the interrupted restore to finish, so
+the process never ends with the terminal raw; writing the sequence
+twice is harmless. If the terminal reads none of Axio's output, that
+write waits as any write to it would. Handlers are
 installed only for signals left at their default, and use only
 async-signal-safe calls on state prepared in advance. Ctrl+Z restores
 the terminal and stops the process; after `fg`, raw mode and the modes
@@ -570,7 +580,11 @@ byte inside a sequence ends it and counts as itself. Without the kitty
 protocol, a lone ESC becomes Esc when the host's 50 ms timer
 (`ESCAPE_TIMEOUT`) calls `timeout`. Pasted text is literal: carriage
 returns become line feeds and the sanitizer removes escape sequences and
-other controls.
+other controls. A paste whose end marker never arrives cannot hold
+input: it keeps at most 1 MiB, and Ctrl+C next to a 500 ms pause
+(`PASTE_TIMEOUT`, which `wait_for` reports) ends it, so the text so far
+is the paste and Ctrl+C counts as a key. A Ctrl+C inside a paste that
+keeps arriving stays pasted text.
 
 **Prompt editor.** `Editor` holds the draft as text, moving and deleting
 by grapheme cluster, word or line, with a kill ring that merges
@@ -595,11 +609,11 @@ so does every key in the 300 ms after a prompt opens, when Enter does
 nothing; `guarded` reports keys typed just before or after, so the
 prompt can say where they went.
 
-**Not built here.** Wiring the editor into interactive `axio`, history,
-pickers, requesting modifyOtherKeys and detecting tmux, terminal queries
-for synchronized output and colours, mode 2027, title and progress
-reports, and a pseudo-console test on Windows. Markdown, diffs, folding
-finished output and paced reveal are later work.
+**Not built here.** History, pickers, requesting modifyOtherKeys and
+detecting tmux, terminal queries for synchronized output and colours,
+mode 2027, title and progress reports, and a pseudo-console test on
+Windows. Markdown, word-level diff highlights, folding finished output
+and paced reveal are later work.
 
 **Verification.** Unit tests cover the [sanitizer](../crates/axio-term/src/sanitize.rs),
 [width and layout](../crates/axio-term/src/text.rs), the
@@ -633,6 +647,85 @@ the child reads and writes only the pseudo-terminal, in its own process
 group. Windows console modes are not yet covered by a test. The
 [allocation workloads](../crates/axio-term/tests/allocations.rs)
 `inline-render-60` and `inline-render-1000` join CI's counters.
+
+## Interactive session
+
+`axio` with no arguments opens [the session](../src/interactive.rs)
+when standard input and standard output are both terminals; otherwise
+it prints the usage, as `--help` does. It runs each prompt as a turn
+with the same engine, tools, default approval rules and session log as
+`axio ask`, and draws with `axio-term`. `TERM=dumb` is refused with a
+message pointing to `axio ask`, since plain mode has no editor yet.
+
+**Threads.** The interface thread owns the `Terminal`, renderer,
+transcript, `Control` and `Decoder`, and waits on one channel. An input
+thread reads standard input into that channel, so the 50 ms Esc timer
+and the 500 ms paste pause work the same on every platform. The loop
+also wakes every 250 ms to notice a resize, a resume after a stop and
+the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
+starts with the first prompt. It owns the file tools, whose ledger
+lasts the whole session, the shell tool, the runtime and the session
+writer, runs one turn at a time and sends owned updates back: text as
+it streams, call rows, approvals and the turn's end.
+
+**Turns.** Each prompt is a turn of its own; no history crosses
+prompts yet. The session log is created at the first prompt that can
+run, and each prompt appends a prompt record and its turn's items and
+commits as `axio ask` does. Without a configured model the session
+opens, says so, and keeps a sent draft in the editor; nothing is
+created on disk. Until a provider can be configured the model is the
+`AXIO_DEV_SCRIPT` development script, and `provider` and `respond` in
+the session are the only code to change when one can. A draft sent
+while Axio works, with Enter or Alt+Enter, waits in the live region as
+`queued` and is sent as the next prompt when the turn ends, because a
+turn cannot take steering yet. If the turn stops, the queued drafts
+return to the editor instead.
+
+**Approvals.** A call the rules allow runs. A denied call is refused
+as in `axio ask`. A call that needs approval waits for the user: the
+worker sends the approval and blocks until the interface answers or
+the turn stops. An edit or write is worked out first with
+`Files::preview`, which checks the call as the tool would and writes
+nothing, so a call that would fail fails without asking, and the
+approval shows `Edit notes.txt · +1 −1` with numbered diff rows. A
+command shows its full command line and working directory, and says
+that there is no sandbox. The answer is `Yes, once` or `No`, by `y`,
+`n`, arrows and Enter; Esc declines and Ctrl+C declines and stops the
+turn. `Control` keeps every key in the first 300 ms, and every paste,
+in the draft, and the approval says when keys went there. Yes reworks
+the preview and runs the call only if it is unchanged; otherwise the
+row says the file changed since the edit was proposed and nothing is
+written. A decline is recorded as a refused call whose output starts
+with `Declined`. A diff that does not fit beside the editor goes to the
+transcript whole before the approval opens. Session and project
+approval scopes, typed reasons for a decline and the full-screen review
+are not built.
+
+**Stopping.** Esc while a command runs cancels that command's process
+tree and the turn goes on: the model receives the result prefixed with
+`Stopped by the user`, and the row says `stopped by you after 1.2 s`.
+Ctrl+C stops the turn, which cancels the running command through the
+turn's stop token. Ctrl+D on an empty draft or Ctrl+C twice exits:
+the turn stops, the worker stops its commands with the same 2 s grace
+as `axio ask` and commits the session, and then the live region is
+erased, leaving the transcript in scrollback, and the terminal is
+restored. Exit waits at most 5 s for the worker. Ctrl+Z suspends.
+
+**Windows.** The session builds and lints for Windows and uses the same
+threads; console modes come from `Terminal`. It has not been run in a
+Windows console or tested there, and Ctrl+Z does not suspend.
+
+**Verification.** [Pseudo-terminal tests](../tests/cli/interactive.rs)
+run the built binary on Unix in its own process group on a new
+pseudo-terminal, with scripted replies, a private workspace and
+`AXIO_DIR` in a temporary folder. They type a prompt and read the
+answer, approve and decline an edit, show that a key in the guard
+window and a pasted `y` with Enter answer nothing, stop a running
+command with Esc and check that its child is gone, and exit with Ctrl+D
+and Ctrl+C twice. After each exit they compare the terminal's settings
+and modes with those before launch, and they read the session log. The
+[wording tests](../src/interactive/wording/tests.rs) cover each tool's
+running, done and approval sentences and the numbered diff rows.
 
 ## Headless tasks
 

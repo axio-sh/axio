@@ -119,8 +119,8 @@ permission modes keep working names until the first terminal release.
   `unsupported_input_fails_without_echoing_it` and
   `ask_refuses_unusable_prompts_without_echoing_them` for 2,
   `interrupting_a_command_stops_its_process_tree_and_still_reports` for
-  130, and `no_arguments_and_help_show_the_same_usage` for the codes in
-  the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
+  130, and `no_arguments_without_a_terminal_and_help_show_the_same_usage`
+  for the codes in the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
   for 130).
   · **Docs.** [Interruption](../architecture.md#interruption)
 
@@ -309,8 +309,12 @@ permission modes keep working names until the first terminal release.
      command.
 - **Verification.** Unit test
 - **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
-  hold on main. Evidence: `tests/cli.rs` (`version_matches_the_package`,
-  `no_arguments_and_help_show_the_same_usage`). · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+  hold on main; with a terminal on both stdin and stdout, no arguments
+  open the interactive session instead. Evidence: `tests/cli.rs`
+  (`version_matches_the_package`,
+  `no_arguments_without_a_terminal_and_help_show_the_same_usage`) and
+  `tests/cli/interactive.rs`
+  (`no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals`). · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## AUT-012 · Line-delimited JSON RPC mode
 

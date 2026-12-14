@@ -10,7 +10,7 @@ in the target architecture. The user-facing behaviour is in
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| SEC-001 | Approval prompts before sensitive actions | ✓ | 05 | Planned |
+| SEC-001 | Approval prompts before sensitive actions | ✓ | 05 | Partially implemented |
 | SEC-002 | Named permission modes | ✓ | 05 | Planned |
 | SEC-003 | Read-only mode |  | 05 | Planned |
 | SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Partially implemented |
@@ -72,7 +72,21 @@ in the target architecture. The user-facing behaviour is in
   4. A command prompt shows the command line, working directory and
      sandbox before any choice is accepted.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+- **Stage.** 05 · **Status.** Partially implemented: the interactive
+  session asks before every call the default rules do not allow, and
+  statements 2 to 4 hold there. Statement 1 holds except for a reason:
+  the model receives a refusal that starts with `Declined`, and no
+  reason can be typed yet. The approval is bound to the change it shows,
+  which is worked out again before the call runs, but not yet to a hash
+  of the policy. Only `Yes, once` and `No` exist; session and project
+  scopes, environment changes and protocol requests are not built, and
+  no sandbox exists, which the prompt says. Evidence:
+  `tests/cli/interactive.rs`
+  (`declining_an_edit_changes_nothing_and_tells_the_model`,
+  `a_file_that_changes_while_its_edit_waits_withdraws_the_approval`,
+  `stray_input_never_answers_an_approval`,
+  `escape_stops_a_running_command_and_the_turn_goes_on`).
+  · **Docs.** [Review and permission](../interaction.md#review-and-permission)
 
 ## SEC-002 · Named permission modes
 

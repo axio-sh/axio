@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -6,11 +6,17 @@ use axio_core::script::{self, Step};
 use axio_core::{Event, Item, Kind, Stop, Stream, Turn};
 
 mod ask;
+mod interactive;
 mod stdio;
 
 const HELP: &str = "Axio
 
 Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
+
+With no arguments, when stdin and stdout are both terminals, axio opens
+an interactive session: type a prompt and press Enter. It asks before
+changing files or running commands. Esc stops a command, Ctrl+C stops
+the turn, and Ctrl+D or Ctrl+C twice exits. Otherwise it shows this help.
 
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
@@ -39,6 +45,9 @@ fn main() -> ExitCode {
         return ask::main(args).into();
     }
     let text = match (first, args.next()) {
+        (None, None) if io::stdin().is_terminal() && io::stdout().is_terminal() => {
+            return interactive::main().into();
+        }
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,
         (Some(flag), None) if flag == "--version" || flag == "-V" => {

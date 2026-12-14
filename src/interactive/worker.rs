@@ -1,0 +1,451 @@
+//! The session's worker thread. It runs each prompt as a turn with the
+//! same engine, tools, rules and session records as `axio ask`, and asks
+//! the user where `ask` would refuse. It reports what happens to the
+//! interface thread as owned [`Update`]s.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use axio_core::permission::{Decision, Rules};
+use axio_core::{Batch, Event, Item, Kind, STEP_LIMIT, Stop, StopToken, Tool, Turn};
+use axio_runtime::files::{Files, Preview};
+use axio_runtime::session::Writer;
+use axio_runtime::shell::Shell;
+use axio_runtime::{Cancel, Runtime};
+
+use super::wording::{self, Call, Shade};
+use super::{Message, Provider};
+use crate::ask;
+
+/// What the model is told when the user declines a call.
+const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
+                        the same call again unless the user asks for it.";
+/// Lines of a failed or stopped command's result shown below its row.
+const RESULT_TAIL: usize = 5;
+
+/// A prompt to run as one turn.
+pub(super) struct Job {
+    pub(super) prompt: String,
+    pub(super) turn: Turn,
+}
+
+/// What the worker tells the interface.
+pub(super) enum Update {
+    /// Assistant text arrived; it starts a text block if none is open.
+    Text(String),
+    /// The assistant message ended.
+    TextEnd,
+    /// A command started; Esc stops it.
+    Started { key: u64, title: String },
+    /// A call ended, or was refused or declined, with text below its row.
+    Finished {
+        key: u64,
+        title: String,
+        failed: bool,
+        body: String,
+    },
+    /// A call waits for the user.
+    Approval(Approval),
+    /// The turn ended. `failure` says why, when it failed.
+    Ended {
+        outcome: Result<(), Stop>,
+        failure: Option<String>,
+    },
+    /// The worker stopped, after its commands and the session closed.
+    Closed {
+        lingering: bool,
+        failure: Option<String>,
+    },
+}
+
+/// A call that needs the user's approval.
+pub(super) struct Approval {
+    pub(super) title: String,
+    pub(super) rows: Vec<(String, Shade)>,
+    pub(super) reply: Sender<Answer>,
+}
+
+/// The user's answer to an approval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Answer {
+    Yes,
+    No,
+    /// The turn stopped, or the interface went away.
+    Stopped,
+}
+
+/// The command running now, which Esc stops while the turn goes on.
+#[derive(Default)]
+pub(super) struct Running {
+    cancel: Mutex<Option<Cancel>>,
+    stopped: AtomicBool,
+}
+
+impl Running {
+    /// Stops the running command, if there is one.
+    pub(super) fn stop(&self) {
+        let cancel = self.slot().take();
+        if let Some(cancel) = cancel {
+            self.stopped.store(true, Ordering::Release);
+            cancel.cancel();
+        }
+    }
+
+    fn begin(&self, cancel: Cancel) {
+        self.stopped.store(false, Ordering::Release);
+        *self.slot() = Some(cancel);
+    }
+
+    /// Ends the command and says whether the user stopped it.
+    fn end(&self) -> bool {
+        self.slot().take();
+        self.stopped.swap(false, Ordering::AcqRel)
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Cancel>> {
+        self.cancel.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Everything a turn needs, owned by the worker thread.
+pub(super) struct Worker {
+    pub(super) provider: Provider,
+    pub(super) session: Writer,
+    pub(super) runtime: Runtime,
+    pub(super) tools: Tools,
+}
+
+/// The executor's state, kept across turns so the file ledger guards
+/// later changes with earlier reads.
+pub(super) struct Tools {
+    pub(super) rules: Rules,
+    pub(super) files: Files,
+    pub(super) shell: Shell,
+    pub(super) running: Arc<Running>,
+    pub(super) out: Sender<Message>,
+    /// The key of the latest call's row.
+    pub(super) next: u64,
+}
+
+impl Worker {
+    /// Runs jobs until the interface closes the channel, then stops the
+    /// runtime's commands and commits the session.
+    pub(super) fn run(mut self, jobs: Receiver<Job>) {
+        let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
+        for job in jobs {
+            let (outcome, failure) = self.turn(job, &declared);
+            self.tools.send(Update::Ended { outcome, failure });
+        }
+        let failure = self
+            .session
+            .commit()
+            .err()
+            .map(|error| format!("Could not record the session: {error}."));
+        let lingering = self.runtime.shutdown(ask::SHUTDOWN_GRACE).is_err();
+        self.tools.send(Update::Closed { lingering, failure });
+    }
+
+    fn turn(&mut self, job: Job, declared: &[Tool]) -> (Result<(), Stop>, Option<String>) {
+        let Job { prompt, turn } = job;
+        if let Err(error) = self.session.prompt(&prompt) {
+            let stop = turn.reject();
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+            );
+        }
+        let Worker {
+            provider,
+            session,
+            runtime,
+            tools,
+        } = self;
+        let out = tools.out.clone();
+        let mut missing = None;
+        let mut problem = None;
+        let mut ended = false;
+        let result = turn.run_steps(
+            &prompt,
+            declared,
+            STEP_LIMIT,
+            |request, stream| {
+                super::respond(provider, request, stream).inspect_err(|stop| {
+                    if *stop == Stop::Provider {
+                        missing = Some(request.step);
+                    }
+                })
+            },
+            |batch| tools.answer(batch, runtime),
+            |event| {
+                if let Err(error) = session.record(event) {
+                    problem.get_or_insert_with(|| error.to_string());
+                }
+                ended |= matches!(event, Event::TurnEnded { .. });
+                show(&out, event);
+                // A step that cannot be recorded must not go on to run tools.
+                match problem {
+                    Some(_) => Err(io::Error::other("the session could not be recorded")),
+                    None => Ok(()),
+                }
+            },
+        );
+        if !ended {
+            // A turn stopped before it started reports no events.
+            let event = Event::TurnEnded {
+                outcome: result.outcome,
+            };
+            if let Err(error) = session.record(event) {
+                problem.get_or_insert_with(|| error.to_string());
+            }
+        }
+        if let Err(error) = session.commit() {
+            problem.get_or_insert_with(|| error.to_string());
+        }
+        let failure = match (problem, result.outcome) {
+            (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
+            (None, Ok(()) | Err(Stop::Cancelled)) => None,
+            (None, Err(stop)) => Some(ask::stopped(stop, missing)),
+        };
+        (result.outcome, failure)
+    }
+}
+
+/// Passes assistant text on as it streams.
+fn show(out: &Sender<Message>, event: Event<'_>) {
+    let update = match event {
+        Event::ItemDelta {
+            kind: Kind::Message,
+            delta,
+            ..
+        } => Update::Text(delta.to_owned()),
+        Event::ItemCompleted {
+            item: Item::Message { .. },
+            ..
+        } => Update::TextEnd,
+        _ => return,
+    };
+    let _ = out.send(Message::Worker(update));
+}
+
+impl Tools {
+    fn send(&self, update: Update) {
+        let _ = self.out.send(Message::Worker(update));
+    }
+
+    fn finish(&self, key: u64, title: String, failed: bool, body: String) {
+        self.send(Update::Finished {
+            key,
+            title,
+            failed,
+            body,
+        });
+    }
+
+    /// The executor: checks each call against the rules, asks the user
+    /// about calls that need approval and runs what is allowed.
+    fn answer(&mut self, batch: &mut Batch<'_>, runtime: &Runtime) -> Result<(), Stop> {
+        for index in 0..batch.calls().len() {
+            batch.check()?;
+            let call = batch.calls()[index];
+            let call = Call::new(call.call_id, call.name, call.arguments);
+            self.next += 1;
+            let key = self.next;
+            let verdict = match ask::gate(&self.rules, &self.files, &call.name, &call.arguments) {
+                Ok(verdict) => verdict,
+                // The path is unusable; the tool would fail the same way.
+                Err(failure) => {
+                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    batch.report(index, Err(failure))?;
+                    continue;
+                }
+            };
+            if verdict.decision == Decision::Deny {
+                let (_, model) = ask::refusal(&call.id, &call.name, &verdict);
+                let title = format!("Refused: {} · {}", wording::action(&call), verdict.reason);
+                self.finish(key, title, false, String::new());
+                batch.refuse(index, model)?;
+                continue;
+            }
+            // A change is worked out first, to show it and to fail early.
+            let preview = match self.files.preview(&call.name, &call.arguments) {
+                None => None,
+                Some(Ok(preview)) => Some(preview),
+                Some(Err(failure)) => {
+                    let failure = failure.to_string();
+                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    batch.report(index, Err(failure))?;
+                    continue;
+                }
+            };
+            if verdict.decision == Decision::Ask {
+                match self.ask(&batch.stop_token(), &call, preview.as_ref())? {
+                    Answer::Yes => {}
+                    Answer::No => {
+                        let title = format!("Declined: {}", wording::action(&call));
+                        self.finish(key, title, false, String::new());
+                        batch.refuse(index, DECLINED.into())?;
+                        continue;
+                    }
+                    Answer::Stopped => {
+                        batch.check()?;
+                        return Err(Stop::Cancelled);
+                    }
+                }
+                // The approval covers the change as shown and nothing else.
+                if let Some(shown) = &preview
+                    && self.files.preview(&call.name, &call.arguments) != Some(Ok(shown.clone()))
+                {
+                    self.finish(key, wording::withdrawn(&call), true, String::new());
+                    let message = format!(
+                        "{} changed after the user was shown this change, so nothing was \
+                         written. Read it again before changing it.",
+                        call.path()
+                    );
+                    batch.report(index, Err(message))?;
+                    continue;
+                }
+            }
+            if call.is_shell() {
+                self.command(batch, index, key, &call, runtime)?;
+            } else {
+                self.file(batch, index, key, &call, preview.as_ref())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows the call and waits for the user's answer, or for the turn to
+    /// stop.
+    fn ask(
+        &self,
+        token: &StopToken,
+        call: &Call,
+        preview: Option<&Preview>,
+    ) -> Result<Answer, Stop> {
+        let (reply, answers) = mpsc::channel();
+        let wake = reply.clone();
+        let _registration = token.register(move || {
+            let _ = wake.send(Answer::Stopped);
+        })?;
+        let mut rows = Vec::new();
+        if let Some(preview) = preview {
+            rows = wording::diff_rows(&preview.diff);
+        } else if call.is_shell() {
+            for line in call.command_lines() {
+                rows.push((format!("  {line}"), Shade::Context));
+            }
+            let dir = self.files.root().display();
+            rows.push((format!("in {dir}"), Shade::Path));
+            rows.push(("no sandbox".into(), Shade::Note));
+        }
+        let approval = Approval {
+            title: wording::proposal(call, preview),
+            rows,
+            reply,
+        };
+        if self
+            .out
+            .send(Message::Worker(Update::Approval(approval)))
+            .is_err()
+        {
+            return Ok(Answer::Stopped);
+        }
+        Ok(answers.recv().unwrap_or(Answer::Stopped))
+    }
+
+    /// Runs a command. Esc stops it through [`Running`] and the turn goes
+    /// on; stopping the turn stops it too.
+    fn command(
+        &self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+        runtime: &Runtime,
+    ) -> Result<(), Stop> {
+        let started = Instant::now();
+        self.send(Update::Started {
+            key,
+            title: wording::running(call),
+        });
+        let cancel = Cancel::new();
+        let registration = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        });
+        let registration = match registration {
+            Ok(registration) => registration,
+            Err(stop) => {
+                let title = wording::ran(call, started.elapsed(), false, true);
+                self.finish(key, title, false, String::new());
+                return Err(stop);
+            }
+        };
+        self.running.begin(cancel.clone());
+        let result = self.shell.run(runtime, &call.arguments, &cancel);
+        let by_user = self.running.end();
+        drop(registration);
+        let elapsed = started.elapsed();
+        let stopped = result.is_err() && (by_user || batch.check().is_err());
+        let (title, body) = match &result {
+            Ok(_) => (wording::ran(call, elapsed, true, false), String::new()),
+            Err(text) => (
+                wording::ran(call, elapsed, false, stopped),
+                wording::tail(text, RESULT_TAIL),
+            ),
+        };
+        self.finish(key, title, result.is_err() && !stopped, body);
+        let result = match result {
+            Err(text) if stopped && by_user => Err(format!("Stopped by the user. {text}")),
+            result => result,
+        };
+        batch.report(index, result)
+    }
+
+    /// Runs a file call and shows an applied change as its diff.
+    fn file(
+        &mut self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+        preview: Option<&Preview>,
+    ) -> Result<(), Stop> {
+        let result = match self.files.call(&call.name, &call.arguments) {
+            Some(result) => result.map_err(|failure| failure.to_string()),
+            None => Err(format!("{} is not a file tool.", call.name)),
+        };
+        match &result {
+            Ok(_) => {
+                let body = preview
+                    .map(|preview| fold(&preview.diff))
+                    .unwrap_or_default();
+                self.finish(key, wording::done(call, preview), false, body);
+            }
+            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
+        }
+        batch.report(index, result)
+    }
+}
+
+/// Rows of an applied diff shown in the transcript before it folds.
+const APPLIED_ROWS: usize = 20;
+
+/// An applied diff as transcript text, folded after [`APPLIED_ROWS`].
+fn fold(diff: &str) -> String {
+    let rows = wording::diff_rows(diff);
+    let mut text: Vec<&str> = rows
+        .iter()
+        .take(APPLIED_ROWS)
+        .map(|(row, _)| row.as_str())
+        .collect();
+    let more = rows.len().saturating_sub(APPLIED_ROWS);
+    let note = format!("… {more} more lines");
+    if more > 0 {
+        text.push(&note);
+    }
+    text.join("\n")
+}
