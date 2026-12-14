@@ -23,6 +23,12 @@
 //! misses is reported in [`Cleanup`], and the child stays owned until it
 //! is reaped. Nothing is detached.
 //!
+//! If Axio dies first, however it dies, every group still ends. On Unix
+//! each child registers its group, before it runs its program, with a
+//! watcher process that ends the groups it holds once Axio is gone. On
+//! Windows the system closes Axio's handle to each job, which kills every
+//! process in it.
+//!
 //! On Unix a descendant that starts a session or group of its own leaves
 //! the group and is not ended. Containment closes that gap later.
 
@@ -185,7 +191,6 @@ impl Spec {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        prepare(&mut command);
         command
     }
 }
@@ -410,12 +415,17 @@ async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handof
         )));
         return;
     }
+    let mut command = spec.command();
+    let ticket = match prepare(&mut command) {
+        Ok(ticket) => ticket,
+        Err(error) => return handoff.publish(Err(error)),
+    };
     let started = Instant::now();
-    let mut child = match spec.command().spawn() {
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return handoff.publish(Err(error)),
     };
-    let mut group = match Group::adopt(&child) {
+    let mut group = match Group::adopt(&child, ticket) {
         Ok(group) => group,
         Err(error) => {
             let _ = child.start_kill();

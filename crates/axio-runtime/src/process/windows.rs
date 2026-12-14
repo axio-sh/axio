@@ -30,8 +30,13 @@ use windows_sys::Win32::System::Threading::{
 /// The exit code of every process Axio ends.
 const ENDED: u32 = 1;
 
-pub(super) fn prepare(command: &mut Command) {
+/// Nothing to register: the job kills every process in it when its last
+/// handle closes, which the system does when Axio exits, however it exits.
+pub(super) struct Ticket;
+
+pub(super) fn prepare(command: &mut Command) -> io::Result<Ticket> {
     command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+    Ok(Ticket)
 }
 
 /// A job object that holds the child and every process it starts.
@@ -45,7 +50,7 @@ unsafe impl Send for Group {}
 impl Group {
     /// Places the suspended child in a new job, then lets it run. On
     /// failure the caller must end the child, which has not run yet.
-    pub(super) fn adopt(child: &Child) -> io::Result<Group> {
+    pub(super) fn adopt(child: &Child, _: Ticket) -> io::Result<Group> {
         let process = child
             .raw_handle()
             .ok_or_else(|| io::Error::other("the child has no handle"))?;

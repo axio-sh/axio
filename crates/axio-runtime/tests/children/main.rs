@@ -6,3 +6,5 @@
 mod common;
 mod door;
 mod shell;
+#[cfg(unix)]
+mod watcher;

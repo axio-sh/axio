@@ -24,7 +24,9 @@
 //! The I/O thread also owns every child process, from start to reaping.
 //! Shutdown cuts each child's grace period short and waits for its process
 //! group or job to end. A child that never exits keeps the I/O thread
-//! running, and shutdown hands that thread back in [`Lingering`].
+//! running, and shutdown hands that thread back in [`Lingering`]. If the
+//! process dies before the I/O thread can end its children, the
+//! [process door](process) still ends them.
 
 use std::fmt;
 use std::io;
