@@ -114,6 +114,23 @@ def result(outcome="completed", stop=None, error=None, done=True):
                      "error": error, "tool_calls": calls}}
 
 
+def compacting(step, usd=None, outcome="compacted", error=None):
+    """An automatic compaction before request `step`, as `axio ask --json`
+    writes it: its start, its summary request's usage when that replied,
+    then its end."""
+    done = outcome == "compacted"
+    lines = [{"line": {"type": "compaction.started", "step": step, "automatic": True,
+                       "tokens": 2900, "threshold": 1350}}]
+    if usd is not None:
+        lines.append({"line": {"type": "step.usage", "step": step, "purpose": "compaction",
+                               "usage": None, "cost": {"usd": usd, "source": "estimate"}}})
+    lines.append({"line": {"type": "compaction.completed", "step": step, "automatic": True,
+                           "outcome": outcome, "reason": None, "items": 3 if done else 0,
+                           "before": 2900, "after": 1190 if done else None, "over": not done,
+                           "error": error}})
+    return lines
+
+
 STARTED = {"line": {"type": "turn.started", "version": 1, "experimental": True, "session": "s"}}
 PASSING = [STARTED, usage(1, 0.00094), {"edit": True}, usage(2, 0.000698), result()]
 
@@ -419,6 +436,55 @@ class Check(Folder):
         self.assertEqual(run["worst_case_usd"], Decimal("0.034"))
         self.assertIn("stopped once its replies cost $0.0080, past its allowance of $0.0060", out)
 
+    def test_a_compaction_request_counts_toward_the_spend_the_allowance_and_the_record(self):
+        # The summary request's usage comes before the request it shortened,
+        # and counts once, like any reply.
+        steps = [STARTED, usage(1, 0.00094), *compacting(2, 0.000072), {"edit": True},
+                 usage(2, 0.000698), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.00171")))
+        self.assertIn("openai fixture-model: passed in 3 replies. Counted $0.0018.", out)
+        steps = [STARTED, usage(1, 0.004), {"sleep": 0.05}, *compacting(2, 0.004), {"sleep": 30},
+                 usage(2, 0.004), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "0.006",
+                                    steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(1))
+        run = self.runs()[1]
+        # The reply, the summary request that reached the allowance, and the
+        # request that may have followed it.
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("stopped", Decimal("0.022")))
+        self.assertIn("stopped once its replies cost $0.0080, past its allowance of $0.0060", out)
+
+    def test_a_failed_compaction_counts_its_request_at_its_worst_case(self):
+        # A summary request that failed reported no usage, and the turn went
+        # ahead without compacting.
+        failed = compacting(2, outcome="failed", error="The provider failed: connection reset.")
+        steps = [STARTED, usage(1, 0.001), *failed, {"edit": True}, usage(2, 0.001), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.016")))
+        self.assertIn("passed in 2 replies, with a failed compaction request counted at its "
+                      "worst case. Counted $0.0160.", out)
+        # It counts toward the allowance too.
+        steps = [STARTED, usage(1, 0.001), *failed, {"sleep": 30}, usage(2, 0.001), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "0.01",
+                                    steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(1))
+        run = self.runs()[1]
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("stopped", Decimal("0.029")))
+        # An interrupted one ends the turn, which counts its request once.
+        steps = [STARTED, usage(1, 0.001), *compacting(2, outcome="interrupted"),
+                 result("interrupted", "cancelled")]
+        code, out, err = self.check("--provider", "openai", *FIXTURE,
+                                    runs=[{}, {}, {"steps": steps, "exit": 130}])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.runs()[2]["cost_usd"], Decimal("0.015"))
+
     def test_the_time_limit_stops_a_run(self):
         with mock.patch.object(live, "TIMEOUT", 0.3):
             code, out, err = self.check("--provider", "openai", *FIXTURE,
@@ -693,6 +759,59 @@ class EndToEnd(Folder):
             for key in (OPENAI_KEY, ANTHROPIC_KEY, OTHER_SECRET):
                 self.assertNotIn(key, request)
         self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+
+    def run_compacting(self, replies, *args):
+        """An OpenAI run whose task file is long enough that reading it
+        passes fixture-model's compaction threshold of 1,350 tokens, nine
+        tenths of its window less its output limit, so Axio compacts before
+        its second request."""
+        filler = "filler line\n" * 400
+        with mock.patch.object(live, "BEFORE", "one\n" + filler), \
+                mock.patch.object(live, "AFTER", "two\n" + filler):
+            return self.run_check({"/v1/responses": replies}, "--provider", "openai", *args)
+
+    def test_axio_compacts_within_the_bound_and_the_record_counts_the_summary(self):
+        names = ("read-call", "text", "edit-call", "answer")
+        code, out, err, requests = self.run_compacting(
+            [fixture("axio-openai", name) for name in names])
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        # The task's three replies at $0.002314, as above, and the summary
+        # request's 12 × 2 + 6 × 8 per million tokens, within the bound.
+        self.assertEqual((run["outcome"], run["cost_usd"], run["worst_case_usd"]),
+                         ("passed", Decimal("0.002386"), Decimal("0.078")))
+        self.assertIn("openai fixture-model: passed in 4 replies. Counted $0.0024.", out)
+        # The second request was the summary's, and the third carried it.
+        self.assertEqual(len(requests), 4)
+        summary, after = (json.loads(request.partition("\r\n\r\n")[2])
+                          for request in requests[1:3])
+        self.assertNotIn("tools", summary)
+        self.assertIn("## Ledger", summary["instructions"])
+        self.assertTrue(any(str(item.get("content")).startswith("Summary of earlier work")
+                            for item in after["input"]), after["input"])
+
+    def test_a_failed_compaction_counts_at_its_worst_case_and_the_task_goes_on(self):
+        # An empty stream fails the summary request.
+        replies = [fixture("axio-openai", "read-call"), b"", fixture("axio-openai", "edit-call"),
+                   fixture("axio-openai", "answer")]
+        code, out, err, requests = self.run_compacting(replies)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        # The three replies, and the failed request at its worst case.
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.016314")))
+        self.assertIn("with a failed compaction request counted at its worst case", out)
+        self.assertEqual(len(requests), 4)
+
+    def test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance(self):
+        replies = [fixture("axio-openai", name) for name in ("read-call", "text")]
+        code, out, err, requests = self.run_compacting(replies, "--allowance", "0.001")
+        self.assertEqual(code, 1)
+        [run] = self.runs()
+        # $0.00094 for the read, $0.000072 for the summary, which reaches the
+        # allowance, and the request after it at its worst case.
+        self.assertEqual((run["outcome"], run["cost_usd"], run["worst_case_usd"]),
+                         ("stopped", Decimal("0.015012"), Decimal("0.029")))
+        self.assertIn("stopped once its replies cost $0.0011, past its allowance of $0.0010", out)
 
     def test_axio_is_stopped_once_its_replies_cost_the_allowance(self):
         read = fixture("axio-openai", "read-call")

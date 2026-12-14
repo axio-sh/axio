@@ -96,6 +96,15 @@ names, such as `AXIO_DIR`, may change before the first release.
   model, is unknown rather than zero. Session logs record each reply's
   usage, so totals survive resume and compaction
   ([#49](https://github.com/axio-sh/axio/pull/49)).
+- Sessions compact on their own. Before a request whose context use is
+  over the model's threshold, nine tenths of the room a known model
+  leaves for input, Axio summarises older work first, including the
+  turn's own, and says so: as a row in the interactive session, on
+  `axio ask`'s stderr, or as `compaction.started` and
+  `compaction.completed` JSON events. A tool call always stays with its
+  result. `compaction.thresholds` in `user-settings.json` changes a
+  model's threshold, or gives one to an endpoint's model
+  ([#54](https://github.com/axio-sh/axio/pull/54)).
 - `just build` makes a release build stamped with its commit, which
   `axio --version` then shows. The README explains how to keep such an
   evaluation build apart from development checkouts, with its own
