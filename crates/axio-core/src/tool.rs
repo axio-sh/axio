@@ -69,6 +69,25 @@ impl Tool {
         self.effect
     }
 
+    /// The bytes of the declaration: its name, description and parameters
+    /// as compact JSON.
+    pub fn bytes(&self) -> usize {
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = Count(0);
+        // Writing a `Value` to a sink that never fails cannot fail.
+        let _ = serde_json::to_writer(&mut count, &self.parameters);
+        self.name.len() + self.description.len() + count.0
+    }
+
     /// Checks arguments against the parameters, naming the JSON pointer
     /// of each problem.
     pub fn validate(&self, arguments: &str) -> Result<(), String> {

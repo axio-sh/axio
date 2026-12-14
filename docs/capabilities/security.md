@@ -15,7 +15,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-003 | Read-only mode |  | 05 | Planned |
 | SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Partially implemented |
 | SEC-005 | Chaining-aware command rules | ✓ | 04 | Partially implemented |
-| SEC-006 | Remembered approvals with explicit scope | ✓ | 05 | Planned |
+| SEC-006 | Remembered approvals with explicit scope | ✓ | 05 | Partially implemented |
 | SEC-007 | Exact host allowlist for web fetch |  | 09 | Planned |
 | SEC-008 | Protected path write refusal |  | 04 | Partially implemented |
 | SEC-009 | Routine commands without asking, inside containment |  | 09 | Planned |
@@ -78,9 +78,11 @@ in the target architecture. The user-facing behaviour is in
   the model receives a refusal that starts with `Declined`, and no
   reason can be typed yet. The approval is bound to the change it shows,
   which is worked out again before the call runs, but not yet to a hash
-  of the policy. Only `Yes, once` and `No` exist; session and project
-  scopes, environment changes and protocol requests are not built, and
-  no sandbox exists, which the prompt says. Evidence:
+  of the policy. A command's prompt offers `Yes, once`, `Yes for this
+  session` ([SEC-006](#sec-006--remembered-approvals-with-explicit-scope))
+  and `No`; an edit's offers `Yes, once` and `No`. The project scope,
+  environment changes and protocol requests are not built, and no
+  sandbox exists, which the prompt says. Evidence:
   `tests/cli/interactive.rs`
   (`declining_an_edit_changes_nothing_and_tells_the_model`,
   `a_file_that_changes_while_its_edit_waits_withdraws_the_approval`,
@@ -150,17 +152,36 @@ in the target architecture. The user-facing behaviour is in
   4. A rule that does not parse is reported with its file and line, and
      the other rules still load.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Partially implemented: statement 1 holds.
-  Core's pure evaluator, `crates/axio-core/src/permission.rs`, decides
-  allow, ask and deny rules by tool and argument pattern, and `axio ask`
-  takes rules from `--allow`, `--ask` and `--deny` for one run. A flag
-  whose rule does not parse stops the run with exit code 2. Settings
-  files, project narrowing (statement 2), `/permissions` (3) and file
-  and line reporting (4) are later work. Evidence:
-  `crates/axio-core/src/tests/permission.rs`
-  `deny_wins_over_ask_and_ask_over_allow_in_any_order` and `tests/cli.rs`
-  `deny_rules_win_and_a_chain_needs_every_command_allowed` · **Docs.**
-  [Headless tasks](../architecture.md#headless-tasks)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1, 2
+  and 4 hold, and 3 in part. Core's pure evaluator,
+  `crates/axio-core/src/permission.rs`, decides allow, ask and deny rules
+  by tool and argument pattern. Rules come from the `permissions`
+  settings of every layer, and `axio ask` also takes them from `--allow`,
+  `--ask` and `--deny` for one run; a flag whose rule does not parse
+  stops the run with exit code 2. A project's allow rules are ignored
+  with a notice naming the file (2), and a rule that does not parse is
+  reported with its file and line while the others load (4). In the
+  interactive session, `/permissions` lists every rule that applies,
+  deny first, with its source (a flag, the user's settings, a trusted
+  project's settings or this session), and the project's rules that do
+  not apply and why. It is handled locally and never sent to the model.
+  Removing a rule there (3) is later work: Axio writes no settings file
+  yet ([CFG-009](configuration.md#cfg-009--safe-concurrent-settings-writes)).
+  Evidence: `crates/axio-core/src/tests/permission.rs`
+  `deny_wins_over_ask_and_ask_over_allow_in_any_order`, `tests/cli.rs`
+  `deny_rules_win_and_a_chain_needs_every_command_allowed`,
+  `crates/axio-runtime/src/settings/tests.rs`
+  `a_project_cannot_set_user_only_keys_and_one_notice_names_them` and
+  `invalid_values_are_reported_and_the_layer_below_applies`,
+  `tests/cli/settings.rs`
+  `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows`
+  and `a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on`,
+  `src/interactive/permissions/tests.rs`
+  `the_listing_names_each_rule_and_where_it_comes_from` and
+  `tests/cli/interactive/permissions.rs`
+  `permissions_lists_each_rule_and_its_source_and_never_reaches_the_model`
+  · **Docs.** [Headless tasks](../architecture.md#headless-tasks),
+  [Interactive session](../architecture.md#interactive-session)
 
 ## SEC-005 · Chaining-aware command rules
 
@@ -184,17 +205,30 @@ in the target architecture. The user-facing behaviour is in
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 4
   hold for POSIX command lines. A line is allowed only when each command
   in its chain matches an allow rule, and substitutions, subshells,
-  groups, compound commands and redirections to files always ask. Deny
-  rules judge each command of a chain and the whole of a line that
-  cannot be checked, but do not yet look inside `sh -c` or a
-  substitution (statement 2). The randomised comparison with a real
-  shell (3) and a parser for the Windows command interpreter, where any
-  special character asks, are later work. Evidence:
-  `crates/axio-core/src/tests/permission.rs`
+  groups, compound commands and redirections to files, including `>`,
+  `>>`, `>|`, `&>` and `2>file`, always ask. Duplicating or closing a
+  descriptor, such as `2>&1`, `1>&2` or `2>&-`, is not a redirection to
+  a file and does not ask by itself. A line that starts with `cd` and one
+  plain folder, then `&&`, needs no approval for the `cd` when the
+  folder, through any links, is inside the workspace; the commands
+  after it are judged as usual. A folder with an expansion, `..`, a
+  leading `-` or `~`, or a relative one while `CDPATH` is set, asks.
+  Pipes into filters, such as `| tail`, and variables set before a
+  command, such as `FOO=1 cmd`, need their own rule as before, pending
+  an owner decision. Deny rules judge each command of a chain and the
+  whole of a line that cannot be checked, but do not yet look inside
+  `sh -c` or a substitution (statement 2). The randomised comparison
+  with a real shell (3) and a parser for the Windows command
+  interpreter, where any special character asks, are later work.
+  Evidence: `crates/axio-core/src/tests/permission.rs`
   `an_allow_rule_covers_a_chain_only_when_every_command_matches`,
-  `syntax_the_rules_cannot_check_is_never_allowed` and
+  `syntax_the_rules_cannot_check_is_never_allowed`,
+  `duplicating_a_descriptor_is_not_a_redirection_to_a_file`,
+  `a_leading_cd_into_the_workspace_needs_no_approval`,
+  `pipes_into_filters_and_variable_prefixes_await_a_decision` and
   `the_windows_command_interpreter_allows_only_plain_command_lines`, and
   `tests/cli.rs` `deny_rules_win_and_a_chain_needs_every_command_allowed`
+  and `a_leading_cd_into_the_workspace_needs_no_rule_of_its_own`
   · **Docs.** [Headless tasks](../architecture.md#headless-tasks)
 
 ## SEC-006 · Remembered approvals with explicit scope
@@ -214,7 +248,27 @@ in the target architecture. The user-facing behaviour is in
      repository changes.
   4. Revoking a rule by id makes the next matching action ask again.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Review and permission](../interaction.md#review-and-permission)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 2
+  hold for commands in the interactive session. A command's prompt
+  offers `Yes for this session`, by `s` or the arrows, and lists what it
+  covers before any choice: each command of the line that no rule
+  decides, exactly as written, such as `cargo test`. The rules live in
+  memory, are never written to a file and never beat a deny or ask
+  rule. They last until the session exits or `/resume` leaves it, and a
+  new or resumed session, `axio --continue` included, starts with none.
+  `/permissions` lists them as this session's. A line that cannot be
+  checked, or that a rule asks about, offers no session choice, and
+  neither does an edit, which is approved once as shown. Project rules
+  stored in user settings (3) and revoking a rule by id (4) are later
+  work. Evidence: `tests/cli/interactive/permissions.rs`
+  (`a_command_approved_for_the_session_runs_again_without_asking`,
+  `only_the_session_choice_keeps_a_rule_and_only_for_commands`),
+  `src/interactive/permissions/tests.rs`
+  `approved_rules_are_exact_kept_once_and_never_beat_the_settings` and
+  `crates/axio-core/src/tests/permission.rs`
+  (`an_exact_rule_matches_only_the_command_as_written`,
+  `exact_rules_cover_each_command_that_no_rule_decides`) · **Docs.**
+  [Review and permission](../interaction.md#review-and-permission)
 
 ## SEC-007 · Exact host allowlist for web fetch
 
@@ -490,16 +544,29 @@ in the target architecture. The user-facing behaviour is in
   3. A link shows its real target next to its text.
 - **Verification.** Unit test; PTY script
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold for text drawn by the `axio-term` renderer, which removes escape
-  sequences even when a delta splits them. The CLI does not use it yet,
-  so headless output is not covered, and Axio adds no links of its own,
-  so statement 3 waits. Evidence: `crates/axio-term/src/sanitize.rs`
+  hold for text the interactive session draws with the `axio-term`
+  renderer, and for `axio ask`, which passes answer text bound for a
+  terminal and every stderr line through the same sanitiser. It removes
+  escape sequences even when a delta splits them. An answer redirected
+  to a file or a pipe keeps the model's bytes, so a saved answer is what
+  the model wrote. The `--json` stream escapes C1 and bidirectional
+  controls as JSON escapes C0 controls, so no line carries one raw. Axio
+  adds no links of its own, so statement 3 waits. Evidence:
+  `crates/axio-term/src/sanitize.rs`
   (`clipboard_title_and_link_sequences_leave_no_escape_byte`,
   `a_sequence_split_across_pieces_is_removed_whole`,
-  `bidirectional_controls_are_shown_escaped`) and
+  `bidirectional_controls_are_shown_escaped`),
   `crates/axio-term/tests/replay.rs` (`hostile`, where the emulator
-  sees no title, clipboard or link). · **Docs.** [Showing work](../interaction.md#showing-work),
-  [Inline renderer](../architecture.md#inline-renderer)
+  sees no title, clipboard or link), `tests/cli/controls.rs`
+  (`an_answer_on_a_terminal_loses_escape_sequences_and_controls`,
+  `a_sequence_left_open_on_a_terminal_ends_with_its_message`,
+  `diagnostics_lose_escape_sequences_from_model_text`,
+  `json_escapes_every_control_and_keeps_the_text` and
+  `a_redirected_answer_keeps_the_model_bytes`) and `src/ask/json.rs`
+  (`a_line_escapes_c1_and_bidirectional_controls_and_keeps_every_value`).
+  · **Docs.** [Showing work](../interaction.md#showing-work),
+  [Inline renderer](../architecture.md#inline-renderer),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## SEC-019 · Redact credentials from outputs
 

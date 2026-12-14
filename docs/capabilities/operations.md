@@ -90,7 +90,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   starts reading Markdown. Statement 6: the `classify` and `check` jobs
   run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
   cover what counts as full platform evidence, its cross-checks against
-  the API and runner logs, the image comparison, documentation on top
+  the API and runner logs, jobs carried over from an earlier attempt
+  when failed jobs are re-run, the image comparison, documentation on top
   of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
@@ -812,10 +813,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
   Statements 1 to 5 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
-  its development endpoints. Evidence: in `scripts/test_live.py`,
+  its development endpoints. Statements 3 and 4 hold with automatic
+  compaction too: a summary request's usage counts toward the allowance
+  and the record, and one that failed counts at its worst case.
+  Evidence: in `scripts/test_live.py`,
   `test_a_dry_run_spends_nothing`,
   `test_a_request_costs_at_most_its_largest_input_and_output_at_the_dearest_rates`,
-  `test_a_run_costs_at_most_its_allowance_and_two_requests_or_the_step_limit`,
+  `test_a_run_costs_at_most_its_allowance_and_two_requests`,
   `test_the_limits_match_axio`,
   `test_refuses_when_the_worst_case_exceeds_what_is_left`,
   `test_only_runs_started_this_calendar_month_count`,
@@ -826,7 +830,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_the_run_is_recorded_at_its_worst_case_before_axio_starts`,
   `test_a_crash_leaves_the_run_counted_at_its_worst_case`,
   `test_a_run_cut_off_mid_reply_counts_that_request_at_its_worst_case`,
-  `test_axio_does_the_task_with_each_provider_at_its_estimated_cost` and
+  `test_axio_does_the_task_with_each_provider_at_its_estimated_cost`,
+  `test_a_compaction_request_counts_toward_the_spend_the_allowance_and_the_record`,
+  `test_a_failed_compaction_counts_its_request_at_its_worst_case`,
+  `test_axio_compacts_within_the_bound_and_the_record_counts_the_summary`,
+  `test_a_failed_compaction_counts_at_its_worst_case_and_the_task_goes_on`,
+  `test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance` and
   `test_each_provider_gets_only_its_own_key_and_no_key_is_shown` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)

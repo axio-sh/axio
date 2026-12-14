@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::tools::read_tool;
 use crate::script::{self, Step};
 use crate::summary::{self, SECTIONS};
-use crate::{Entry, History, Item, Prompt, Request, Status, Stop};
+use crate::{Entry, History, Item, Measure, Prompt, Request, Status, Stop};
 
 fn prompt(text: &str) -> Entry {
     Entry::Prompt(text.into())
@@ -369,4 +369,177 @@ fn the_summary_request_is_bounded() {
     // The newest entries are the ones kept.
     assert!(request.contains("Prompt 1999 "));
     assert!(request.contains("earlier entries omitted"));
+}
+
+fn items(entries: &[Entry]) -> Vec<Item> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Item(item) => item.clone(),
+            other => panic!("not an item: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_estimate_is_a_token_for_every_three_bytes_within_stated_bounds() {
+    assert_eq!(Measure::estimate(0), 0);
+    assert_eq!(Measure::estimate(1), 1);
+    assert_eq!(Measure::estimate(3), 1);
+    assert_eq!(Measure::estimate(4), 2);
+    for bytes in [1, 2, 3, 4, 299, 300, 301, 4_096, 65_536, 1 << 20] {
+        let estimate = Measure::estimate(bytes);
+        let bytes = bytes as u64;
+        // Every token covers at least one byte, so text never has more
+        // tokens than bytes: the estimate is at most three times too low.
+        assert!(estimate * 3 >= bytes, "{bytes}");
+        assert!(estimate <= bytes, "{bytes}");
+        // Text at four bytes a token, as prose often is, has a quarter as
+        // many tokens as bytes: the estimate is at most a third too high,
+        // plus one for rounding.
+        assert!(estimate * 3 <= bytes + 2, "{bytes}");
+        assert!(estimate <= bytes.div_ceil(4) * 4 / 3 + 1, "{bytes}");
+    }
+}
+
+#[test]
+fn a_whole_request_is_estimated_from_its_instructions_tools_and_conversation() {
+    let tools = [read_tool()];
+    let earlier = [prompt("First"), message("Done first.")];
+    let empty = Measure::estimated("", &[], &[], "", 0);
+    assert_eq!(empty.tokens(&[]), 0);
+    let measure = Measure::estimated("Be brief.", &tools, &earlier, "Second", 0);
+    let declared = serde_json::to_string(tools[0].parameters()).unwrap().len()
+        + "read_file".len()
+        + "Read a file.".len();
+    let bytes = "Be brief.".len() + declared + "First".len() + "Done first.".len() + "Second".len();
+    assert_eq!(measure.tokens(&[]), Measure::estimate(bytes));
+}
+
+#[test]
+fn context_use_is_the_last_reported_count_plus_an_estimate_for_what_followed() {
+    let turn = items(&[
+        call("a", r#"{"path":"a.txt"}"#),
+        result("a", &"a".repeat(300)),
+        message("Reading b."),
+        call("b", r#"{"path":"b.txt"}"#),
+        result("b", &"b".repeat(600)),
+    ]);
+    let estimate = |item: &Item| Measure::estimate(Entry::Item(item.clone()).bytes());
+    let mut measure = Measure::new(1_000, 0);
+    assert_eq!(measure.tokens(&[]), 1_000);
+    // The first reply counted the request and the call it wrote, so only
+    // the result after it is estimated.
+    measure.replied(&[], Some(1_200));
+    assert_eq!(measure.tokens(&turn[..2]), 1_200 + estimate(&turn[1]));
+    // A reply that reports nothing leaves its own items to the estimate.
+    measure.replied(&turn[..2], None);
+    let expected = 1_200 + estimate(&turn[1]) + turn[2..].iter().map(estimate).sum::<u64>();
+    assert_eq!(measure.tokens(&turn), expected);
+    // The next reported count replaces every estimate before it.
+    measure.replied(&turn, Some(2_000));
+    assert_eq!(measure.tokens(&turn), 2_000);
+}
+
+#[test]
+fn a_turn_compacted_in_progress_sends_its_summary_after_its_prompt() {
+    let earlier = [prompt("Earlier"), message("Done.")];
+    let turn = items(&[
+        call("a", r#"{"path":"a.txt"}"#),
+        result("a", "alpha"),
+        call("b", r#"{"path":"b.txt"}"#),
+        result("b", "beta"),
+    ]);
+    let tools = [read_tool()];
+    let request = Request {
+        instructions: "Be brief.",
+        history: &earlier,
+        prompt: "Now",
+        tools: &tools,
+        items: &turn,
+        step: 3,
+    };
+    // Unchanged, the conversation gives the same request.
+    let mut whole = earlier.to_vec();
+    whole.push(prompt("Now"));
+    whole.extend(turn.iter().cloned().map(Entry::Item));
+    let same = request.compacted(&whole);
+    assert_eq!(same.history, &earlier[..]);
+    assert_eq!(same.prompt, "Now");
+    assert_eq!(same.items, &turn[..]);
+    // Cut inside the turn: the prompt joins the history, the summary
+    // stands where the prompt was and the newest items follow it.
+    let text = summary::summary("## Progress\nRead a.txt.", None);
+    let mut inside = whole[..3].to_vec();
+    inside.push(Entry::Summary(text.clone()));
+    inside.extend(whole[5..].iter().cloned());
+    let shaped = request.compacted(&inside);
+    assert_eq!(shaped.history, &inside[..3]);
+    assert_eq!(shaped.prompt, text);
+    assert_eq!(shaped.items, &turn[2..]);
+    assert_eq!(shaped.instructions, "Be brief.");
+    assert_eq!(shaped.tools, &tools[..]);
+    assert_eq!(shaped.step, 3);
+    // Cut before the turn: the prompt stays the prompt.
+    let before = [
+        prompt("Earlier"),
+        Entry::Summary(text.clone()),
+        prompt("Now"),
+    ];
+    let mut before = before.to_vec();
+    before.extend(turn.iter().cloned().map(Entry::Item));
+    let shaped = request.compacted(&before);
+    assert_eq!(shaped.history, &before[..2]);
+    assert_eq!(shaped.prompt, "Now");
+    assert_eq!(shaped.items, &turn[..]);
+}
+
+#[test]
+fn a_turn_compacted_in_progress_keeps_each_call_with_its_result() {
+    // A turn in progress: three steps of three calls each, every call
+    // answered, as before each request.
+    let mut entries = vec![
+        prompt("Earlier"),
+        message("Done."),
+        prompt("Read everything"),
+    ];
+    for step in 0..3 {
+        for n in 0..3 {
+            entries.push(call(&format!("c{step}{n}"), r#"{"path":"x"}"#));
+        }
+        for n in 0..3 {
+            let id = format!("c{step}{n}");
+            entries.push(result(&id, &"x".repeat(100 * (step + n + 1))));
+        }
+    }
+    let conversation = history(entries.clone());
+    let turn = items(&entries[3..]);
+    let request = Request {
+        instructions: "",
+        history: &entries[..2],
+        prompt: "Read everything",
+        tools: &[],
+        items: &turn,
+        step: 4,
+    };
+    let mut cuts = HashSet::new();
+    for keep in [0, 10, 50, 100, 200, 300, 500, 800, 1_000] {
+        let Some(cut) = conversation.plan(keep) else {
+            continue;
+        };
+        cuts.insert(cut);
+        let mut compacted = conversation.clone();
+        compacted.compact(cut, 1_000, summary::summary("x", None));
+        let shaped = request.compacted(compacted.entries());
+        let mut sent = shaped.history.to_vec();
+        sent.push(Entry::Prompt(shaped.prompt.to_owned()));
+        sent.extend(shaped.items.iter().cloned().map(Entry::Item));
+        assert_paired(&sent);
+        assert!(shaped.items.len() <= turn.len());
+    }
+    // Some cuts fall inside the turn and keep part of it.
+    assert!(
+        cuts.iter().any(|&cut| cut > 3 && cut < entries.len()),
+        "{cuts:?}"
+    );
 }
