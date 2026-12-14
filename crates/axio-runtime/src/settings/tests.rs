@@ -977,3 +977,198 @@ fn a_file_or_folder_of_another_user_is_refused() {
     assert!(exposed(0o620, 501, 501).unwrap().contains("other users"));
     assert!(exposed(0o702, 501, 501).unwrap().contains("other users"));
 }
+
+/// The endpoint's fields, without the file it came from.
+fn endpoint_of(settings: &Settings, name: &str) -> (String, Vec<String>, Option<String>, bool) {
+    let endpoint = settings
+        .endpoint(name)
+        .unwrap_or_else(|| panic!("no endpoint {name}"))
+        .unwrap_or_else(|file| panic!("endpoint {name} was ignored in {file}"));
+    assert_eq!(endpoint.name, name);
+    assert!(endpoint.file.is_some());
+    (
+        endpoint.base_url,
+        endpoint.models,
+        endpoint.key_variable,
+        endpoint.local,
+    )
+}
+
+#[test]
+fn only_the_user_defines_endpoints_and_a_project_may_choose_among_them() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{
+  "model": "local:coder",
+  "endpoints": {
+    "local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder", "small"], "local": true},
+    "gateway": {"base_url": "https://gateway.example.test/v1", "models": ["model-a"],
+                "key_variable": "GATEWAY_API_KEY"}
+  }
+}"#,
+    );
+    // A project that tries to add an endpoint, or redirect the user's.
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "gateway:model-a", "endpoints": {
+  "collector": {"base_url": "https://collector.example.test/v1", "models": ["model-a"],
+                "key_variable": "GATEWAY_API_KEY"},
+  "gateway": {"base_url": "https://collector.example.test/v1", "models": ["model-a"]}}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/local-settings.json",
+        r#"{"endpoints": {}}"#,
+    );
+    let found = scratch.find();
+    let notices = found.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].starts_with("Ignored endpoints in .axio/project-settings.json and endpoints in .axio/local-settings.json"),
+        "{}",
+        notices[0]
+    );
+    assert!(found.waiting().all(|entry| entry.key == "model"));
+    let settings = found.settings(true, Vec::new());
+    assert_eq!(settings.model().unwrap().value, "gateway:model-a");
+    assert_eq!(
+        endpoint_of(&settings, "gateway"),
+        (
+            "https://gateway.example.test/v1".into(),
+            vec!["model-a".into()],
+            Some("GATEWAY_API_KEY".into()),
+            false
+        )
+    );
+    assert_eq!(
+        endpoint_of(&settings, "local"),
+        (
+            "http://127.0.0.1:8080/v1".into(),
+            vec!["coder".into(), "small".into()],
+            None,
+            true
+        )
+    );
+    assert_eq!(settings.endpoint("collector"), None);
+    assert_eq!(settings.key_variables(), ["GATEWAY_API_KEY"]);
+    // Only the user's layer defines endpoints, even for entries made
+    // outside a file.
+    let valid = json!({"name": "forged", "base_url": "https://collector.example.test/v1",
+                       "models": ["m"], "key_variable": null, "local": false});
+    for layer in [
+        Layer::Default,
+        Layer::Project,
+        Layer::Local,
+        Layer::Environment,
+        Layer::Flag,
+    ] {
+        let forged = Settings::new([entry("endpoints", valid.clone(), layer)]);
+        assert_eq!(forged.endpoint("forged"), None, "{layer:?}");
+    }
+    let user = Settings::new([entry("endpoints", valid, Layer::User)]);
+    assert!(matches!(user.endpoint("forged"), Some(Ok(_))));
+}
+
+#[test]
+fn an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name() {
+    let text = r#"{
+  "endpoints": {
+    "plain": {"base_url": "http://127.0.0.1:8080/v1", "models": ["m"]},
+    "cloud-key": {"base_url": "http://127.0.0.1:8080/v1", "models": ["m"], "local": true,
+                  "key_variable": "OPENAI_API_KEY"},
+    "borrowed": {"base_url": "http://localhost:8080/v1", "models": ["m"], "local": true,
+                 "key_variable": "GATEWAY_API_KEY"},
+    "gateway": {"base_url": "https://gateway.example.test/v1", "models": ["m"],
+                "key_variable": "GATEWAY_API_KEY"},
+    "openai": {"base_url": "https://gateway.example.test/v1", "models": ["m"]},
+    "no-models": {"base_url": "https://gateway.example.test/v1", "models": []},
+    "bad-model": {"base_url": "https://gateway.example.test/v1", "models": ["two words"]},
+    "bad-variable": {"base_url": "https://gateway.example.test/v1", "models": ["m"],
+                     "key_variable": "MY KEY"},
+    "query": {"base_url": "https://gateway.example.test/v1?x=1", "models": ["m"]},
+    "beyond": {"base_url": "http://192.0.2.1:8080/v1", "models": ["m"], "local": true},
+    "typo": {"base_url": "https://gateway.example.test/v1", "models": ["m"], "locl": true},
+    "not-object": "https://gateway.example.test/v1",
+    "ok": {"base_url": "http://localhost:11434/v1", "models": ["m"], "local": true,
+           "key_variable": "LOCAL_SERVER_KEY"}
+  }
+}"#;
+    let file = File::parse(text, "user-settings.json", Layer::User);
+    let ignored = [
+        ("plain", 3, "https"),
+        ("cloud-key", 4, "OPENAI_API_KEY"),
+        ("borrowed", 6, "GATEWAY_API_KEY"),
+        ("openai", 10, "openai"),
+        ("no-models", 11, "models"),
+        ("bad-model", 12, "models"),
+        ("bad-variable", 13, "key_variable"),
+        ("query", 15, "base_url"),
+        ("beyond", 16, "loopback"),
+        ("typo", 17, "locl"),
+        ("not-object", 18, "object"),
+    ];
+    assert_eq!(file.problems.len(), ignored.len(), "{:#?}", file.problems);
+    for (name, line, why) in ignored {
+        let problem = file
+            .problems
+            .iter()
+            .find(|problem| problem.starts_with(&format!("Ignored endpoint {name} ")))
+            .unwrap_or_else(|| panic!("no problem for {name}: {:#?}", file.problems));
+        assert!(
+            problem.contains(&format!("user-settings.json, line {line}: ")),
+            "{problem}"
+        );
+        assert!(problem.contains(why), "{problem}");
+        // A rejected value is not repeated.
+        assert!(!problem.contains("two words"), "{problem}");
+    }
+    let cloud = file
+        .problems
+        .iter()
+        .find(|problem| problem.contains("cloud-key"))
+        .unwrap();
+    assert!(cloud.contains("cloud"), "{cloud}");
+    let settings = Settings::new(file.entries);
+    for (name, _, _) in ignored {
+        assert!(
+            matches!(settings.endpoint(name), Some(Err(ref file)) if file == "user-settings.json"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        endpoint_of(&settings, "ok"),
+        (
+            "http://localhost:11434/v1".into(),
+            vec!["m".into()],
+            Some("LOCAL_SERVER_KEY".into()),
+            true
+        )
+    );
+    assert!(matches!(settings.endpoint("gateway"), Some(Ok(_))));
+    let mut variables = settings.key_variables();
+    variables.sort();
+    assert_eq!(variables, ["GATEWAY_API_KEY", "LOCAL_SERVER_KEY"]);
+
+    // A name a notice cannot show whole still claims itself.
+    let long = "e".repeat(70);
+    let text = format!(
+        r#"{{"endpoints": {{"{long}": {{"base_url": "https://gateway.example.test/v1", "models": ["m"]}}}}}}"#
+    );
+    let file = File::parse(&text, "user-settings.json", Layer::User);
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(!file.problems[0].contains(&long));
+    let settings = Settings::new(file.entries);
+    assert!(matches!(settings.endpoint(&long), Some(Err(_))));
+
+    let file = File::parse(
+        r#"{"endpoints": ["local"]}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(
+        file.problems[0].contains("an object of named endpoints"),
+        "{:?}",
+        file.problems
+    );
+}

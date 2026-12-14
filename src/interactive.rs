@@ -101,6 +101,8 @@ struct Model {
     /// The approval rules and instruction limits the settings set.
     rules: Rules,
     limits: Limits,
+    /// The environment for commands, without any key's variable.
+    environment: Environment,
     log: Log,
 }
 
@@ -268,7 +270,7 @@ fn setup(
     prompts: &mut Vec<String>,
     session_id: &mut Option<String>,
 ) -> Result<Backend, (u8, String)> {
-    let provider = match provider::choose(settings.model()) {
+    let provider = match provider::choose(settings) {
         Ok(provider) => provider,
         Err(message) if message == provider::NO_MODEL => return Ok(Backend::None),
         Err(message) => return Err((2, message)),
@@ -321,6 +323,7 @@ fn setup(
             files,
             rules: Rules::new(settings.rules()),
             limits,
+            environment: provider::environment(settings),
             log,
         })),
         Err(read_only) => Backend::Broken(read_only),
@@ -743,9 +746,10 @@ impl Session {
     fn apply(&mut self, settings: &Settings) {
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         self.backend = match backend {
-            Backend::Ready(mut model) => match provider::choose(settings.model()) {
+            Backend::Ready(mut model) => match provider::choose(settings) {
                 Ok(provider) => {
                     model.provider = provider;
+                    model.environment = provider::environment(settings);
                     model.rules = Rules::new(settings.rules());
                     model.limits = settings.limits();
                     model.found =
@@ -911,6 +915,7 @@ impl Session {
             mut files,
             found,
             rules,
+            environment,
             log,
             ..
         } = model;
@@ -951,7 +956,7 @@ impl Session {
             runtime,
             tools: Tools {
                 rules,
-                shell: Shell::new(files.root(), Environment::inherit(&[])),
+                shell: Shell::new(files.root(), environment),
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),

@@ -15,6 +15,11 @@
 //! those decisions in the data folder, outside every repository, each with
 //! the [`Found::digest`] of the project settings it was made for. The file
 //! names are working names.
+//!
+//! Model endpoints, and the variables their keys come from, are the user's
+//! alone ([`Settings::endpoint`]). A trusted project may choose a model
+//! an endpoint lists, but never where a request goes or which key it
+//! carries.
 
 use std::collections::HashMap;
 use std::fs;
@@ -22,11 +27,12 @@ use std::io::{self, Read};
 use std::path::{Component, Path};
 
 use axio_core::permission::{Decision, Rule};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::instructions::Limits;
 use crate::places::Places;
+use crate::provider::{CLOUD_KEYS, chat};
 use crate::session::storage::{self, Access};
 use crate::{files, shell};
 
@@ -59,6 +65,12 @@ const NAME_LIMIT: usize = 64;
 const PROBLEM_LIMIT: usize = 20;
 /// The largest edit distance at which an unknown key names a setting.
 const CLOSE: usize = 3;
+/// The most models one endpoint may list.
+const MODELS_LIMIT: usize = 64;
+/// The longest name of a key's environment variable.
+const VARIABLE_LIMIT: usize = 128;
+/// The fields of an endpoint.
+const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
 /// The tools a rule may name.
 pub const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
 
@@ -78,6 +90,7 @@ enum Kind {
     Model,
     Rules(Decision),
     Bytes,
+    Endpoints,
 }
 
 struct Key {
@@ -90,18 +103,25 @@ struct Key {
 }
 
 const MODEL: &str = "model";
+const ENDPOINTS: &str = "endpoints";
 const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
 
 /// Every setting there is. Approval rules that allow are the user's
 /// alone; those that ask or deny only narrow what Axio may do. Instruction
 /// limits are the user's too, since they also cut the personal
-/// instruction file and set what every request costs.
-const SCHEMA: [Key; 6] = [
+/// instruction file and set what every request costs. Endpoints say where
+/// requests and keys go, so they are the user's alone.
+const SCHEMA: [Key; 7] = [
     Key {
         name: MODEL,
         kind: Kind::Model,
         shared: true,
+    },
+    Key {
+        name: ENDPOINTS,
+        kind: Kind::Endpoints,
+        shared: false,
     },
     Key {
         name: "permissions.allow",
@@ -340,8 +360,155 @@ impl File {
                     }
                 }
             }
+            Kind::Endpoints => self.endpoints(value, &place, lines, problems),
         }
     }
+
+    /// Checks the user's endpoints, each named by its key. One with a
+    /// mistake is left out with a problem naming its line, and its name is
+    /// kept, so a model that names it is refused rather than sent to
+    /// another provider.
+    fn endpoints(
+        &mut self,
+        value: Value,
+        place: &str,
+        lines: &HashMap<String, usize>,
+        problems: &mut Vec<(usize, String)>,
+    ) {
+        let Value::Object(endpoints) = value else {
+            let line = lines.get(ENDPOINTS).copied().unwrap_or(0);
+            problems.push((
+                line,
+                format!(
+                    "Ignored endpoints in {place}: it is an object of named endpoints, such as \
+                     {{\"local\": {{\"base_url\": \"http://127.0.0.1:8080/v1\", \
+                     \"models\": [\"coder\"], \"local\": true}}}}."
+                ),
+            ));
+            return;
+        };
+        // The variables of endpoints not marked local, which hold keys for
+        // services elsewhere, even those of endpoints with a mistake.
+        let elsewhere: Vec<(&str, &str)> = endpoints
+            .iter()
+            .filter(|(_, spec)| spec.get("local") != Some(&Value::Bool(true)))
+            .filter_map(|(name, spec)| Some((spec.get("key_variable")?.as_str()?, name.as_str())))
+            .collect();
+        for (name, spec) in &endpoints {
+            let line = lines
+                .get(&format!("{ENDPOINTS}.{name}"))
+                .copied()
+                .unwrap_or(0);
+            let value = endpoint(name, spec, &elsewhere).unwrap_or_else(|why| {
+                let place = match line {
+                    0 => self.name.clone(),
+                    line => format!("{}, line {line}", self.name),
+                };
+                let shown = shown(name);
+                problems.push((line, format!("Ignored endpoint {shown} in {place}: {why}.")));
+                json!({ "name": name })
+            });
+            self.entries.push(Entry {
+                key: ENDPOINTS,
+                value,
+                layer: self.layer,
+                file: Some(self.name.clone()),
+            });
+        }
+    }
+}
+
+/// Checks one endpoint and returns the value kept for it, or why it was
+/// left out. `elsewhere` holds each variable a remote endpoint takes its
+/// key from, and that endpoint's name.
+fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Value, String> {
+    let Value::Object(spec) = spec else {
+        return Err("an endpoint is an object with base_url and models".into());
+    };
+    if let Some(field) = spec.keys().find(|field| !FIELDS.contains(&field.as_str())) {
+        return Err(format!(
+            "there is no field {}; an endpoint has base_url, models, key_variable and local",
+            shown(field)
+        ));
+    }
+    if ["openai", "anthropic"]
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    {
+        return Err("openai and anthropic name the built-in providers".into());
+    }
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    if name.is_empty() || name.len() > NAME_LIMIT || !name.bytes().all(named) {
+        return Err(format!(
+            "a name is 1 to {NAME_LIMIT} letters, digits, '-', '_' or '.'"
+        ));
+    }
+    let local = match spec.get("local") {
+        None => false,
+        Some(Value::Bool(local)) => *local,
+        Some(_) => return Err("local is true or false".into()),
+    };
+    let base = spec.get("base_url").and_then(Value::as_str).ok_or(
+        "base_url is the URL the endpoint's API starts at, such as https://models.example.test/v1",
+    )?;
+    chat::checked_base(base, local)?;
+    let models = spec
+        .get("models")
+        .and_then(Value::as_array)
+        .filter(|models| (1..=MODELS_LIMIT).contains(&models.len()))
+        .and_then(|models| {
+            let id = |id: &&str| {
+                !id.is_empty()
+                    && id.len() <= MODEL_LIMIT
+                    && id.bytes().all(|byte| byte.is_ascii_graphic())
+            };
+            let ids = models.iter().map(|model| model.as_str().filter(id));
+            ids.collect::<Option<Vec<_>>>()
+        })
+        .ok_or(format!(
+            "models is a list of 1 to {MODELS_LIMIT} model ids the endpoint serves, each 1 to \
+             {MODEL_LIMIT} visible ASCII characters"
+        ))?;
+    let variable = match spec.get("key_variable") {
+        None | Some(Value::Null) => None,
+        Some(variable) => Some(variable.as_str().filter(|name| variable_name(name)).ok_or(
+            "key_variable is the name of the environment variable that holds the endpoint's \
+             key, such as LOCAL_SERVER_KEY",
+        )?),
+    };
+    if let Some(variable) = variable.filter(|_| local) {
+        if CLOUD_KEYS.contains(&variable) {
+            return Err(format!(
+                "{variable} holds a cloud provider's key, which a local endpoint never \
+                 receives; give the endpoint a variable of its own"
+            ));
+        }
+        if let Some((_, other)) = elsewhere.iter().find(|(taken, _)| *taken == variable) {
+            return Err(format!(
+                "{variable} holds the key of endpoint {}, which a local endpoint never \
+                 receives; give the endpoint a variable of its own",
+                shown(other)
+            ));
+        }
+    }
+    Ok(json!({
+        "name": name,
+        "base_url": base,
+        "models": models,
+        "key_variable": variable,
+        "local": local,
+    }))
+}
+
+/// Whether `name` can name an environment variable: a letter or `_`, then
+/// letters, digits and `_`.
+fn variable_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && name.len() <= VARIABLE_LIMIT
 }
 
 /// The setting or group whose name is closest to `name`, by edit
@@ -641,6 +808,46 @@ impl Found {
     }
 }
 
+/// A model endpoint from the user's settings. Requests to it use the
+/// Chat Completions API at its base URL.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Endpoint {
+    pub name: String,
+    pub base_url: String,
+    /// The models it serves. Only these may be chosen for it.
+    pub models: Vec<String>,
+    /// The environment variable its key comes from, or `None` for no key.
+    pub key_variable: Option<String>,
+    /// A model server on this machine, which may use plain HTTP and is
+    /// reached only on loopback addresses.
+    pub local: bool,
+    /// The file it came from, named as people read it.
+    pub file: Option<String>,
+}
+
+impl Endpoint {
+    fn stored(entry: &Entry) -> Option<Endpoint> {
+        let value = &entry.value;
+        let text = |field: &str| value.get(field)?.as_str().map(str::to_owned);
+        Some(Endpoint {
+            name: text("name")?,
+            base_url: text("base_url")?,
+            models: value
+                .get("models")?
+                .as_array()?
+                .iter()
+                .map(|model| model.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            key_variable: match value.get("key_variable")? {
+                Value::Null => None,
+                _ => Some(text("key_variable")?),
+            },
+            local: value.get("local")?.as_bool()?,
+            file: entry.file.clone(),
+        })
+    }
+}
+
 /// Settings combined from their layers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -686,6 +893,38 @@ impl Settings {
 
     pub fn model(&self) -> Option<&Entry> {
         self.get(MODEL)
+    }
+
+    /// The endpoint the user's settings define under `name`, or the file
+    /// that defined it with a mistake. Only the user's layer defines
+    /// endpoints.
+    pub fn endpoint(&self, name: &str) -> Option<Result<Endpoint, String>> {
+        let entry = self
+            .endpoints()
+            .rev()
+            .find(|entry| entry.value["name"] == name)?;
+        Some(Endpoint::stored(entry).ok_or_else(|| entry.file.clone().unwrap_or_default()))
+    }
+
+    /// The variables the user's endpoints take keys from, which child
+    /// processes never inherit.
+    pub fn key_variables(&self) -> Vec<&str> {
+        let mut variables: Vec<&str> = Vec::new();
+        let valid = self
+            .endpoints()
+            .filter(|entry| Endpoint::stored(entry).is_some());
+        for variable in valid.filter_map(|entry| entry.value["key_variable"].as_str()) {
+            if !variables.contains(&variable) {
+                variables.push(variable);
+            }
+        }
+        variables
+    }
+
+    fn endpoints(&self) -> impl DoubleEndedIterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.key == ENDPOINTS && entry.layer == Layer::User)
     }
 
     /// The approval rules of every layer. Their order does not matter.

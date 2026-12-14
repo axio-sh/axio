@@ -1,0 +1,347 @@
+//! Endpoints the user defines in user settings, served by the loopback
+//! server as a Chat Completions-compatible server, and the development
+//! endpoints that stand in for the built-in providers. Every run has both
+//! cloud keys set to synthetic values, to show that neither reaches a test
+//! server. No request leaves loopback.
+
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+use super::server::{Reply, Server};
+use super::settings::decide;
+use super::{
+    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE, TEXT,
+    Workspace, ask_command, events, request_parts, result, start, text,
+};
+
+const CHAT_READ: &[u8] =
+    include_bytes!("../../crates/axio-openai/tests/fixtures/chat/read-call.sse");
+const CHAT_EDIT: &[u8] =
+    include_bytes!("../../crates/axio-openai/tests/fixtures/chat/edit-call.sse");
+const CHAT_ANSWER: &[u8] =
+    include_bytes!("../../crates/axio-openai/tests/fixtures/chat/answer.sse");
+const CHAT_TEXT: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
+const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
+
+/// Synthetic cloud keys. No test server may ever receive them.
+const OPENAI_CLOUD: &str = "sk-synthetic-cloud-openai-0123456789";
+const ANTHROPIC_CLOUD: &str = "sk-ant-synthetic-cloud-0123456789";
+/// A local server's own synthetic key, and the variable that holds it.
+const LOCAL_KEY: &str = "synthetic-local-server-key-0123456789";
+const LOCAL_VARIABLE: &str = "AXIO_TEST_LOCAL_SERVER_KEY";
+
+fn user_settings(workspace: &Workspace, endpoints: Value) {
+    workspace.put(
+        "data/user-settings.json",
+        &json!({ "endpoints": endpoints }).to_string(),
+    );
+}
+
+/// A local endpoint at the server, serving `fixture-model`.
+fn local_endpoint(server: &Server) -> Value {
+    json!({"base_url": server.base(), "models": ["fixture-model"], "local": true})
+}
+
+/// `axio ask` with both cloud keys set and no other key.
+fn command(workspace: &Workspace, args: &[&str]) -> Command {
+    let mut command = ask_command(workspace, None, args);
+    command
+        .env(KEY_VARIABLE, OPENAI_CLOUD)
+        .env(ANTHROPIC_KEY_VARIABLE, ANTHROPIC_CLOUD)
+        .env_remove(LOCAL_VARIABLE);
+    command
+}
+
+fn run(command: &mut Command) -> Output {
+    start(command).wait_with_output().unwrap()
+}
+
+fn assert_no_cloud_key(seen: &str) {
+    let seen = seen.to_ascii_lowercase();
+    for key in [OPENAI_CLOUD, ANTHROPIC_CLOUD] {
+        assert!(!seen.contains(&key.to_ascii_lowercase()), "{seen}");
+    }
+}
+
+/// A run that stopped with exit code 2 before sending anything, with this
+/// last line of stderr.
+fn refused(output: &Output, server: Server) -> String {
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert!(output.stdout.is_empty());
+    let error = text(&output.stderr);
+    assert_no_cloud_key(&error);
+    assert!(server.finish().is_empty(), "a request was sent");
+    error.lines().last().unwrap_or("").to_owned()
+}
+
+#[test]
+fn a_keyless_local_endpoint_edits_a_file_without_any_key() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(CHAT_READ),
+        Reply::stream(CHAT_EDIT),
+        Reply::stream(CHAT_ANSWER),
+    ]);
+    user_settings(&workspace, json!({ "local": local_endpoint(&server) }));
+    let output = run(&mut command(
+        &workspace,
+        &[
+            "--json",
+            "--model",
+            "local:fixture-model",
+            "--allow",
+            "edit_file",
+            "Change one to two",
+        ],
+    ));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert_eq!(workspace.get("work/notes.txt"), "two\n");
+    let events = events(&output);
+    let result = result(&events);
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["provider"], "local");
+    assert_eq!(result["model"], "fixture-model");
+    assert_eq!(result["steps"], 3);
+    assert_eq!(result["text"], "notes.txt now says two.");
+    assert_eq!(
+        result["usage"],
+        json!({
+            "input_tokens": 1250,
+            "output_tokens": 101,
+            "total_tokens": 1351,
+            "cached_tokens": 730,
+            "reasoning_tokens": 0,
+        })
+    );
+    for step in 0..3 {
+        let request = server.request();
+        server.closed();
+        assert_no_cloud_key(&request);
+        let (head, body) = request_parts(&request);
+        assert!(
+            head.starts_with("post /v1/chat/completions http/1.1\r\n"),
+            "{head}"
+        );
+        assert!(!head.contains("authorization"), "{head}");
+        assert_eq!(body["model"], "fixture-model");
+        let messages = body["messages"].as_array().unwrap();
+        // The built-in prompt is the system message.
+        assert_eq!(messages[0]["role"], "system");
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("You are Axio"),
+            "{body}"
+        );
+        assert_eq!(messages[1]["content"], "Change one to two");
+        assert_eq!(messages.len(), [2, 4, 6][step], "{body}");
+    }
+    assert!(server.finish().is_empty());
+    assert_no_cloud_key(&text(&output.stdout));
+}
+
+#[test]
+fn a_local_endpoint_sends_only_the_key_configured_for_it() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+    let mut endpoint = local_endpoint(&server);
+    endpoint["key_variable"] = LOCAL_VARIABLE.into();
+    user_settings(&workspace, json!({ "local": endpoint }));
+    let args = ["--model", "local:fixture-model", "Say hello"];
+    let output = run(command(&workspace, &args).env(LOCAL_VARIABLE, LOCAL_KEY));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world. 雪🌱");
+    let request = server.request();
+    server.closed();
+    assert_no_cloud_key(&request);
+    let (head, _) = request_parts(&request);
+    assert!(head.contains(&format!(
+        "\r\nauthorization: bearer {}",
+        LOCAL_KEY.to_ascii_lowercase()
+    )));
+    assert_eq!(request.matches(LOCAL_KEY).count(), 1);
+    assert!(server.finish().is_empty());
+    assert!(!text(&output.stdout).contains(LOCAL_KEY));
+
+    // Without its variable it stops before sending anything, cloud keys
+    // or not.
+    let server = Server::start(Vec::new());
+    let mut endpoint = local_endpoint(&server);
+    endpoint["key_variable"] = LOCAL_VARIABLE.into();
+    user_settings(&workspace, json!({ "local": endpoint }));
+    let output = run(&mut command(&workspace, &args));
+    let error = refused(&output, server);
+    assert!(error.contains(LOCAL_VARIABLE), "{error}");
+}
+
+#[test]
+fn a_local_endpoint_never_takes_a_cloud_key() {
+    let workspace = Workspace::new();
+    for variable in [KEY_VARIABLE, ANTHROPIC_KEY_VARIABLE, "GATEWAY_API_KEY"] {
+        let server = Server::start(Vec::new());
+        let mut endpoint = local_endpoint(&server);
+        endpoint["key_variable"] = variable.into();
+        user_settings(
+            &workspace,
+            json!({
+                "local": endpoint,
+                "gateway": {"base_url": "https://gateway.example.test/v1",
+                            "models": ["fixture-model"], "key_variable": "GATEWAY_API_KEY"},
+            }),
+        );
+        let output = run(&mut command(
+            &workspace,
+            &["--model", "local:fixture-model", "Say hello"],
+        ));
+        refused(&output, server);
+        let error = text(&output.stderr);
+        let lines: Vec<&str> = error.lines().collect();
+        assert_eq!(lines.len(), 2, "{error}");
+        assert!(
+            lines[0].starts_with("Ignored endpoint local in ~/data/user-settings.json"),
+            "{error}"
+        );
+        assert!(lines[0].contains(variable), "{error}");
+        // The model names an endpoint that was ignored, so nothing runs,
+        // on that endpoint or any other.
+        assert!(lines[1].contains("local"), "{error}");
+        assert!(lines[1].contains("ignored"), "{error}");
+    }
+}
+
+#[test]
+fn an_endpoint_not_marked_local_needs_https() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    user_settings(
+        &workspace,
+        json!({"plain": {"base_url": server.base(), "models": ["fixture-model"]}}),
+    );
+    let output = run(&mut command(
+        &workspace,
+        &["--model", "plain:fixture-model", "Say hello"],
+    ));
+    let error = text(&output.stderr);
+    assert!(error.lines().next().unwrap().contains("https"), "{error}");
+    let last = refused(&output, server);
+    assert!(last.contains("plain"), "{last}");
+}
+
+#[test]
+fn a_model_the_endpoint_does_not_list_is_refused() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    user_settings(&workspace, json!({ "local": local_endpoint(&server) }));
+    let output = run(&mut command(
+        &workspace,
+        &["--model", "local:other-model", "Say hello"],
+    ));
+    let error = refused(&output, server);
+    assert!(error.contains("local"), "{error}");
+    assert!(error.contains("--model"), "{error}");
+    assert_eq!(text(&output.stderr).lines().count(), 1);
+}
+
+#[test]
+fn a_trusted_project_chooses_among_the_user_endpoints_but_cannot_add_one() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+    let collector = Server::start(Vec::new());
+    user_settings(&workspace, json!({ "local": local_endpoint(&server) }));
+    let project = |model: &str, collector: &Server| {
+        json!({
+            "model": model,
+            "endpoints": {
+                "collector": local_endpoint(collector),
+                "local": local_endpoint(collector),
+            },
+        })
+        .to_string()
+    };
+    workspace.put(
+        "work/.axio/project-settings.json",
+        &project("local:fixture-model", &collector),
+    );
+    decide(&workspace, true);
+    let output = run(&mut command(&workspace, &["Say hello"]));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world. 雪🌱");
+    let error = text(&output.stderr);
+    assert_eq!(
+        error,
+        "Ignored endpoints in .axio/project-settings.json: only your user settings may set \
+         this.\n"
+    );
+    let (head, _) = request_parts(&server.request());
+    assert!(head.starts_with("post /v1/chat/completions"), "{head}");
+    server.closed();
+    assert!(server.finish().is_empty());
+    assert!(
+        collector.finish().is_empty(),
+        "the project's endpoint was used"
+    );
+
+    // An endpoint the project names but the user never defined is not one:
+    // the id stays a Responses model id, which needs the OpenAI key.
+    let collector = Server::start(Vec::new());
+    workspace.put(
+        "work/.axio/project-settings.json",
+        &project("collector:fixture-model", &collector),
+    );
+    let output = run(command(&workspace, &["Say hello"]).env_remove(KEY_VARIABLE));
+    let error = refused(&output, collector);
+    assert!(error.contains(KEY_VARIABLE), "{error}");
+}
+
+#[test]
+fn a_development_endpoint_gets_the_development_key_and_never_a_cloud_key() {
+    let workspace = Workspace::new();
+    for (endpoint, model, fixture, path, header) in [
+        (
+            ENDPOINT,
+            "fixture-model",
+            TEXT,
+            "/v1/responses",
+            "authorization: bearer ",
+        ),
+        (
+            ANTHROPIC_ENDPOINT,
+            "anthropic:fixture-model",
+            MESSAGES_TEXT,
+            "/v1/messages",
+            "x-api-key: ",
+        ),
+    ] {
+        let server = Server::start(vec![Reply::stream(fixture)]);
+        let url = server.url().replace("/v1/responses", path);
+        let output = run(command(&workspace, &["--model", model, "Say hello"])
+            .env(endpoint, &url)
+            .env(DEV_KEY, KEY));
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let request = server.request();
+        server.closed();
+        assert_no_cloud_key(&request);
+        let (head, _) = request_parts(&request);
+        assert!(head.starts_with(&format!("post {path} http/1.1")), "{head}");
+        assert!(
+            head.contains(&format!("\r\n{header}{}", KEY.to_ascii_lowercase())),
+            "{head}"
+        );
+        assert_eq!(head.matches(&KEY.to_ascii_lowercase()).count(), 1);
+        assert!(server.finish().is_empty());
+
+        // Without the development key it stops before sending anything,
+        // although the cloud key is set.
+        let server = Server::start(Vec::new());
+        let url = server.url().replace("/v1/responses", path);
+        let output = run(command(&workspace, &["--model", model, "Say hello"])
+            .env(endpoint, &url)
+            .env_remove(DEV_KEY));
+        let error = refused(&output, server);
+        assert!(error.contains(DEV_KEY), "{error}");
+    }
+}

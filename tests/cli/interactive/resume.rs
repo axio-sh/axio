@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::super::resume::{edit_notes, line, newer_log, recorded_output, records};
 use super::super::server::{Reply, Server};
 use super::super::{
-    ANSWER, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
+    ANSWER, DEV_KEY, ENDPOINT, KEY, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
     request_parts,
 };
 use super::{Session, session_log};
@@ -85,7 +85,7 @@ fn branching_sends_the_earlier_turns_and_the_revised_prompt() {
     let url = server.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
@@ -291,7 +291,7 @@ fn a_compacted_session_continues_from_its_summary() {
     let url = first.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
@@ -311,7 +311,7 @@ fn a_compacted_session_continues_from_its_summary() {
     let url = second.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
@@ -374,7 +374,7 @@ fn a_resumed_session_compacts_before_its_next_prompt() {
     let url = first.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
@@ -392,7 +392,7 @@ fn a_resumed_session_compacts_before_its_next_prompt() {
     let url = second.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
@@ -444,7 +444,7 @@ fn branching_before_a_compaction_rebuilds_the_conversation_from_the_log() {
     let url = server.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);

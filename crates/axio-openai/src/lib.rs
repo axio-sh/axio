@@ -1,4 +1,5 @@
-//! Encoding and decoding of the Responses API stream, without I/O.
+//! Encoding and decoding of the Responses API stream, without I/O, and of
+//! Chat Completions streams in [`chat`].
 //!
 //! [`encode`] builds a request from a transcript and tool declarations.
 //! [`Decoder`] reads a response stream chunk by chunk into a Core turn,
@@ -6,8 +7,11 @@
 //! function call, and returns what Core has no place for: usage and the
 //! opaque reasoning needed to send reasoning back in the next request.
 
+use std::ops::ControlFlow;
+
 use axio_core::{Stop, Stream};
 
+pub mod chat;
 mod events;
 mod fields;
 mod request;
@@ -128,26 +132,44 @@ impl Decoder {
     /// still open after an error are Core's to complete. Discard usage if
     /// Core rejects the turn.
     pub fn push(&mut self, chunk: &[u8], stream: &mut Stream<'_>) -> Result<Option<Reply>, Error> {
-        // Even a large comment-only chunk must yield to a pending stop.
-        for block in chunk.chunks(8192) {
-            stream.check().map_err(Error::Stopped)?;
-            for &byte in block {
-                if self.remaining == 0 {
-                    return Err(Error::Limit);
-                }
-                self.remaining -= 1;
-                if let Some((name, data)) = self.frame.push(byte)? {
-                    stream.check().map_err(Error::Stopped)?;
-                    if let std::ops::ControlFlow::Break(reply) =
-                        self.state.accept(name, data, stream)?
-                    {
-                        return Ok(Some(reply));
-                    }
+        let state = &mut self.state;
+        feed(
+            &mut self.frame,
+            &mut self.remaining,
+            chunk,
+            stream,
+            |name, data, stream| state.accept(name, data, stream),
+        )
+    }
+}
+
+/// Frames one chunk of a body and hands each event to `accept`, within the
+/// body limit, until `accept` returns the reply. It checks for a stop
+/// during long chunks and before each event.
+fn feed<R>(
+    frame: &mut sse::Frame,
+    remaining: &mut usize,
+    chunk: &[u8],
+    stream: &mut Stream<'_>,
+    mut accept: impl FnMut(&str, &str, &mut Stream<'_>) -> Result<ControlFlow<R>, Error>,
+) -> Result<Option<R>, Error> {
+    // Even a large comment-only chunk must yield to a pending stop.
+    for block in chunk.chunks(8192) {
+        stream.check().map_err(Error::Stopped)?;
+        for &byte in block {
+            if *remaining == 0 {
+                return Err(Error::Limit);
+            }
+            *remaining -= 1;
+            if let Some((name, data)) = frame.push(byte)? {
+                stream.check().map_err(Error::Stopped)?;
+                if let ControlFlow::Break(reply) = accept(name, data, stream)? {
+                    return Ok(Some(reply));
                 }
             }
         }
-        Ok(None)
     }
+    Ok(None)
 }
 
 /// Encode a single bounded text request. Model approval belongs to the caller.
