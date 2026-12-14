@@ -677,6 +677,62 @@ rather than detaching it. On Unix a descendant that starts a session or
 group of its own leaves the group and is not ended; containment will
 close that gap.
 
+If Axio itself dies first, because it is killed, crashes or exits
+without shutting its runtime down, no command it started keeps running.
+On Windows the job objects already give this guarantee: when Axio
+exits, however it exits, the system closes its handle to each job, and
+a job kills its processes when its last handle closes. On Unix a
+[watcher](../crates/axio-runtime/src/process/unix/watcher.rs) does that
+work. The I/O thread forks it when it starts a command and none is
+running, through a short-lived child that exits at once, so the system
+reaps the watcher and Axio never leaves a zombie. Before it runs its
+program, each child sends its group id to the watcher over a socket, so
+the watcher knows the group even if Axio dies before the spawn
+returns. The I/O thread tells the watcher to forget a group as soon as
+it finds the group empty or has killed it, so the watcher never signals
+an id that may have been reused. When Axio dies the system closes its
+end of the socket, and the watcher ends every group it still holds as
+the I/O thread would: SIGTERM and SIGCONT, up to 3 seconds for the
+group to empty, then SIGKILL. Then it exits. Commands that run at the
+same time share one watcher. When the last of them is forgotten, the
+I/O thread closes its end and the watcher, holding nothing, exits. It
+exists only while commands run, and a run that starts none never forks
+one.
+
+The watcher is forked without exec, so it works in every program that
+hosts the runtime, the test binaries included, with no hidden command
+or second executable. A child of a multithreaded process may make only
+async-signal-safe calls until it execs, so the watcher makes only such
+calls and allocates nothing. While every signal is still blocked it
+restores the default action for each signal Axio handles, then ignores
+SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU and SIGPIPE
+and starts a session of its own, so neither Axio's terminal nor a
+signal sent to Axio's process group reaches it. It closes every
+descriptor it inherited except its socket, which is close-on-exec, so
+commands never hold it. On Linux it is named `axio-watcher`; on macOS it
+shows Axio's command line. Three other designs were considered. A
+watcher for each command would fork again for every command that runs
+beside another, and costs the same when commands run one at a time.
+Starting `axio` again in a hidden mode would need every host to
+dispatch that mode first, and the executable to stay at its path for
+the whole run. The Linux parent-death signal
+reaches only the direct child, not its group, and macOS has no
+equivalent. A forked watcher shares Axio's memory copy-on-write and
+keeps its own copy of any page Axio changes afterwards; exiting with
+the last command bounds that copy to the time commands run.
+
+A group that stops on SIGTERM ends a few milliseconds after Axio
+dies: 2 to 5 ms after the test host is killed, on macOS and Linux, and
+within 13 ms for `axio ask`, whose test checks every 10 ms. One that
+ignores SIGTERM ends 3 seconds later, when the watcher sends SIGKILL.
+With commands run one at a time each starts a watcher, which raises the
+shell tool's median overhead from about 0.13 ms to 0.27 ms on Linux and
+from 0.9 ms to 2.3 ms on macOS, where forking costs more. Launch costs
+nothing. A watcher that is itself killed leaves the commands registered
+with it unprotected until they end; the next command starts a new one.
+One watcher holds at most 256 groups, and more running at once start
+another.
+
 The [shell tool](../crates/axio-runtime/src/shell/mod.rs) declares a
 mutating `shell` tool that takes a command line and an optional timeout
 from 1 to 600 seconds, and answers a call in a `Turn::run_steps` batch.
@@ -696,7 +752,15 @@ The [door tests](../crates/axio-runtime/tests/children/door.rs) build
 process trees from the test binary itself, whose helper records its
 process id, and check on each platform that every process is gone after
 a timeout, a cancellation, a normal exit that leaves a background
-process and shutdown. The [shell tests](../crates/axio-runtime/tests/children/shell.rs)
+process and shutdown. The [watcher tests](../crates/axio-runtime/tests/children/watcher.rs)
+run a host, a copy of the test binary that starts one command through
+the door, and check on Unix that the command's group ends after the
+host is killed, after the grace when the group ignores SIGTERM, after
+the host's whole group is killed once the watcher has been sent the
+signals a terminal sends, and after the host exits without shutting
+down. They also check that a command holds no socket and that the
+watcher, found by the host's command line, exits once the command ends.
+The [shell tests](../crates/axio-runtime/tests/children/shell.rs)
 drive the tool through `Turn::run_steps` with Core's scripted provider.
 Tests that start children run in their own binary: on Unix a child
 holds copies of the parent's open files until it runs its program, and
@@ -1500,13 +1564,14 @@ rules that allow it, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be
-gone afterwards. The [resume tests](../tests/cli/resume.rs) continue the
+gone afterwards, and SIGKILL during one, whose group must end within 3
+seconds. The [resume tests](../tests/cli/resume.rs) continue the
 latest session of a folder and check the continued request, name
 sessions by id, prefix and path, refuse an ambiguous prefix and a
 chosen id in use, leave a newer-format log unchanged and, on Unix, kill
-a run with SIGKILL while its command increments a counter, then
-continue it: the counter stays at 1 and the call is recorded as
-interrupted. They also continue a session whose file the model read,
+a run with SIGKILL while its command increments a counter, wait for
+the watcher to end the command's group, then continue it: the counter
+stays at 1 and the call is recorded as interrupted. They also continue a session whose file the model read,
 editing it without another read and, once someone else changed it,
 refusing the next edit as stale, and continue a log written before
 files were recorded, whose edit still needs a read. The
@@ -1514,7 +1579,8 @@ files were recorded, whose edit still needs a read. The
 a whole task against the loopback Responses server on every platform.
 In a synthetic repository the model searches for a bug, reads the code
 and its tests, explains the bug and edits it; Axio is killed while the
-tests run and continued with `--continue`; the model reads the test
+tests run, the watcher ends them on Unix, and the task is continued
+with `--continue`; the model reads the test
 failure, corrects its fix without reading the code again, sees the
 tests pass and summarises. The
 fixture checks every request, the events, the files and the session

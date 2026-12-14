@@ -87,3 +87,9 @@ names, such as `AXIO_DIR`, may change before the first release.
   model had seen where it starts. Session logs record each such file's
   path and content hash, never its contents, and older logs continue as
   before ([#45](https://github.com/axio-sh/axio/pull/45)).
+- On Linux and macOS, commands Axio started no longer keep running after
+  Axio is killed, crashes or exits without stopping them. A watcher
+  ends them as Axio would: it asks them to stop, then kills any still
+  running 3 seconds later. While a command runs, the watcher shows as a
+  second `axio` process (`axio-watcher` on Linux). Windows already
+  ended them ([#47](https://github.com/axio-sh/axio/pull/47)).

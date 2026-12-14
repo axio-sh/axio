@@ -434,11 +434,11 @@ pub(super) fn assert_no_command_left(workspace: &Workspace) {
     fs::remove_dir_all(workspace.work()).expect("nothing holds the workspace");
 }
 
-/// Waits for a process to be gone.
+/// Waits for a process, or with a negative id a process group, to be gone.
 #[cfg(unix)]
 pub(super) fn wait_gone(pid: libc::pid_t) {
     let deadline = Instant::now() + WATCHDOG;
-    // SAFETY: probes a process id without signalling it.
+    // SAFETY: probes a process or group id without signalling it.
     while unsafe { libc::kill(pid, 0) } == 0 {
         assert!(Instant::now() < deadline, "process {pid} survived");
         thread::sleep(Duration::from_millis(10));
@@ -521,18 +521,13 @@ impl Drop for Live {
     }
 }
 
-/// On Unix the command's process group outlives a killed Axio, a gap
-/// containment will close; the test ends it.
+/// The process group of the held command.
 #[cfg(unix)]
-fn end_group(pid: &str) {
-    let pid: libc::pid_t = pid.parse().unwrap();
-    // SAFETY: looks up and signals the group of a process the tests started.
-    unsafe {
-        let group = libc::getpgid(pid);
-        assert!(group > 0, "the held command is gone");
-        libc::kill(-group, libc::SIGKILL);
-    }
-    wait_gone(pid);
+fn group_of(pid: &str) -> libc::pid_t {
+    // SAFETY: getpgid only reads the group of a process the test started.
+    let group = unsafe { libc::getpgid(pid.parse().unwrap()) };
+    assert!(group > 0, "the held command is gone");
+    group
 }
 
 /// The last request of the task: every input item, as [`shape`] gives
@@ -591,9 +586,12 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
             && event["item"]["call_id"] == "test-1"
     });
     let held = wait_held(&workspace, || {});
-    live.kill();
     #[cfg(unix)]
-    end_group(&held);
+    let group = group_of(&held);
+    live.kill();
+    // On Unix, Axio's watcher ends the held command's group.
+    #[cfg(unix)]
+    wait_gone(-group);
     #[cfg(windows)]
     assert_eq!(held, "held");
     fs::remove_file(workspace.work().join("hold")).unwrap();

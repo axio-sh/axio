@@ -243,17 +243,18 @@ fn continuing_after_a_kill_never_runs_the_interrupted_command_again() {
         assert!(Instant::now() < deadline, "the command did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    // The command's group outlives a killed Axio; end it here.
     let shell: libc::pid_t = fs::read_to_string(&pid_file)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
+    // SAFETY: getpgid only reads the group of the command's shell.
     let group = unsafe { libc::getpgid(shell) };
     assert!(group > 0);
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Axio's watcher ends the command's group, so nothing counts again.
+    super::scenario::wait_gone(-group);
     assert_eq!(workspace.get("work/counter"), "1\n");
 
     workspace.put("answer.json", r#"{"replies": [[{"text": "Fine.\n"}]]}"#);

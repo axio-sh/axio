@@ -438,7 +438,9 @@ the target architecture.
   is signalled, then killed if it has not exited after 3 seconds. On
   Windows the job object is terminated at once, because a process tree
   without a shared console cannot receive a request to stop. The result
-  says what happened.
+  says what happened. If Axio dies first, however it dies, its commands
+  still end: on Unix a watcher process ends each group the same way,
+  and on Windows the system closes the job, which kills the tree.
 - **Scope.** Every process started through the process door.
 - **Depends on.** TOOL-014, RUN-026
 - **Acceptance.**
@@ -447,13 +449,18 @@ the target architecture.
   2. After cancelling `sleep 30` that started two children, no process
      from its group is alive 3 seconds later.
   3. Every cooperating child is reaped within 500 ms of the interrupt.
+  4. After Axio is killed with SIGKILL while `sleep 30` and a child it
+     started run, no process from its group is alive 3 seconds later.
 - **Verification.** Unit test; scripted provider fixture; PTY script
 - **Stage.** 04 · **Status.** Implemented, without the PTY script: the
   process door in `crates/axio-runtime/src/process` gives every child a
   process group (a job object on Windows) and ends it after a timeout,
-  a cancellation, a normal exit and shutdown. The tests build each tree
-  from a shell, a background process and a foreground one, and check
-  that every process is gone. Evidence:
+  a cancellation, a normal exit and shutdown. On Unix a watcher ends
+  the groups when the process that started them is killed or exits
+  without shutting down; statement 4 holds there, and on Windows
+  through the job object, which no test kills Axio to show. The tests
+  build each tree from a shell, a background process and a foreground
+  one, and check that every process is gone. Evidence:
   `crates/axio-runtime/tests/children/door.rs`
   `a_timeout_stops_the_whole_tree_and_says_so`,
   `cancelling_returns_at_once_and_ends_the_whole_tree`,
@@ -462,7 +469,14 @@ the target architecture.
   `shutdown_ends_what_a_cancelled_call_left_running`;
   `crates/axio-runtime/tests/children/shell.rs`
   `a_timeout_out_of_bounds_is_refused_and_one_within_applies` and
-  `cancelling_the_turn_stops_the_command_and_its_tree` ·
+  `cancelling_the_turn_stops_the_command_and_its_tree`;
+  `crates/axio-runtime/tests/children/watcher.rs` (Unix)
+  `killing_the_host_ends_the_commands_it_started`,
+  `a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace`,
+  `the_watcher_outlasts_the_signals_that_end_its_host`,
+  `a_host_that_exits_without_shutting_down_leaves_nothing_running` and
+  `the_watcher_leaves_once_the_commands_end`; `tests/cli.rs`
+  `killing_ask_ends_the_command_tree_it_started` (Unix) ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation),
   [Process door and shell tool](../architecture.md#process-door-and-shell-tool)
 
@@ -475,7 +489,8 @@ the target architecture.
   it exits. Background sessions belong to the session scope and stop
   when it closes.
 - **Scope.** Background sessions owned by the current session. Not
-  included: processes that outlive Axio.
+  included: processes that outlive Axio. Through the process door,
+  background sessions end even when Axio is killed (TOOL-015).
 - **Depends on.** TOOL-014, TOOL-015
 - **Acceptance.**
   1. A background command's new output since the last poll is returned
