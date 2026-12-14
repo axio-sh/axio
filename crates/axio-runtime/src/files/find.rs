@@ -29,7 +29,7 @@ pub(super) fn find(
         return Err(fail(Class::Invalid, "limit counts from 1"));
     }
     let count_only = arguments.flag("count_only")?.unwrap_or(false);
-    let glob = compile(pattern)?;
+    let glob = compile(pattern, "pattern", "find_files lists files")?;
     let walk = Walk::new(root, folder, Limits::SEARCH)?;
     let withheld = Withheld::new(rules, walk.root());
     let mut listed = String::new();
@@ -177,6 +177,7 @@ pub(super) fn find(
         found: Some(Found {
             matched,
             listed: shown,
+            lines: None,
             stopped,
         }),
     })
@@ -202,20 +203,21 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 /// Checks a search pattern and compiles it. A pattern is matched below the
-/// searched folder, so it is relative and stays inside it.
-fn compile(pattern: &str) -> Result<Glob, Failure> {
+/// searched folder, so it is relative and stays inside it. `field` names
+/// the argument and `lists` says what the tool does with what it matches.
+pub(super) fn compile(pattern: &str, field: &str, lists: &str) -> Result<Glob, Failure> {
     let invalid = |reason: String| Err(fail(Class::Invalid, reason));
     let mut relative = pattern;
     while let Some(rest) = relative.strip_prefix("./") {
         relative = rest;
     }
     if relative.is_empty() {
-        return invalid("the pattern is empty".into());
+        return invalid(format!("the {field} is empty"));
     }
     if relative.starts_with('/') || Path::new(relative).is_absolute() {
         return invalid(format!(
-            "{pattern} is absolute, but patterns match paths below path; put the folder in \
-             path and a relative pattern, such as **/*.rs, in pattern"
+            "{pattern} is absolute, but {field}s match paths below path; put the folder in \
+             path and a relative {field}, such as **/*.rs, in {field}"
         ));
     }
     if relative.split('/').any(|segment| segment == "..") {
@@ -225,14 +227,14 @@ fn compile(pattern: &str) -> Result<Glob, Failure> {
     }
     if relative.ends_with('/') {
         return invalid(format!(
-            "{pattern} ends with /, so it could match only folders, and find_files lists \
-             files; use {relative}** for the files below it"
+            "{pattern} ends with /, so it could match only folders, and {lists}; use \
+             {relative}** for the files below it"
         ));
     }
     Glob::search(relative).map_err(|reason| {
         fail(
             Class::Invalid,
-            format!("{pattern} is not a usable pattern: {reason}"),
+            format!("{pattern} is not a usable {field}: {reason}"),
         )
     })
 }

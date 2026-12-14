@@ -72,11 +72,12 @@ const VARIABLE_LIMIT: usize = 128;
 /// The fields of an endpoint.
 const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 5] = [
+pub const TOOLS: [&str; 6] = [
     files::READ,
     files::EDIT,
     files::WRITE,
     files::FIND,
+    files::SEARCH,
     shell::NAME,
 ];
 
@@ -174,7 +175,9 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     let rule = Rule::parse(decision, text)?;
     if !TOOLS.contains(&rule.tool()) {
         return Err(
-            "the tool must be read_file, edit_file, write_file, find_files or shell".into(),
+            "the tool must be read_file, edit_file, write_file, find_files, search_files or \
+             shell"
+                .into(),
         );
     }
     Ok(rule)

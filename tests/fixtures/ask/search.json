@@ -1,0 +1,13 @@
+{
+  "replies": [
+    [
+      { "text": "Looking for the parser.\n" },
+      { "tool_call": { "id": "search-1", "name": "search_files", "arguments": { "pattern": "fn parse(", "literal": true } } }
+    ],
+    [
+      { "tool_call": { "id": "search-2", "name": "search_files", "arguments": { "pattern": "^x", "path": "secret" } } },
+      { "tool_call": { "id": "search-3", "name": "search_files", "arguments": { "pattern": "x", "path": ".." } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

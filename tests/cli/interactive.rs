@@ -455,6 +455,8 @@ mod find;
 mod resume;
 #[path = "interactive/scenario.rs"]
 mod scenario;
+#[path = "interactive/search.rs"]
+mod search;
 #[path = "interactive/trust.rs"]
 mod trust;
 #[path = "interactive/withheld.rs"]

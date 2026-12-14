@@ -272,7 +272,13 @@ fn runs_a_file_task_across_three_requests() {
             .collect();
         assert_eq!(
             names,
-            ["read_file", "edit_file", "write_file", "find_files"]
+            [
+                "read_file",
+                "edit_file",
+                "write_file",
+                "find_files",
+                "search_files"
+            ]
         );
     }
     let input = |n: usize| bodies[n]["input"].as_array().unwrap().clone();

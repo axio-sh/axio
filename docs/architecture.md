@@ -527,10 +527,11 @@ sum totals and keep unreported counts and costs unknown.
 ## File tools
 
 [`Files`](../crates/axio-runtime/src/files/mod.rs) in the runtime holds a
-working directory and the change ledger. It declares four tools for
-`Turn::run_steps` and is the executor for their calls. `read_file` and
-`find_files` are read-only. `edit_file` and `write_file` are mutating,
-so Core runs them one at a time in reply order. Relative paths resolve against the
+working directory and the change ledger. It declares five tools for
+`Turn::run_steps` and is the executor for their calls. `read_file`,
+`find_files` and `search_files` are read-only. `edit_file` and
+`write_file` are mutating, so Core runs them one at a time in reply
+order. Relative paths resolve against the
 working directory and absolute paths are taken as they are. `locate`
 names the file a call would reach, following a final symbolic link, so
 a host can check the call before it runs. `preview` works out the change
@@ -570,6 +571,17 @@ first; the [interactive session](#interactive-session) also asks.
   pattern without `/`, that it searched only the folder itself. A
   pattern that is absolute, leaves the folder or ends in `/` fails with
   what to send instead.
+- **Search.** The lines of files that match a regular expression or,
+  with `literal`, text as written, by the [content search](#content-search)
+  below. `path` names a folder, searched by the walker as `find_files`
+  searches it, or one file, which is searched even when ignored. `glob`
+  keeps the files whose paths below the folder match, with `find_files`'s
+  glob rules. The result lists each file's path and its matching lines
+  as `N:line`, with `context` lines around them as `N-line`; or, with
+  `files_only`, the files, or with `count_only`, each file's count. It
+  lists at most `limit` lines or files, 100 by default and 500 at most,
+  and 64 KiB, from `offset`, and says how many lines and files matched
+  in all and how to see the rest.
 - **Results.** A change returns `+N -M`, the first changed line and one
   unified hunk around the changed lines, with three lines of context and
   at most 80 changed lines. A failure starts with its class, such as
@@ -608,8 +620,8 @@ one that finds a file and reads it by the path it was given.
 ### File walker
 
 [`walk`](../crates/axio-runtime/src/files/walk.rs) lists the files
-below one folder of the working directory, for `find_files` now and for
-content search and file mentions later. `Walk::new` resolves and checks
+below one folder of the working directory, for `find_files` and
+`search_files` now and for file mentions later. `Walk::new` resolves and checks
 the folder and loads the ignore rules above it once. `run` calls a
 visitor with each file and lets the caller skip a folder before it is
 read, which is how a search prunes folders its pattern cannot reach;
@@ -666,6 +678,56 @@ run them without Git. They also cover order, separators, links,
 version-control internals, nested repositories, linked worktrees, both
 limits, cancellation, unreadable folders and names that are not valid
 UTF-8.
+
+### Content search
+
+[`search`](../crates/axio-runtime/src/files/search.rs) reads each file
+the walker finds, or the one file `path` names, and its
+[matcher](../crates/axio-runtime/src/files/search/matcher.rs) finds the
+matching lines. It runs in the calling thread, as every file tool does,
+which is the main thread for `axio ask` and the worker for the
+interactive session, never the I/O thread. There is no CPU pool yet.
+
+- **Matching.** Each line is matched alone, without its line ending, so
+  `^` and `$` anchor to the line, a match never spans lines and a
+  pattern with a line break finds nothing. A literal pattern, and a
+  regular expression made only of literal characters, is found with
+  the standard library's substring search and never compiled as a
+  regular expression. Another regular expression is compiled by
+  [`regex-lite`](decisions.md#25--content-search-backend), with a 1 MiB
+  size limit, and the matcher reads from the pattern the longest run of
+  literal text every match must contain: characters outside groups and
+  classes, less any made optional by `?`, `*` or a count from 0, and
+  none at all when the pattern has `|` or inline flags. Only the lines
+  that hold that text go to `regex-lite`. Without such text, it scans
+  the file in blocks of whole lines of about 64 KiB, and a match that
+  runs past its line is judged again on the line alone. `ignore_case`
+  folds ASCII letters only in both modes, as `regex-lite` does; `\w`,
+  `\d`, `\s` and `\b` are ASCII, `\p{..}` classes, look-arounds and
+  backreferences are not supported, and the tool's description says so.
+- **Files.** A file is read whole, up to 8 MiB. One with a NUL byte in
+  its first 8 KiB is binary; it and any larger file are skipped and
+  counted. A UTF-8 byte-order mark is not part of the first line. Text
+  that is not valid UTF-8 is searched with each invalid sequence read as
+  U+FFFD, and the result counts such files among those with matches and
+  says that `read_file` cannot open them.
+- **Results.** Matches come in walk order and line order, so `offset`
+  continues an earlier search. Context lines stop short of a match that
+  is skipped or not listed, so every `N:` line is one counted match, and
+  `--` separates groups that do not touch. A line over 500 bytes is cut
+  to 500 bytes around its match, a quarter of them before it, or from
+  its start for a context line, and says how long it was.
+- **Bounds.** The walk's limits of 200,000 entries and 10 s apply. A
+  search checks its `Cancel` before each file, before looking for each
+  next match and between blocks, so it stops in the time one substring
+  search, one block or one line's regular expression takes.
+
+The [tests](../crates/axio-runtime/src/files/search/tests.rs) cover each
+mode, paging, the byte cap, cut lines, context, encodings, binary and
+large files, deny and ask rules, and cancellation, and check against
+`regex-lite` that narrowing by literal text never misses or adds a
+line. An ignored test times searches over 100,000 files and how long
+one takes to stop once cancelled.
 
 ## Session log
 
@@ -1597,7 +1659,8 @@ tree and the turn goes on: the model receives the result prefixed with
 `Stopped by the user`, and the row says `stopped by you after 1.2 s`.
 Esc stops a running search the same way, and the model receives what
 it found so far. A search's row says what it looked for and found, such
-as `Found 12 files matching **/*.rs in src · listed 500`.
+as `Found 12 files matching **/*.rs in src · listed 500` or
+`Found 40 lines in 6 files matching fn main · listed 20`.
 Ctrl+C stops the turn, which cancels the running command through the
 turn's stop token. Ctrl+D on an empty draft or Ctrl+C twice exits:
 the turn stops, the worker stops its commands with the same 2 s grace
@@ -1815,18 +1878,25 @@ headless run cannot ask, so it refuses those calls.
   `**` crosses folders. An allow rule without a pattern covers only the
   workspace. The file system can change between the check and the call;
   containment closes that gap later.
-- **Searches.** A `find_files` call is judged as a read of the folder
-  it searches, resolved through links, or of the workspace when it names
-  none, so it runs by default and `find_files:vendor` matches a search
-  of `vendor`. A folder outside the workspace or inside
-  version-control internals fails without asking. A search then leaves
-  out every path that a `read_file` or `find_files` deny rule matches,
-  name and count included, and a link whose target such a rule
-  matches. It does not read a folder when such a rule matches every
-  path below it, which `Rules::denies_below` finds for a pattern that
-  ends in `**`, such as `secret/**`, or a rule without a pattern. The
-  result says how many matching files and folders were withheld. Ask
-  rules withhold nothing, since listing a name is not reading the file.
+- **Searches.** A `find_files` or `search_files` call is judged as a
+  read of the folder or, for `search_files`, the file it searches,
+  resolved through links, or of the workspace when it names none, so it
+  runs by default and `find_files:vendor` matches a search of `vendor`.
+  A path outside the workspace or inside version-control internals
+  fails without asking. A search then leaves out every path that a
+  `read_file`, `find_files` or `search_files` deny rule matches, name
+  and count included, and a link whose target such a rule matches. It
+  does not read a folder when such a rule matches every path below it,
+  which `Rules::denies_below` finds for a pattern that ends in `**`,
+  such as `secret/**`, or a rule without a pattern. The result says how
+  many files and folders were withheld. Ask rules withhold no name from
+  `find_files`, since listing a name is not reading the file. A content
+  search does read each file, so it leaves unread, and counts, a file
+  that a `read_file` ask rule matches, or whose link target one
+  matches; the model can read it with `read_file`, which asks. A
+  `search_files` ask rule asks before the search runs, by the path it
+  searches, as a `find_files` rule does, so once approved the search
+  reads every file that no `read_file` rule guards.
 - **Commands.** A POSIX command line is split at `;`, `&&`, `||`, `|`,
   `&` and line breaks, respecting quotes and escapes, and each simple
   command is judged by its words joined with single spaces. A pattern

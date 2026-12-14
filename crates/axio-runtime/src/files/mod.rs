@@ -1,5 +1,5 @@
 //! Built-in file tools: read a file by line range, replace exact unique
-//! text, write a whole file and find files by glob.
+//! text, write a whole file, find files by glob and search their contents.
 //!
 //! [`Files`] holds a working directory and the change ledger. Every change
 //! goes through the ledger: it applies only while the file still has the
@@ -28,6 +28,7 @@ mod find;
 mod glob;
 mod ignore;
 mod ledger;
+mod search;
 mod text;
 pub mod walk;
 mod withheld;
@@ -41,6 +42,7 @@ pub const READ: &str = "read_file";
 pub const EDIT: &str = "edit_file";
 pub const WRITE: &str = "write_file";
 pub const FIND: &str = "find_files";
+pub const SEARCH: &str = "search_files";
 
 /// The largest file the tools read or change, and the largest content a
 /// write accepts. Files are held whole while a tool runs.
@@ -51,6 +53,12 @@ pub const READ_LINES: usize = 2000;
 pub const READ_BYTES: usize = 64 << 10;
 /// The most paths one search lists. It also lists at most [`READ_BYTES`].
 pub const FIND_PATHS: usize = 500;
+/// The most items one content search lists unless asked for more, up to
+/// [`FIND_PATHS`]: matching lines, or files.
+pub const SEARCH_LINES: usize = 100;
+/// The most lines of context a content search shows on each side of a
+/// match.
+pub const SEARCH_CONTEXT: usize = 10;
 
 /// Why a file tool refused or failed. The model sees the class first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,8 +149,12 @@ pub struct Done {
 pub struct Found {
     /// The files that matched, counted until the walk ended.
     pub matched: usize,
-    /// How many of them the result lists.
+    /// How many items the result lists: paths, or for a content search
+    /// lines, or files when it lists only files or counts.
     pub listed: usize,
+    /// For a content search, the matching lines in all, unless it listed
+    /// only files; `None` for a search by name.
+    pub lines: Option<usize>,
     /// Why the walk ended early, if it did; then more files may match.
     pub stopped: Option<walk::Stopped>,
 }
@@ -265,6 +277,48 @@ impl Files {
                 &["pattern"],
                 Effect::ReadOnly,
             ),
+            declare(
+                SEARCH,
+                format!(
+                    "Search the lines of files for a regular expression, or with literal true \
+                     for text as written, without running a command. Searches the files below \
+                     `path` (default the working directory), or the one file it names; `glob` \
+                     keeps only the files whose paths below it match, as in {FIND}. Hidden \
+                     files are searched; what .gitignore or .git/info/exclude ignores is \
+                     skipped, but a folder named in `path` is searched even when ignored. \
+                     Files with a NUL byte in their first 8 KiB are binary, and they and files \
+                     over {} MiB are skipped and counted. Text that is not valid UTF-8 is \
+                     searched with invalid bytes read as U+FFFD. Each line is matched on \
+                     its own, without its line ending. Regular expressions use Rust regex \
+                     syntax without Unicode support: \\w, \\d, \\s, \\b and classes such \
+                     as [[:alpha:]] are ASCII only, \\p{{..}} classes are not supported, and \
+                     there are no look-arounds or backreferences. ignore_case folds ASCII \
+                     letters only. Lists each file with matches by its path from the working \
+                     directory, then its matching lines as N:line, with up to `context` lines \
+                     (at most {SEARCH_CONTEXT}) around each as N-line and -- between separate \
+                     groups; a long line is cut around its match. files_only lists only the \
+                     files and count_only each file's number of matching lines. Lists at most \
+                     `limit` lines, or files (default {SEARCH_LINES}, at most {FIND_PATHS}), \
+                     and {} KiB, starting after the first `offset`, and says how many matched \
+                     in all.",
+                    FILE_LIMIT >> 20,
+                    READ_BYTES >> 10
+                ),
+                json!({
+                    "pattern": { "type": "string", "description": "The regular expression, or the text when literal is true." },
+                    "literal": { "type": "boolean", "description": "Search for the pattern as written, not as a regular expression." },
+                    "ignore_case": { "type": "boolean", "description": "Match ASCII letters in either case." },
+                    "path": { "type": "string", "description": "The folder or file to search, relative to the working directory or absolute." },
+                    "glob": { "type": "string", "description": "Search only files whose paths below path match this glob, such as **/*.rs." },
+                    "context": { "type": "integer", "description": "Lines to show before and after each matching line." },
+                    "files_only": { "type": "boolean", "description": "List only the files with a matching line." },
+                    "count_only": { "type": "boolean", "description": "List each file's number of matching lines." },
+                    "limit": { "type": "integer", "description": "The most lines, or files, to list." },
+                    "offset": { "type": "integer", "description": "How many lines, or files, to skip, to continue an earlier search." },
+                }),
+                &["pattern"],
+                Effect::ReadOnly,
+            ),
         ]
     }
 
@@ -307,10 +361,20 @@ impl Files {
         walk::resolve(&self.root, argument)
     }
 
+    /// The folder or file a content search's `path` argument names,
+    /// resolved through links, so an approval check can judge it. It must
+    /// be inside the working directory and outside version-control
+    /// internals; empty names the working directory.
+    pub fn searched(&self, argument: &str) -> Result<PathBuf, Failure> {
+        search::reach(&self.root, argument)
+    }
+
     /// Runs one call. `None` when `name` is not a file tool. A search
     /// stops early when `cancel` is cancelled, and leaves out the paths
-    /// that the deny rules among `rules` withhold; other calls finish, and
-    /// the host checks them against its rules before it runs them.
+    /// that the deny rules among `rules` withhold; a content search also
+    /// leaves unread the files whose read a `read_file` ask rule guards.
+    /// Other calls finish, and the host checks them against its rules
+    /// before it runs them.
     pub fn call(
         &mut self,
         name: &str,
@@ -318,12 +382,15 @@ impl Files {
         cancel: &Cancel,
         rules: &Rules,
     ) -> Option<Result<Done, Failure>> {
-        if ![READ, EDIT, WRITE, FIND].contains(&name) {
+        if ![READ, EDIT, WRITE, FIND, SEARCH].contains(&name) {
             return None;
         }
         Some(Arguments::parse(arguments).and_then(|arguments| {
             if name == FIND {
                 return find::find(&self.root, &arguments, cancel, rules);
+            }
+            if name == SEARCH {
+                return search::search(&self.root, &arguments, cancel, rules);
             }
             let path = arguments.text("path")?;
             match name {

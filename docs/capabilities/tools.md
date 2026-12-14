@@ -20,7 +20,7 @@ the target architecture.
 | TOOL-009 | Edit results with diffs | ✓ | 04 | Partially implemented |
 | TOOL-010 | Read-before-write freshness check |  | 04 | Implemented |
 | TOOL-011 | File search by glob | ✓ | 04 | Implemented |
-| TOOL-012 | Search file contents | ✓ | 04 | Planned |
+| TOOL-012 | Search file contents | ✓ | 04 | Implemented |
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
 | TOOL-014 | Shell command execution | ✓ | 04 | Partially implemented |
 | TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Implemented |
@@ -393,10 +393,11 @@ the target architecture.
 - **Behaviour.** Searches file contents by regular expression or literal
   text, with path and glob filters, case options, context lines and
   match limits. It can return matches, file names or counts. Ignore files
-  are respected.
-- **Scope.** Text files inside the readable roots. Runs on the CPU pool
-  and stops on cancellation.
-- **Depends on.** RUN-018, TOOL-011
+  are respected. A file that a deny rule for reading or searching covers
+  is not searched, counted or named.
+- **Scope.** Text files inside the readable roots. Runs off the I/O
+  thread and stops on cancellation.
+- **Depends on.** RUN-018, SEC-004, TOOL-011
 - **Acceptance.**
   1. A literal search for a string containing regular-expression
      characters matches it literally.
@@ -404,11 +405,50 @@ the target architecture.
   3. Cancelling a search over 100,000 files stops it within the
      interrupt budget.
   4. Binary files are skipped and counted.
+  5. With a deny rule for `secret/**`, no search shows a line of a file
+     under `secret/`, names the file or counts it.
 - **Verification.** Unit test; hosted benchmark
-- **Stage.** 04 · **Status.** Planned. Groundwork on main: the walker
-  that `find_files` uses (TOOL-011) lists the files to search, with
-  ignore rules, entry and time limits and cancellation; the content
-  search itself is not built · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 04 · **Status.** Implemented, without the hosted
+  benchmark: the `search_files` tool in
+  `crates/axio-runtime/src/files/search.rs` reads the files that the
+  `find_files` walker (TOOL-011) lists, so it skips what Git ignores,
+  and matches them with the
+  [content search backend](../decisions.md#25--content-search-backend):
+  a literal search uses the standard library and compiles nothing, and
+  a regular expression uses `regex-lite`, whose limits the tool's
+  description states. Both hosts offer it and run it without approval
+  inside the workspace. It runs in the thread that executes tools,
+  never the I/O thread; there is no CPU pool yet. Text that is not
+  valid UTF-8 is searched with each invalid sequence read as U+FFFD,
+  and the result says which matching files `read_file` cannot open. A
+  `read_file` ask rule keeps a file's lines unread and counted, while a
+  `search_files` ask rule asks before the search runs. Statement 1:
+  `a_literal_search_matches_regular_expression_characters_as_written`
+  in `crates/axio-runtime/src/files/search/tests.rs` and
+  `ask_searches_file_contents_without_approval_or_a_process` in
+  `tests/cli/search.rs`, which also runs the search with an empty
+  `PATH`. Statement 2:
+  `results_stop_at_the_limit_and_say_how_many_more_exist` and
+  `long_lists_stop_at_the_byte_cap`. Statement 3:
+  `a_cancelled_search_stops_and_says_so` and
+  `a_scan_checks_for_cancellation_between_matches_and_blocks_of_text`;
+  the ignored `searching_a_hundred_thousand_files` measured a median of
+  0.02 ms from cancelling to return on one macOS machine, against the
+  100 ms budget. Statement 4: `binary_files_are_skipped_and_counted`.
+  Statement 5: `deny_rules_keep_what_they_cover_out_of_matches_counts_and_totals`,
+  `a_link_is_withheld_when_a_read_of_its_target_would_be_denied` and
+  `deny_rules_keep_the_files_they_cover_out_of_every_search` in
+  `tests/cli/search.rs`. Case, context, cut lines and encodings:
+  `ignore_case_folds_ascii_letters_in_both_modes`,
+  `context_lines_surround_matches_without_repeating_or_hiding_one`,
+  `long_lines_are_cut_around_the_match` and
+  `text_that_is_not_utf8_is_searched_with_replacement_characters`.
+  The interactive row is checked by
+  `a_content_search_runs_without_asking_and_says_what_it_found` in
+  `tests/cli/interactive/search.rs`. A local measurement is in the pull
+  request; no hosted benchmark runs it yet · **Docs.**
+  [Execution model](../target-architecture.md#execution-model),
+  [Content search](../architecture.md#content-search)
 
 ## TOOL-013 · Automatic search-binary provisioning
 

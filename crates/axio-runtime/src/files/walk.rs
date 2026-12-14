@@ -94,7 +94,21 @@ pub struct File<'w> {
     exact: bool,
 }
 
-impl File<'_> {
+impl<'w> File<'w> {
+    /// A file named directly rather than found by a walk, such as the
+    /// file a search's `path` names, already checked as a walk checks the
+    /// files it finds. Its path within is its name.
+    pub(crate) fn named(path: &'w str, full: &'w Path, link: bool, exact: bool) -> File<'w> {
+        let within = path.rfind('/').map_or(0, |slash| slash + 1);
+        File {
+            path,
+            within,
+            full,
+            link,
+            exact,
+        }
+    }
+
     /// The path from the working directory, with `/` between names.
     pub fn path(&self) -> &str {
         self.path
@@ -328,7 +342,9 @@ pub(crate) fn resolve(root: &Path, argument: &str) -> Result<PathBuf, Failure> {
     Ok(folder)
 }
 
-fn protected(inside: &Path) -> bool {
+/// Whether a path from the working directory passes through
+/// version-control internals.
+pub(crate) fn protected(inside: &Path) -> bool {
     inside.components().any(|component| match component {
         Component::Normal(name) => is_protected(name),
         _ => false,
@@ -538,14 +554,20 @@ impl Walker<'_> {
     /// Whether the link at `self.full` leads to a file inside the root and
     /// outside version-control internals.
     fn linked_file(&self) -> bool {
-        let Ok(target) = fs::canonicalize(&self.full) else {
-            return false;
-        };
-        let Ok(inside) = target.strip_prefix(&self.walk.root) else {
-            return false;
-        };
-        !protected(inside) && fs::metadata(&target).is_ok_and(|metadata| metadata.is_file())
+        reaches_file(&self.walk.root, &self.full)
     }
+}
+
+/// Whether the link `link` leads to a file inside the resolved working
+/// directory `root` and outside version-control internals.
+pub(crate) fn reaches_file(root: &Path, link: &Path) -> bool {
+    let Ok(target) = fs::canonicalize(link) else {
+        return false;
+    };
+    let Ok(inside) = target.strip_prefix(root) else {
+        return false;
+    };
+    !protected(inside) && fs::metadata(&target).is_ok_and(|metadata| metadata.is_file())
 }
 
 #[cfg(test)]
