@@ -300,8 +300,9 @@ lacks prices or a context window is refused, since its cost is unknown.
 
 Before anything starts, the check prints the most each run could cost,
 what the month has spent and what is left. It refuses to start when the
-worst case is more than what is left. A run stops once its replies cost
-its allowance, US$0.05 unless `--allowance` sets another.
+worst case is more than what is left. A run stops once its replies,
+automatic compaction's summary requests included, cost its allowance,
+US$0.05 unless `--allowance` sets another.
 [Live checks](docs/architecture.md#live-checks) explains the bound.
 
 The spending record is `live-spending.json` in Axio's data folder:

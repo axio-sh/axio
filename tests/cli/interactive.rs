@@ -967,6 +967,87 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
 }
 
 #[test]
+fn a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on() {
+    let workspace = Workspace::new();
+    // About 23,000 bytes to read: over the threshold of 6,300 tokens the
+    // test catalogue gives small-window-model.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+    ]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    let vars = [
+        (MODEL, "small-window-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    // The row says it was automatic, and what the summary request used.
+    session.shows("Compacted 3 items automatically · ~");
+    // The row wraps at the terminal's width.
+    session.shows("· used 18 tok");
+    // The turn's usage counts the summary request: 310 + 12 + 520 in and
+    // 40 + 6 + 9 out.
+    session.shows("842 tokens in (420 cached) · 55 out");
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert!(requests[1].get("tools").is_none(), "{}", requests[1]);
+    // The next turn continues the conversation as compacted: the prompt,
+    // the summary in place of the call and its result, the answer.
+    let shown: Vec<(&str, &str)> = requests[3]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["role"]
+                    .as_str()
+                    .unwrap_or(item["type"].as_str().unwrap()),
+                item["content"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown[0], ("user", "Change one to two"));
+    assert_eq!(shown[1].0, "user");
+    assert!(
+        shown[1]
+            .1
+            .starts_with("Summary of earlier work in this session."),
+        "{shown:?}"
+    );
+    assert_eq!(shown[2], ("assistant", "notes.txt now says two."));
+    assert_eq!(shown[3], ("user", "Say hello"));
+    let records = session_log(&workspace);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["kind"] == "compaction")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
     let workspace = Workspace::new();
     workspace.put(

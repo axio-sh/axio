@@ -269,3 +269,38 @@ fn every_bundled_entry_is_complete_with_its_sources() {
         }
     }
 }
+
+#[test]
+fn the_compaction_threshold_leaves_room_for_a_reply_and_a_tenth_for_error() {
+    let catalogue = test();
+    // The window less a reply of up to 32,000 tokens, the model's output
+    // limit, is 368,000, over the input limit of 300,000, which applies;
+    // nine tenths of it is the threshold.
+    let tiered = catalogue.find("test", "tiered").unwrap();
+    assert_eq!(tiered.threshold(32_768), Some(270_000));
+    // A smaller reply leaves the input limit in charge.
+    assert_eq!(tiered.threshold(1_000), Some(270_000));
+    // Without an input limit, the room is the window less the reply: the
+    // model's output limit or the reply Axio asks for, whichever is less.
+    let mut open = tiered.clone();
+    open.max_input = None;
+    assert_eq!(open.threshold(32_768), Some((400_000 - 32_000) * 9 / 10));
+    assert_eq!(open.threshold(16_000), Some((400_000 - 16_000) * 9 / 10));
+    open.max_output = None;
+    assert_eq!(open.threshold(32_768), Some((400_000 - 32_768) * 9 / 10));
+    // No window, no threshold; nor one with no room left.
+    assert_eq!(
+        catalogue.find("test", "bare").unwrap().threshold(32_768),
+        None
+    );
+    let mut cramped = open.clone();
+    cramped.context_window = Some(32_000);
+    assert_eq!(cramped.threshold(32_768), None);
+    // Every bundled model has one, below its window less the reply.
+    for model in &bundled().unwrap().models {
+        let threshold = model.threshold(32_768).expect(&model.id);
+        let window = model.context_window.unwrap();
+        assert!(threshold + 32_768.min(model.max_output.unwrap()) < window);
+        assert!(threshold <= model.max_input.unwrap_or(window));
+    }
+}

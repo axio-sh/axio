@@ -69,6 +69,8 @@ const CLOSE: usize = 3;
 const MODELS_LIMIT: usize = 64;
 /// The longest name of a key's environment variable.
 const VARIABLE_LIMIT: usize = 128;
+/// The largest compaction threshold, in tokens.
+const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
 const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
 /// The tools a rule may name.
@@ -91,6 +93,7 @@ enum Kind {
     Rules(Decision),
     Bytes,
     Endpoints,
+    Thresholds,
 }
 
 struct Key {
@@ -106,13 +109,16 @@ const MODEL: &str = "model";
 const ENDPOINTS: &str = "endpoints";
 const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
+const THRESHOLDS: &str = "compaction.thresholds";
 
 /// Every setting there is. Approval rules that allow are the user's
 /// alone; those that ask or deny only narrow what Axio may do. Instruction
 /// limits are the user's too, since they also cut the personal
 /// instruction file and set what every request costs. Endpoints say where
-/// requests and keys go, so they are the user's alone.
-const SCHEMA: [Key; 7] = [
+/// requests and keys go, so they are the user's alone. So are compaction
+/// thresholds: a low one would compact before every request, which costs
+/// a summary request each time and loses detail.
+const SCHEMA: [Key; 8] = [
     Key {
         name: MODEL,
         kind: Kind::Model,
@@ -146,6 +152,11 @@ const SCHEMA: [Key; 7] = [
     Key {
         name: TOTAL_BYTES,
         kind: Kind::Bytes,
+        shared: false,
+    },
+    Key {
+        name: THRESHOLDS,
+        kind: Kind::Thresholds,
         shared: false,
     },
 ];
@@ -361,6 +372,69 @@ impl File {
                 }
             }
             Kind::Endpoints => self.endpoints(value, &place, lines, problems),
+            Kind::Thresholds => self.thresholds(value, &place, lines, problems),
+        }
+    }
+
+    /// Checks the user's compaction thresholds: an object of model ids,
+    /// each with the context use in tokens at which that model compacts.
+    /// One with a mistake is left out with a problem naming its line.
+    fn thresholds(
+        &mut self,
+        value: Value,
+        place: &str,
+        lines: &HashMap<String, usize>,
+        problems: &mut Vec<(usize, String)>,
+    ) {
+        let Value::Object(thresholds) = value else {
+            let line = lines.get(THRESHOLDS).copied().unwrap_or(0);
+            problems.push((
+                line,
+                format!(
+                    "Ignored {THRESHOLDS} in {place}: it is an object of model ids and token \
+                     counts, such as {{\"anthropic:example-model\": 150000}}."
+                ),
+            ));
+            return;
+        };
+        for (model, tokens) in thresholds {
+            let line = lines
+                .get(&format!("{THRESHOLDS}.{model}"))
+                .copied()
+                .unwrap_or(0);
+            let place = match line {
+                0 => self.name.clone(),
+                line => format!("{}, line {line}", self.name),
+            };
+            let shown = shown(&model);
+            if !valid_model(&model) {
+                problems.push((
+                    line,
+                    format!(
+                        "Ignored the threshold for {shown} in {place}: a model id is 1 to \
+                         {MODEL_LIMIT} visible ASCII characters, as the model setting takes it."
+                    ),
+                ));
+                continue;
+            }
+            match tokens
+                .as_u64()
+                .filter(|n| (1..=THRESHOLD_LIMIT).contains(n))
+            {
+                Some(tokens) => self.entries.push(Entry {
+                    key: THRESHOLDS,
+                    value: json!({ "model": model, "tokens": tokens }),
+                    layer: self.layer,
+                    file: Some(self.name.clone()),
+                }),
+                None => problems.push((
+                    line,
+                    format!(
+                        "Ignored the threshold for {shown} in {place}: it is a whole number of \
+                         tokens from 1 to 100,000,000."
+                    ),
+                )),
+            }
         }
     }
 
@@ -566,7 +640,7 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The line of each key of an object nested at most two deep, by its
+/// The line of each key of an object nested at most three deep, by its
 /// dotted name. The text has already parsed as JSON.
 fn lines(text: &str) -> Vec<(String, usize)> {
     // Each open container: whether it is an object, its latest key and
@@ -601,7 +675,7 @@ fn lines(text: &str) -> Vec<(String, usize)> {
                     continue;
                 };
                 top.1 = Some(text);
-                if stack.len() <= 2 && stack.iter().all(|frame| frame.0) {
+                if stack.len() <= 3 && stack.iter().all(|frame| frame.0) {
                     let names: Vec<&str> = stack
                         .iter()
                         .filter_map(|frame| frame.1.as_deref())
@@ -934,6 +1008,22 @@ impl Settings {
             .filter_map(|entry| match schema(entry.key)?.kind {
                 Kind::Rules(decision) => Rule::parse(decision, entry.value.as_str()?).ok(),
                 _ => None,
+            })
+            .collect()
+    }
+
+    /// Each model's compaction threshold the settings set, as the model's
+    /// id and a number of tokens, lowest layer first, so a later one for
+    /// the same model wins.
+    pub fn thresholds(&self) -> Vec<(&str, u64)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.key == THRESHOLDS)
+            .filter_map(|entry| {
+                Some((
+                    entry.value["model"].as_str()?,
+                    entry.value["tokens"].as_u64()?,
+                ))
             })
             .collect()
     }

@@ -68,7 +68,7 @@ mod worker;
 use permissions::{Approved, PERMISSIONS};
 use sessions::{RESUME, Sessions};
 use wording::Shade;
-use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
+use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
 
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
@@ -119,6 +119,8 @@ struct Model {
     limits: Limits,
     /// The environment for commands, without any key's variable.
     environment: Environment,
+    /// The context use over which a turn compacts first, if any.
+    threshold: Option<u64>,
     log: Log,
 }
 
@@ -415,6 +417,7 @@ fn model(
 ) -> Model {
     let limits = settings.limits();
     Model {
+        threshold: provider.threshold(settings),
         provider,
         store,
         found: context::load(files.root(), &start.places, limits),
@@ -1209,6 +1212,7 @@ impl Session {
             found,
             rules,
             environment,
+            threshold,
             log,
             ..
         } = model;
@@ -1259,6 +1263,8 @@ impl Session {
             },
             instructions: context::instructions(&found),
             spent,
+            threshold,
+            context: None,
         };
         let thread = thread::Builder::new()
             .name("axio-turns".into())
@@ -1317,27 +1323,27 @@ impl Session {
             }) => {
                 self.open(title, rows, session, Reply::Call(reply));
             }
-            Update::Compacted(result) => {
+            Update::Compacting(title) => {
+                self.compacting = Some(self.transcript.output(&title));
+            }
+            Update::Compacted {
+                title,
+                body,
+                failed,
+            } => {
                 let id = self
                     .compacting
                     .take()
                     .unwrap_or_else(|| self.transcript.output(""));
-                let (title, outcome) = match result {
-                    Ok(title) => (title, Outcome::Done),
-                    Err(Uncompacted::Nothing) => (
-                        "Nothing older than the recent work to compact.".into(),
-                        Outcome::Done,
-                    ),
-                    Err(Uncompacted::Larger) => (
-                        "Not compacted: the summary would not be smaller than what it replaces."
-                            .into(),
-                        Outcome::Done,
-                    ),
-                    Err(Uncompacted::Stopped) => {
-                        ("Did not compact the conversation".into(), Outcome::Failed)
-                    }
-                };
                 self.transcript.set_title(id, &title);
+                if !body.is_empty() {
+                    self.transcript.append(id, &body);
+                }
+                let outcome = if failed {
+                    Outcome::Failed
+                } else {
+                    Outcome::Done
+                };
                 self.transcript.finish(id, outcome);
             }
             Update::Failure(failure) => {
