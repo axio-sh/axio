@@ -1,28 +1,40 @@
 //! The provider for a turn: the development script when one is named,
 //! otherwise the provider of the configured model. A model id with the
-//! prefix `anthropic:` runs on Anthropic Messages; any other id, or one
-//! with the prefix `openai:`, runs on OpenAI Responses. [`choose`] is the
-//! one entry point, shared by every command that runs turns. It reads only
-//! the settings and the environment, so a command calls it before it reads
-//! or creates anything else.
+//! prefix `anthropic:` runs on Anthropic Messages, and one with the prefix
+//! `openai:` on OpenAI Responses. An id `NAME:MODEL` whose `NAME` is an
+//! endpoint in the user's settings runs on Chat Completions at that
+//! endpoint, and only for a model it lists. Any other id runs on OpenAI
+//! Responses. [`choose`] is the one entry point, shared by every command
+//! that runs turns. It reads only the settings and the environment, so a
+//! command calls it before it reads or creates anything else.
+//!
+//! A built-in provider's key goes only to its official endpoint. The
+//! development endpoints that replace them, for tests and local
+//! development, take their key from [`DEV_KEY_VARIABLE`] alone, so no
+//! cloud key reaches a test server.
 
 use axio_core::{Request, Stop, Stream};
 use axio_runtime::Runtime;
 use axio_runtime::provider::anthropic::{self, Messages};
-use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses};
-use axio_runtime::settings::{self, Entry, Layer, MODEL_LIMIT};
+use axio_runtime::provider::chat::Chat;
+use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses, check_endpoint};
+use axio_runtime::settings::{self, Endpoint, Layer, MODEL_LIMIT, Settings};
+use axio_runtime::shell::Environment;
 
 mod script;
 
 /// Names the model over the settings files and below the flag. A working
 /// name.
 pub(crate) const MODEL_VARIABLE: &str = "AXIO_MODEL";
-/// Names a compatible Responses endpoint instead of the official one. A
-/// working name.
-const ENDPOINT_VARIABLE: &str = "AXIO_OPENAI_ENDPOINT";
-/// Names a compatible Messages endpoint instead of the official one. A
-/// working name.
-const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_ANTHROPIC_ENDPOINT";
+/// Names a compatible Responses endpoint instead of the official one, for
+/// development. A working name.
+const ENDPOINT_VARIABLE: &str = "AXIO_DEV_OPENAI_ENDPOINT";
+/// Names a compatible Messages endpoint instead of the official one, for
+/// development. A working name.
+const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
+/// Holds the key for a development endpoint, which never receives a cloud
+/// provider's key. A working name.
+const DEV_KEY_VARIABLE: &str = "AXIO_DEV_KEY";
 
 /// The model id prefix that selects Anthropic Messages.
 const ANTHROPIC: &str = "anthropic:";
@@ -45,10 +57,21 @@ pub(crate) enum Provider {
     Responses {
         provider: Responses,
         model: String,
+        /// The variable the key came from.
+        variable: &'static str,
     },
     Messages {
         provider: Messages,
         model: String,
+        variable: &'static str,
+    },
+    Chat {
+        provider: Chat,
+        model: String,
+        /// The endpoint's name in the user's settings.
+        endpoint: String,
+        /// The variable the key came from, if the endpoint has one.
+        variable: Option<String>,
     },
 }
 
@@ -63,11 +86,11 @@ pub(crate) struct Usage {
     pub(crate) reasoning: Option<u64>,
 }
 
-/// The provider for a turn. `model` is the setting that applies, from the
+/// The provider for a turn, for the model setting that applies, from the
 /// highest layer that sets one. The script named by its variable wins over
 /// any model. Every error is one line for stderr and means exit code 2: no
 /// model, an invalid setting or no usable key.
-pub(crate) fn choose(model: Option<&Entry>) -> Result<Provider, String> {
+pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
     if let Some(replies) = script::load()? {
         return Ok(Provider::Script {
             replies,
@@ -75,44 +98,112 @@ pub(crate) fn choose(model: Option<&Entry>) -> Result<Provider, String> {
             missing: None,
         });
     }
-    let Some(model) = model else {
+    let Some(model) = settings.model() else {
         return Err(NO_MODEL.into());
     };
     // A file's model was checked when it was read; a flag or variable is
     // checked here, so the error names it. The value is not repeated, in
     // case it was meant as the prompt.
     let given = model.value.as_str().unwrap_or("");
+    let source = match (model.layer, &model.file) {
+        (Layer::Flag, _) => "--model".to_owned(),
+        (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
+        (_, Some(file)) => format!("model in {file}"),
+        (_, None) => "model".to_owned(),
+    };
     if !settings::valid_model(given) {
-        let source = match (model.layer, &model.file) {
-            (Layer::Flag, _) => "--model".to_owned(),
-            (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
-            (_, Some(file)) => format!("model in {file}"),
-            (_, None) => "model".to_owned(),
-        };
         return Err(format!(
             "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
         ));
     }
     if let Some(id) = given.strip_prefix(ANTHROPIC) {
         let model = id.to_owned();
-        let key = key(anthropic::KEY_VARIABLE)?;
+        let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
         let mut provider = Messages::new(model.clone(), key);
-        if let Some(url) = endpoint(ANTHROPIC_ENDPOINT_VARIABLE)? {
+        if let Some(url) = url {
             provider = provider
                 .endpoint(&url)
                 .map_err(|failure| format!("Invalid {ANTHROPIC_ENDPOINT_VARIABLE}: {failure}."))?;
         }
-        return Ok(Provider::Messages { provider, model });
+        return Ok(Provider::Messages {
+            provider,
+            model,
+            variable,
+        });
+    }
+    if !given.starts_with(OPENAI)
+        && let Some((name, id)) = given.split_once(':')
+        && let Some(endpoint) = settings.endpoint(name)
+    {
+        return chat(endpoint, name, id, &source);
     }
     let model = given.strip_prefix(OPENAI).unwrap_or(given).to_owned();
-    let key = key(KEY_VARIABLE)?;
+    let (key, variable, url) = built_in(KEY_VARIABLE, ENDPOINT_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
-    if let Some(url) = endpoint(ENDPOINT_VARIABLE)? {
+    if let Some(url) = url {
         provider = provider
             .endpoint(&url)
             .map_err(|failure| format!("Invalid {ENDPOINT_VARIABLE}: {failure}."))?;
     }
-    Ok(Provider::Responses { provider, model })
+    Ok(Provider::Responses {
+        provider,
+        model,
+        variable,
+    })
+}
+
+/// The key for a built-in provider, the variable it came from and the
+/// development endpoint, if one is set. With a development endpoint, which
+/// is checked first, the key comes only from [`DEV_KEY_VARIABLE`];
+/// otherwise from the provider's own variable, for its official endpoint.
+fn built_in(
+    variable: &'static str,
+    endpoint_variable: &str,
+) -> Result<(Key, &'static str, Option<String>), String> {
+    let Some(url) = endpoint(endpoint_variable)? else {
+        return Ok((key(variable)?, variable, None));
+    };
+    check_endpoint(&url).map_err(|failure| format!("Invalid {endpoint_variable}: {failure}."))?;
+    Ok((key(DEV_KEY_VARIABLE)?, DEV_KEY_VARIABLE, Some(url)))
+}
+
+/// The Chat Completions provider for model `id` at the user's endpoint
+/// `name`. `source` names where the model was chosen. An endpoint left
+/// out for a mistake is refused, not replaced by another provider.
+fn chat(
+    endpoint: Result<Endpoint, String>,
+    name: &str,
+    id: &str,
+    source: &str,
+) -> Result<Provider, String> {
+    let endpoint = endpoint.map_err(|file| {
+        format!("{source} names endpoint {name}, which was ignored for a mistake in {file}.")
+    })?;
+    if !endpoint.models.iter().any(|model| model == id) {
+        return Err(format!(
+            "{source} names a model that endpoint {name} does not list in its models."
+        ));
+    }
+    let key = endpoint.key_variable.as_deref().map(key).transpose()?;
+    let provider = match endpoint.local {
+        true => Chat::local(&endpoint.base_url, id, key),
+        false => Chat::remote(&endpoint.base_url, id, key),
+    }
+    .map_err(|failure| format!("Invalid endpoint {name}: {failure}."))?;
+    Ok(Provider::Chat {
+        provider,
+        model: id.to_owned(),
+        endpoint: endpoint.name,
+        variable: endpoint.key_variable,
+    })
+}
+
+/// The environment for commands: Axio's own without the variables any
+/// provider, endpoint or development endpoint takes a key from.
+pub(crate) fn environment(settings: &Settings) -> Environment {
+    let mut withheld = settings.key_variables();
+    withheld.push(DEV_KEY_VARIABLE);
+    Environment::inherit(&[]).withhold(&withheld)
 }
 
 /// The key in `variable`. The message names the variable, never the value.
@@ -136,12 +227,17 @@ impl Provider {
     /// the shared prefix.
     pub(crate) fn session(self, id: &str) -> Provider {
         match self {
-            Provider::Responses { provider, model } => Provider::Responses {
+            Provider::Responses {
+                provider,
+                model,
+                variable,
+            } => Provider::Responses {
                 provider: provider.cache_key(id),
                 model,
+                variable,
             },
-            // The Messages API has no cache key; its cache follows the
-            // request prefix alone.
+            // The Messages and Chat Completions APIs have no cache key;
+            // a cache follows the request prefix alone.
             other => other,
         }
     }
@@ -171,21 +267,26 @@ impl Provider {
             }
             Provider::Responses { provider, .. } => provider.step(runtime, request, stream),
             Provider::Messages { provider, .. } => provider.step(runtime, request, stream),
+            Provider::Chat { provider, .. } => provider.step(runtime, request, stream),
         }
     }
 
-    pub(crate) fn name(&self) -> &'static str {
+    /// The built-in provider's name, or the endpoint's.
+    pub(crate) fn name(&self) -> &str {
         match self {
             Provider::Script { .. } => "script",
             Provider::Responses { .. } => "openai",
             Provider::Messages { .. } => "anthropic",
+            Provider::Chat { endpoint, .. } => endpoint,
         }
     }
 
     pub(crate) fn model(&self) -> Option<&str> {
         match self {
             Provider::Script { .. } => None,
-            Provider::Responses { model, .. } | Provider::Messages { model, .. } => Some(model),
+            Provider::Responses { model, .. }
+            | Provider::Messages { model, .. }
+            | Provider::Chat { model, .. } => Some(model),
         }
     }
 
@@ -211,6 +312,15 @@ impl Provider {
                     reasoning: None,
                 }))
             }
+            Provider::Chat { provider, .. } => {
+                sum(provider.usage().iter().flatten().map(|reply| Usage {
+                    input: reply.input,
+                    output: reply.output,
+                    total: reply.total,
+                    cached: reply.cached,
+                    reasoning: reply.reasoning,
+                }))
+            }
         }
     }
 
@@ -221,12 +331,15 @@ impl Provider {
             Provider::Script { missing, .. } => {
                 missing.map(|step| format!("The script has no reply for request {step}."))
             }
-            Provider::Responses { provider, .. } => {
-                provider.failure().map(|f| explain(f, KEY_VARIABLE))
-            }
-            Provider::Messages { provider, .. } => provider
-                .failure()
-                .map(|f| explain(f, anthropic::KEY_VARIABLE)),
+            Provider::Responses {
+                provider, variable, ..
+            } => provider.failure().map(|f| explain(f, Some(variable))),
+            Provider::Messages {
+                provider, variable, ..
+            } => provider.failure().map(|f| explain(f, Some(variable))),
+            Provider::Chat {
+                provider, variable, ..
+            } => provider.failure().map(|f| explain(f, variable.as_deref())),
         }
     }
 }
@@ -248,15 +361,20 @@ fn sum(replies: impl Iterator<Item = Usage>) -> Option<Usage> {
     })
 }
 
-/// One line for a failure. `variable` holds the provider's key.
-fn explain(failure: Failure, variable: &str) -> String {
+/// One line for a failure. `variable` holds the provider's key, if any.
+fn explain(failure: Failure, variable: Option<&str>) -> String {
     let Failure::Status { status, class } = failure else {
         return format!("The provider failed: {failure}.");
     };
     match class {
-        Class::Authentication => {
-            format!("The provider refused the API key in {variable} (status {status}).")
-        }
+        Class::Authentication => match variable {
+            Some(variable) => {
+                format!("The provider refused the API key in {variable} (status {status}).")
+            }
+            None => format!(
+                "The provider refused the request, which carried no API key (status {status})."
+            ),
+        },
         Class::RateLimit => {
             format!("The provider's rate limit was reached (status {status}). Try again later.")
         }

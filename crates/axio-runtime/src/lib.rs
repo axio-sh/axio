@@ -24,7 +24,9 @@
 //! The I/O thread also owns every child process, from start to reaping.
 //! Shutdown cuts each child's grace period short and waits for its process
 //! group or job to end. A child that never exits keeps the I/O thread
-//! running, and shutdown hands that thread back in [`Lingering`].
+//! running, and shutdown hands that thread back in [`Lingering`]. If the
+//! process dies before the I/O thread can end its children, the
+//! [process door](process) still ends them.
 
 use std::fmt;
 use std::io;
@@ -128,6 +130,7 @@ impl Config {
 pub struct Request {
     method: Method,
     https: bool,
+    loopback: bool,
     host: String,
     port: u16,
     target: hyper::Uri,
@@ -165,6 +168,7 @@ impl Request {
         Ok(Self {
             method,
             https,
+            loopback: false,
             host: host.to_owned(),
             port,
             target: target.into(),
@@ -188,6 +192,16 @@ impl Request {
 
     pub fn body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = body.into();
+        self
+    }
+
+    /// Connects only to a loopback address. Every address the host
+    /// resolves to must be loopback, and so must the peer of the connection
+    /// that opens; otherwise the request fails with
+    /// [`Kind::NotLoopback`] before anything is sent. A name that only
+    /// sounds local, such as `localhost`, proves nothing by itself.
+    pub fn loopback(mut self) -> Self {
+        self.loopback = true;
         self
     }
 

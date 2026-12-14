@@ -8,8 +8,8 @@
 use axio_anthropic::{Decoder, Error as Wire, Input, Options, Thinking, Tool, encode};
 use axio_core::{Entry, Item, Status, Stop, Stream};
 
-use super::{Failure, Key, Outcome, USER_AGENT, checked_endpoint, open, settled};
-use crate::{Request, Runtime};
+use super::{Failure, Key, Outcome, checked_endpoint, open, post, settle, settled};
+use crate::Runtime;
 
 pub use axio_anthropic::Usage;
 
@@ -32,6 +32,8 @@ pub const MAX_TOKENS: u32 = 32_768;
 #[derive(Debug)]
 pub struct Messages {
     endpoint: String,
+    /// Whether every connection must reach a loopback address.
+    loopback: bool,
     key: Key,
     model: String,
     max_tokens: u32,
@@ -47,6 +49,7 @@ impl Messages {
     pub fn new(model: impl Into<String>, key: Key) -> Messages {
         Messages {
             endpoint: ENDPOINT.into(),
+            loopback: false,
             key,
             model: model.into(),
             max_tokens: MAX_TOKENS,
@@ -58,7 +61,7 @@ impl Messages {
 
     /// Sends requests to a compatible server instead.
     pub fn endpoint(mut self, url: &str) -> Result<Messages, Failure> {
-        self.endpoint = checked_endpoint(url)?;
+        (self.endpoint, self.loopback) = checked_endpoint(url)?;
         Ok(self)
     }
 
@@ -92,15 +95,8 @@ impl Messages {
             self.replay.clear();
             self.usage.clear();
         }
-        self.failure = None;
-        match self.exchange(runtime, request, stream) {
-            Ok(()) => Ok(()),
-            Err(Outcome::Stopped(stop)) => Err(stop),
-            Err(Outcome::Failed(failure)) => {
-                self.failure = Some(failure);
-                Err(Stop::Provider)
-            }
-        }
+        let outcome = self.exchange(runtime, request, stream);
+        settle(outcome, &mut self.failure)
     }
 
     fn exchange(
@@ -110,11 +106,8 @@ impl Messages {
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
         let body = self.body(request).map_err(Outcome::Failed)?;
-        let http = Request::new("POST", &self.endpoint)
-            .and_then(|http| http.header("content-type", "application/json"))
-            .and_then(|http| http.header("accept", "text/event-stream"))
-            .and_then(|http| http.header("user-agent", USER_AGENT))
-            .and_then(|http| http.header("anthropic-version", VERSION))
+        let http = post(&self.endpoint, self.loopback)?
+            .header("anthropic-version", VERSION)
             .map_err(|_| Outcome::Failed(Failure::Endpoint))?
             .header("x-api-key", &self.key.0)
             .map_err(|_| Outcome::Failed(Failure::Key))?

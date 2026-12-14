@@ -17,7 +17,7 @@ use super::{
 
 /// Records a decision for the workspace's folder and its current shared
 /// settings, as the interactive session does when the user answers.
-fn decide(workspace: &Workspace, trusted: bool) {
+pub(super) fn decide(workspace: &Workspace, trusted: bool) {
     let folder = fs::canonicalize(workspace.work()).unwrap();
     let places = Places {
         home: Some(workspace.0.clone()),

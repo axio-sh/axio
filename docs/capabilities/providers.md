@@ -25,7 +25,7 @@ router is set out in
 | PRV-015 | Side model for auxiliary jobs |  | 08 | Planned |
 | PRV-016 | Anthropic Messages | ✓ | 07 | Partially implemented |
 | PRV-017 | OpenAI Responses | ✓ | 03 | Partially implemented |
-| PRV-018 | Chat Completions-compatible endpoints | ✓ | 08 | Planned |
+| PRV-018 | Chat Completions-compatible endpoints | ✓ | 08 | Implemented |
 | PRV-019 | Per-vendor compatibility flags |  | 08 | Planned |
 | PRV-020 | Gemini |  | 08 | Planned |
 | PRV-021 | Google Interactions |  | 13 | Planned |
@@ -37,9 +37,9 @@ router is set out in
 | PRV-027 | Upstream routing preferences for gateways |  | 13 | Planned |
 | PRV-028 | Remote backends that speak normalised events |  | 14 | Deferred |
 | PRV-029 | Preset providers |  | 13 | Planned |
-| PRV-030 | User-defined model endpoints | ✓ | 08 | Planned |
+| PRV-030 | User-defined model endpoints | ✓ | 08 | Partially implemented |
 | PRV-031 | Per-model overrides |  | 08 | Planned |
-| PRV-032 | Local llama.cpp servers |  | 08 | Planned |
+| PRV-032 | Local llama.cpp servers |  | 08 | Partially implemented |
 | PRV-033 | OpenRouter |  | 13 | Planned |
 | PRV-034 | Ollama hosted models |  | 13 | Deferred |
 | PRV-035 | Custom request headers |  | 08 | Planned |
@@ -381,8 +381,9 @@ router is set out in
   requests only up to the first thinking block. Effort
   settings wait for PRV-012, and no live run has been made
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
-  `axio ask` runs the provider for a model id with the `anthropic:`
-  prefix. Evidence: in `crates/axio-anthropic/src/tests.rs`,
+  `axio ask` and the interactive session run the provider for a model id
+  with the `anthropic:` prefix, and Ctrl+C during an interactive reply
+  stops the turn and closes the connection. Evidence: in `crates/axio-anthropic/src/tests.rs`,
   `a_split_at_every_byte_boundary_reports_the_same_events`,
   `decodes_every_fixture_at_every_chunk_size`,
   `rejects_events_out_of_order_or_with_the_wrong_shape`,
@@ -401,7 +402,9 @@ router is set out in
   `a_later_turn_sends_the_earlier_turns_before_its_prompt` and
   `sends_the_instructions_and_a_compacted_conversation`; in
   `tests/cli.rs`, `an_anthropic_model_edits_a_file_through_the_messages_provider` and
-  `anthropic_errors_are_reported_in_one_line_with_exit_code_1` ·
+  `anthropic_errors_are_reported_in_one_line_with_exit_code_1`; in
+  `tests/cli/interactive.rs`,
+  `ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on` ·
   **Docs.** [Offline Messages codec](../architecture.md#offline-messages-codec),
   [Messages provider](../architecture.md#messages-provider),
   [Headless tasks](../architecture.md#headless-tasks)
@@ -474,7 +477,26 @@ router is set out in
   2. A local server on a loopback address works without a key.
   3. Errors are classified into the shared failure classes.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Implemented for the subset compatible
+  servers share, at endpoints the user defines (PRV-030). Text,
+  reasoning content and tool calls stream from a loopback server
+  replaying synthetic streams, with arguments split across chunks and
+  calls interleaved; a local endpoint answers a three-request file task
+  without a key; and statuses, error chunks and broken streams map to
+  the shared failure classes. Vendor flags for differences beyond the
+  subset are PRV-019. Evidence: in `crates/axio-openai/src/chat/tests.rs`,
+  `decodes_every_fixture_at_every_chunk_size`,
+  `a_split_at_every_byte_boundary_reports_the_same_events`,
+  `reports_failures_after_what_they_follow` and
+  `encodes_a_transcript_with_tools_in_order`; in
+  `crates/axio-runtime/src/provider/tests/chat.rs`,
+  `a_keyless_local_server_runs_a_file_task_across_three_requests` and
+  `classifies_failures_without_bodies_or_the_key`; in
+  `tests/cli/endpoints.rs`,
+  `a_keyless_local_endpoint_edits_a_file_without_any_key` ·
+  **Docs.** [Offline Chat Completions codec](../architecture.md#offline-chat-completions-codec),
+  [Chat Completions provider](../architecture.md#chat-completions-provider),
+  [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-019 · Per-vendor compatibility flags
 
@@ -657,7 +679,24 @@ router is set out in
   4. A session configured to stay local uses only endpoints marked
      local.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Partially implemented: statement 2 holds,
+  and statement 3 for keys from the environment. The user's settings
+  define named endpoints that speak Chat Completions, each with a base
+  URL, its models, an optional `key_variable` and whether it is local;
+  `--model NAME:ID` chooses one. Project files can never define an
+  endpoint or name a key variable, and a trusted project may choose only
+  among the user's endpoints and the models they list. Responses and
+  Messages formats, helper commands for keys, the picker (statement 1)
+  and sessions that stay local (statement 4) are later work. Evidence:
+  in `crates/axio-runtime/src/settings/tests.rs`,
+  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them`
+  and `an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name`;
+  in `tests/cli/endpoints.rs`,
+  `a_keyless_local_endpoint_edits_a_file_without_any_key`,
+  `a_local_endpoint_sends_only_the_key_configured_for_it` and
+  `a_trusted_project_chooses_among_the_user_endpoints_but_cannot_add_one` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust),
+  [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-031 · Per-model overrides
 
@@ -687,7 +726,18 @@ router is set out in
   2. When the template gives no reasoning levels, reasoning is off.
   3. No request leaves the loopback address.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+- **Stage.** 08 · **Status.** Partially implemented: statement 3 holds
+  for every endpoint marked local, llama.cpp or not. The transport
+  connects only when every address the name resolves to, and the
+  connection's peer, is loopback, and refuses otherwise before sending
+  anything. Listing models (statement 1) and reading reasoning levels
+  (statement 2) are later work. Evidence: in
+  `crates/axio-runtime/src/tests.rs`,
+  `a_loopback_request_connects_only_to_loopback_addresses`; in
+  `crates/axio-runtime/src/provider/tests/chat.rs`,
+  `a_local_server_must_be_reached_on_a_loopback_address` ·
+  **Docs.** [HTTPS transport](../architecture.md#https-transport),
+  [08 · Providers and context](../roadmap.md#08--providers-and-context)
 
 ## PRV-033 · OpenRouter
 

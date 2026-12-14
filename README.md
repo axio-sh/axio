@@ -15,17 +15,43 @@ repository does not install it or replace an existing executable.
 Set a model with `--model ID`, the `AXIO_MODEL` variable or a settings
 file.
 
-| Provider | Model id | Key variable | Compatible server (working name) |
-| --- | --- | --- | --- |
-| OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` | `AXIO_OPENAI_ENDPOINT` |
-| Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` | `AXIO_ANTHROPIC_ENDPOINT` |
+| Provider | Model id | Key variable |
+| --- | --- | --- |
+| OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` |
+| Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` |
+| An endpoint in your user settings | `NAME:ID` | Its `key_variable`, if any |
+
+An endpoint is a server that speaks the Chat Completions API, such as a
+gateway or a model server on your machine. Define it in
+`user-settings.json`, with the models it serves:
+
+```json
+{
+  "model": "local:coder",
+  "endpoints": {
+    "local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true},
+    "gateway": {
+      "base_url": "https://gateway.example.test/v1",
+      "models": ["model-a"],
+      "key_variable": "GATEWAY_API_KEY"
+    }
+  }
+}
+```
+
+An endpoint must use HTTPS unless it is marked `"local": true`. A local
+endpoint may use plain HTTP, connects only to loopback addresses and
+never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
+endpoint's key. Without `key_variable` it sends no key. A project's
+settings can choose one of these models but cannot define an endpoint.
 
 ## Work in a session
 
 Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
-stops the turn, and Ctrl+D or Ctrl+C twice exits. `/branch` goes back to
+stops the turn, and Ctrl+D or Ctrl+C twice exits. `/resume` lists this
+folder's other sessions to continue one, `/branch` goes back to
 before an earlier prompt to revise it, and `/compact` summarises older
 work, with an optional note on what to keep.
 
@@ -61,7 +87,7 @@ Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
 project's `.axio/project-settings.json` and `.axio/local-settings.json`
 apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model
-and add ask and deny rules, never allow rules. `AXIO_MODEL` and flags
+and add ask and deny rules, never allow rules or endpoints. `AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
 files, from the repository root to the working directory.
 

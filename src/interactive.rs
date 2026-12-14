@@ -22,7 +22,9 @@
 //! found at start, and each prompt is a turn that continues the earlier
 //! ones of the session's active branch. A resumed session shows only its
 //! last prompt, the folded answer and how it ended, and `/branch` goes
-//! back to before an earlier prompt. `/compact`, with an optional note on
+//! back to before an earlier prompt. `/resume` lists this folder's other
+//! sessions and continues the chosen one in place of the current one,
+//! which closes as on exit. `/compact`, with an optional note on
 //! what to keep, replaces older entries with a summary between turns; the
 //! log keeps every record. A draft sent while Axio works waits as a
 //! follow-up and is sent when the turn ends, since a turn cannot take
@@ -41,7 +43,7 @@ use axio_core::{Entry, Item, Stop};
 use axio_runtime::files::Files;
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
-use axio_runtime::session::{Branch, Ending, Store, Writer};
+use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
 use axio_runtime::settings::Settings;
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::{Config, Runtime};
@@ -55,14 +57,21 @@ use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
+mod sessions;
 mod wording;
 mod worker;
 
+use sessions::{RESUME, Sessions};
 use wording::Shade;
 use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
 
-const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting, and put an \
-                        API key in OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
+/// Names what [`provider::choose`] reads: the model from the variable or
+/// the settings, and the key variable its prefix selects.
+const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting to a model \
+                        id: anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY, \
+                        NAME:ID on the endpoint NAME in your user settings, and any other id on \
+                        OpenAI with the key in OPENAI_API_KEY. Then start Axio again. Ctrl+D \
+                        exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 const COMPACT: &str = "/compact";
@@ -90,6 +99,8 @@ enum Message {
     Input(Vec<u8>),
     InputClosed,
     Worker(Update),
+    /// This folder's sessions, for the `/resume` picker.
+    Sessions(Result<Listing, String>),
 }
 
 /// The provider and tools before the first prompt starts the worker.
@@ -101,6 +112,8 @@ struct Model {
     /// The approval rules and instruction limits the settings set.
     rules: Rules,
     limits: Limits,
+    /// The environment for commands, without any key's variable.
+    environment: Environment,
     log: Log,
 }
 
@@ -132,6 +145,13 @@ enum Backend {
         jobs: Sender<Job>,
         thread: JoinHandle<()>,
     },
+    /// The worker is closing its session, after which `next`, a session
+    /// chosen with `/resume`, starts with the jobs sent meanwhile.
+    Closing {
+        thread: JoinHandle<()>,
+        next: Box<Model>,
+        waiting: Vec<Job>,
+    },
     /// The worker could not start or has stopped.
     Broken(String),
 }
@@ -145,6 +165,13 @@ struct Pending {
     yes: bool,
     /// Whether the whole diff went to the transcript, as it did not fit.
     printed: bool,
+}
+
+/// The picker open over the editor.
+enum Picker {
+    /// `/branch`: the picked row, newest prompt first.
+    Branch(usize),
+    Sessions(Sessions),
 }
 
 /// Who waits for the answer to a question.
@@ -187,9 +214,10 @@ pub(crate) fn main(choice: Choice) -> u8 {
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
+    let settings = loaded.settings(loaded.trusted());
     let backend = match setup(
         &start,
-        &loaded.settings(loaded.trusted()),
+        &settings,
         &mut transcript,
         &mut prompts,
         &mut session_id,
@@ -227,6 +255,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         picker: None,
         session_id,
         start,
+        settings,
         trust: undecided.then(|| Box::new(loaded)),
     };
     let result = session.run();
@@ -268,7 +297,7 @@ fn setup(
     prompts: &mut Vec<String>,
     session_id: &mut Option<String>,
 ) -> Result<Backend, (u8, String)> {
-    let provider = match provider::choose(settings.model()) {
+    let provider = match provider::choose(settings) {
         Ok(provider) => provider,
         Err(message) if message == provider::NO_MODEL => return Ok(Backend::None),
         Err(message) => return Err((2, message)),
@@ -296,7 +325,10 @@ fn setup(
         }
         Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
             Ok(opened) => {
-                resumed(transcript, &opened);
+                resumed(transcript, &opened.id, &opened.branch);
+                if let Err(reason) = &opened.writer {
+                    transcript.notice(Notice::Failure, reason);
+                }
                 *prompts = prompt_texts(&opened.branch);
                 // A session that opens read-only takes no prompts.
                 opened.writer.map(|writer| {
@@ -312,19 +344,35 @@ fn setup(
         },
         Err(message) => return Err((2, message)),
     };
-    let limits = settings.limits();
     Ok(match log {
-        Ok(log) => Backend::Ready(Box::new(Model {
-            provider,
-            store,
-            found: context::load(files.root(), &start.places, limits),
-            files,
-            rules: Rules::new(settings.rules()),
-            limits,
-            log,
-        })),
+        Ok(log) => Backend::Ready(Box::new(model(
+            start, settings, provider, store, files, log,
+        ))),
         Err(read_only) => Backend::Broken(read_only),
     })
+}
+
+/// The provider and tools of a session, with the settings' rules and the
+/// instruction files they allow.
+fn model(
+    start: &Start,
+    settings: &Settings,
+    provider: Provider,
+    store: Store,
+    files: Files,
+    log: Log,
+) -> Model {
+    let limits = settings.limits();
+    Model {
+        provider,
+        store,
+        found: context::load(files.root(), &start.places, limits),
+        files,
+        rules: Rules::new(settings.rules()),
+        limits,
+        environment: provider::environment(settings),
+        log,
+    }
 }
 
 /// The prompts of a branch, oldest first. Compaction keeps every prompt.
@@ -342,15 +390,13 @@ fn prompt_texts(branch: &Branch) -> Vec<String> {
 
 /// What a resumed session shows instead of its transcript: the last
 /// prompt, the folded answer and how the session ended.
-fn resumed(transcript: &mut Transcript, opened: &Opened) {
-    let branch = &opened.branch;
+fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
     let turns = branch.prompts.len();
     let plural = if turns == 1 { "" } else { "s" };
     transcript.notice(
         Notice::Info,
         &format!(
-            "Resumed session {} after {turns} turn{plural}. Earlier turns are not shown again.",
-            opened.id
+            "Resumed session {id} after {turns} turn{plural}. Earlier turns are not shown again."
         ),
     );
     let entries = branch.history.entries();
@@ -411,9 +457,6 @@ fn resumed(transcript: &mut Transcript, opened: &Opened) {
             &format!("{count} {records} from a newer version of Axio {are} not shown."),
         );
     }
-    if let Err(reason) = &opened.writer {
-        transcript.notice(Notice::Failure, reason);
-    }
 }
 
 struct Session {
@@ -446,11 +489,12 @@ struct Session {
     closed: Option<(bool, Option<String>)>,
     /// The prompts of the session's active branch, oldest first.
     prompts: Vec<String>,
-    /// The picked row of the open `/branch` picker, newest prompt first.
-    picker: Option<usize>,
+    picker: Option<Picker>,
     /// The session the exit line resumes.
     session_id: Option<String>,
     start: Start,
+    /// The settings that apply, to set up a session chosen with `/resume`.
+    settings: Settings,
     /// The folder's settings while the trust question waits.
     trust: Option<Box<Loaded>>,
 }
@@ -498,6 +542,13 @@ impl Session {
                     }
                     Message::InputClosed => exit = true,
                     Message::Worker(update) => self.update(update),
+                    Message::Sessions(listed) => {
+                        if let Some(Picker::Sessions(sessions @ Sessions::Loading)) =
+                            &mut self.picker
+                        {
+                            *sessions = Sessions::listed(listed);
+                        }
+                    }
                 }
                 next = self.messages.try_recv().ok();
             }
@@ -540,6 +591,10 @@ impl Session {
             Command::Steer(text) | Command::Queue(text) if compaction(&text).is_some() => {
                 self.control.editor_mut().set_text(&text);
                 self.transcript.notice(Notice::Info, BUSY);
+            }
+            Command::Steer(text) | Command::Queue(text) if text.trim() == RESUME => {
+                self.control.editor_mut().set_text(&text);
+                self.transcript.notice(Notice::Info, sessions::BUSY);
             }
             Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
             Command::StopTool => self.running.stop(),
@@ -741,11 +796,13 @@ impl Session {
     /// Sets the session up again with a trusted folder's settings. The
     /// worker has not started, since the question took every key.
     fn apply(&mut self, settings: &Settings) {
+        self.settings = settings.clone();
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         self.backend = match backend {
-            Backend::Ready(mut model) => match provider::choose(settings.model()) {
+            Backend::Ready(mut model) => match provider::choose(settings) {
                 Ok(provider) => {
                     model.provider = provider;
+                    model.environment = provider::environment(settings);
                     model.rules = Rules::new(settings.rules());
                     model.limits = settings.limits();
                     model.found =
@@ -783,6 +840,10 @@ impl Session {
         }
         if text.trim() == BRANCH {
             self.open_branches();
+            return;
+        }
+        if text.trim() == RESUME {
+            self.open_sessions();
             return;
         }
         if text.len() > crate::MAX_PROMPT {
@@ -831,6 +892,19 @@ impl Session {
         let started = match backend {
             Backend::Ready(model) => self.start(*model),
             Backend::Started { jobs, thread } => Ok((jobs, thread)),
+            Backend::Closing {
+                thread,
+                next,
+                mut waiting,
+            } => {
+                waiting.push(job);
+                self.backend = Backend::Closing {
+                    thread,
+                    next,
+                    waiting,
+                };
+                return true;
+            }
             Backend::None => Err(NO_MODEL.to_owned()),
             Backend::Broken(problem) => Err(problem),
         };
@@ -870,18 +944,64 @@ impl Session {
             self.transcript.notice(Notice::Failure, problem);
             return;
         }
-        self.picker = Some(0);
+        self.picker = Some(Picker::Branch(0));
+        self.control.open_picker();
+    }
+
+    /// Opens the picker of this folder's other sessions, which are listed
+    /// on another thread.
+    fn open_sessions(&mut self) {
+        if matches!(self.backend, Backend::None) {
+            self.transcript.notice(Notice::Info, NO_MODEL);
+            return;
+        }
+        let store = match Store::locate() {
+            Ok(store) => store,
+            Err(error) => {
+                self.transcript.notice(
+                    Notice::Failure,
+                    &format!("Could not use a folder for sessions: {error}."),
+                );
+                return;
+            }
+        };
+        let workspace = self.start.workspace.to_string_lossy().into_owned();
+        let current = self.session_id.clone();
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("axio-sessions".into())
+            .spawn(move || {
+                let listed = sessions::list(&store, &workspace, current.as_deref());
+                let _ = sender.send(Message::Sessions(listed));
+            });
+        if spawned.is_err() {
+            self.transcript
+                .notice(Notice::Failure, "Could not start listing the sessions.");
+            return;
+        }
+        self.picker = Some(Picker::Sessions(Sessions::Loading));
         self.control.open_picker();
     }
 
     fn pick(&mut self, key: KeyCode) {
-        let Some(row) = self.picker else {
-            return;
+        let row = match &mut self.picker {
+            Some(Picker::Branch(row)) => *row,
+            Some(Picker::Sessions(sessions)) => {
+                if let Some(id) = sessions.key(key) {
+                    self.picker = None;
+                    self.control.close();
+                    self.resume(&id);
+                }
+                return;
+            }
+            None => return,
         };
         let count = self.prompts.len();
         match key {
-            KeyCode::Up => self.picker = Some(row.saturating_sub(1)),
-            KeyCode::Down => self.picker = Some((row + 1).min(count.saturating_sub(1))),
+            KeyCode::Up => self.picker = Some(Picker::Branch(row.saturating_sub(1))),
+            KeyCode::Down => {
+                self.picker = Some(Picker::Branch((row + 1).min(count.saturating_sub(1))));
+            }
             KeyCode::Enter => {
                 self.picker = None;
                 self.control.close();
@@ -903,6 +1023,71 @@ impl Session {
         }
     }
 
+    /// Continues the session `id` in place of the current one. The chosen
+    /// session is opened first, so if it cannot be, nothing changes. The
+    /// current one closes as on exit; a worker that has started closes on
+    /// its own thread, and the chosen session is ready when it has.
+    fn resume(&mut self, id: &str) {
+        let opened = Store::locate()
+            .map_err(|error| format!("Could not use a folder for sessions: {error}."))
+            .and_then(|store| {
+                let provider = provider::choose(&self.settings)?;
+                let files = Files::new(&self.start.workspace)
+                    .map_err(|_| "Could not open the working directory.".to_owned())?;
+                let opened = session::open(&store, id)?;
+                Ok((store, provider, files, opened))
+            });
+        let (store, provider, files, opened) = match opened {
+            Ok(opened) => opened,
+            Err(problem) => {
+                self.transcript.notice(Notice::Failure, &problem);
+                return;
+            }
+        };
+        let Opened { id, branch, writer } = opened;
+        // A log the listing could read may since be in use or read-only.
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(read_only) => {
+                self.transcript.notice(Notice::Failure, &read_only);
+                return;
+            }
+        };
+        resumed(&mut self.transcript, &id, &branch);
+        self.prompts = prompt_texts(&branch);
+        self.session_id = Some(id);
+        let log = Log::Continue {
+            store: store.clone(),
+            writer,
+            branch: Box::new(branch),
+        };
+        let next = Box::new(model(
+            &self.start,
+            &self.settings,
+            provider,
+            store,
+            files,
+            log,
+        ));
+        self.backend = match std::mem::replace(&mut self.backend, Backend::None) {
+            Backend::Started { jobs, thread } => {
+                drop(jobs);
+                Backend::Closing {
+                    thread,
+                    next,
+                    waiting: Vec::new(),
+                }
+            }
+            // Jobs waiting for the session chosen before belonged to it.
+            Backend::Closing { thread, .. } => Backend::Closing {
+                thread,
+                next,
+                waiting: Vec::new(),
+            },
+            _ => Backend::Ready(next),
+        };
+    }
+
     /// Opens the session log and starts the worker, at the first prompt.
     fn start(&mut self, model: Model) -> Result<(Sender<Job>, JoinHandle<()>), String> {
         let Model {
@@ -911,6 +1096,7 @@ impl Session {
             mut files,
             found,
             rules,
+            environment,
             log,
             ..
         } = model;
@@ -951,7 +1137,7 @@ impl Session {
             runtime,
             tools: Tools {
                 rules,
-                shell: Shell::new(files.root(), Environment::inherit(&[])),
+                shell: Shell::new(files.root(), environment),
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),
@@ -1039,8 +1225,35 @@ impl Session {
             }
             Update::Ended { outcome, failure } => self.ended(outcome, failure),
             Update::Closed { lingering, failure } => {
-                self.backend = Backend::Broken("The session has closed.".into());
-                self.closed = Some((lingering, failure));
+                let closed = Backend::Broken("The session has closed.".into());
+                match std::mem::replace(&mut self.backend, closed) {
+                    // The session left with /resume has closed.
+                    Backend::Closing {
+                        thread,
+                        next,
+                        waiting,
+                    } => {
+                        let _ = thread.join();
+                        if lingering {
+                            self.transcript.notice(
+                                Notice::Failure,
+                                "Some commands of the last session were still stopping.",
+                            );
+                        }
+                        if let Some(failure) = failure {
+                            self.transcript.notice(Notice::Failure, &failure);
+                        }
+                        self.backend = Backend::Ready(next);
+                        for job in waiting {
+                            if !self.send(job) {
+                                // The worker could not start, and has said why.
+                                self.ended(Ok(()), None);
+                                break;
+                            }
+                        }
+                    }
+                    _ => self.closed = Some((lingering, failure)),
+                }
             }
         }
     }
@@ -1118,10 +1331,17 @@ impl Session {
         }
         self.running.stop();
         self.answer(None);
-        if let Backend::Started { jobs, thread } =
-            std::mem::replace(&mut self.backend, Backend::None)
-        {
-            drop(jobs);
+        let thread = match std::mem::replace(&mut self.backend, Backend::None) {
+            Backend::Started { jobs, thread } => {
+                drop(jobs);
+                Some(thread)
+            }
+            // The chosen session never started, and its lock goes with it,
+            // with any job that waited for it.
+            Backend::Closing { thread, .. } => Some(thread),
+            _ => None,
+        };
+        if let Some(thread) = thread {
             let deadline = Instant::now() + CLOSE_LIMIT;
             while self.closed.is_none() {
                 self.draw()?;
@@ -1159,7 +1379,11 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
-        if let Some(picked) = self.picker {
+        if let Some(Picker::Sessions(sessions)) = &self.picker {
+            // One row stays for the editor, as beside the branch picker.
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(sessions.rows(space, std::time::SystemTime::now()));
+        } else if let Some(Picker::Branch(picked)) = self.picker {
             above.push(vec![("Branch before which prompt?".into(), BOLD)]);
             let room = half.saturating_sub(above.len() + 2).max(1);
             let start = picked.saturating_sub(room - 1);

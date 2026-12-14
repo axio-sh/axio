@@ -49,8 +49,8 @@ live is part of the open data-location decision under
   4. Help and version read no settings files.
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Implemented for the settings that exist:
-  the model, the allow, ask and deny rules and the two instruction
-  limits. The user file, the project file and its local overrides are
+  the model, the allow, ask and deny rules, the two instruction limits
+  and the user's model endpoints. The user file, the project file and its local overrides are
   JSON with working names; `AXIO_MODEL` is the environment layer, and
   `--model`, `--allow`, `--ask` and `--deny` are the flags. The project
   is the repository root or the working directory, never the home
@@ -91,7 +91,9 @@ live is part of the open data-location decision under
   notice naming each file that sets them; its ask and deny rules only
   narrow, so they apply once the folder is trusted. The permission mode and proxies are not settings
   yet, so a project file that names them gets the unknown-key notice
-  and they have no effect. Endpoints and keys stay in the environment.
+  and they have no effect. Model endpoints, with the variables their
+  keys come from, are the user's alone: a project's `endpoints` are
+  ignored with the same notice, and keys stay in the environment.
   Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `a_project_cannot_set_user_only_keys_and_one_notice_names_them`,
   `a_project_cannot_set_instruction_limits`,
@@ -100,7 +102,9 @@ live is part of the open data-location decision under
   `tests/cli/settings.rs`
   `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows`;
   `tests/cli/interactive/trust.rs`
-  `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows` ·
+  `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-003 · Relocatable user directory
@@ -158,12 +162,13 @@ live is part of the open data-location decision under
   3. Every variable appears in the reference generated from the schema.
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Partially implemented: statement 2 holds
-  for the five variables `axio ask` reads, all working names. A relative
+  for the six variables `axio ask` reads, all working names. A relative
   `AXIO_DIR`, an `AXIO_DEV_SCRIPT` that does not name a readable script,
   an `AXIO_MODEL` that is not a model id, with or without a provider
-  prefix, and an `AXIO_OPENAI_ENDPOINT` or `AXIO_ANTHROPIC_ENDPOINT`
-  the provider refuses each stop the run with exit code 2 and a message
-  naming the variable and the expected form. Statement 1 holds for
+  prefix, an `AXIO_DEV_OPENAI_ENDPOINT` or `AXIO_DEV_ANTHROPIC_ENDPOINT`
+  the provider refuses, and a missing or unusable `AXIO_DEV_KEY` beside
+  one, each stop the run with exit code 2 and a message naming the
+  variable and the expected form. Statement 1 holds for
   `AXIO_MODEL`, which chooses the model for one process over every
   settings file when no `--model` flag does. A reference generated from
   the settings schema (statement 3) is later work. Evidence:

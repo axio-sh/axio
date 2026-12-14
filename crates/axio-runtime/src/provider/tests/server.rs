@@ -110,6 +110,11 @@ impl Server {
         format!("http://127.0.0.1:{}/v1/responses", self.addr.port())
     }
 
+    /// The base address of a Chat Completions-compatible server.
+    pub(super) fn base(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.addr.port())
+    }
+
     pub(super) fn next(&self) -> Event {
         let event = self
             .events

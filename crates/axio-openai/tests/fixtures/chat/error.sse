@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-error","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"},"logprobs":null,"finish_reason":null}]}
+
+data: {"error":{"message":"synthetic failure","type":"server_error","code":null}}
+

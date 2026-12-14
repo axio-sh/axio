@@ -20,7 +20,7 @@ pub const BUDGET: Duration = Duration::from_millis(100);
 /// From an interrupt to every cooperating process gone (TOOL-015).
 pub const REAPED: Duration = Duration::from_millis(500);
 /// Where a sleeper records its process id.
-const PIDS: &str = "AXIO_TEST_PIDS";
+pub const PIDS: &str = "AXIO_TEST_PIDS";
 
 /// A private directory removed on drop.
 pub struct Scratch(PathBuf);

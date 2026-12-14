@@ -596,3 +596,74 @@ fn rejects_unusable_requests_and_roots() {
     let root = Config::default().only_trust(b"not a certificate");
     assert_eq!(root.err().map(|error| error.kind()), Some(Kind::Input));
 }
+
+/// A resolver that answers every name with `addresses`.
+fn answering(addresses: Vec<SocketAddr>) -> lookup::Resolve {
+    Arc::new(move |_, _| Ok(addresses.clone()))
+}
+
+#[test]
+fn a_loopback_request_connects_only_to_loopback_addresses() {
+    // Any name that resolves to loopback is served, over plain HTTP or TLS.
+    for tls in [false, true] {
+        let server = Server::start(tls, Stall::Never, CHUNKS);
+        let runtime = Runtime::start(Config {
+            resolve: answering(vec![server.addr]),
+            ..config(server.addr)
+        })
+        .unwrap();
+        let request = Request::new("GET", &url(tls, "loopback.test", server.addr))
+            .unwrap()
+            .loopback();
+        let mut response = runtime.fetch(request, &Cancel::new()).unwrap();
+        assert_eq!(read_to_end(&mut response).unwrap(), CHUNKS.concat());
+        server.closed();
+        assert_released(runtime);
+    }
+
+    // A name with any address beyond loopback is refused before any
+    // connection, even to the loopback address it also has.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local = listener.local_addr().unwrap();
+    let beyond: SocketAddr = ([192, 0, 2, 1], local.port()).into();
+    let mapped: SocketAddr = "[::ffff:127.0.0.1]:9".parse().unwrap();
+    for addresses in [
+        vec![beyond],
+        vec![local, beyond],
+        vec![beyond, local],
+        vec![mapped],
+    ] {
+        let runtime = Runtime::start(Config {
+            resolve: answering(addresses),
+            ..Config::default()
+        })
+        .unwrap();
+        let request = Request::new("GET", &url(false, "localhost", local))
+            .unwrap()
+            .loopback();
+        let error = failure(runtime.fetch(request, &Cancel::new()));
+        assert_eq!(
+            (error.kind(), error.phase()),
+            (Kind::NotLoopback, Some(Phase::Connect)),
+            "{error}"
+        );
+        assert!(!error.is_network());
+        assert_released(runtime);
+    }
+    // Address literals are checked the same way.
+    for host in ["192.0.2.1", "[::ffff:127.0.0.1]", "[2001:db8::1]"] {
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let request = Request::new("GET", &format!("http://{host}:{}/", local.port()))
+            .unwrap()
+            .loopback();
+        let error = failure(runtime.fetch(request, &Cancel::new()));
+        assert_eq!(error.kind(), Kind::NotLoopback, "{error}");
+        assert_released(runtime);
+    }
+    assert_eq!(
+        listener.accept().err().map(|error| error.kind()),
+        Some(io::ErrorKind::WouldBlock),
+        "a refused request connected"
+    );
+}

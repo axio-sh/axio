@@ -18,9 +18,10 @@ Usage: axio [SESSION] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. /branch goes back to before
-an earlier prompt to revise it. /compact, with an optional note on what
-to keep, summarises older work. Otherwise it shows this help.
+the turn, and Ctrl+D or Ctrl+C twice exits. /resume lists this folder's
+other sessions to continue one. /branch goes back to before an earlier
+prompt to revise it. /compact, with an optional note on what to keep,
+summarises older work. Otherwise it shows this help.
 
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
@@ -31,7 +32,7 @@ the project's .axio/project-settings.json and .axio/local-settings.json
 once you trust its folder. axio asks once, and again when what those
 files would apply changes. AXIO_MODEL and flags override them. A
 project's settings can choose the model and add ask and deny rules, but
-never allow rules.
+never allow rules or endpoints.
 
 SESSION chooses the session to record into, for axio and axio ask:
   --continue       Continue the latest session in this folder
@@ -45,7 +46,8 @@ SESSION chooses the session to record into, for axio and axio ask:
     --model ID     Answer with this model instead of AXIO_MODEL. An
                    OpenAI model takes its key from OPENAI_API_KEY. Prefix
                    anthropic: for an Anthropic model, whose key comes
-                   from ANTHROPIC_API_KEY
+                   from ANTHROPIC_API_KEY, or NAME: for a model of the
+                   endpoint NAME in your user settings
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE

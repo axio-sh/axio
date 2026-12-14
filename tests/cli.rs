@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/endpoints.rs"]
+mod endpoints;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
@@ -176,10 +178,15 @@ fn fixture(name: &str) -> PathBuf {
 
 const SCRIPT: &str = "AXIO_DEV_SCRIPT";
 const MODEL: &str = "AXIO_MODEL";
-const ENDPOINT: &str = "AXIO_OPENAI_ENDPOINT";
+/// Development only: points the Responses provider at a test server,
+/// which then receives the development key and never a cloud key.
+const ENDPOINT: &str = "AXIO_DEV_OPENAI_ENDPOINT";
 const KEY_VARIABLE: &str = "OPENAI_API_KEY";
-const ANTHROPIC_ENDPOINT: &str = "AXIO_ANTHROPIC_ENDPOINT";
+/// The Messages provider's development endpoint.
+const ANTHROPIC_ENDPOINT: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
+/// The key a development endpoint receives.
+const DEV_KEY: &str = "AXIO_DEV_KEY";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
@@ -207,6 +214,7 @@ fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
+        .env_remove(DEV_KEY)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -830,6 +838,84 @@ fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
     }
 }
 
+/// Kills a run and the command group it left, unless the test saw the
+/// group end.
+#[cfg(unix)]
+struct Killed {
+    axio: Child,
+    group: Option<libc::pid_t>,
+}
+
+#[cfg(unix)]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.axio.kill();
+        let _ = self.axio.wait();
+        if let Some(group) = self.group {
+            // SAFETY: killpg only sends a signal to the group this test made.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Killed outright, `axio` cannot stop its command, so the watcher it
+/// started does.
+#[cfg(unix)]
+#[test]
+fn killing_ask_ends_the_command_tree_it_started() {
+    use std::time::{Duration, Instant};
+
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/tree.sh",
+        "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nsleep 30\n",
+    );
+    let mut run = Killed {
+        axio: start(&mut ask_command(
+            &workspace,
+            Some(&fixture("interrupt.json")),
+            &["--json", "--allow", "shell:sh tree.sh", "Wait"],
+        )),
+        group: None,
+    };
+    let pid_file = workspace.work().join("child.pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() {
+        assert!(Instant::now() < deadline, "the command did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sleeper: libc::pid_t = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: getpgid only reads the group of the command's child.
+    let group = unsafe { libc::getpgid(sleeper) };
+    assert!(group > 0);
+    run.group = Some(group);
+    run.axio.kill().unwrap();
+    let killed = Instant::now();
+    run.axio.wait().unwrap();
+    // A group that ignored the request to stop would end only after the
+    // 3-second grace. Signal 0 checks without sending, until the group is
+    // empty.
+    // SAFETY: killpg with signal 0 sends nothing.
+    while unsafe { libc::killpg(group, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    {
+        assert!(
+            killed.elapsed() < Duration::from_secs(3),
+            "the command's group outlived axio"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    run.group = None;
+    eprintln!(
+        "the group ended {:?} after axio was killed",
+        killed.elapsed()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ask_never_reads_a_terminal() {
@@ -890,11 +976,16 @@ const TEXT: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/text.ss
 /// A synthetic key. Tests check it reaches only the authorization header.
 pub(crate) const KEY: &str = "sk-synthetic-cli-test-0123456789";
 
-/// `axio ask` against the loopback server with a synthetic key. The model
-/// comes from `--model` or the variable, as each test chooses.
+/// `axio ask` against the loopback server as the development endpoint,
+/// with a synthetic development key. A synthetic OpenAI key is set too, to
+/// show that it never reaches the server. The model comes from `--model`
+/// or the variable, as each test chooses.
 fn responses_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
     let mut command = ask_command(workspace, None, args);
-    command.env(KEY_VARIABLE, KEY).env(ENDPOINT, server.url());
+    command
+        .env(DEV_KEY, KEY)
+        .env(KEY_VARIABLE, OTHER_KEY)
+        .env(ENDPOINT, server.url());
     command
 }
 
@@ -964,6 +1055,7 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
             "\r\nauthorization: bearer {}",
             KEY.to_ascii_lowercase()
         )));
+        assert!(!head.contains(&OTHER_KEY.to_ascii_lowercase()));
         assert_eq!(body["model"], "fixture-model");
         assert_eq!(body["input"][0]["content"], "Change one to two", "{body}");
         // Each request carries what the turn has done so far.
@@ -1229,19 +1321,28 @@ fn ask_without_an_api_key_exits_2_before_reading_anything() {
         &["--json", "--model", "fixture-model", "sample-prompt"],
         &["--model", "fixture-model"],
     ] {
-        let output = start(responses_command(&workspace, &server, args).env_remove(KEY_VARIABLE))
-            .wait_with_output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        let error = text(&output.stderr);
-        assert_eq!(error.lines().count(), 1, "{error}");
-        assert!(error.contains(KEY_VARIABLE), "{error}");
-        assert!(!error.contains("sample-prompt"));
+        // Without the development endpoint the key comes from the
+        // provider's variable; with it, only from the development one.
+        for removed in [KEY_VARIABLE, DEV_KEY] {
+            let mut command = responses_command(&workspace, &server, args);
+            if removed == KEY_VARIABLE {
+                command.env_remove(ENDPOINT);
+            }
+            let output = start(command.env_remove(removed))
+                .wait_with_output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            let error = text(&output.stderr);
+            assert_eq!(error.lines().count(), 1, "{error}");
+            assert!(error.contains(removed), "{error}");
+            assert!(!error.contains("sample-prompt"));
+        }
     }
     // A key that cannot be a header value is refused without echoing it.
     let output = start(
         responses_command(&workspace, &server, &["--model", "fixture-model", "Hi"])
+            .env_remove(ENDPOINT)
             .env(KEY_VARIABLE, "sk-synthetic with space"),
     )
     .wait_with_output()
@@ -1316,7 +1417,7 @@ fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
                 "application/json",
                 &body("invalid_request_error", "invalid_api_key"),
             ),
-            ["401", KEY_VARIABLE],
+            ["401", DEV_KEY],
         ),
         (
             Reply::status(
@@ -1444,13 +1545,14 @@ const MESSAGES_EDIT: &[u8] =
     include_bytes!("../crates/axio-anthropic/tests/fixtures/edit-call.sse");
 const MESSAGES_ANSWER: &[u8] = include_bytes!("../crates/axio-anthropic/tests/fixtures/answer.sse");
 
-/// `axio ask` against the loopback server as the Messages endpoint, with a
-/// synthetic Anthropic key. An OpenAI key is set too, to show it stays
-/// unused.
+/// `axio ask` against the loopback server as the Messages development
+/// endpoint, with a synthetic development key. Both cloud keys are set
+/// too, to show they stay unused.
 fn messages_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
     let mut command = ask_command(workspace, None, args);
     command
-        .env(ANTHROPIC_KEY_VARIABLE, KEY)
+        .env(DEV_KEY, KEY)
+        .env(ANTHROPIC_KEY_VARIABLE, OTHER_KEY)
         .env(KEY_VARIABLE, OTHER_KEY)
         .env(
             ANTHROPIC_ENDPOINT,
@@ -1642,7 +1744,7 @@ fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
         format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"synthetic {KEY}"}}}}"#)
     };
     for (status, kind, expected) in [
-        (401, "authentication_error", ["401", ANTHROPIC_KEY_VARIABLE]),
+        (401, "authentication_error", ["401", DEV_KEY]),
         (429, "rate_limit_error", ["429", "rate limit"]),
         (529, "overloaded_error", ["529", "overloaded"]),
     ] {

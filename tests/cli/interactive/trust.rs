@@ -6,7 +6,7 @@ use std::fs;
 use serde_json::Value;
 
 use super::super::server::{Reply, Server};
-use super::super::{ENDPOINT, KEY, KEY_VARIABLE, TEXT, Workspace, request_parts};
+use super::super::{DEV_KEY, ENDPOINT, KEY, TEXT, Workspace, request_parts};
 use super::{AFTER_GUARD, PROPOSAL, Session, edit_script};
 
 const QUESTION: &str = "Trust the settings in this folder?";
@@ -138,7 +138,7 @@ fn a_trusted_folder_can_choose_the_model_the_session_lacked() {
     );
     let server = Server::start(vec![Reply::stream(TEXT)]);
     let url = server.url();
-    let vars = [(KEY_VARIABLE, KEY), (ENDPOINT, url.as_str())];
+    let vars = [(DEV_KEY, KEY), (ENDPOINT, url.as_str())];
     let mut session = Session::launch(&workspace, None, &[], &vars);
     session.shows(QUESTION);
     assert!(!session.contents().contains("No model is configured"));
