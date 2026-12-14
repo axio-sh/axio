@@ -273,6 +273,46 @@ fn digest(bytes: &[u8]) -> Digest {
 }
 
 #[test]
+fn a_preview_shows_the_change_a_call_would_make_and_writes_nothing() {
+    let scratch = Scratch::new();
+    scratch.put("a.rs", numbered(1..=10));
+    let mut files = scratch.files();
+    let arguments = json!({ "path": "a.rs", "old_text": "line 5\n", "new_text": "five\n" });
+    let arguments = arguments.to_string();
+    // Checked as the call would be: the model has not read the file.
+    let unread = files.preview(EDIT, &arguments).expect("a change tool");
+    assert_eq!(unread.unwrap_err().class, Class::Unread);
+
+    read(&mut files, "a.rs");
+    let preview = files.preview(EDIT, &arguments).unwrap().unwrap();
+    assert_eq!((preview.added, preview.removed), (1, 1));
+    assert!(preview.diff.contains("@@ -2,7 +2,7 @@"), "{}", preview.diff);
+    assert!(
+        preview.diff.contains("\n-line 5\n+five\n"),
+        "{}",
+        preview.diff
+    );
+    assert_eq!(preview.before, Some(digest(numbered(1..=10).as_bytes())));
+    assert_eq!(scratch.get("a.rs"), numbered(1..=10).as_bytes());
+    assert!(files.changes().is_empty());
+
+    // The call then applies the same change.
+    let output = files.call(EDIT, &arguments).unwrap().unwrap();
+    assert!(output.ends_with(&preview.diff), "{output}");
+
+    // A new file is shown whole.
+    let created = json!({ "path": "new/b.txt", "content": "one\ntwo\n" }).to_string();
+    let preview = files.preview(WRITE, &created).unwrap().unwrap();
+    assert_eq!(
+        (preview.added, preview.removed, preview.before),
+        (2, 0, None)
+    );
+    assert!(preview.diff.contains("+one\n+two\n"), "{}", preview.diff);
+    assert!(files.preview(READ, &created).is_none());
+    scratch.assert_only(&["a.rs"]);
+}
+
+#[test]
 fn a_missing_old_text_fails_with_the_closest_current_text() {
     let scratch = Scratch::new();
     let text = "fn main() {\n    let total = add(1, 2);\n    println!(\"{total}\");\n}\n";
