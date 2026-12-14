@@ -22,7 +22,7 @@ Compaction content and the model's view of history are shared with
 | SES-010 | Pluggable storage backends |  | 13 | Deferred |
 | SES-011 | Synced document store |  | 13 | Deferred |
 | SES-012 | Continue the latest session | ✓ | 06 | Partially implemented |
-| SES-013 | Session picker and resume | ✓ | 06 | Planned |
+| SES-013 | Session picker and resume | ✓ | 06 | Partially implemented |
 | SES-014 | Open a session by id or path |  | 06 | Implemented |
 | SES-015 | Session bound to its working directory |  | 13 | Planned |
 | SES-016 | Resume a group of independent sessions |  | 13 | Deferred |
@@ -390,7 +390,29 @@ Compaction content and the model's view of history are shared with
   2. Choosing a session resumes it without reprinting its transcript.
   3. Listing opens no connection.
 - **Verification.** PTY script; unit test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented: `/resume` lists
+  this folder's other sessions, newest first, with when each was last
+  written, its size in turns and its first prompt on one line with
+  control characters escaped, and continues the chosen one without
+  reprinting its transcript. Statements 2 and 3 hold; statement 1 holds
+  without filtering. A session in use by another Axio, in a newer format
+  or damaged is marked and cannot be chosen, and Esc changes nothing.
+  The list is read on its own thread, from every header and at most
+  128 KiB of each of the 100 newest logs. Filtering, other folders,
+  titles and ids in the rows wait for SES-025, SES-026 and SES-051.
+  Evidence: `crates/axio-runtime/src/session/tests/listing.rs`
+  (`sessions_of_a_workspace_are_listed_newest_first`,
+  `a_session_open_elsewhere_is_marked_and_listing_leaves_it_open`,
+  `a_newer_format_and_damage_are_reported`,
+  `each_log_is_read_only_up_to_a_bound`),
+  `src/interactive/sessions/tests.rs` and
+  `tests/cli/interactive/resume.rs`
+  (`resume_lists_this_folders_sessions_and_continues_the_chosen_one`,
+  `the_picker_shows_no_sessions_one_in_use_and_a_newer_format_and_esc_keeps_the_session`,
+  `the_picker_keeps_to_narrow_windows_and_lists_the_newest_hundred`,
+  which also shows that listing and choosing open no connection, and
+  `a_full_list_without_older_sessions_keeps_the_heading_on_screen`).
+  · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## SES-014 · Open a session by id or path
 

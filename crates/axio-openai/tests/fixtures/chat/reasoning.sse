@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"Weighing "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{"reasoning_content":"the question."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{"content":"Short "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{"content":"answer."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-reasoning","object":"chat.completion.chunk","created":1765700000,"model":"fixture-model","system_fingerprint":"fp_synthetic","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":30,"total_tokens":50,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":24}}}
+
+data: [DONE]
+

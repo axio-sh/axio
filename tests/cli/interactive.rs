@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ,
-    SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE,
+    MODEL, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -187,7 +187,7 @@ impl Session {
         let url = server.url();
         let vars = [
             (MODEL, "fixture-model"),
-            (KEY_VARIABLE, KEY),
+            (DEV_KEY, KEY),
             (ENDPOINT, url.as_str()),
         ];
         Session::launch(workspace, None, args, &vars)
@@ -216,6 +216,7 @@ impl Session {
             .env_remove(KEY_VARIABLE)
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
+            .env_remove(DEV_KEY)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -335,6 +336,29 @@ impl Session {
         }
     }
 
+    /// The visible screen only, without the scrollback above it.
+    fn visible(&self) -> String {
+        self.screen.screen().contents()
+    }
+
+    /// Changes the window size, which the session notices within its tick.
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.pump();
+        self.screen.screen_mut().set_size(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+        );
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: sets the size of the pseudo-terminal this session owns.
+        let result = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        assert_eq!(result, 0, "TIOCSWINSZ: {}", std::io::Error::last_os_error());
+    }
+
     fn shows(&mut self, text: &str) {
         self.until(text, |contents| contents.contains(text));
     }
@@ -446,6 +470,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(KEY_VARIABLE)
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
+                .env_remove(DEV_KEY)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)
@@ -716,11 +741,88 @@ fn escape_stops_a_running_command_and_the_turn_goes_on() {
     );
 }
 
+const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
+
+#[test]
+fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
+    // Stall after the first text delta, until the client goes away.
+    let second = MESSAGES_TEXT
+        .windows(7)
+        .position(|window| window == b"\", wor\"")
+        .unwrap();
+    let stall = MESSAGES_TEXT[..second]
+        .windows(6)
+        .rposition(|window| window == b"event:")
+        .unwrap();
+    let workspace = Workspace::new();
+    let server = Server::start(vec![
+        Reply::stream(MESSAGES_TEXT).stall_after(stall),
+        Reply::stream(MESSAGES_TEXT),
+    ]);
+    let url = server.url().replace("/v1/responses", "/v1/messages");
+    let vars = [
+        (MODEL, "anthropic:fixture-model"),
+        (DEV_KEY, KEY),
+        (ANTHROPIC_ENDPOINT, url.as_str()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Say hello\r", "› Say hello");
+    let (head, _) = request_parts(&server.request());
+    assert!(head.starts_with("post /v1/messages http/1.1\r\n"), "{head}");
+    match server.next() {
+        super::server::Event::Prefix => {}
+        event => panic!("expected the stalled prefix, got {event:?}"),
+    }
+    session.shows("Hello");
+    session.type_until(b"\x03", "Stopped.");
+    // The connection is closed rather than read to its end, and the
+    // editor is ready for the next prompt, which runs.
+    server.closed();
+    session.idle();
+    session.type_until(b"Again\r", "Hello, world. 雪🌱");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    server.request();
+    server.closed();
+    assert!(server.finish().is_empty());
+
+    let records = session_log(&workspace);
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().unwrap())
+        .collect();
+    let stopped = records
+        .iter()
+        .find(|record| record["kind"] == "interrupted")
+        .expect("the stopped turn is recorded");
+    assert_eq!(stopped["body"]["stop"], "cancelled", "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|kind| **kind == "prompt").count(), 2);
+    let contents = session.contents();
+    assert!(!contents.contains(KEY));
+    for record in &records {
+        assert!(!record.to_string().contains(KEY));
+    }
+}
+
 #[test]
 fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);
     session.shows("No model is configured");
+    // It names how to choose a model, both providers' keys and user
+    // endpoints. Rows wrap
+    // anywhere, so whitespace is left out of the comparison.
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let notice = squeeze(&session.contents());
+    for part in [
+        "Set AXIO_MODEL or the model setting",
+        "anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY",
+        "NAME:ID on the endpoint NAME in your user settings",
+        "on OpenAI with the key in OPENAI_API_KEY",
+    ] {
+        assert!(notice.contains(&squeeze(part)), "{part}: {notice}");
+    }
     session.send(b"Say hello\r");
     session.until("the notice again", |contents| {
         contents.matches("No model is configured").count() == 2

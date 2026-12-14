@@ -14,6 +14,14 @@ names, such as `AXIO_DIR`, may change before the first release.
 - This is a new codebase. It never reads, writes or migrates the data
   of earlier Axio releases in `~/.axio` or `AXIO_HOME`
   ([decision 8](docs/decisions.md#8--data-location-and-earlier-data)).
+- `AXIO_OPENAI_ENDPOINT` and `AXIO_ANTHROPIC_ENDPOINT` are now the
+  development-only `AXIO_DEV_OPENAI_ENDPOINT` and
+  `AXIO_DEV_ANTHROPIC_ENDPOINT`. With either set, the key comes only
+  from `AXIO_DEV_KEY`, never from `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY`, so a cloud key goes only to its official
+  endpoint. Define a compatible server as an endpoint in
+  `user-settings.json` instead
+  ([decision 19](docs/decisions.md#19--local-model-servers), [#46](https://github.com/axio-sh/axio/pull/46)).
 
 ### Added
 
@@ -47,6 +55,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   exit. A command cut off before its result is reported as possibly
   partly run and never run again
   ([#35](https://github.com/axio-sh/axio/pull/35)).
+- `/resume` in the interactive session lists this folder's other
+  sessions, newest first, with when each was last active, its first
+  prompt and its size in turns, and continues the one you choose.
+  Sessions open in another Axio or written by a newer version are
+  marked and cannot be chosen
+  ([#44](https://github.com/axio-sh/axio/pull/44)).
 - `AGENTS.md` files from the repository and a personal instruction file
   go with every request, within size and link limits
   ([#36](https://github.com/axio-sh/axio/pull/36)).
@@ -63,6 +77,14 @@ names, such as `AXIO_DIR`, may change before the first release.
   `axio` asks about once. They can choose the model and add ask and deny
   rules, but never allow rules or instruction limits. `axio ask` never asks, and reports the settings it left
   off ([#39](https://github.com/axio-sh/axio/pull/39)).
+- Model endpoints in `user-settings.json` that speak the Chat
+  Completions API, chosen with `--model NAME:ID` for a model the
+  endpoint lists. A hosted endpoint needs HTTPS. A model server on your
+  machine, marked `"local": true`, may use plain HTTP, is reached only
+  on loopback addresses, needs no key, and never receives
+  `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another endpoint's key. A
+  project's settings can choose among these models but never define an
+  endpoint ([#46](https://github.com/axio-sh/axio/pull/46)).
 
 ### Removed
 
@@ -87,6 +109,10 @@ names, such as `AXIO_DIR`, may change before the first release.
   model had seen where it starts. Session logs record each such file's
   path and content hash, never its contents, and older logs continue as
   before ([#45](https://github.com/axio-sh/axio/pull/45)).
+- Without a model, the interactive session named only `OPENAI_API_KEY`.
+  It now says how to choose a model, names both providers' key
+  variables and points to endpoints in user settings
+  ([#44](https://github.com/axio-sh/axio/pull/44)).
 - On Linux and macOS, commands Axio started no longer keep running after
   Axio is killed, crashes or exits without stopping them. A watcher
   ends them as Axio would: it asks them to stop, then kills any still

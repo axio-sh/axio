@@ -94,6 +94,9 @@ async fn exchange(
     let addresses = race(stop, Phase::Lookup, Some(connected_by), lookup).await?;
 
     enter(Phase::Connect);
+    if request.loopback && !addresses.iter().all(|address| address.ip().is_loopback()) {
+        return Err(not_loopback());
+    }
     let tcp = race(
         stop,
         Phase::Connect,
@@ -101,6 +104,10 @@ async fn exchange(
         connect(&addresses),
     )
     .await?;
+    // Checked again on the open connection, which is what the bytes reach.
+    if request.loopback && !tcp.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
+        return Err(not_loopback());
+    }
 
     let stream = if request.https {
         enter(Phase::Handshake);
@@ -242,6 +249,16 @@ async fn connect(addresses: &[SocketAddr]) -> Result<TcpStream, Error> {
     }
     let detail = last.map_or_else(|| "no address".to_owned(), |error| error.to_string());
     Err(Error::new(Kind::Network, Some(Phase::Connect), detail))
+}
+
+/// An IPv4-mapped IPv6 address does not count as loopback, so the check
+/// never depends on how the platform maps addresses.
+fn not_loopback() -> Error {
+    Error::new(
+        Kind::NotLoopback,
+        Some(Phase::Connect),
+        "the address is not a loopback address",
+    )
 }
 
 fn hyper_error(error: hyper::Error, phase: Phase) -> Error {

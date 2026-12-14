@@ -130,6 +130,7 @@ impl Config {
 pub struct Request {
     method: Method,
     https: bool,
+    loopback: bool,
     host: String,
     port: u16,
     target: hyper::Uri,
@@ -167,6 +168,7 @@ impl Request {
         Ok(Self {
             method,
             https,
+            loopback: false,
             host: host.to_owned(),
             port,
             target: target.into(),
@@ -190,6 +192,16 @@ impl Request {
 
     pub fn body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = body.into();
+        self
+    }
+
+    /// Connects only to a loopback address. Every address the host
+    /// resolves to must be loopback, and so must the peer of the connection
+    /// that opens; otherwise the request fails with
+    /// [`Kind::NotLoopback`] before anything is sent. A name that only
+    /// sounds local, such as `localhost`, proves nothing by itself.
+    pub fn loopback(mut self) -> Self {
+        self.loopback = true;
         self
     }
 

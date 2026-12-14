@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/endpoints.rs"]
+mod endpoints;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
@@ -176,10 +178,15 @@ fn fixture(name: &str) -> PathBuf {
 
 const SCRIPT: &str = "AXIO_DEV_SCRIPT";
 const MODEL: &str = "AXIO_MODEL";
-const ENDPOINT: &str = "AXIO_OPENAI_ENDPOINT";
+/// Development only: points the Responses provider at a test server,
+/// which then receives the development key and never a cloud key.
+const ENDPOINT: &str = "AXIO_DEV_OPENAI_ENDPOINT";
 const KEY_VARIABLE: &str = "OPENAI_API_KEY";
-const ANTHROPIC_ENDPOINT: &str = "AXIO_ANTHROPIC_ENDPOINT";
+/// The Messages provider's development endpoint.
+const ANTHROPIC_ENDPOINT: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
+/// The key a development endpoint receives.
+const DEV_KEY: &str = "AXIO_DEV_KEY";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
@@ -207,6 +214,7 @@ fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
+        .env_remove(DEV_KEY)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -968,11 +976,16 @@ const TEXT: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/text.ss
 /// A synthetic key. Tests check it reaches only the authorization header.
 pub(crate) const KEY: &str = "sk-synthetic-cli-test-0123456789";
 
-/// `axio ask` against the loopback server with a synthetic key. The model
-/// comes from `--model` or the variable, as each test chooses.
+/// `axio ask` against the loopback server as the development endpoint,
+/// with a synthetic development key. A synthetic OpenAI key is set too, to
+/// show that it never reaches the server. The model comes from `--model`
+/// or the variable, as each test chooses.
 fn responses_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
     let mut command = ask_command(workspace, None, args);
-    command.env(KEY_VARIABLE, KEY).env(ENDPOINT, server.url());
+    command
+        .env(DEV_KEY, KEY)
+        .env(KEY_VARIABLE, OTHER_KEY)
+        .env(ENDPOINT, server.url());
     command
 }
 
@@ -1042,6 +1055,7 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
             "\r\nauthorization: bearer {}",
             KEY.to_ascii_lowercase()
         )));
+        assert!(!head.contains(&OTHER_KEY.to_ascii_lowercase()));
         assert_eq!(body["model"], "fixture-model");
         assert_eq!(body["input"][0]["content"], "Change one to two", "{body}");
         // Each request carries what the turn has done so far.
@@ -1307,19 +1321,28 @@ fn ask_without_an_api_key_exits_2_before_reading_anything() {
         &["--json", "--model", "fixture-model", "sample-prompt"],
         &["--model", "fixture-model"],
     ] {
-        let output = start(responses_command(&workspace, &server, args).env_remove(KEY_VARIABLE))
-            .wait_with_output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        let error = text(&output.stderr);
-        assert_eq!(error.lines().count(), 1, "{error}");
-        assert!(error.contains(KEY_VARIABLE), "{error}");
-        assert!(!error.contains("sample-prompt"));
+        // Without the development endpoint the key comes from the
+        // provider's variable; with it, only from the development one.
+        for removed in [KEY_VARIABLE, DEV_KEY] {
+            let mut command = responses_command(&workspace, &server, args);
+            if removed == KEY_VARIABLE {
+                command.env_remove(ENDPOINT);
+            }
+            let output = start(command.env_remove(removed))
+                .wait_with_output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            let error = text(&output.stderr);
+            assert_eq!(error.lines().count(), 1, "{error}");
+            assert!(error.contains(removed), "{error}");
+            assert!(!error.contains("sample-prompt"));
+        }
     }
     // A key that cannot be a header value is refused without echoing it.
     let output = start(
         responses_command(&workspace, &server, &["--model", "fixture-model", "Hi"])
+            .env_remove(ENDPOINT)
             .env(KEY_VARIABLE, "sk-synthetic with space"),
     )
     .wait_with_output()
@@ -1394,7 +1417,7 @@ fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
                 "application/json",
                 &body("invalid_request_error", "invalid_api_key"),
             ),
-            ["401", KEY_VARIABLE],
+            ["401", DEV_KEY],
         ),
         (
             Reply::status(
@@ -1522,13 +1545,14 @@ const MESSAGES_EDIT: &[u8] =
     include_bytes!("../crates/axio-anthropic/tests/fixtures/edit-call.sse");
 const MESSAGES_ANSWER: &[u8] = include_bytes!("../crates/axio-anthropic/tests/fixtures/answer.sse");
 
-/// `axio ask` against the loopback server as the Messages endpoint, with a
-/// synthetic Anthropic key. An OpenAI key is set too, to show it stays
-/// unused.
+/// `axio ask` against the loopback server as the Messages development
+/// endpoint, with a synthetic development key. Both cloud keys are set
+/// too, to show they stay unused.
 fn messages_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
     let mut command = ask_command(workspace, None, args);
     command
-        .env(ANTHROPIC_KEY_VARIABLE, KEY)
+        .env(DEV_KEY, KEY)
+        .env(ANTHROPIC_KEY_VARIABLE, OTHER_KEY)
         .env(KEY_VARIABLE, OTHER_KEY)
         .env(
             ANTHROPIC_ENDPOINT,
@@ -1720,7 +1744,7 @@ fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
         format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"synthetic {KEY}"}}}}"#)
     };
     for (status, kind, expected) in [
-        (401, "authentication_error", ["401", ANTHROPIC_KEY_VARIABLE]),
+        (401, "authentication_error", ["401", DEV_KEY]),
         (429, "rate_limit_error", ["429", "rate limit"]),
         (529, "overloaded_error", ["529", "overloaded"]),
     ] {

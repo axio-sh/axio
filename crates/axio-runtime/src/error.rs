@@ -31,6 +31,9 @@ pub enum Kind {
     Protocol,
     /// The I/O thread stopped before the exchange finished.
     Closed,
+    /// A request limited to loopback would have connected to another
+    /// address, so nothing was sent.
+    NotLoopback,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,6 +78,7 @@ impl fmt::Display for Error {
             Kind::Tls => "TLS failure",
             Kind::Protocol => "malformed HTTP",
             Kind::Closed => "I/O thread stopped",
+            Kind::NotLoopback => "refused beyond loopback",
         };
         let phase = match self.phase {
             None => "",

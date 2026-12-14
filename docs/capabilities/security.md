@@ -575,14 +575,37 @@ in the target architecture. The user-facing behaviour is in
   4. A name that resolves beyond loopback is refused for plain HTTP,
      and a local server never receives a cloud provider's credential.
 - **Verification.** Unit test against a loopback server
-- **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold for the Responses provider, the only sender of credentials so
-  far. There is no shared network door yet, and no sign-in. Evidence:
-  `never_follows_a_redirect_with_the_key` and
-  `refuses_plain_http_beyond_loopback` in
-  `crates/axio-runtime/src/provider/tests.rs` ·
+- **Stage.** 03 · **Status.** Partially implemented: statements 1, 2
+  and 4 hold for the Responses, Messages and Chat Completions
+  providers, the only senders of credentials so far. Plain HTTP is
+  allowed only to a loopback address or `localhost`, or to an endpoint
+  the user marked local, and the transport then connects only when the
+  resolved addresses and the connection's peer are loopback. A local
+  endpoint never takes its key from `OPENAI_API_KEY`,
+  `ANTHROPIC_API_KEY` or a remote endpoint's variable, and the
+  development endpoints that replace the built-in ones take theirs only
+  from `AXIO_DEV_KEY`, so a cloud key goes only to its official
+  endpoint. There is no shared network door yet, and no sign-in
+  (statement 3). Evidence: `never_follows_a_redirect_with_the_key`,
+  `refuses_plain_http_beyond_loopback` and
+  `a_plain_http_endpoint_must_connect_to_loopback` in
+  `crates/axio-runtime/src/provider/tests.rs`;
+  `never_follows_a_redirect_with_or_without_a_key`,
+  `a_local_server_must_be_reached_on_a_loopback_address` and
+  `only_a_local_endpoint_may_use_plain_http` in
+  `crates/axio-runtime/src/provider/tests/chat.rs`;
+  `a_loopback_request_connects_only_to_loopback_addresses` in
+  `crates/axio-runtime/src/tests.rs`;
+  `an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name` in
+  `crates/axio-runtime/src/settings/tests.rs`; and
+  `a_local_endpoint_never_takes_a_cloud_key`,
+  `an_endpoint_not_marked_local_needs_https` and
+  `a_development_endpoint_gets_the_development_key_and_never_a_cloud_key`
+  in `tests/cli/endpoints.rs` ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation),
-  [Responses provider](../architecture.md#responses-provider)
+  [HTTPS transport](../architecture.md#https-transport),
+  [Responses provider](../architecture.md#responses-provider),
+  [Chat Completions provider](../architecture.md#chat-completions-provider)
 
 ## SEC-023 · Child environment control
 
@@ -605,7 +628,9 @@ in the target architecture. The user-facing behaviour is in
   hold for shell commands. The process door passes a child only the
   variables its caller lists. The shell tool lists Axio's environment
   without `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, the variables of
-  the first two providers, unless the host allows one by name.
+  the first two providers, unless the host allows one by name. The CLI
+  also withholds `AXIO_DEV_KEY` and every endpoint's key variable from
+  the user's settings.
   Statement 3 waits for approvals. Evidence:
   `crates/axio-runtime/tests/children/door.rs`
   `a_child_runs_in_its_directory_with_only_the_variables_given`;

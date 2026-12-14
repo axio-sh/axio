@@ -126,6 +126,36 @@ pub struct Checkpoint {
     pub summary: String,
 }
 
+/// A session as a list of sessions shows it, read from the start of its
+/// log up to [`Store::SUMMARY_BYTES`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Summary {
+    pub id: String,
+    /// When the log was last written.
+    pub modified: std::time::SystemTime,
+    /// The format the header names. A newer one opens read-only.
+    pub format: u32,
+    /// The first prompt, as written, when the part read holds one.
+    pub first: Option<String>,
+    /// The prompts on the active branch of the part read.
+    pub turns: usize,
+    /// Whether the log goes on past the part read, so `turns` may count
+    /// fewer than the session has.
+    pub cut: bool,
+    /// Whether the part read holds damage, so the session opens read-only.
+    pub damaged: bool,
+    /// Whether another writer holds the session's lock.
+    pub locked: bool,
+}
+
+/// The newest sessions of a workspace and how many older ones the limit
+/// left out.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Listing {
+    pub sessions: Vec<Summary>,
+    pub more: usize,
+}
+
 /// The records of one log.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Log {
@@ -492,6 +522,96 @@ impl Store {
             }
         }
         Ok(latest.map(|(_, id)| id))
+    }
+
+    /// The most bytes of one log that [`Store::sessions`] reads.
+    pub const SUMMARY_BYTES: u64 = 128 * 1024;
+
+    /// The sessions written in `workspace`, newest first, at most `limit`
+    /// of them. Every header is read, as for [`Store::latest`], and then
+    /// at most [`Store::SUMMARY_BYTES`] of each session listed. Logs whose
+    /// header cannot be read are passed over. Nothing is created or
+    /// changed, and no lock is held when it returns.
+    pub fn sessions(&self, workspace: &str, limit: usize) -> Result<Listing, Error> {
+        let mut found = Vec::new();
+        for id in self.ids()? {
+            let Ok(path) = self.path(&id, "jsonl") else {
+                continue;
+            };
+            if let Some((header, modified)) = storage::header(&path)
+                && header.workspace == workspace
+            {
+                found.push((modified, id, header));
+            }
+        }
+        found.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+        let more = found.len().saturating_sub(limit);
+        found.truncate(limit);
+        let sessions = found
+            .into_iter()
+            .map(|(modified, id, header)| self.summary(id, header, modified))
+            .collect();
+        Ok(Listing { sessions, more })
+    }
+
+    fn summary(&self, id: String, header: Header, modified: std::time::SystemTime) -> Summary {
+        let mut summary = Summary {
+            format: header.format,
+            modified,
+            first: None,
+            turns: 0,
+            cut: false,
+            damaged: false,
+            locked: self.locked(&id),
+            id,
+        };
+        let Some((bytes, size)) = self
+            .path(&summary.id, "jsonl")
+            .ok()
+            .and_then(|path| storage::head(&path, Self::SUMMARY_BYTES))
+        else {
+            summary.damaged = true;
+            return summary;
+        };
+        summary.cut = size > bytes.len() as u64;
+        // A record cut by the bound reads as a torn tail, not as damage.
+        let parsed = format::parse(&bytes);
+        let log = Log {
+            header,
+            records: parsed.records,
+            committed: parsed.committed,
+            torn: parsed.torn,
+            damage: parsed.damage,
+        };
+        summary.damaged = log.damage.is_some();
+        summary.first = log.records.iter().find_map(|record| match &record.body {
+            Body::Prompt { text } => Some(text.clone()),
+            _ => None,
+        });
+        summary.turns = log.branch().prompts.len();
+        summary
+    }
+
+    /// Whether a writer holds the session's lock. Taking a shared lock
+    /// for a moment, without creating the lock file, tells.
+    fn locked(&self, id: &str) -> bool {
+        let Ok(file) = self
+            .path(id, "lock")
+            .and_then(|path| Ok(storage::open(&path, Access::Read)?))
+        else {
+            return false;
+        };
+        match file.try_lock_shared() {
+            // Windows may release a lock some time after its handle
+            // closes, so it is released first, to keep from refusing a
+            // writer that opens the session next.
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(_)) => false,
+        }
     }
 
     /// The ids that start with `prefix`, sorted. An id equal to the
