@@ -58,9 +58,19 @@ fn blocked_restore() {
         let flags = libc::fcntl(output, libc::F_GETFL);
         libc::fcntl(output, libc::F_SETFL, flags | libc::O_NONBLOCK);
         let fill = [b'x'; 1024];
-        while libc::write(output, fill.as_ptr().cast(), fill.len()) > 0 {}
-        let error = std::io::Error::last_os_error();
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+        // Linux hands a pseudo-terminal's output to the reading side on a
+        // work queue, so room can reappear just after a write would block,
+        // and the restore would then finish. Fill until a pause frees none.
+        let mut wrote = true;
+        while wrote {
+            wrote = false;
+            while libc::write(output, fill.as_ptr().cast(), fill.len()) > 0 {
+                wrote = true;
+            }
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         libc::fcntl(output, libc::F_SETFL, flags);
     }
     eprintln!("restoring");
