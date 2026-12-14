@@ -427,9 +427,13 @@ sessions, instruction files, settings and trust decisions.
 
 **Privacy.** On Unix, directories the store creates are 0700 and files
 0600. Files are opened without following a symbolic link, and the
-sessions directory itself must not be one. Windows refuses reparse
+sessions directory itself must not be one. On Unix, the store is
+refused, with exit code 1, when the data folder or the sessions folder
+belongs to another user or is writable by group or others; the message
+names the folder and the `chmod` that fixes it. Windows refuses reparse
 points and relies on the owner-only access that files inherit from the
-local application data directory.
+local application data directory; it does not inspect access control
+lists.
 
 ### Record format
 
@@ -936,8 +940,8 @@ names are working names.
   `%APPDATA%\axio` on Windows. A relative `AXIO_DIR` is refused with
   exit code 2 before anything is read.
 - **Project.** `.axio/project-settings.json`, to share, and
-  `.axio/local-settings.json`, for overrides kept out of version
-  control, in the project folder. That is the repository root, found as
+  `.axio/local-settings.json`, for overrides meant to stay out of
+  version control, in the project folder. That is the repository root, found as
   for instruction files, or the working directory outside a repository.
   The home folder is never a project, so `~/.axio` is never read. Each
   file must be a regular file in a real `.axio` folder; a link is
@@ -1003,25 +1007,64 @@ endpoints.
 **Trust.** A project's files apply only once the user trusts its folder.
 Until then they are listed and not applied. Decisions are kept in
 `trusted-folders.json`, a working name, in the data folder, keyed by the
-project folder's canonical path:
+project folder's canonical path. Each records the digest of the project
+settings it was made for:
 
 ```json
 {
   "format": 1,
-  "folders": { "/work/project": { "trusted": true } }
+  "folders": {
+    "/work/project": { "trusted": true, "digest": "sha256:9f86…" }
+  }
 }
 ```
 
+The digest is SHA-256 over what `.axio/project-settings.json` and
+`.axio/local-settings.json` would apply, as the trust question lists
+it: each value they set that a project may set, with the file it comes
+from, in order. Both files count whether or not version control tracks
+or ignores them, since a file inside a repository may have come with
+it, and Axio never asks version control. Keys only the user may set,
+layout and the order of keys do not count, a missing file counts as an
+empty one, and the digest is the same from any folder in the project. A
+decision holds only while the digest matches. When what either file
+would apply changes, or the decision was recorded without a digest, the
+folder is undecided again: the interactive session asks again, saying
+why, and `axio ask` leaves both files' settings off with one line that
+says to run `axio` there to decide.
+
 The record is read only when a folder has settings waiting, without a
 lock, and reading creates nothing. A writer creates the data folder
-privately and holds a lock on `trusted-folders.lock`. It reads the
-record and refuses one that does not parse rather than overwrite it,
-keeps every other folder's decision, writes a private temporary file,
-syncs it and renames it over the record. A record that cannot be read
-leaves the folder untrusted, with a notice.
+privately and holds a lock on `trusted-folders.lock`. It removes any
+temporary file a crashed writer left, reads the record and refuses one
+that does not parse rather than overwrite it, keeps every other folder's
+decision, writes a private temporary file, syncs it and renames it over
+the record. A write stopped at any point leaves the old record or the
+new one; a failed write removes its temporary file, and the next writer
+removes one a crash left.
 
-- **Interactive.** When a project has settings and no decision, the
-  session is set up without them and asks with the first frame. The
+No decision is used, and the folder counts as untrusted with a notice
+saying why, when:
+
+- the record cannot be read or does not parse; it is never replaced;
+- on Unix, the record or the data folder belongs to another user or is
+  writable by group or others. The notice names the path and the
+  `chmod` that fixes it. Windows does not check access control lists
+  and relies on the owner-only access of the local application data
+  folder;
+- `HOME` (`USERPROFILE` on Windows) is unset or empty, so the home
+  folder cannot be told from a project.
+
+Outstanding for Windows parity: access control lists on the trust
+record, data folder, sessions folder and settings files are not
+checked; Unix permission checks cover them.
+
+The interactive session does not ask in these cases, since its answer
+could not be kept or trusted.
+
+- **Interactive.** When a project has settings and no decision that
+  covers them, the session is set up without them and asks with the
+  first frame. The
   question lists the folder, then each file and every setting it would
   set, and highlights `No`. `y` trusts and records the folder, then sets
   the session up again with the model, rules and instruction limits.
@@ -1029,10 +1072,11 @@ leaves the folder untrusted, with a notice.
   records nothing, so the next session asks again. The question takes
   every key until it is answered. A declined folder's settings are
   listed in a notice at each start.
-- **Headless.** `axio ask` never asks. In a folder without a decision,
-  or one the user declined, it writes one stderr line naming each file
-  and the settings not applied, and reports them in a `settings` event
-  with `--json`. A trusted folder's settings apply.
+- **Headless.** `axio ask` never asks and never records a decision. In
+  a folder without a decision that covers its settings, or one the user
+  declined, it writes one stderr line naming each file, the settings not
+  applied and why, and reports them in a `settings` event with `--json`.
+  A trusted folder's settings apply.
 
 **Verification.** [Unit tests](../crates/axio-runtime/src/settings/tests.rs)
 cover precedence across every layer, key-by-key merging, rule lists and
@@ -1040,15 +1084,23 @@ their origins, the home folder, user-only keys and settings listed
 before trust. They check project rules against every kind of call to
 show that they narrow and never widen, and cover unknown keys, invalid
 values, the earlier release's file, links and the trust record: kept
-per folder, refused when it does not parse, written by concurrent
-writers and private. [Command tests](../tests/cli/settings.rs) check
-that help and version read nothing, the model at each layer, untrusted,
-declined and trusted folders with `axio ask`, the home folder, the
-instruction limits and a mistake in a file.
+per folder with its digest, refused and left alone when it does not
+parse, refused when others can write it or its folder, written by
+concurrent writers, private, and whole after a write stopped at each
+step, with no temporary file left. They check that the digest changes
+with what either project file would apply and with nothing else.
+[Command tests](../tests/cli/settings.rs) check that help and version
+read nothing, the model at each layer, untrusted, declined and trusted
+folders with `axio ask`, changed shared settings, local overrides
+committed to a Git repository and ignored by it, decisions without a
+digest, unusable and exposed records, a missing `HOME`, the home
+folder, the instruction limits and a mistake in a file.
 [Pseudo-terminal tests](../tests/cli/interactive/trust.rs) answer the
 question with `y`, Enter and Esc. They check what it lists, that it is
-asked once, that the decision is kept outside the repository, and that
-a trusted folder can supply the model a session lacked.
+asked once and again when either file's settings change or the
+decision has no digest, that an unusable record is reported without asking,
+that the decision is kept outside the repository, and that a trusted
+folder can supply the model a session lacked.
 
 ## Interactive session
 

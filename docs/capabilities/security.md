@@ -418,18 +418,41 @@ in the target architecture. The user-facing behaviour is in
   can supply so far besides instruction files. The interactive session
   asks once per folder, listing every setting each file would apply,
   and records `y` or `n` in the data folder under the folder's
-  canonical path. `axio ask` never asks: it treats a folder without a
-  decision as untrusted and reports the settings not applied on stderr
-  and in a `settings` event. Hooks and tool servers do not exist yet
-  (statement 1). Evidence: `tests/cli/interactive/trust.rs`
+  canonical path, with a SHA-256 digest of what
+  `.axio/project-settings.json` and `.axio/local-settings.json` would
+  apply, whether or not version control tracks them. A decision covers
+  only that content: when it changes, or a decision has no digest, the
+  session asks again and says why, and `axio ask` leaves both files'
+  settings off with a notice saying to run `axio` there. `axio ask` never asks: it treats
+  a folder without a decision that covers its settings as untrusted and
+  reports the settings not applied on stderr and in a `settings` event.
+  No decision is used, with a notice, when the record cannot be read,
+  when on Unix it or the data folder can be changed by another user,
+  or when `HOME` is unset. Outstanding for Windows parity: access
+  control lists on the trust record, data folder, sessions folder and
+  settings files are not checked; Unix permission checks cover them.
+  Hooks and tool servers do not exist yet (statement 1). Evidence: `tests/cli/interactive/trust.rs`
   `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`,
-  `declining_keeps_the_settings_off_and_is_not_asked_again` and
-  `escape_leaves_the_question_for_the_next_session`;
+  `declining_keeps_the_settings_off_and_is_not_asked_again`,
+  `escape_leaves_the_question_for_the_next_session`,
+  `a_trusted_folder_is_asked_about_again_when_its_shared_settings_change`,
+  `a_trusted_folder_is_asked_about_again_when_only_its_local_overrides_change`,
+  `a_decision_recorded_without_its_settings_is_asked_about_once` and
+  `an_unusable_trust_record_is_reported_and_not_asked_about`;
   `crates/axio-runtime/src/settings/tests.rs`
-  `trust_is_recorded_per_folder_in_the_data_folder` and
+  `trust_is_recorded_per_folder_in_the_data_folder`,
+  `the_digest_covers_what_the_shared_file_would_apply`,
+  `the_digest_covers_what_the_local_file_would_apply_too`,
+  `trust_is_refused_from_a_record_or_folder_that_others_can_write` and
   `project_rules_can_narrow_permissions_but_never_widen_them`;
   `tests/cli/settings.rs`
-  `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows` ·
+  `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows`,
+  `changed_shared_settings_are_left_off_until_the_folder_is_trusted_again`,
+  `committed_local_overrides_are_covered_by_the_trust_decision`,
+  `untracked_local_overrides_are_covered_by_the_trust_decision`,
+  `a_decision_recorded_without_its_settings_is_not_honoured`,
+  `a_trust_record_others_can_write_is_not_honoured` and
+  `without_a_home_folder_no_trust_is_honoured` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## SEC-017 · Headless trust defaults

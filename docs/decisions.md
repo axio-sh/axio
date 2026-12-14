@@ -33,6 +33,7 @@ evidence behind them.
 | 18 | [Live check budget](#18--live-check-budget) | Decided | Live runs, Stage 07 acceptance |
 | 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
+| 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -308,3 +309,16 @@ Recorded 14 December 2026.
 Stage 07 keeps its requirement of two weeks of maintainer use with an issue filed for each defect. Implementation completion never stands in for it.
 
 **Changes.** The [roadmap](roadmap.md) reports both for each stage.
+
+## 21 · Project settings trust
+
+Recorded 14 December 2026.
+
+**Decision.**
+
+- **Both project files.** A folder's trust decision covers what both `.axio/project-settings.json` and `.axio/local-settings.json` would apply, whether or not version control tracks them. A file inside a repository cannot be assumed to be the user's own.
+- **Asked again only for real changes.** Axio asks again only when what those files would apply changes. Layout, key order and keys a project may not set do not count.
+- **Headless runs fail closed.** `axio ask` never asks. It leaves a project's settings off until the user decides in an interactive session.
+- **Windows parity outstanding.** Windows access control checks on the trust record, data folders and settings files are an outstanding parity item. Unix permission checks already cover them.
+
+**Changes.** [SEC-016](capabilities/security.md#sec-016--workspace-trust-for-repository-supplied-configuration) and [CFG-010](capabilities/configuration.md#cfg-010--settings-file-permission-hardening) record this behaviour, and Stage 09 in the [roadmap](roadmap.md) lists the Windows item.

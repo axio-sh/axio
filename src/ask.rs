@@ -179,10 +179,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             return report(2, &format!("{error}."));
         }
         Err(error) => {
-            return report(
-                1,
-                &format!("Could not find a folder for sessions: {error}."),
-            );
+            return report(1, &format!("Could not use a folder for sessions: {error}."));
         }
     };
     let workspace = files.root().to_string_lossy().into_owned();
