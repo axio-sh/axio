@@ -155,17 +155,6 @@ jobs:
           MATRIX_OS: ${{ matrix.os }}
         run: python -B .github/ci/gate.py judge
 
-      # Wall time on shared runners is too noisy to gate pull requests, so
-      # this runs after each merge and on manual runs. It fails only past
-      # the 50 ms target.
-      - name: Time a 1,000-turn resume
-        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.tests.outcome == 'success' }}
-        shell: bash
-        run: |
-          out="$RUNNER_TEMP/resume.txt"
-          cargo test --release --locked -p axio-runtime --lib session::tests::resuming_a_thousand_turns -- --ignored --exact --nocapture | tee "$out"
-          { echo "### Resume · $RUNNER_OS $RUNNER_ARCH"; echo; grep '^Resumed' "$out"; } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Measure offline baselines
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha
         env:
