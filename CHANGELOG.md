@@ -89,10 +89,10 @@ names, such as `AXIO_DIR`, may change before the first release.
   turn in the interactive session and on `axio ask`'s stderr, and the
   interactive session's total on exit. JSON events gain `step.usage`
   for each reply and `cost`, `session_usage` and `session_cost` in the
-  result, and `usage` gains `cache_write_tokens`. Estimates use a catalogue of
-  OpenAI and Anthropic models bundled with Axio, with each model's
-  context window, limits and prices and the official page and date each
-  was checked. A cost Axio cannot estimate, such as for an endpoint's
+  result, and `usage` gains `cache_write_tokens`. Estimates use a
+  catalogue of OpenAI and Anthropic models bundled with Axio, with each
+  model's context window, limits and prices and the official page and
+  date each was checked. A cost Axio cannot estimate, such as for an endpoint's
   model, is unknown rather than zero. Session logs record each reply's
   usage, so totals survive resume and compaction
   ([#49](https://github.com/axio-sh/axio/pull/49)).
@@ -124,3 +124,9 @@ names, such as `AXIO_DIR`, may change before the first release.
   It now says how to choose a model, names both providers' key
   variables and points to endpoints in user settings
   ([#44](https://github.com/axio-sh/axio/pull/44)).
+- On Linux and macOS, commands Axio started no longer keep running after
+  Axio is killed, crashes or exits without stopping them. A watcher
+  ends them as Axio would: it asks them to stop, then kills any still
+  running 3 seconds later. While a command runs, the watcher shows as a
+  second `axio` process (`axio-watcher` on Linux). Windows already
+  ended them ([#47](https://github.com/axio-sh/axio/pull/47)).

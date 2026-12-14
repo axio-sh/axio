@@ -843,6 +843,84 @@ fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
     }
 }
 
+/// Kills a run and the command group it left, unless the test saw the
+/// group end.
+#[cfg(unix)]
+struct Killed {
+    axio: Child,
+    group: Option<libc::pid_t>,
+}
+
+#[cfg(unix)]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.axio.kill();
+        let _ = self.axio.wait();
+        if let Some(group) = self.group {
+            // SAFETY: killpg only sends a signal to the group this test made.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Killed outright, `axio` cannot stop its command, so the watcher it
+/// started does.
+#[cfg(unix)]
+#[test]
+fn killing_ask_ends_the_command_tree_it_started() {
+    use std::time::{Duration, Instant};
+
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/tree.sh",
+        "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nsleep 30\n",
+    );
+    let mut run = Killed {
+        axio: start(&mut ask_command(
+            &workspace,
+            Some(&fixture("interrupt.json")),
+            &["--json", "--allow", "shell:sh tree.sh", "Wait"],
+        )),
+        group: None,
+    };
+    let pid_file = workspace.work().join("child.pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() {
+        assert!(Instant::now() < deadline, "the command did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sleeper: libc::pid_t = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: getpgid only reads the group of the command's child.
+    let group = unsafe { libc::getpgid(sleeper) };
+    assert!(group > 0);
+    run.group = Some(group);
+    run.axio.kill().unwrap();
+    let killed = Instant::now();
+    run.axio.wait().unwrap();
+    // A group that ignored the request to stop would end only after the
+    // 3-second grace. Signal 0 checks without sending, until the group is
+    // empty.
+    // SAFETY: killpg with signal 0 sends nothing.
+    while unsafe { libc::killpg(group, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    {
+        assert!(
+            killed.elapsed() < Duration::from_secs(3),
+            "the command's group outlived axio"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    run.group = None;
+    eprintln!(
+        "the group ended {:?} after axio was killed",
+        killed.elapsed()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ask_never_reads_a_terminal() {
