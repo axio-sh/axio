@@ -54,10 +54,10 @@ names, such as `AXIO_DIR`, may change before the first release.
   would list or one named file. It can list matching lines with
   context, only file names or counts, pages with `limit` and `offset`,
   and cuts long lines around the match. Binary files are skipped and
-  counted. It runs without approval, as a read does. A `read_file`,
-  `find_files` or `search_files` deny rule keeps a file out of every
-  result and count, and a `read_file` ask rule keeps its lines unread.
-  Regular expressions use `regex-lite`, which adds about 50 KB
+  counted. It runs without approval, as a read does. A `read_file` or
+  `search_files` deny rule keeps a file out of every result and count,
+  and a `read_file` ask rule keeps its lines unread. Regular
+  expressions use `regex-lite`, which adds about 50 KB
   ([#63](https://github.com/axio-sh/axio/pull/63)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`

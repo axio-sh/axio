@@ -628,8 +628,9 @@ read, which is how a search prunes folders its pattern cannot reach;
 `paths` collects every path for a quick candidate list. Both return how
 the walk ended. The walker knows nothing of approval rules:
 [`Withheld`](../crates/axio-runtime/src/files/withheld.rs) turns the
-host's rules into a check for each folder and file, which a search
-applies through `run`'s callbacks and other listings can too.
+host's rules into a check for each folder and file, for one search
+tool, which a search applies through `run`'s callbacks and other
+listings can too.
 
 - **Confinement.** The folder must be inside the working directory and
   outside version-control internals. Folder links are never followed. A
@@ -1884,8 +1885,11 @@ headless run cannot ask, so it refuses those calls.
   runs by default and `find_files:vendor` matches a search of `vendor`.
   A path outside the workspace or inside version-control internals
   fails without asking. A search then leaves out every path that a
-  `read_file`, `find_files` or `search_files` deny rule matches, name
-  and count included, and a link whose target such a rule matches. It
+  `read_file` deny rule or a deny rule for that search tool matches,
+  name and count included, and a link whose target such a rule
+  matches. A `find_files` rule does not affect `search_files`, nor the
+  reverse: a rule does no more than it names, and hiding from one
+  search what `read_file` would open protects nothing. It
   does not read a folder when such a rule matches every path below it,
   which `Rules::denies_below` finds for a pattern that ends in `**`,
   such as `secret/**`, or a rule without a pattern. The result says how

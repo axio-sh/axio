@@ -344,8 +344,8 @@ the target architecture.
 - **Need.** The model must find files by name across a repository.
 - **Behaviour.** Finds paths by glob, respecting ignore files and
   including hidden files unless ignored. Results are capped and a count
-  mode returns only the number of matches. A path that a deny rule for
-  reading or searching covers is left out, name included.
+  mode returns only the number of matches. A path that a `read_file` or
+  `find_files` deny rule covers is left out, name included.
 - **Scope.** Paths inside the readable roots.
 - **Depends on.** RUN-018, SEC-004
 - **Acceptance.**
@@ -378,8 +378,9 @@ the target architecture.
   in `tests/cli/find.rs`,
   `a_search_never_names_what_a_deny_rule_covers` in
   `tests/cli/interactive/withheld.rs`, and
-  `deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole`
-  and `a_link_is_withheld_when_a_read_of_it_would_be_denied` in
+  `deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole`,
+  `a_link_is_withheld_when_a_read_of_it_would_be_denied` and
+  `each_search_honours_its_own_deny_rules_and_those_for_reads` in
   `crates/axio-runtime/src/files/tests.rs`.
   The interactive row is checked by
   `a_search_runs_without_asking_and_says_what_it_found` in
@@ -393,8 +394,9 @@ the target architecture.
 - **Behaviour.** Searches file contents by regular expression or literal
   text, with path and glob filters, case options, context lines and
   match limits. It can return matches, file names or counts. Ignore files
-  are respected. A file that a deny rule for reading or searching covers
-  is not searched, counted or named.
+  are respected. A file that a `read_file` or `search_files` deny rule
+  covers is not searched, counted or named. A deny rule for one search
+  tool does not affect the other.
 - **Scope.** Text files inside the readable roots. Runs off the I/O
   thread and stops on cancellation.
 - **Depends on.** RUN-018, SEC-004, TOOL-011
@@ -405,8 +407,10 @@ the target architecture.
   3. Cancelling a search over 100,000 files stops it within the
      interrupt budget.
   4. Binary files are skipped and counted.
-  5. With a deny rule for `secret/**`, no search shows a line of a file
-     under `secret/`, names the file or counts it.
+  5. With a `read_file` or `search_files` deny rule for `secret/**`, no
+     content search shows a line of a file under `secret/`, names the
+     file or counts it. A `search_files` deny rule leaves what
+     `find_files` lists unchanged.
 - **Verification.** Unit test; hosted benchmark
 - **Stage.** 04 · **Status.** Implemented, without the hosted
   benchmark: the `search_files` tool in
@@ -435,10 +439,14 @@ the target architecture.
   the ignored `searching_a_hundred_thousand_files` measured a median of
   0.02 ms from cancelling to return on one macOS machine, against the
   100 ms budget. Statement 4: `binary_files_are_skipped_and_counted`.
-  Statement 5: `deny_rules_keep_what_they_cover_out_of_matches_counts_and_totals`,
-  `a_link_is_withheld_when_a_read_of_its_target_would_be_denied` and
+  Statement 5: `deny_rules_keep_what_they_cover_out_of_matches_counts_and_totals`
+  and `a_link_is_withheld_when_a_read_of_its_target_would_be_denied`,
+  `each_search_honours_its_own_deny_rules_and_those_for_reads` in
+  `crates/axio-runtime/src/files/tests.rs`, and
   `deny_rules_keep_the_files_they_cover_out_of_every_search` in
-  `tests/cli/search.rs`. Case, context, cut lines and encodings:
+  `tests/cli/search.rs` and
+  `deny_rules_keep_the_paths_they_cover_out_of_every_search` in
+  `tests/cli/find.rs`, which check each rule from the command line. Case, context, cut lines and encodings:
   `ignore_case_folds_ascii_letters_in_both_modes`,
   `context_lines_surround_matches_without_repeating_or_hiding_one`,
   `long_lines_are_cut_around_the_match` and

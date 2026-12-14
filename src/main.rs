@@ -62,9 +62,9 @@ find_files or search_files pattern matches the folder or file
 searched. Deny wins over ask, and ask over allow. By default reads and
 searches inside the working directory run, and other calls need
 approval, which a headless run cannot give, so it refuses them. A
-search never lists a path that a read_file, find_files or search_files
-deny rule matches, and never reads a file that a read_file ask rule
-matches.
+search never lists a path that a read_file deny rule or a deny rule
+for that search tool matches, and search_files never reads a file
+that a read_file ask rule matches.
 
 Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 

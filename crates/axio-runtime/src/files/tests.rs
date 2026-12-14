@@ -1396,7 +1396,7 @@ fn deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole() {
     // The walk never reads the covered folder: the root's four entries
     // and app's two are all it looks at.
     let walk = Walk::new(&scratch.0, "", Limits::SEARCH).unwrap();
-    let withheld = Withheld::new(&rules, walk.root());
+    let withheld = Withheld::new(&rules, walk.root(), FIND);
     let mut seen = Vec::new();
     let ended = walk.run(
         &Cancel::new(),
@@ -1410,6 +1410,41 @@ fn deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole() {
     );
     assert_eq!(seen, ["a.txt", "app/main.rs"]);
     assert_eq!(ended.entries, 6);
+}
+
+/// A deny rule governs the tool it names, and a `read_file` deny rule
+/// every search too, since a search shows what a read would.
+#[test]
+fn each_search_honours_its_own_deny_rules_and_those_for_reads() {
+    let scratch = repository();
+    scratch.put("notes.txt", "x\n");
+    scratch.put("secret/key.txt", "x\n");
+    let find = |rules: &Rules| search_with(&scratch, json!({"pattern": "**"}), rules);
+    let search = |rules: &Rules| {
+        let arguments = json!({"pattern": "x", "files_only": true}).to_string();
+        Files::new(&scratch.0)
+            .unwrap()
+            .call(SEARCH, &arguments, &Cancel::new(), rules)
+            .unwrap()
+            .unwrap()
+            .output
+    };
+    let found = "notes.txt\nsecret/key.txt\n[2 files match **.]";
+    let found_less = "notes.txt\n[1 file matches **. 1 folder withheld by deny rules.]";
+    let searched = "notes.txt\nsecret/key.txt\n[2 files have lines that match x.]";
+    let searched_less = "notes.txt\n[1 file has lines that match x. 1 folder withheld by deny \
+                         rules was not searched.]";
+    assert_eq!(find(&Rules::default()), found);
+    assert_eq!(search(&Rules::default()), searched);
+    for (rule, find_output, search_output) in [
+        ("read_file:secret/**", found_less, searched_less),
+        ("find_files:secret/**", found_less, searched),
+        ("search_files:secret/**", found, searched_less),
+    ] {
+        let rules = deny(&[rule]);
+        assert_eq!(find(&rules), find_output, "find_files with {rule}");
+        assert_eq!(search(&rules), search_output, "search_files with {rule}");
+    }
 }
 
 #[cfg(unix)]

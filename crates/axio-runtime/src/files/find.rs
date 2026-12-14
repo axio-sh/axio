@@ -31,7 +31,7 @@ pub(super) fn find(
     let count_only = arguments.flag("count_only")?.unwrap_or(false);
     let glob = compile(pattern, "pattern", "find_files lists files")?;
     let walk = Walk::new(root, folder, Limits::SEARCH)?;
-    let withheld = Withheld::new(rules, walk.root());
+    let withheld = Withheld::new(rules, walk.root(), super::FIND);
     let mut listed = String::new();
     let mut shown = 0;
     let mut matched = 0;

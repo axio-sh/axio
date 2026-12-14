@@ -358,7 +358,7 @@ fn deny_rules_keep_what_they_cover_out_of_matches_counts_and_totals() {
     }
     let denied = rules(&[
         (Decision::Deny, "read_file:secret/**"),
-        (Decision::Deny, "find_files:**/.env"),
+        (Decision::Deny, "search_files:**/.env"),
         (Decision::Deny, "search_files:private/**"),
     ]);
     let done = call(&scratch, json!({ "pattern": "key" }), &denied).unwrap();

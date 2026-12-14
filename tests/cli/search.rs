@@ -1,8 +1,9 @@
 //! `search_files` through `axio ask` with the scripted provider: it runs
 //! without approval inside the workspace, skips what Git ignores and
 //! binary files, starts no process, answers to the approval rules by the
-//! folder or file it searches, never reads or names a file that a deny
-//! rule covers and never reads one that a `read_file` ask rule guards.
+//! folder or file it searches, never reads or names a file that a
+//! `read_file` or `search_files` deny rule covers and never reads one
+//! that a `read_file` ask rule guards.
 
 use std::process::Output;
 
@@ -109,11 +110,7 @@ fn rules_refuse_searches_by_the_folder_they_search() {
 #[test]
 fn deny_rules_keep_the_files_they_cover_out_of_every_search() {
     let workspace = workspace();
-    for rule in [
-        "read_file:secret/**",
-        "find_files:secret/**",
-        "search_files:secret/**",
-    ] {
+    for rule in ["read_file:secret/**", "search_files:secret/**"] {
         let output = run(&workspace, "search-withheld.json", &["--deny", rule]);
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         let stdout = text(&output.stdout);
@@ -125,7 +122,8 @@ fn deny_rules_keep_the_files_they_cover_out_of_every_search() {
         }
         let events = events(&output);
         // The search tool's own rule refuses a search of a file it covers
-        // before it runs; the others leave the search to withhold it.
+        // before it runs; a read_file rule leaves the search to withhold
+        // it.
         let refused: Vec<&Value> = result(&events)["refusals"]
             .as_array()
             .unwrap()
@@ -164,6 +162,30 @@ fn deny_rules_keep_the_files_they_cover_out_of_every_search() {
             "{rule}"
         );
     }
+
+    // A find_files rule governs find_files alone, so a search reads what
+    // read_file could.
+    let unruled = events(&run(&workspace, "search-withheld.json", &[]));
+    let output = run(
+        &workspace,
+        "search-withheld.json",
+        &["--deny", "find_files:secret/**"],
+    );
+    let events = events(&output);
+    assert!(result(&events)["refusals"].as_array().unwrap().is_empty());
+    for call in ["all", "inside", "file", "count"] {
+        assert_eq!(
+            answer(&events, call)["output"],
+            answer(&unruled, call)["output"],
+            "{call}"
+        );
+    }
+    assert!(
+        answer(&events, "all")["output"]
+            .as_str()
+            .unwrap()
+            .contains("secret/keys.txt\n1:x = hunter2\n")
+    );
 }
 
 #[test]

@@ -9,9 +9,10 @@
 //!   over [`FILE_LIMIT`] are skipped and counted. Text that is not valid
 //!   UTF-8 is searched with each invalid sequence read as U+FFFD, and the
 //!   result says so, since `read_file` refuses such a file.
-//! - **Rules.** A file that a deny rule [withholds](Withheld) is never
-//!   read, listed or counted as a match; the result says only how many
-//!   files and folders were withheld. A file whose read a `read_file`
+//! - **Rules.** A file that a `read_file` or `search_files` deny rule
+//!   [withholds](Withheld) is never read, listed or counted as a match;
+//!   a `find_files` deny rule does not apply. The result says only how
+//!   many files and folders were withheld. A file whose read a `read_file`
 //!   ask rule guards is not read either, since its lines are its
 //!   content, and the result counts it.
 //! - **Results.** Matching lines, the files that hold them or each file's
@@ -108,7 +109,7 @@ pub(super) fn search(
         Some(_) => None,
         None => Some(Walk::new(root, argument, Limits::SEARCH)?),
     };
-    let withheld = Withheld::new(rules, root);
+    let withheld = Withheld::new(rules, root, super::SEARCH);
     let mut search = Search {
         matcher,
         mode,
