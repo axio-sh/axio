@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 from allocations import (
-    compare, needs_approval, order, overlay, parse, render, repeated, verdict,
+    compare, judge, needs_approval, order, overlay, parse, printed, processes, render,
+    repeated, verdict,
 )
 
 OUTPUT = """
@@ -32,14 +33,58 @@ class AllocationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "`core-turn-60` was reported twice"):
             parse(OUTPUT + "allocations core-turn-60 11 1520\n")
 
+    def test_counts_are_read_after_another_tests_result(self):
+        # Concurrent tests' results share stdout and arrive in several writes.
+        for output in (
+            "test counts_only_the_measuring_thread ... allocations core-turn-60 11 1520\n"
+            "ok\nallocations core-turn-1000 15 16880\n",
+            "allocations core-turn-60 11 1520\n"
+            "test counts_only_the_measuring_thread ... okallocations core-turn-1000 15 16880\n\n",
+        ):
+            self.assertEqual(parse(output), {
+                "core-turn-60": counts(11, 1520), "core-turn-1000": counts(15, 16880),
+            })
+
     def test_runs_must_agree(self):
         first = parse(OUTPUT)
         self.assertEqual(repeated([first, parse(OUTPUT)]), first)
         other = dict(first, **{"core-turn-60": counts(12, 1520)})
-        with self.assertRaisesRegex(ValueError, "for `core-turn-60`"):
+        with self.assertRaisesRegex(ValueError, r"for `core-turn-60` \(different values\)\.$"):
             repeated([first, other])
-        with self.assertRaisesRegex(ValueError, "for `core-turn-1000`"):
+        with self.assertRaisesRegex(
+            ValueError, r"for `core-turn-1000` \(missing from process 2\)\.$",
+        ):
             repeated([first, {"core-turn-60": counts(11, 1520)}])
+        with self.assertRaisesRegex(
+            ValueError, r"for `core-turn-60` \(missing from process 1\), "
+            r"`core-turn-1000` \(different values\)\.$",
+        ):
+            repeated([{"core-turn-1000": counts(1, 8)}, first])
+
+    def test_every_process_is_shown_when_they_disagree(self):
+        first = parse(OUTPUT)
+        other = dict(first, **{"core-turn-60": counts(12, 1544)})
+        other["responses-decode-60"] = counts(3, 64)
+        text = processes([first, other])
+        self.assertIn("| Workload | Disagreement | Process 1 allocations | Process 1 bytes "
+                      "| Process 2 allocations | Process 2 bytes |", text)
+        self.assertIn("| `core-turn-60` | different values | 11 | 1,520 | 12 | 1,544 |", text)
+        self.assertIn("| `core-turn-1000` | - | 15 | 16,880 | 15 | 16,880 |", text)
+        self.assertIn(
+            "| `responses-decode-60` | missing from process 1 | - | - | 3 | 64 |", text,
+        )
+        lines = text.splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[2].startswith("| `core-turn-60`"))
+
+    def test_every_allocation_line_is_printed_raw(self):
+        text = printed([OUTPUT, "test w ... allocations core-turn-60 11 1520\nok\n"])
+        self.assertIn("Process 1: `cargo test` exited with status 0 and printed:", text)
+        self.assertIn("    'allocations core-turn-60 11 1520'", text)
+        self.assertIn("    'allocations core-turn-1000 15 16880'", text)
+        self.assertIn("Process 2: `cargo test` exited with status 0 and printed:", text)
+        self.assertIn("    'test w ... allocations core-turn-60 11 1520'", text)
+        self.assertNotIn("running 2 tests", text)
 
     def test_the_base_gets_the_heads_workloads(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -132,3 +177,20 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("**Flagged:** y", text)
         text = render("Linux X64", [row((0, 0), (1, 8))], [], [], [])
         self.assertIn("| `w` | 0 | 1 | +1 (-) | 0 | 8 | +8 (-) |", text)
+
+    def test_saved_counts_are_judged_with_labels_read_only_when_needed(self):
+        saved = dict(platform="macOS ARM64", details=[], head_counts={"w": counts(200, 1000)},
+                     base_counts={"w": counts(100, 1000)})
+        text, failures = judge(saved, gated=True, approved=lambda: False)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("allocations-approved", failures[0])
+        text, failures = judge(saved, gated=True, approved=lambda: True)
+        self.assertEqual(failures, [])
+        self.assertIn("Approved by the `allocations-approved` label", text)
+
+        def unread():
+            raise AssertionError("labels read without need")
+
+        same = dict(saved, head_counts={"w": counts(100, 1000)})
+        self.assertEqual(judge(same, gated=True, approved=unread)[1], [])
+        self.assertEqual(judge(dict(saved, base_counts=None), True, unread)[1], [])

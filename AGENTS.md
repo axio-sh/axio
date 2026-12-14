@@ -34,6 +34,22 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
 - Each agent hands back its branch and commit or pending diff, check
   results, blockers and next step. Keep worktrees available until the
   handoff is complete and the work is recoverable.
+- CI runs on every push to an open PR, and macOS runners can queue for
+  minutes. Finish the CHANGELOG entry and other predictable follow-up
+  edits before the PR opens, so CI runs once per PR. Link the entry to
+  the latest issue or PR number plus 1, checked just before the final
+  commit.
+- Before handing back, merge current `origin/main` if
+  `git merge-base --is-ancestor origin/main HEAD` fails, never rebase or
+  force-push, and run `just check` again. Where the Windows target is
+  installed, also run
+  `cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  A branch that conflicts with `main` gets no CI run.
+- Agents push their finished branch, which starts no CI, and do not
+  open the PR. The lead or owner reviews the branch and opens it.
+- Only the owner adds or removes `size-approved` and
+  `allocations-approved`. Either label judges the saved measurements
+  again on Linux without rebuilding, so it needs no push or full rerun.
 - The orchestrator reviews and integrates related changes on one branch,
   runs `just check` on the combined result and owns the PR and final
   handoff. Share the PR link when open. Use one PR per outcome, even

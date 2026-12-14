@@ -2,8 +2,8 @@ name: CI
 
 on:
   pull_request:
-    # Label changes rerun CI so the size-approved and allocations-approved
-    # labels take effect.
+    # The size-approved and allocations-approved labels judge the saved
+    # measurements again. Other labels start no job.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
@@ -17,43 +17,68 @@ on:
 permissions:
   contents: read
 
+# A label event never cancels or replaces a full run. An approval label
+# runs in its own group, where a newer approval label event replaces it.
+# Any other label gets a group of its own.
 concurrency:
-  group: ${{ inputs.baseline_sha && 'performance' || 'ci' }}-${{ github.ref }}
+  group: >-
+    ${{ inputs.baseline_sha && 'performance'
+    || !(github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'ci'
+    || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name) && 'gate'
+    || format('label-{0}', github.run_id) }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
+    # Other labels skip the job. A skipped matrix job reports one check
+    # named `check`, which never stands in for a required `check (…)`.
+    if: >-
+      ${{ !(github.event.action == 'labeled' || github.event.action == 'unlabeled')
+      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name) }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # An approval label only judges saved measurements, on Linux for every
+    # platform's check.
+    runs-on: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Labels are read when a gate is judged, not from the event payload.
+      pull-requests: read
+      # An approval label finds and downloads the full run's measurements.
+      actions: read
+    env:
+      GATE_ONLY: ${{ github.event.action == 'labeled' || github.event.action == 'unlabeled' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # Depth 2 keeps the first parent, which the size ledger builds as the base.
-          fetch-depth: ${{ (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
+          fetch-depth: ${{ env.GATE_ONLY == 'true' && '1' || (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
 
       - name: Check repository privacy
-        if: runner.os == 'Linux'
+        id: privacy
+        if: runner.os == 'Linux' && env.GATE_ONLY != 'true'
         shell: bash
         run: |
           python3 -B -m unittest discover -s .github/ci
           python3 -B .github/ci/privacy.py
 
       - name: Check formatting
-        if: runner.os == 'Linux' && !inputs.baseline_sha
+        id: formatting
+        if: runner.os == 'Linux' && env.GATE_ONLY != 'true' && !inputs.baseline_sha
         run: cargo fmt --all -- --check
 
       - name: Lint
-        if: ${{ !inputs.baseline_sha }}
+        id: lint
+        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test and check for leftover temporary files
         id: tests
-        if: ${{ !inputs.baseline_sha }}
+        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
         shell: python
         run: |
           import os
@@ -69,14 +94,26 @@ jobs:
                   raise SystemExit(f"Test run left {leftovers} temporary entries behind.")
               result.check_returncode()
 
+      # The measuring steps save their results. The judging step reads them.
       - name: Record executable sizes
-        if: ${{ !inputs.baseline_sha }}
+        id: size
+        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
         run: python -B .github/ci/size.py
 
       # Runs even when the size ledger fails, so each gate reports on its own.
       - name: Count allocations
+        id: allocations
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         run: python -B .github/ci/allocations.py
+
+      # On an approval label this judges the latest full run's measurements
+      # for the same head instead, after waiting for a run still measuring.
+      - name: Judge size and allocations
+        if: ${{ !cancelled() && !inputs.baseline_sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX_OS: ${{ matrix.os }}
+        run: python -B .github/ci/gate.py judge
 
       # Wall time on shared runners is too noisy to gate pull requests, so
       # this runs after each merge and on manual runs. It fails only past
@@ -95,3 +132,22 @@ jobs:
           BASELINE_SHA: ${{ inputs.baseline_sha }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: python -B .github/ci/performance.py
+
+      # Saved whatever failed, so an approval label can tell what passed.
+      - name: Record results for approval labels
+        if: ${{ always() && env.GATE_ONLY != 'true' && !inputs.baseline_sha }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          MATRIX_OS: ${{ matrix.os }}
+        run: python -B .github/ci/gate.py record
+
+      - name: Upload results for approval labels
+        if: ${{ always() && env.GATE_ONLY != 'true' && !inputs.baseline_sha }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-${{ matrix.os }}
+          path: ${{ runner.temp }}/measurements/gate.json
+          if-no-files-found: error
+          # A rerun of the job replaces its earlier results.
+          overwrite: true
+          retention-days: 30

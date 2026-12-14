@@ -1,4 +1,8 @@
-"""Record the stripped size of each shipped executable against its base."""
+"""Record the stripped size of each shipped executable against its base.
+
+This measures and saves the sizes. `gate.py` judges them with the pull
+request's labels, so an approval label never needs a rebuild.
+"""
 
 import json
 import os
@@ -57,10 +61,6 @@ def executables(metadata):
     return found
 
 
-def labels(event):
-    return {label["name"] for label in event.get("pull_request", {}).get("labels", [])}
-
-
 def compare(base, head):
     """Pair sizes by executable. A missing side is None."""
     rows = []
@@ -109,7 +109,7 @@ def verdict(rows, gated, approved):
                 failures.append(
                     f"`{name}` grew by more than {APPROVAL_PERCENT}%, which needs owner "
                     f"approval. An owner approves it by adding the `{APPROVAL_LABEL}` "
-                    "label, which runs CI again."
+                    "label, which judges these sizes again without rebuilding."
                 )
     return failures, notes
 
@@ -185,6 +185,32 @@ def measure(root, settings, toolchain, base, details):
     return head_sizes, base_sizes
 
 
+def judge(record, gated, approved):
+    """Return the summary and failures for saved sizes.
+
+    `approved` is called only when a change needs the label, so labels are
+    read at judgement time and only when they matter.
+    """
+    rows = compare(record["base_sizes"] or {}, record["head_sizes"])
+    failures, notes = [], []
+    if record["base_sizes"] is not None:
+        failures, notes = verdict(rows, gated, False)
+        if failures and approved():
+            failures, notes = verdict(rows, gated, True)
+    return render(record["platform"], rows, failures, notes, record["details"]), failures
+
+
+def measurements(env):
+    """The folder of saved measurements, uploaded for later judgement."""
+    return Path(env["RUNNER_TEMP"], "measurements")
+
+
+def save(env, name, record):
+    folder = measurements(env)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
 def report(env, summary):
     print(summary)
     if "GITHUB_STEP_SUMMARY" in env:
@@ -212,12 +238,6 @@ def main():
     except RuntimeError:
         base = None
 
-    gated = env.get("GITHUB_EVENT_NAME") == "pull_request"
-    event = {}
-    if gated:
-        event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    approved = APPROVAL_LABEL in labels(event)
-
     details = [
         f"Profile `{PROFILE}`: {describe(settings)}. Rust {toolchain} for both revisions.",
         f"Head `{head[:12]}`.",
@@ -232,14 +252,11 @@ def main():
             report(env, f"### Size ledger · {platform}\n\n**Failed:** {message}\n")
             raise SystemExit(message)
 
-    rows = compare(base_sizes or {}, head_sizes)
-    failures, notes = ([], []) if base_sizes is None else verdict(rows, gated, approved)
     details.append(f"Built in {perf_counter() - start:.0f} s.")
-    report(env, render(platform, rows, failures, notes, details))
-    for message in failures:
-        print(f"::error::{message}", file=sys.stderr)
-    if failures:
-        raise SystemExit("Size ledger failed. See the job summary for the table.")
+    save(env, "size", dict(
+        platform=platform, details=details, head_sizes=head_sizes, base_sizes=base_sizes,
+    ))
+    print(f"Measured {len(head_sizes)} executables. The judging step reports them.")
 
 
 if __name__ == "__main__":

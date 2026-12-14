@@ -429,7 +429,8 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 2
   hold: `.github/workflows/ci.yml` passes `--locked` to Clippy and tests
-  and pins `actions/checkout` to a full commit. Dependency updates are
+  and pins each action it uses, `actions/checkout` and
+  `actions/upload-artifact`, to a full commit. Dependency updates are
   proposed weekly by `.github/dependabot.yml`. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## DST-024 · Try Axio in a browser

@@ -1,6 +1,9 @@
-"""Count allocations for fixed workloads at the head and against its base."""
+"""Count allocations for fixed workloads at the head and against its base.
 
-import json
+This measures and saves the counts. `gate.py` judges them with the pull
+request's labels, so an approval label never needs a rebuild.
+"""
+
 import os
 import re
 import shutil
@@ -11,7 +14,7 @@ from pathlib import Path
 from time import perf_counter
 
 from performance import checkout, command
-from size import labels, number, percentage, report
+from size import number, percentage, report, save
 
 APPROVAL_LABEL = "allocations-approved"
 APPROVAL_PERCENT = 5
@@ -19,7 +22,10 @@ METRICS = ("allocations", "bytes")
 TARGET = "allocations"
 # The base runs the head's copies of these, so both revisions run one workload.
 WORKLOADS = ("crates/*/tests/allocations.rs", "crates/axio-core/tests/support/counter.rs")
-LINE = re.compile(r"^allocations (\S+) (\d+) (\d+)$", re.MULTILINE)
+# Not anchored at the line start: libtest writes "test NAME ... ", "ok" and
+# "\n" as separate writes while other tests run, so a workload's whole line
+# can follow a result's prefix on the same line.
+LINE = re.compile(r"allocations (\S+) (\d+) (\d+)$", re.MULTILINE)
 
 
 def parse(text):
@@ -34,17 +40,53 @@ def parse(text):
     return counts
 
 
+def disagreements(runs):
+    """Say how each workload that is missing from a run or reported differently disagrees."""
+    found = {}
+    for name in sorted(set().union(*runs), key=order):
+        missing = [str(index) for index, run in enumerate(runs, 1) if name not in run]
+        if missing:
+            found[name] = f"missing from process {' and '.join(missing)}"
+        elif any(run[name] != runs[0][name] for run in runs):
+            found[name] = "different values"
+    return found
+
+
 def repeated(runs):
     """Return the counts if every run reported the same, as they must."""
-    first = runs[0]
-    for other in runs[1:]:
-        if other != first:
-            changed = sorted(set(first) ^ set(other) | {
-                name for name in set(first) & set(other) if first[name] != other[name]
-            })
-            names = ", ".join(f"`{name}`" for name in changed)
-            raise ValueError(f"Counts differed between identical runs for {names}.")
-    return first
+    found = disagreements(runs)
+    if found:
+        described = ", ".join(f"`{name}` ({reason})" for name, reason in found.items())
+        raise ValueError(f"Counts differed between identical runs for {described}.")
+    return runs[0]
+
+
+def processes(runs):
+    """Show every process's counts, so a disagreement can be diagnosed."""
+    found = disagreements(runs)
+    header = ["Workload", "Disagreement"]
+    for index in range(1, len(runs) + 1):
+        header += [f"Process {index} allocations", f"Process {index} bytes"]
+    lines = ["| " + " | ".join(header) + " |", "|---|---|" + "---:|" * 2 * len(runs)]
+    for name in sorted(set().union(*runs), key=order):
+        cells = [f"`{name}`", found.get(name, "-")]
+        for run in runs:
+            counts = run.get(name)
+            cells += ["-", "-"] if counts is None else [
+                number(counts["allocations"]), number(counts["bytes"]),
+            ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def printed(outputs):
+    """Each process's lines that mention allocations, exactly as printed."""
+    lines = []
+    for index, output in enumerate(outputs, 1):
+        # `command` raises on any other exit status, so each listed process exited 0.
+        lines += ["", f"Process {index}: `cargo test` exited with status 0 and printed:", ""]
+        lines += [f"    {line!r}" for line in output.splitlines() if "allocations " in line]
+    return "\n".join(lines) + "\n"
 
 
 def workload_files(root):
@@ -120,7 +162,8 @@ def verdict(rows, gated, approved):
         else:
             failures.append(
                 f"{message} More than {APPROVAL_PERCENT}% needs owner approval. An owner "
-                f"approves it by adding the `{APPROVAL_LABEL}` label, which runs CI again."
+                f"approves it by adding the `{APPROVAL_LABEL}` label, which judges these "
+                "counts again without rebuilding."
             )
     return failures, notes
 
@@ -155,12 +198,27 @@ def render(platform, rows, failures, notes, details):
     return "\n".join(lines) + "\n"
 
 
+def judge(record, gated, approved):
+    """Return the summary and failures for saved counts.
+
+    `approved` is called only when a change needs the label, so labels are
+    read at judgement time and only when they matter.
+    """
+    rows = compare(record["base_counts"] or {}, record["head_counts"])
+    failures, notes = [], []
+    if record["base_counts"] is not None:
+        failures, notes = verdict(rows, gated, False)
+        if failures and approved():
+            failures, notes = verdict(rows, gated, True)
+    return render(record["platform"], rows, failures, notes, record["details"]), failures
+
+
 def run(source, env):
-    output = command(
+    """Run every workload in one test process and return what it printed."""
+    return command(
         "cargo", "test", "--locked", "--workspace", "--test", TARGET, "--", "--nocapture",
         cwd=source, **env,
     )
-    return parse(output)
 
 
 def measure_base(root, base, env, details):
@@ -175,7 +233,7 @@ def measure_base(root, base, env, details):
     try:
         with checkout(source, base):
             overlay(Path.cwd(), source)
-            counts = run(source, env)
+            counts = parse(run(source, env))
     except (RuntimeError, ValueError) as error:
         details.append(
             f"Base `{base[:12]}` could not run the head's workloads, so counts are not compared."
@@ -200,12 +258,6 @@ def main():
     except RuntimeError:
         base = None
 
-    gated = env.get("GITHUB_EVENT_NAME") == "pull_request"
-    event = {}
-    if gated:
-        event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    approved = APPROVAL_LABEL in labels(event)
-
     cargo = dict(RUSTUP_TOOLCHAIN=toolchain)
     details = [
         f"Test profile, Rust {toolchain} for both revisions. Each workload runs once to "
@@ -213,23 +265,29 @@ def main():
         "that must agree.",
         f"Head `{head[:12]}`.",
     ]
+    outputs, runs = [], []
     try:
-        head_counts = repeated([run(Path.cwd(), cargo), run(Path.cwd(), cargo)])
+        for _ in range(2):
+            outputs.append(run(Path.cwd(), cargo))
+        runs = [parse(output) for output in outputs]
+        head_counts = repeated(runs)
     except (RuntimeError, ValueError) as error:
         message = f"Could not count allocations at the head: {error}"
-        report(env, f"### Allocation counts · {platform}\n\n**Failed:** {message}\n")
+        summary = f"### Allocation counts · {platform}\n\n**Failed:** {message}\n"
+        if len(runs) > 1:
+            summary += "\nEach head process reported:\n\n" + processes(runs)
+        if outputs:
+            summary += printed(outputs)
+        report(env, summary)
         raise SystemExit(message)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as directory:
         base_counts = measure_base(Path(directory).resolve(), base, cargo, details)
 
-    rows = compare(base_counts or {}, head_counts)
-    failures, notes = ([], []) if base_counts is None else verdict(rows, gated, approved)
     details.append(f"Measured in {perf_counter() - start:.0f} s.")
-    report(env, render(platform, rows, failures, notes, details))
-    for message in failures:
-        print(f"::error::{message}", file=sys.stderr)
-    if failures:
-        raise SystemExit("Allocation counts failed. See the job summary for the table.")
+    save(env, "allocations", dict(
+        platform=platform, details=details, head_counts=head_counts, base_counts=base_counts,
+    ))
+    print(f"Counted {len(head_counts)} workloads. The judging step reports them.")
 
 
 if __name__ == "__main__":

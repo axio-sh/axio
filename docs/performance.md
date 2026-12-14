@@ -68,8 +68,9 @@ guards only the offline core. Values are starting / stretch.
   summary shows the profile, both sizes and the difference in bytes and
   percent. It flags an increase above 50,000 bytes. On a pull request,
   an increase above 5% or a new executable fails the job until an owner
-  adds the `size-approved` label, which runs CI again. Pushes to `main`
-  and manual runs report without failing. Offline baseline runs skip it.
+  adds the `size-approved` label, which takes effect without a rebuild
+  (see approval labels below). Pushes to `main` and manual runs report
+  without failing. Offline baseline runs skip it.
   The step took 6 to 10 s per platform when it was introduced.
 - **Allocation counters.** Every pull request counts allocation requests
   and requested bytes for fixed synthetic workloads against its base. A
@@ -81,7 +82,12 @@ guards only the offline core. Values are starting / stretch.
   allocator counts only on the measuring thread. A reallocation counts as
   one request for its whole new size. Each workload runs once to warm up,
   then three times with identical counts, and two head processes must
-  agree. The base is the first parent in a temporary worktree with the
+  agree. The test harness writes each result in parts, so a count line
+  can follow another test's result on the same line, and the parser
+  finds it anywhere in a line. When the processes disagree, the summary
+  says whether a workload is missing or differs, and shows each
+  process's counts and raw count lines. The base is the first parent in
+  a temporary worktree with the
   head's workload files copied over it, so both revisions run the same
   workload against their own library code. It builds in its own target
   directory. A base that cannot compile the head's workloads is reported
@@ -90,8 +96,9 @@ guards only the offline core. Values are starting / stretch.
   shows both counts and the difference, and flags any increase. On a
   pull request, an increase above 5% in allocations or bytes for any
   workload fails the job until an owner adds the `allocations-approved`
-  label, which runs CI again. Pushes to `main` and manual runs report
-  without failing, and offline baseline runs skip it. The counts are
+  label, which takes effect without a rebuild. Pushes to `main` and
+  manual runs report without failing, and offline baseline runs skip
+  it. The counts are
   exact, so the threshold is not a noise margin. It lets a small fixed
   cost pass with a flag, while a cost per delta moves the 1,000-delta
   workloads far past 5%, as an extra allocation per delta does by more
@@ -99,6 +106,24 @@ guards only the offline core. Values are starting / stretch.
   inline renderer streams answers of 60 and 1,000 lines between tool
   results into a writer that discards. Request building joins the
   workloads when it exists.
+- **Approval labels.** Each platform's job measures sizes and counts
+  first, then [judges](../.github/ci/gate.py) them in a separate step.
+  That step reads the pull request's labels from GitHub at that moment,
+  not from the event that started the run, so a label added while a run
+  builds still counts. Every full run saves a small `gate-<os>` artifact
+  per platform, even when a step fails: the head commit, the run, the
+  outcome of privacy, formatting, lint and tests, and the raw sizes and
+  counts. Adding or removing `size-approved` or `allocations-approved`
+  runs the three `check (…)` jobs on Linux in a label-only mode. Each
+  waits up to eight minutes for a full run of the same head that is
+  still running its platform, takes the newest saved artifact and fails
+  unless every correctness step passed and both measurements completed.
+  It then judges the saved numbers with the current labels and writes
+  the same tables. Nothing rebuilds and no macOS runner starts. Without
+  a usable artifact the job fails and asks for a full rerun from the
+  Actions page. A label event never cancels a full run. Any other label
+  skips the job, which then reports one check named `check` that no rule
+  requires.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
@@ -137,6 +162,7 @@ new runs.
 | 13 December 2026 | Offline Responses codec | `ab1dd22` | [49050517395](https://github.com/axio-sh/axio/actions/runs/49050517395) | [Stage 03.3](#stage-033--offline-responses-codec) |
 | 13 December 2026 | Size ledger, `ship` profile | `5401e10` | [49156290718](https://github.com/axio-sh/axio/actions/runs/49156290718/attempts/1) | Stripped `axio`: Linux X64 381,360, macOS ARM64 337,120, Windows X64 182,784 bytes |
 | 14 December 2026 | Inline renderer, `axio-term` | `8847ffd` | None; local macOS ARM64, Rust 1.98.1 | The CLI does not link the renderer, so `axio` is unchanged. Its `inline` example, built with the `ship` profile, is 352,496 bytes stripped, 66,256 more than a standard-library program that prints similar lines, built the same way. Adds `unicode-width` 0.2.3 and `unicode-segmentation` 1.14.0, and, for tests only, `vt100` 0.18.1 with `vte`, `arrayvec` and `itoa` |
+| 14 December 2026 | Dependency cache trial | `fd296b9` | [49299107754](https://github.com/axio-sh/axio/actions/runs/49299107754) cold, [49301851214](https://github.com/axio-sh/axio/actions/runs/49301851214) warm | A Cargo registry and dependency-output cache of 55 to 76 MiB per platform. Warm runs compiled no dependency for lint and tests, and Cargo's build time for both fell by 16 s on Linux, 19 s on Windows and about 12 to 22 s on macOS, where runner speed varied twice as much. That is about 10% of a macOS job, which first queued for 600 s in both runs, so routine CI does not cache |
 
 ## Earlier targets
 

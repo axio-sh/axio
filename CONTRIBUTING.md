@@ -17,8 +17,8 @@ for their pull requests before CI starts.
 
 Start a short-lived branch from current `main` and open a PR against
 `main`. Keep each PR focused on one outcome, including its tests and
-documentation. Split unrelated changes into separate PRs. Use a draft
-while work is in progress.
+documentation. Split unrelated changes into separate PRs. Open a draft
+only when you want early feedback, since CI runs on every push to it.
 
 Use a Conventional Commit title such as `fix(cli): explain unsupported arguments`.
 Keep it within 72 characters and use a lowercase imperative subject
@@ -27,6 +27,29 @@ without a trailing period. The title becomes the squash commit subject.
 If users can notice the change, add an entry under Unreleased in
 [CHANGELOG.md](CHANGELOG.md), with breaking changes in their own
 section.
+
+Every push to an open PR runs CI again on all three platforms, and
+macOS runners can wait several minutes for a machine. Finish the work
+before the PR opens, so CI runs once per PR:
+
+- Write the CHANGELOG entry and make the other follow-up edits you can
+  predict, such as links and documentation, before opening the PR.
+- Issues and PRs share one sequence of numbers, so the new PR's number
+  is the latest issue or PR number plus 1. Use it for the CHANGELOG
+  link, and check it again just before the final commit:
+  `gh api 'repos/axio-sh/axio/issues?state=all&per_page=1' --jq '.[0].number'`.
+- Before handing back or opening, merge current `origin/main` into the
+  branch if it is behind, then run `just check` again. Check with
+  `git merge-base --is-ancestor origin/main HEAD`, since
+  `git log origin/main..HEAD` hides an old base. Merge rather than
+  rebase or force-push. A branch that conflicts with `main` gets no CI
+  run at all.
+- Where the `x86_64-pc-windows-msvc` target is installed, also lint for
+  Windows, since Windows-only lints otherwise fail only on its runner:
+  `cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  A Linux lint from macOS fails on `openssl-sys`, so leave that to CI.
+- Pushing a branch starts no CI. An agent pushes its finished branch
+  and hands it back. The lead or owner reviews it and opens the PR.
 
 Use the [PR template](.github/pull_request_template.md) to explain what
 changed and why. Give a reviewer a way to reproduce the result. List the
@@ -151,7 +174,13 @@ counters run for every pull request. Give a reason in the PR for an
 executable that grows by more than 50 KB; growth above 5% fails until an
 owner adds the `size-approved` label. An allocation count or byte total
 that rises above 5% for any workload fails until an owner adds the
-`allocations-approved` label.
+`allocations-approved` label. Only the owner adds or removes these
+labels. Either change judges the sizes and counts that the latest full
+run saved for the PR's head commit again, without rebuilding: each
+platform's check reruns on Linux in about a minute, after any full run
+still measuring that platform finishes. The labels are read when the
+gates are judged, so one added during a full run counts too. Other
+labels start no job.
 Performance jobs run only when a measured path changes, and a full
 hosted record is made when a stage completes. Record new performance results as rows in the
 [ledger](docs/performance.md#ledger).

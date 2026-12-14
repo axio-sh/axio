@@ -1,7 +1,7 @@
 import unittest
 
 from size import (
-    compare, config_arguments, executables, labels, needs_approval, needs_reason,
+    compare, config_arguments, executables, judge, needs_approval, needs_reason,
     profile_settings, render, verdict,
 )
 
@@ -52,11 +52,6 @@ class SizeTests(unittest.TestCase):
             ],
         }
         self.assertEqual(executables(metadata), {"axio": "axio"})
-
-    def test_labels_come_from_the_pull_request_payload(self):
-        event = {"pull_request": {"labels": [{"name": "size-approved"}, {"name": "docs"}]}}
-        self.assertEqual(labels(event), {"size-approved", "docs"})
-        self.assertEqual(labels({}), set())
 
     def test_difference_in_bytes_and_percent(self):
         self.assertEqual(row(400_000, 410_000), dict(
@@ -119,3 +114,29 @@ class SizeTests(unittest.TestCase):
         self.assertIn("| `axio` | - | 5 | - | - |", text)
         self.assertIn("**Failed:** x", text)
         self.assertIn("**Flagged:** y", text)
+
+    def test_saved_sizes_are_judged_with_labels_read_only_when_needed(self):
+        saved = dict(platform="Linux X64", details=["Head `abc`."],
+                     head_sizes={"axio": 1_060_000}, base_sizes={"axio": 1_000_000})
+        reads = []
+
+        def approved(answer):
+            return lambda: reads.append(answer) or answer
+
+        text, failures = judge(saved, gated=True, approved=approved(False))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("**Failed:**", text)
+        text, failures = judge(saved, gated=True, approved=approved(True))
+        self.assertEqual(failures, [])
+        self.assertIn("Approved by the `size-approved` label", text)
+        self.assertEqual(reads, [False, True])
+
+        def unread():
+            raise AssertionError("labels read without need")
+
+        small = dict(saved, head_sizes={"axio": 1_001_000})
+        self.assertEqual(judge(small, gated=True, approved=unread)[1], [])
+        self.assertEqual(judge(saved, gated=False, approved=unread)[1], [])
+        text, failures = judge(dict(saved, base_sizes=None), gated=True, approved=unread)
+        self.assertEqual(failures, [])
+        self.assertIn("| `axio` | - | 1,060,000 | - | - |", text)
