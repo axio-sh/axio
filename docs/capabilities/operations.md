@@ -15,7 +15,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-004 | Isolated test environment | | 04 | Partially implemented |
 | OPS-005 | Scripted offline provider | | 03 | Partially implemented |
 | OPS-006 | Terminal end-to-end suite |  | 05 | Planned |
-| OPS-007 | Golden replay fixtures | | 07 | Planned |
+| OPS-007 | Golden replay fixtures | | 07 | Partially implemented |
 | OPS-008 | Protocol conformance suites | | 10 | Planned |
 | OPS-009 | Fuzzing of external decoders | | 03 | Planned |
 | OPS-010 | Formal models of recovery | | 14 | Research required |
@@ -202,7 +202,19 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. A change to request encoding shows as a fixture difference.
   3. Updating a recording is an explicit command, never automatic.
 - **Verification.** Scripted provider fixture.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Roadmap stage 07](../roadmap.md#07--first-usable)
+- **Stage.** 07 · **Status.** Partially implemented: statement 1 holds.
+  The first usable task runs as a fixture against the loopback
+  Responses server, which replays a scripted reply for each request:
+  headless on Linux, macOS and Windows (`tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`) and in a
+  pseudo-terminal on Linux and macOS
+  (`tests/cli/interactive/scenario.rs`
+  `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue`). Each
+  checks the requests sent, the events or screen, the resulting files
+  and the session log. Requests are checked by their items and the
+  tool output they carry rather than byte for byte, and the replies are
+  written in the test rather than recorded, so statements 2 and 3 do
+  not hold yet. · **Docs.** [Roadmap stage 07](../roadmap.md#07--first-usable)
 
 ## OPS-008 · Protocol conformance suites
 

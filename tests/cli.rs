@@ -13,6 +13,8 @@ use serde_json::Value;
 mod interactive;
 #[path = "cli/resume.rs"]
 mod resume;
+#[path = "cli/scenario.rs"]
+mod scenario;
 #[path = "cli/settings.rs"]
 mod settings;
 

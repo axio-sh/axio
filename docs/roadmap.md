@@ -211,6 +211,12 @@ they start.
   [performance](performance.md) for every capability the stage includes.
 - **Completion evidence.** The fixture passes on three platforms and
   maintainers record two weeks of use with issues filed for each defect.
+  The fixture is in place: [`axio ask`](../tests/cli/scenario.rs) runs
+  the whole task, killed during its tests and continued, on Linux, macOS
+  and Windows, and the [interactive session](../tests/cli/interactive/scenario.rs)
+  runs it with key approvals, Ctrl+C and `axio --continue` on Linux and
+  macOS. Both use the loopback Responses server. The two weeks of use
+  remain.
 
 ### 08 · Providers and context
 
@@ -257,10 +263,12 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-The first ten pull requests are merged. They brought the engine, tools,
-transport, session log, headless `axio ask`, the Responses provider and
-the interactive session. The live run in number 7 waits for the
-spending cap ([decision 2](decisions.md#2--first-provider-and-live-testing)).
+The first fourteen pull requests are merged. They brought the engine,
+tools, transport, session log, headless `axio ask`, the Responses
+provider, the interactive session, resume and fork, instruction files
+and compaction, the Messages provider and layered settings with project
+trust. The live run in number 7 waits for the spending cap
+([decision 2](decisions.md#2--first-provider-and-live-testing)).
 
 | # | Merged as | Outcome |
 | ---: | --- | --- |
@@ -274,16 +282,15 @@ spending cap ([decision 2](decisions.md#2--first-provider-and-live-testing)).
 | 8 | [#20](https://github.com/axio-sh/axio/pull/20) | Checksummed append-only session logs |
 | 9 | [#25](https://github.com/axio-sh/axio/pull/25) | Inline transcript renderer |
 | 10 | [#28](https://github.com/axio-sh/axio/pull/28), [#31](https://github.com/axio-sh/axio/pull/31) | Prompt editor and the interactive session |
+| 11 | [#35](https://github.com/axio-sh/axio/pull/35) | Resume and fork sessions |
+| 12 | [#36](https://github.com/axio-sh/axio/pull/36) | `AGENTS.md` instructions and basic compaction |
+| 13 | [#34](https://github.com/axio-sh/axio/pull/34) | Anthropic Messages, the second wire format |
+| 14 | [#39](https://github.com/axio-sh/axio/pull/39) | Layered settings with project trust |
 
-The next pull requests complete Stages 06 and 07. Numbers 11 to 13 run
-in parallel. Every provider test uses fixtures until a live run is
-authorised.
+The next pull requests complete Stage 07. Every provider test uses
+fixtures until a live run is authorised.
 
 | # | Title | Outcome | Depends on | Notes |
 | ---: | --- | --- | --- | --- |
-| 11 | `feat(session): resume and fork sessions` | `axio --continue`, opening a session by id or path, and branching from an earlier prompt ([SES-012](capabilities/sessions.md#ses-012--continue-the-latest-session), SES-014, SES-019) | 8, 10 | Resume of 1,000 turns within 50 ms |
-| 12 | `feat(context): load agents.md instructions and compact long sessions` | Instruction files and basic compaction that keeps the full log ([CTX-005](capabilities/context.md#ctx-005--agentsmd-instruction-files), SES-032 to SES-035) | 6, 8 | Summary calls use the scripted provider in tests |
-| 13 | `feat(providers): stream anthropic messages turns` | The second wire format ([PRV-016](capabilities/providers.md#prv-016--anthropic-messages)) | 7 | Fixtures only |
-| 14 | `feat(config): layer settings with project trust` | Layered settings, and a cloned repository cannot run code or widen authority ([CFG-001](capabilities/configuration.md#cfg-001--layered-settings-with-clear-precedence), CFG-002, [SEC-016](capabilities/security.md#sec-016--workspace-trust-for-repository-supplied-configuration)) | 11 to 13 | Project settings never set provider endpoints or credentials |
-| 15 | `test(cli): run the first usable scenario as a fixture` | The Stage 07 task from start to finish, including an interruption and a resume, in CI on three platforms | 11 to 14 | Deterministic scripted provider |
+| 15 | `test(cli): run the first usable scenario as a fixture` | The Stage 07 task from start to finish, including an interruption and a resume, in CI on three platforms ([OPS-007](capabilities/operations.md#ops-007--golden-replay-fixtures)) | 11 to 14 | Scripted replies from the loopback Responses server |
 | 16 | `refactor(cli): remove the demo command` | The temporary `demo` command is gone and its provider remains a regression fixture | 15 | Before a public release |

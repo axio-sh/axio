@@ -298,7 +298,11 @@ the target architecture.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Implemented in the change ledger that
   `read_file`, `edit_file` and `write_file` share. The ledger lasts as
-  long as the host keeps its `Files` value. Evidence:
+  long as the host keeps its `Files` value, so it does not survive a
+  resume: a continued session refuses the first change to a file the
+  model read before as unread, writing nothing, until the model reads
+  it again (`tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`). Evidence:
   `crates/axio-runtime/src/files/tests.rs`
   `a_stale_edit_or_write_leaves_the_file_untouched`,
   `a_change_to_a_file_the_model_has_not_read_is_refused`,
