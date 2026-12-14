@@ -13,6 +13,7 @@ use super::format::crc32c;
 use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer, storage};
 
 mod history;
+mod listing;
 
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);

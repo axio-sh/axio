@@ -47,6 +47,11 @@ names, such as `AXIO_DIR`, may change before the first release.
   exit. A command cut off before its result is reported as possibly
   partly run and never run again
   ([#35](https://github.com/axio-sh/axio/pull/35)).
+- `/resume` in the interactive session lists this folder's other
+  sessions, newest first, with when each was last active, its first
+  prompt and its size in turns, and continues the one you choose.
+  Sessions open in another Axio or written by a newer version are
+  marked and cannot be chosen.
 - `AGENTS.md` files from the repository and a personal instruction file
   go with every request, within size and link limits
   ([#36](https://github.com/axio-sh/axio/pull/36)).
@@ -63,6 +68,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   `axio` asks about once. They can choose the model and add ask and deny
   rules, but never allow rules or instruction limits. `axio ask` never asks, and reports the settings it left
   off ([#39](https://github.com/axio-sh/axio/pull/39)).
+
+### Fixed
+
+- Without a model, the interactive session named only `OPENAI_API_KEY`.
+  It now says how to choose a model and names both providers' key
+  variables.
 
 ### Removed
 

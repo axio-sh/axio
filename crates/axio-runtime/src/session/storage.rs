@@ -136,6 +136,17 @@ pub(super) fn header(path: &Path) -> Option<(super::Header, std::time::SystemTim
         .map(|header| (header, modified))
 }
 
+/// At most `limit` bytes from the start of the log at `path`, and the
+/// log's length.
+pub(super) fn head(path: &Path, limit: u64) -> Option<(Vec<u8>, u64)> {
+    use std::io::Read;
+    let file = open(path, Access::Read).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    Some((bytes, size))
+}
+
 /// A fresh session id: milliseconds since the epoch, then 64 random bits.
 pub(crate) fn new_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
