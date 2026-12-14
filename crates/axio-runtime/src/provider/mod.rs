@@ -263,6 +263,11 @@ impl Responses {
         self.max_output_tokens = tokens;
     }
 
+    /// The most output tokens later requests ask for.
+    pub fn output_limit(&self) -> u32 {
+        self.max_output_tokens
+    }
+
     /// Usage reported by each reply of the latest turn, in order. `None`
     /// for a reply that reported none. Core has no place for usage yet.
     pub fn usage(&self) -> &[Option<Usage>] {

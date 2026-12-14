@@ -119,8 +119,8 @@ struct Model {
     limits: Limits,
     /// The environment for commands, without any key's variable.
     environment: Environment,
-    /// The context use over which a turn compacts first, if any.
-    threshold: Option<u64>,
+    /// The user's compaction threshold for the model, if any.
+    threshold_setting: Option<u64>,
     log: Log,
 }
 
@@ -380,7 +380,7 @@ fn model(
 ) -> Model {
     let limits = settings.limits();
     Model {
-        threshold: provider.threshold(settings),
+        threshold_setting: provider.threshold_setting(settings),
         provider,
         store,
         found: context::load(files.root(), &start.places, limits),
@@ -1187,7 +1187,7 @@ impl Session {
             found,
             rules,
             environment,
-            threshold,
+            threshold_setting,
             log,
             ..
         } = model;
@@ -1238,7 +1238,7 @@ impl Session {
             },
             instructions: context::instructions(&found),
             spent,
-            threshold,
+            threshold_setting,
             context: None,
         };
         let thread = thread::Builder::new()

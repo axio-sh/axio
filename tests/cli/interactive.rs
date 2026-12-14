@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
@@ -1280,6 +1280,58 @@ fn reasoning_shows_the_levels_and_a_change_applies_from_the_next_request() {
             r#""prompt" {"text":"Again"}"#,
         ]
     );
+}
+
+#[test]
+fn a_level_chosen_mid_session_moves_the_compaction_threshold() {
+    let workspace = Workspace::new();
+    // About 23,000 bytes to read. window-model's threshold is 33,508
+    // tokens at its default level and 4,017 at max, whose replies may
+    // take 65,536 of its 70,000.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let server = Server::start(vec![
+        Reply::stream(TEXT),
+        Reply::stream(READ),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reasoning.json");
+    let vars = [
+        (MODEL, "window-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    // The first turn starts the worker at the default level.
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"/reasoning max\r");
+    shows_wrapped(&mut session, "Reasoning: max from the next request.");
+    // At the default level the read would stay under the threshold.
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.shows("Compacted 3 items automatically");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert_eq!(requests[0]["max_output_tokens"], 32_768);
+    assert_eq!(requests[1]["max_output_tokens"], 65_536);
+    // The summary request reasons at high at most, with the usual limit.
+    assert!(requests[2].get("tools").is_none(), "{}", requests[2]);
+    assert_eq!(requests[2]["reasoning"], json!({"effort": "high"}));
+    assert_eq!(requests[2]["max_output_tokens"], 32_768);
+    assert_eq!(requests[3]["reasoning"], json!({"effort": "max"}));
 }
 
 #[test]

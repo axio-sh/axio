@@ -968,7 +968,8 @@ I/O thread carries it out. See the
   as `compaction.started` and `compaction.completed` events (statement
   1). Context use is the latest reply's reported input and output plus
   an estimate for what followed, and the default threshold is nine
-  tenths of the registry's input room. The planner never cuts between a
+  tenths of the registry's input room, less the output limit of the
+  turn's reasoning level (PRV-012). The planner never cuts between a
   call and its result, and a request compacted inside a turn keeps each
   call with its result (statement 2). The user's
   `compaction.thresholds` changes a model's threshold, and gives one to
@@ -981,8 +982,11 @@ I/O thread carries it out. See the
   `a_compaction_that_leaves_the_context_over_the_threshold_is_not_repeated`,
   `a_failed_compaction_still_sends_the_request_and_says_why` and
   `interrupting_a_compaction_ends_the_run_and_the_session_continues`;
+  `tests/cli/reasoning.rs`
+  `the_compaction_threshold_leaves_room_for_the_reply_the_level_allows`;
   `tests/cli/interactive.rs`
-  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`;
+  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`
+  and `a_level_chosen_mid_session_moves_the_compaction_threshold`;
   `crates/axio-core/src/tests/context.rs`
   `a_turn_compacted_in_progress_keeps_each_call_with_its_result`,
   `context_use_is_the_last_reported_count_plus_an_estimate_for_what_followed`

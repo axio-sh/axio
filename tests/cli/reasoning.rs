@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
-    ANTHROPIC_KEY_VARIABLE, KEY_VARIABLE, MODELS, TEXT, Workspace, ask_command, events,
-    messages_command, request_parts, responses_command, result, start, text,
+    ANSWER, ANTHROPIC_KEY_VARIABLE, KEY_VARIABLE, MODELS, READ, TEXT, Workspace, ask_command,
+    events, messages_command, request_parts, responses_command, result, start, text,
 };
 
 const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
@@ -19,7 +19,8 @@ const CHAT_TEXT: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures
 
 /// `effort-model` (Responses) takes off to xhigh, defaults to medium and
 /// writes at most 50,000 tokens. `plain-model` has no levels and
-/// `unrecorded-model` none the catalogue knows of. `adaptive-model`
+/// `unrecorded-model` none the catalogue knows of. `window-model`
+/// (Responses) takes low to max in a window of 70,000 tokens. `adaptive-model`
 /// (Messages) thinks adaptively from low to max and `budget-model` with a
 /// token budget from off to high.
 fn catalogue() -> PathBuf {
@@ -460,4 +461,99 @@ fn the_session_records_each_change_of_level_before_the_prompt_it_applies_to() {
             prompt("Four"),
         ]
     );
+}
+
+/// Runs `axio ask --json` on `window-model` against a server that
+/// answers with `replies`, after a read of about 6,700 tokens. Returns the
+/// events and the server.
+fn reading(
+    workspace: &Workspace,
+    args: &[&str],
+    replies: &[&'static [u8]],
+) -> (Vec<Value>, Server) {
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let server = Server::start(replies.iter().map(|reply| Reply::stream(reply)).collect());
+    let args = [&["--json", "--model", "window-model"], args, &["Go"]].concat();
+    let output = start(responses_command(workspace, &server, &args).env(MODELS, catalogue()))
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    (events(&output), server)
+}
+
+/// The bodies of the `count` requests the server received, in order,
+/// after which it must have received no other.
+fn bodies(server: Server, count: usize) -> Vec<Value> {
+    let requests = (0..count)
+        .map(|_| {
+            let body = request_parts(&server.request()).1;
+            server.closed();
+            body
+        })
+        .collect();
+    assert!(server.finish().is_empty(), "an unexpected request");
+    requests
+}
+
+fn compactions(events: &[Value]) -> Vec<&Value> {
+    events
+        .iter()
+        .filter(|event| event["type"] == "compaction.started")
+        .collect()
+}
+
+#[test]
+fn the_compaction_threshold_leaves_room_for_the_reply_the_level_allows() {
+    // With the usual output limit of 32,768 tokens, window-model compacts
+    // over nine tenths of the 37,232 left for input: 33,508 tokens. The
+    // read stays well under that.
+    let workspace = Workspace::new();
+    let (events, server) = reading(&workspace, &[], &[READ, ANSWER]);
+    assert!(compactions(&events).is_empty(), "{events:?}");
+    for request in bodies(server, 2) {
+        assert_eq!(request["max_output_tokens"], 32_768);
+    }
+    // At max a reply may take 65,536 tokens, which leaves 4,464 for input
+    // and a threshold of 4,017, so the same read compacts before the next
+    // request rather than leave too little room for its reply.
+    let workspace = Workspace::new();
+    let (events, server) = reading(&workspace, &["--reasoning", "max"], &[READ, TEXT, ANSWER]);
+    let started = compactions(&events);
+    assert_eq!(started.len(), 1, "no compaction at max: {events:?}");
+    assert_eq!(started[0]["threshold"], 4_017);
+    let requests = bodies(server, 3);
+    for request in [&requests[0], &requests[2]] {
+        assert_eq!(request["max_output_tokens"], 65_536);
+        assert_eq!(request["reasoning"], json!({"effort": "max"}));
+    }
+}
+
+#[test]
+fn a_summary_request_reasons_at_most_at_high_with_the_usual_output_limit() {
+    // A summary is bounded writing: the two highest levels, and the output
+    // limit they raise, would make every compaction dear for little gain.
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        &json!({"compaction": {"thresholds": {"window-model": 900}}}).to_string(),
+    );
+    let (events, server) = reading(&workspace, &["--reasoning", "max"], &[READ, TEXT, ANSWER]);
+    assert_eq!(compactions(&events).len(), 1, "{events:?}");
+    let requests = bodies(server, 3);
+    let summary = &requests[1];
+    assert!(summary.get("tools").is_none(), "{summary}");
+    assert_eq!(
+        (&summary["max_output_tokens"], &summary["reasoning"]),
+        (&json!(32_768), &json!({"effort": "high"}))
+    );
+    // A level at or below high is the user's choice for the summary too.
+    let (events, server) = reading(&workspace, &["--reasoning", "low"], &[READ, TEXT, ANSWER]);
+    assert_eq!(compactions(&events).len(), 1, "{events:?}");
+    for request in bodies(server, 3) {
+        assert_eq!(request["max_output_tokens"], 32_768);
+        assert_eq!(request["reasoning"], json!({"effort": "low"}));
+    }
 }

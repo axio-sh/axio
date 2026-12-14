@@ -525,8 +525,11 @@ turn compacts before its next request
 ([below](#instructions-and-compaction)): nine tenths of the model's
 input room. The room is the context window less the reply a request
 may ask for, which is the lesser of the model's `max_output` and the
-32,768 tokens the built-in providers ask for, and at most `max_input`.
-A request at the threshold still has room for a whole reply. The tenth
+output limit the turn's requests ask for, and at most `max_input`. That
+limit is 32,768 tokens for the built-in providers, or up to 65,536 at
+the [reasoning levels](#reasoning-levels) xhigh and max, so the
+threshold is recomputed for each turn at its level. A request at the
+threshold still has room for a whole reply. The tenth
 left over absorbs the error of the measure and the step that crosses
 the threshold, so the summary request, which is no larger than the
 conversation it replaces, fits too. A model without a context window,
@@ -593,7 +596,17 @@ A budget is 1,024 tokens at minimal, 2,048 at low, 8,192 at medium,
 request's output limit. Reasoning counts toward that limit, so at xhigh
 and max a Responses or Messages request raises it from 32,768 to
 65,536 tokens, or to the model's own limit when that is lower, never
-below the usual. Chat Completions requests send no limit.
+below the usual. Chat Completions requests send no limit. The
+[compaction threshold](#model-registry-and-usage) leaves room for the
+limit of the turn's level, so a higher level compacts earlier.
+
+**Summary requests.** A compaction's summary request reasons at the
+turn's level up to high: the highest level the model has at or below
+both, or the model's own when the turn's is. It keeps the usual output
+limit. A summary is bounded writing, so the two highest levels, and the
+larger limit they bring, would make every compaction dearer for little
+gain, while a lower level the user chose to save cost holds for the
+summary too.
 
 **Status.** `/reasoning` shows the level sent and the levels the model
 has, or why none is sent, and the JSON [result](#event-stream) has a
@@ -611,7 +624,10 @@ synthetic catalogue to the Responses and Messages APIs from the
 loopback server, clamp a level with its notice, send nothing for
 unknown levels, an empty list or no choice, let the flag win over the
 setting, send an endpoint only the levels it lists, refuse an invalid
-level and record each change before the prompt it applies to.
+level and record each change before the prompt it applies to. They also
+check that the same conversation compacts at max but not at the
+model's default, since max leaves less room for input, and that a
+summary request asks for high at most, with the usual output limit.
 
 ## File tools
 
@@ -735,7 +751,7 @@ this order:
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
 | `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status`, `output` and, for a file call, `seen` |
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
-| `reasoning` | `requested`: the level the flag, setting or command asked for, or null for the model's own, and `level`: the level requests carry, or null when they carry none. Written before the prompt or compaction request it first applies to, when it differs from the branch's latest `reasoning` record |
+| `reasoning` | `requested`: the level the flag, setting or command asked for, or null for the model's own, and `level`: the level the turn's requests carry, or null when they carry none; a summary request carries it up to high. Written before the prompt or `/compact` it first applies to, when it differs from the branch's latest `reasoning` record |
 | `usage` | What one reply spent: `purpose` (`turn` or `compaction`), `provider`, `model`, `usage` with the counts the [result](#event-stream) lists, or null when the reply reported none, and `cost`: `usd` and `source` (`estimate`), or null when unknown. Written after the step's items, or after its `compaction` record, before the next commit |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
 
@@ -1349,7 +1365,9 @@ compare the request's context use with the model's threshold, and
   inside the turn, the next request sends the conversation before the
   turn's prompt, the prompt and any answers kept, the summary, then
   the items kept. Core's `Request::compacted` shapes it, and providers
-  send it as they send a summary between turns. Once the turn ends, the
+  send it as they send a summary between turns. The summary request
+  reasons at the turn's [level](#reasoning-levels) up to high, with the
+  usual output limit. Once the turn ends, the
   next one continues the compacted conversation, as the log replays it.
   Reasoning from before the compaction is not sent back for the rest of
   the turn.
@@ -1825,8 +1843,10 @@ than the work kept changes nothing and asks the model for nothing.
 Against the loopback Responses server with a test catalogue they show
 the levels with `/reasoning`, keep an invalid level in the editor,
 change the level and check that only the next request carries it and
-that the log records it before that prompt, and check that the command
-waits while a turn runs. After
+that the log records it before that prompt, check that the command
+waits while a turn runs, and check that choosing max mid-session
+lowers the compaction threshold, so a read the default level would
+carry compacts first, with a summary request at high. After
 each exit they compare the terminal's settings and modes with those
 before launch, and they read the session log.
 [Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
@@ -2219,7 +2239,10 @@ provider's own, or `AXIO_DEV_KEY` alone for a development endpoint.
 **The bound.** Axio has no cost budget of its own yet
 ([RUN-049](capabilities/runtime.md#run-049--run-budgets-for-tokens-cost-and-time)),
 so the check enforces one from outside. Each request Axio sends asks for
-at most 32,768 output tokens, and a model accepts no more input than its
+at most 32,768 output tokens, since the check chooses no
+[reasoning level](#reasoning-levels) and its private settings choose
+none, and a summary request never asks for more. A model accepts no
+more input than its
 catalogue entry's `max_input`, or else its `context_window`. One request
 therefore costs at most W: that input at the dearest input, cache read
 or cache write rate of any price tier, plus the output limit, or the

@@ -118,8 +118,10 @@ names, such as `AXIO_DIR`, may change before the first release.
   or a thinking budget, and endpoints that list their levels
   `reasoning_effort`. A level the model lacks becomes the nearest it
   has, with a notice, and none is sent where the bundled catalogue or
-  the endpoint does not list the model's levels. The JSON result gains
-  `reasoning`, and session logs record each change
+  the endpoint does not list the model's levels. xhigh and max raise
+  the output limit, and automatic compaction starts earlier to leave
+  room for it, while a summary request reasons at high at most. The
+  JSON result gains `reasoning`, and session logs record each change
   ([#59](https://github.com/axio-sh/axio/pull/59)).
 
 ### Removed

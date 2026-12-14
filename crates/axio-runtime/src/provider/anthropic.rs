@@ -89,6 +89,11 @@ impl Messages {
         self.max_tokens = tokens;
     }
 
+    /// The most output tokens later requests ask for, thinking included.
+    pub fn output_limit(&self) -> u32 {
+        self.max_tokens
+    }
+
     /// Usage reported by each reply of the latest turn, in order. `None`
     /// for a reply that reported none.
     pub fn usage(&self) -> &[Option<Usage>] {

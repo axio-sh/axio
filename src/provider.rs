@@ -407,11 +407,24 @@ impl Provider {
     }
 
     /// Asks for `requested` from the next request on, or the model's own
-    /// level with `None`, and returns what applies. At the two highest
-    /// levels the output limit grows, since reasoning counts toward it.
+    /// level with `None`, and returns what applies.
     pub(crate) fn set_reasoning(&mut self, requested: Option<Level>) -> Applied {
         let applied = reasoning::apply(requested, self.levels());
-        let raised = applied.sent >= Some(Level::Xhigh);
+        self.send(applied.sent);
+        match self {
+            Provider::Script { .. } => {}
+            Provider::Responses { applied: slot, .. }
+            | Provider::Messages { applied: slot, .. }
+            | Provider::Chat { applied: slot, .. } => *slot = applied,
+        }
+        applied
+    }
+
+    /// Sends later requests at `sent`, a level the model accepts, or at
+    /// the model's own with `None`. At the two highest levels the output
+    /// limit grows, since reasoning counts toward it.
+    fn send(&mut self, sent: Option<Level>) {
+        let raised = sent >= Some(Level::Xhigh);
         let limit = |default: u32, known: &Option<Model>| match known {
             Some(known) if raised => {
                 let most = known
@@ -426,59 +439,73 @@ impl Provider {
         match self {
             Provider::Script { .. } => {}
             Provider::Responses {
-                provider,
-                known,
-                applied: slot,
-                ..
+                provider, known, ..
             } => {
-                provider.set_effort(applied.sent);
+                provider.set_effort(sent);
                 provider.set_max_output_tokens(limit(MAX_OUTPUT_TOKENS, known));
-                *slot = applied;
             }
             Provider::Messages {
-                provider,
-                known,
-                applied: slot,
-                ..
+                provider, known, ..
             } => {
                 let thinking = known
                     .as_ref()
                     .and_then(|known| known.reasoning.as_ref()?.thinking);
-                provider.set_level(applied.sent.zip(thinking));
+                provider.set_level(sent.zip(thinking));
                 provider.set_max_tokens(limit(anthropic::MAX_TOKENS, known));
-                *slot = applied;
             }
-            Provider::Chat {
-                provider,
-                applied: slot,
-                ..
-            } => {
-                provider.set_effort(applied.sent);
-                *slot = applied;
-            }
+            Provider::Chat { provider, .. } => provider.set_effort(sent),
         }
-        applied
     }
 
-    /// The context use over which a turn compacts before its next
-    /// request: the user's threshold for the model, from the highest layer
-    /// that sets one, or else the registry's for the most output a request
-    /// asks for. `None` for a model with neither, which never compacts on
-    /// its own.
-    pub(crate) fn threshold(&self, settings: &Settings) -> Option<u64> {
-        let set = settings
+    /// Sends the next requests as a compaction's summary request with
+    /// `true`, and as the turn's again with `false`. A summary request
+    /// reasons at the turn's level up to high: the highest level the model
+    /// has at or below both. A summary is bounded writing, so the two
+    /// highest levels, and the larger output limit they bring, would make
+    /// every compaction dearer for little gain.
+    pub(crate) fn summarising(&mut self, on: bool) {
+        let sent = self.applied().sent;
+        let level = match (on, self.levels()) {
+            (true, Some(levels)) => sent.and_then(|sent| {
+                let most = sent.min(Level::High);
+                levels.iter().copied().filter(|level| *level <= most).max()
+            }),
+            _ => sent,
+        };
+        self.send(level);
+    }
+
+    /// The most output tokens the next request asks for, or `None` where
+    /// the server decides.
+    fn output_limit(&self) -> Option<u32> {
+        match self {
+            Provider::Responses { provider, .. } => Some(provider.output_limit()),
+            Provider::Messages { provider, .. } => Some(provider.output_limit()),
+            Provider::Script { .. } | Provider::Chat { .. } => None,
+        }
+    }
+
+    /// The user's compaction threshold for the model, from the highest
+    /// layer that sets one.
+    pub(crate) fn threshold_setting(&self, settings: &Settings) -> Option<u64> {
+        settings
             .thresholds()
             .into_iter()
             .rev()
-            .find(|(id, _)| self.named(id));
-        if let Some((_, tokens)) = set {
-            return Some(tokens);
+            .find(|(id, _)| self.named(id))
+            .map(|(_, tokens)| tokens)
+    }
+
+    /// The context use over which a turn compacts before its next
+    /// request: `setting`, the user's threshold for the model, or else the
+    /// registry's for the output limit the turn's requests ask for at their
+    /// reasoning level. A summary request asks for no more. `None` for a
+    /// model with neither, which never compacts on its own.
+    pub(crate) fn threshold(&self, setting: Option<u64>) -> Option<u64> {
+        if setting.is_some() {
+            return setting;
         }
-        let reply = match self {
-            Provider::Responses { .. } => axio_runtime::provider::MAX_OUTPUT_TOKENS,
-            Provider::Messages { .. } => anthropic::MAX_TOKENS,
-            Provider::Script { .. } | Provider::Chat { .. } => return None,
-        };
+        let reply = self.output_limit()?;
         self.known()?.threshold(u64::from(reply))
     }
 

@@ -157,8 +157,9 @@ pub(super) struct Worker {
     pub(super) instructions: String,
     /// What every reply of the session used and cost, earlier runs too.
     pub(super) spent: Totals,
-    /// The context use over which a turn compacts first, if any.
-    pub(super) threshold: Option<u64>,
+    /// The user's compaction threshold for the model, if any. Without one
+    /// the threshold follows the output limit of the turn's level.
+    pub(super) threshold_setting: Option<u64>,
     /// The context use the latest turn ended with, as its replies counted
     /// it. `None` until a turn ends, and after a compaction or a branch,
     /// when the next turn's first request is estimated whole.
@@ -262,7 +263,7 @@ impl Worker {
             tools,
             instructions,
             spent,
-            threshold,
+            threshold_setting,
             context,
             ..
         } = self;
@@ -277,7 +278,8 @@ impl Worker {
                 Measure::estimated(instructions, declared, branch.history.entries(), &prompt, 0)
             }
         };
-        let mut automatic = Automatic::new(*threshold, &branch.history, runtime, measure, seq);
+        let threshold = provider.threshold(*threshold_setting);
+        let mut automatic = Automatic::new(threshold, &branch.history, runtime, measure, seq);
         // The executor notes what each file call saw, and the events write
         // it with the call's result, so both need the writer.
         let recorder = RefCell::new(&mut *session);
@@ -380,7 +382,7 @@ impl Worker {
     /// no tools and no part in the conversation.
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
         // A level chosen since the last request is recorded before the
-        // summary request, which carries it.
+        // summary request, which carries it, at most high.
         let recorded = reasoning::record(
             &self.provider,
             &mut self.session,

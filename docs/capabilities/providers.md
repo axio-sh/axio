@@ -338,7 +338,9 @@ router is set out in
   Messages requests `thinking` with `output_config.effort` or a budget
   below `max_tokens`; off is sent as `none` or as disabled thinking.
   xhigh and max raise the output limit to 65,536 tokens, within the
-  model's own limit. A level the model lacks becomes the nearest it has,
+  model's own limit, and the compaction threshold leaves room for it; a
+  compaction's summary request reasons at the turn's level up to high
+  with the usual limit. A level the model lacks becomes the nearest it has,
   the higher on a tie, with a notice (statement 2); `/reasoning` and the
   JSON result's `reasoning` field show the level sent. Where the
   registry or the endpoint does not say which levels a model has,
@@ -363,11 +365,15 @@ router is set out in
   `no_level_is_sent_where_the_levels_are_not_known`,
   `without_a_choice_requests_carry_no_level`,
   `the_setting_chooses_a_level_and_the_flag_wins`,
-  `an_endpoint_gets_a_level_only_from_the_levels_it_lists` (2) and
+  `an_endpoint_gets_a_level_only_from_the_levels_it_lists` (2),
   `the_session_records_each_change_of_level_before_the_prompt_it_applies_to`
-  (3); in `tests/cli/interactive.rs`,
-  `reasoning_shows_the_levels_and_a_change_applies_from_the_next_request`
-  and `reasoning_waits_for_the_turn_to_end` (2 and 3) ·
+  (3),
+  `the_compaction_threshold_leaves_room_for_the_reply_the_level_allows`
+  and `a_summary_request_reasons_at_most_at_high_with_the_usual_output_limit`;
+  in `tests/cli/interactive.rs`,
+  `reasoning_shows_the_levels_and_a_change_applies_from_the_next_request`,
+  `reasoning_waits_for_the_turn_to_end` (2 and 3) and
+  `a_level_chosen_mid_session_moves_the_compaction_threshold` ·
   **Docs.** [Reasoning levels](../architecture.md#reasoning-levels),
   [Model registry and usage](../architecture.md#model-registry-and-usage)
 

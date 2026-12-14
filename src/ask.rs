@@ -306,7 +306,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let run = Run {
-        threshold: provider.threshold(&applied),
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
         shell: Shell::new(files.root(), provider::environment(&applied)),
