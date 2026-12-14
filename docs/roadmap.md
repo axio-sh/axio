@@ -327,5 +327,26 @@ prompt templates, images, the context view and Gemini.
 | ---: | --- | --- | --- |
 | 21 | `feat(provider): stream from Chat Completions endpoints`, merged as [#46](https://github.com/axio-sh/axio/pull/46) | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
 | 22 | `feat(provider): show usage and cost from a model registry`, merged as [#49](https://github.com/axio-sh/axio/pull/49) | Context windows and prices for known models. Usage and cost per turn and per session, in the terminal and in JSON events | 21 |
-| 23 | `test(live): check real providers within the spending cap` | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
-| 24 | `feat(context): compact automatically near the context limit` | Compaction starts before a request would exceed the model's context window | 22 |
+| 23 | `test(live): check real providers within the spending cap`, merged as [#53](https://github.com/axio-sh/axio/pull/53) | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
+| 24 | `feat(context): compact automatically near the context limit`, merged as [#54](https://github.com/axio-sh/axio/pull/54) | Compaction starts before a request would exceed the model's context window | 22 |
+
+### Everyday coding
+
+These pull requests let Axio explore, change and test a real repository
+without constant approvals: it can find files and search their
+contents, knows where it is working, retries a busy provider, approves
+a command for the rest of a session and keeps model text from
+controlling the terminal. "After" lists real dependencies only.
+
+| # | Pull request | Outcome | After |
+| ---: | --- | --- | --- |
+| 25 | `feat(provider): choose a reasoning level` | A reasoning level for each run or session, from off to max, mapped to each provider's own setting. Compaction leaves room for the larger reply a high level allows | 22 |
+| 26 | `feat(files): find files with an ignore-aware walker`, open as [#63](https://github.com/axio-sh/axio/pull/63) | `find_files` lists files by glob without a process or approval. It follows `.gitignore` and never names a path a deny rule covers. Its walker serves content search and file mentions | — |
+| 27 | `docs: reconcile capability statuses with the code` | Capability statuses, Stage 07's remaining prerequisites and the README match what the code does | 24 |
+| 28 | `fix(ask): strip terminal controls from model text`, merged as [#60](https://github.com/axio-sh/axio/pull/60) | `axio ask` removes escape sequences and control characters from model text bound for a terminal, as the interactive session does. `--json` escapes them | — |
+| 29 | `feat(context): tell the model where it is working` | The model is told the system, shell, date, workspace, branch and a short status. Git runs only in trusted projects, with fsmonitor and filters off | — |
+| 30 | `feat(permission): approve commands for the session`, merged as [#61](https://github.com/axio-sh/axio/pull/61) | `s` approves a command for the rest of the session, exactly as written, and `/permissions` lists every rule that applies and where it comes from | 28 |
+| 31 | `feat(tools): search file contents` | `search_files` searches by literal text or regular expression on 26's walker, with paging, totals and cancellation. `regex-lite` is its one new dependency | 26 |
+| 32 | `feat(provider): retry rate limits and overloads` | Bounded backoff that honours `Retry-After`, only before any output streams, with a visible countdown that can be cancelled | 25 |
+| 33 | `feat(context): recover from an overflow and show context use` | A request rejected as too long compacts and retries once, and the usage line shows context used against the window | 24, 32 |
+| 34 | `feat(interactive): run slash commands locally` | A menu on `/`, with local `/help`, `/model`, `/new` and `--model`. An unknown command never reaches the model | 25, 30 |
