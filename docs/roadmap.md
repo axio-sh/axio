@@ -286,4 +286,4 @@ waits for the spending cap
 | 13 | [#34](https://github.com/axio-sh/axio/pull/34) | Anthropic Messages, the second wire format |
 | 14 | [#39](https://github.com/axio-sh/axio/pull/39) | Layered settings with project trust |
 | 15 | [#40](https://github.com/axio-sh/axio/pull/40) | The Stage 07 task from start to finish as a fixture, with an interruption and a resume |
-| 16 | PR_ROW | The `demo` command removed; its scripted provider remains a regression fixture |
+| 16 | [#41](https://github.com/axio-sh/axio/pull/41) | The `demo` command removed; its scripted provider remains a regression fixture |

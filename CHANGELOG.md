@@ -68,4 +68,4 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 - The temporary `axio demo` command, which counted the bytes and words
   of one line of stdin offline. `axio ask` reads a prompt from stdin
-  with the same limits and refusals (PR_LINK).
+  with the same limits and refusals ([#41](https://github.com/axio-sh/axio/pull/41)).
