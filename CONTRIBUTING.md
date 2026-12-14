@@ -207,6 +207,17 @@ Performance jobs run only when a measured path changes, and a full
 hosted record is made when a stage completes. Record new performance results as rows in the
 [ledger](docs/performance.md#ledger).
 
+The [Resume timing](.github/workflows/resume.yml) workflow times a
+1,000-turn resume on all three platforms and fails past the 50 ms
+target ([decision 23](docs/decisions.md#23--resume-timing-schedule)).
+It runs nightly against `main` and when started by hand. It also runs
+after a push to `main` that changes `axio-runtime` or a crate it links,
+any Cargo manifest, the lockfile, the toolchain, Cargo configuration or
+the timing itself, and on any doubt. A push it skips says why in the
+run's summary. Pull requests never time a resume, since wall time on
+shared runners is too noisy to gate them, and its jobs are not
+required checks.
+
 A pull request that changes only documentation gets a shorter check
 ([decision 22](docs/decisions.md#22--documentation-only-pull-requests)).
 A first job, `classify`, compares the PR's merge commit with its base

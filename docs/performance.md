@@ -133,11 +133,24 @@ guards only the offline core. Values are starting / stretch.
   nothing and saves no artifact, so an approval label on it repeats the
   documentation-only checks instead
   ([Verification](../CONTRIBUTING.md#verification)).
+- **Resume timing.** The [Resume timing](../.github/workflows/resume.yml)
+  workflow builds `resuming_a_thousand_turns` in release on each
+  platform and reports the median of 20 resumes of a 1,000-turn log in
+  the job summary. It fails past the 50 ms target. It runs nightly
+  against `main`, when started by hand, and after a push to `main` that
+  [can change resume time](../.github/ci/resume.py). That means a change
+  to `axio-runtime` or a crate it links, any Cargo manifest, the
+  lockfile, the toolchain, Cargo configuration or the timing itself. Any
+  doubt about a push times it too. A push that changes none of these
+  says so in its summary and a notice, and lists its files. Pull
+  requests never time a resume. Its jobs, `decide` and `resume (…)`, are
+  separate from CI's required checks and cannot stand in for them.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
 | Every pull request except documentation-only | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
 | When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
+| Resume timing | Nightly, after a merge to `main` that can change resume time, or by hand, on three platforms | None in CI | The median of 20 resumes of a 1,000-turn log, failing past 50 ms |
 | Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
 | Release | All of the above | Manual | The full record for release notes and budget changes |
 

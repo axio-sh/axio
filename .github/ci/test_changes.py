@@ -402,8 +402,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertTrue(any(guard in steps[name] for guard in (
                     "env.DOCS_ONLY != 'true'",
-                    # These never run for a pull request.
-                    "github.event_name != 'pull_request'",
+                    # Runs only on a manual run, never for a pull request.
                     "github.event_name == 'workflow_dispatch'",
                     # Runs only after the tests, which a documentation-only change skips.
                     "steps.tests.outcome == 'success'",
