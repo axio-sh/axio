@@ -38,6 +38,16 @@ before the PR opens, so CI runs once per PR:
   is the latest issue or PR number plus 1. Use it for the CHANGELOG
   link, and check it again just before the final commit:
   `gh api 'repos/axio-sh/axio/issues?state=all&per_page=1' --jq '.[0].number'`.
+- Before handing back or opening, merge current `origin/main` into the
+  branch if it is behind, then run `just check` again. Check with
+  `git merge-base --is-ancestor origin/main HEAD`, since
+  `git log origin/main..HEAD` hides an old base. Merge rather than
+  rebase or force-push. A branch that conflicts with `main` gets no CI
+  run at all.
+- Where the `x86_64-pc-windows-msvc` target is installed, also lint for
+  Windows, since Windows-only lints otherwise fail only on its runner:
+  `cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  A Linux lint from macOS fails on `openssl-sys`, so leave that to CI.
 - Pushing a branch starts no CI. An agent pushes its finished branch
   and hands it back. The lead or owner reviews it and opens the PR.
 

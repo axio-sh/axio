@@ -39,6 +39,12 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
   edits before the PR opens, so CI runs once per PR. Link the entry to
   the latest issue or PR number plus 1, checked just before the final
   commit.
+- Before handing back, merge current `origin/main` if
+  `git merge-base --is-ancestor origin/main HEAD` fails, never rebase or
+  force-push, and run `just check` again. Where the Windows target is
+  installed, also run
+  `cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  A branch that conflicts with `main` gets no CI run.
 - Agents push their finished branch, which starts no CI, and do not
   open the PR. The lead or owner reviews the branch and opens it.
 - Only the owner adds or removes `size-approved` and
