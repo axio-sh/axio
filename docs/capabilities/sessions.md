@@ -338,8 +338,10 @@ Compaction content and the model's view of history are shared with
   `a_compacted_session_continues_from_its_summary`). For statement 2,
   opening a 1,000-turn log and rebuilding its branch took a median of
   36 ms in a local debug build and 5.2 ms in a local release build
-  (`resuming_a_thousand_turns`); the hosted benchmark to an editable
-  prompt is still to run. The launch notice of
+  (`resuming_a_thousand_turns`). CI runs that test in a release build
+  on all three platforms after each merge to main, reports the median
+  in the job summary and fails past 50 ms. Time from launch to an
+  editable prompt is not measured yet. The launch notice of
   statement 3 is not built, and `axio --continue` takes no first
   prompt yet. · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
 
