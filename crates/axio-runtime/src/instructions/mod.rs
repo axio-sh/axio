@@ -15,12 +15,11 @@
 //! farthest from the work are dropped first. Every file left out is
 //! listed with the reason.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use crate::session::DIR_VARIABLE;
+pub use crate::places::Places;
 
 /// The instruction file's name, in every folder.
 pub const FILE: &str = "AGENTS.md";
@@ -98,41 +97,6 @@ pub struct Instructions {
     pub skipped: Vec<Skipped>,
 }
 
-/// The folders [`load`] consults besides the working directory.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Places {
-    /// The folder of the personal instruction file.
-    pub personal: Option<PathBuf>,
-    pub home: Option<PathBuf>,
-}
-
-impl Places {
-    /// From the environment. The data-location variable moves the personal
-    /// file with all other user data. Otherwise it lives in the platform's
-    /// configuration directory: `$XDG_CONFIG_HOME/axio`, or
-    /// `~/.config/axio`, on Linux and macOS, and `%APPDATA%\axio` on
-    /// Windows. An earlier release's variable and folder are never read.
-    pub fn from_env() -> Places {
-        Self::from_lookup(&|name| std::env::var_os(name))
-    }
-
-    pub(crate) fn from_lookup(var: &dyn Fn(&str) -> Option<OsString>) -> Places {
-        let absolute = |name: &str| {
-            var(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
-        let home = absolute(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let config = if cfg!(windows) {
-            absolute("APPDATA")
-        } else {
-            absolute("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|home| home.join(".config")))
-        };
-        let personal = absolute(DIR_VARIABLE).or_else(|| config.map(|config| config.join("axio")));
-        Places { personal, home }
-    }
-}
-
 /// Loads the instruction files for `workspace`, a canonical path.
 pub fn load(workspace: &Path, places: &Places, limits: Limits) -> Instructions {
     let home = places
@@ -142,7 +106,7 @@ pub fn load(workspace: &Path, places: &Places, limits: Limits) -> Instructions {
     let folders = folders(workspace, home.as_deref());
     // Candidates in priority order, each with its place in the prompt.
     let mut candidates = Vec::new();
-    if let Some(folder) = &places.personal {
+    if let Some(folder) = &places.config {
         // Named under home however either path was spelled.
         let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
         let path = folder.join(FILE);
@@ -211,12 +175,7 @@ pub fn load(workspace: &Path, places: &Places, limits: Limits) -> Instructions {
 /// The folders whose files apply, from the top of the walk down to the
 /// working directory.
 fn folders(workspace: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    let root = workspace.ancestors().find(|folder| {
-        [".git", ".hg", ".jj"]
-            .iter()
-            .any(|marker| fs::symlink_metadata(folder.join(marker)).is_ok())
-    });
-    let top = root
+    let top = crate::places::repository(workspace)
         .or_else(|| home.filter(|home| workspace.starts_with(home)))
         .unwrap_or(workspace);
     let mut folders: Vec<PathBuf> = workspace

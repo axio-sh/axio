@@ -424,6 +424,8 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 #[path = "interactive/resume.rs"]
 mod resume;
+#[path = "interactive/trust.rs"]
+mod trust;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {

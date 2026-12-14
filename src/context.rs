@@ -37,9 +37,10 @@ const BUILT_IN_BUDGET: usize = 1_024;
 #[cfg(test)]
 const SECTIONS: [&str; 4] = ["Workspace", "Tools", "Safety", "Verification"];
 
-/// The instruction files for the working directory `root`.
-pub(crate) fn load(root: &Path) -> Instructions {
-    instructions::load(root, &Places::from_env(), Limits::default())
+/// The instruction files for the working directory `root`, within the
+/// limits the settings choose.
+pub(crate) fn load(root: &Path, places: &Places, limits: Limits) -> Instructions {
+    instructions::load(root, places, limits)
 }
 
 /// The standing instructions of every request: the built-in prompt, then
@@ -121,8 +122,8 @@ pub(crate) fn loaded(found: &Instructions) -> Option<String> {
     ))
 }
 
-/// One line for each file cut short or left out.
-pub(crate) fn warnings(found: &Instructions) -> Vec<String> {
+/// One line for each file cut short or left out under `limits`.
+pub(crate) fn warnings(found: &Instructions, limits: Limits) -> Vec<String> {
     let cut = found
         .files
         .iter()
@@ -146,7 +147,7 @@ pub(crate) fn warnings(found: &Instructions) -> Vec<String> {
             }
             (Skip::Total, _) => format!(
                 "files closer to the work already fill the {} bytes instruction files may use",
-                grouped(Limits::default().total as u64)
+                grouped(limits.total as u64)
             ),
             (Skip::Text, _) => "it is not UTF-8 text".to_owned(),
             _ => "it could not be read".to_owned(),
@@ -234,7 +235,7 @@ mod tests {
             "Following the instructions in ~/.config/axio/AGENTS.md, AGENTS.md."
         );
         assert_eq!(
-            warnings(&found),
+            warnings(&found, Limits::default()),
             [
                 "Cut AGENTS.md at 10 of its 40,000 bytes, the limit for one instruction file.",
                 "Skipped ../AGENTS.md: files closer to the work already fill the 65,536 bytes \

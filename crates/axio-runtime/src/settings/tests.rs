@@ -1,0 +1,624 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axio_core::permission::{Action, Decision, Rules, Syntax, Target};
+use serde_json::json;
+
+use super::{Entry, File, Found, Layer, Settings, Trust, rule};
+use crate::instructions::Limits;
+use crate::places::Places;
+
+/// A private folder removed on drop, with a canonical path. `home` is the
+/// home folder, `config` and `data` the user's folders and `home/work`
+/// the project.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "axio-settings-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("home/work")).unwrap();
+        Scratch(fs::canonicalize(path).unwrap())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn work(&self) -> PathBuf {
+        self.path("home/work")
+    }
+
+    fn places(&self) -> Places {
+        Places {
+            home: Some(self.path("home")),
+            config: Some(self.path("config")),
+            data: Some(self.path("data")),
+        }
+    }
+
+    fn find(&self) -> Found {
+        Found::find(&self.work(), &self.places())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn entry(key: &'static str, value: serde_json::Value, layer: Layer) -> Entry {
+    Entry {
+        key,
+        value,
+        layer,
+        file: None,
+    }
+}
+
+/// Each rule as its decision, text and layer.
+fn rules(settings: &Settings) -> Vec<(&str, String, Layer)> {
+    ["permissions.allow", "permissions.ask", "permissions.deny"]
+        .into_iter()
+        .flat_map(|key| settings.all(key))
+        .map(|entry| {
+            let decision = entry.key.trim_start_matches("permissions.");
+            (
+                decision,
+                entry.value.as_str().unwrap().to_owned(),
+                entry.layer,
+            )
+        })
+        .collect()
+}
+
+// ---- Layers ---------------------------------------------------------------
+
+#[test]
+fn a_value_at_every_layer_gives_way_from_the_top_in_order() {
+    let layers = [
+        Layer::User,
+        Layer::Project,
+        Layer::Local,
+        Layer::Environment,
+        Layer::Flag,
+    ];
+    let key = "instructions.max_file_bytes";
+    let mut entries: Vec<Entry> = layers
+        .iter()
+        .enumerate()
+        .map(|(index, &layer)| entry(key, json!(100 + index), layer))
+        .collect();
+    // The order entries arrive in does not matter, only their layer.
+    entries.reverse();
+    for (index, &layer) in layers.iter().enumerate().rev() {
+        let settings = Settings::new(entries.clone());
+        let applied = settings.get(key).unwrap();
+        assert_eq!(
+            (applied.layer, &applied.value),
+            (layer, &json!(100 + index))
+        );
+        assert_eq!(settings.limits().file, 100 + index);
+        entries.retain(|entry| entry.layer != layer);
+    }
+    // With every layer gone, the built-in default remains.
+    let settings = Settings::new(entries);
+    assert_eq!(settings.get(key).unwrap().layer, Layer::Default);
+    assert_eq!(settings.limits(), Limits::default());
+    assert!(settings.model().is_none());
+}
+
+#[test]
+fn files_the_environment_and_flags_layer_in_order() {
+    let scratch = Scratch::new();
+    scratch.put("config/user-settings.json", r#"{"model": "user-model"}"#);
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "project-model"}"#,
+    );
+    scratch.put(
+        "home/work/.axio/local-settings.json",
+        r#"{"model": "local-model"}"#,
+    );
+    let found = scratch.find();
+    assert!(found.notices().is_empty(), "{:?}", found.notices());
+    let model = |trusted, more: Vec<Entry>| {
+        let settings = found.settings(trusted, more);
+        let model = settings.model().unwrap();
+        (model.value.as_str().unwrap().to_owned(), model.layer)
+    };
+    let environment = || Entry::model("env-model", Layer::Environment);
+    let flag = Entry::model("flag-model", Layer::Flag);
+    assert_eq!(
+        model(true, vec![flag, environment()]),
+        ("flag-model".into(), Layer::Flag)
+    );
+    assert_eq!(
+        model(true, vec![environment()]),
+        ("env-model".into(), Layer::Environment)
+    );
+    assert_eq!(model(true, vec![]), ("local-model".into(), Layer::Local));
+    fs::remove_file(scratch.path("home/work/.axio/local-settings.json")).unwrap();
+    let found = scratch.find();
+    let settings = found.settings(true, Vec::new());
+    let model = settings.model().unwrap();
+    assert_eq!(
+        (model.layer, model.file.as_deref()),
+        (Layer::Project, Some(".axio/project-settings.json"))
+    );
+    // Untrusted, the project's file is not applied.
+    let settings = found.settings(false, Vec::new());
+    assert_eq!(settings.model().unwrap().value, "user-model");
+    assert_eq!(settings.model().unwrap().layer, Layer::User);
+}
+
+#[test]
+fn objects_merge_key_by_key_and_rule_lists_combine_with_their_layer() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{"instructions": {"max_file_bytes": 1000},
+            "permissions": {"allow": ["shell:cargo test *"], "deny": ["shell:rm *"]}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"instructions": {"max_total_bytes": 5000},
+            "permissions": {"deny": ["edit_file:secrets/**"], "ask": ["shell:git push *"]}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/local-settings.json",
+        r#"{"permissions": {"deny": ["write_file"]}}"#,
+    );
+    let settings = scratch.find().settings(true, Vec::new());
+    assert_eq!(
+        settings.limits(),
+        Limits {
+            file: 1000,
+            total: 5000
+        }
+    );
+    assert_eq!(
+        settings.get("instructions.max_file_bytes").unwrap().layer,
+        Layer::User
+    );
+    assert_eq!(
+        settings.get("instructions.max_total_bytes").unwrap().layer,
+        Layer::Project
+    );
+    assert_eq!(
+        rules(&settings),
+        [
+            ("allow", "shell:cargo test *".into(), Layer::User),
+            ("ask", "shell:git push *".into(), Layer::Project),
+            ("deny", "shell:rm *".into(), Layer::User),
+            ("deny", "edit_file:secrets/**".into(), Layer::Project),
+            ("deny", "write_file".into(), Layer::Local),
+        ]
+    );
+    assert_eq!(settings.rules().len(), 5);
+    let deny = settings.all("permissions.deny");
+    assert_eq!(deny[2].file.as_deref(), Some(".axio/local-settings.json"));
+}
+
+#[test]
+fn the_home_folder_is_never_treated_as_a_project() {
+    let scratch = Scratch::new();
+    for name in [
+        "project-settings.json",
+        "local-settings.json",
+        "settings.json",
+    ] {
+        scratch.put(&format!("home/.axio/{name}"), r#"{"model": "home-model"}"#);
+    }
+    let places = scratch.places();
+    let found = Found::find(&scratch.path("home"), &places);
+    assert_eq!(found.folder, None);
+    assert!(found.project.is_empty());
+    assert!(found.notices().is_empty(), "{:?}", found.notices());
+    assert!(found.settings(true, Vec::new()).model().is_none());
+    // Nor is it when it holds the repository a folder belongs to.
+    fs::create_dir(scratch.path("home/.git")).unwrap();
+    let found = scratch.find();
+    assert_eq!(found.folder, None);
+    assert!(found.project.is_empty());
+}
+
+// ---- Safe keys and trust --------------------------------------------------
+
+#[test]
+fn a_project_cannot_set_user_only_keys_and_one_notice_names_them() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{"permissions": {"allow": ["read_file"]}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"permissions": {"allow": ["shell"], "deny": ["shell:rm *"]}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/local-settings.json",
+        r#"{"permissions": {"allow": ["edit_file"]}}"#,
+    );
+    let found = scratch.find();
+    let notices = found.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let notice = &notices[0];
+    assert!(notice.contains("permissions.allow"), "{notice}");
+    assert!(notice.contains(".axio/project-settings.json"), "{notice}");
+    assert!(notice.contains(".axio/local-settings.json"), "{notice}");
+    let settings = found.settings(true, Vec::new());
+    assert_eq!(
+        rules(&settings),
+        [
+            ("allow", "read_file".into(), Layer::User),
+            ("deny", "shell:rm *".into(), Layer::Project)
+        ]
+    );
+}
+
+#[test]
+fn before_trust_project_settings_are_listed_but_not_applied() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "project-model", "permissions": {"deny": ["shell"]}}"#,
+    );
+    let found = scratch.find();
+    assert_eq!(found.folder.as_deref(), Some(scratch.work().as_path()));
+    let waiting: Vec<(&str, String)> = found
+        .waiting()
+        .map(|entry| (entry.key, entry.value.to_string()))
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            ("model", "\"project-model\"".into()),
+            ("permissions.deny", "\"shell\"".into())
+        ]
+    );
+    let untrusted = found.settings(false, Vec::new());
+    assert!(untrusted.model().is_none());
+    assert!(untrusted.rules().is_empty());
+    let trusted = found.settings(true, Vec::new());
+    assert_eq!(trusted.model().unwrap().value, "project-model");
+    assert_eq!(trusted.rules().len(), 1);
+}
+
+/// Every kind of call, inside and outside the workspace.
+fn actions() -> Vec<(&'static str, Action<'static>)> {
+    let inside = Target {
+        absolute: "/work/src/main.rs",
+        relative: Some("src/main.rs"),
+    };
+    let secret = Target {
+        absolute: "/work/secrets/key",
+        relative: Some("secrets/key"),
+    };
+    let outside = Target {
+        absolute: "/etc/hosts",
+        relative: None,
+    };
+    let command = |line| Action::Command {
+        line,
+        syntax: Syntax::Posix,
+    };
+    let mut actions = Vec::new();
+    for target in [inside, secret, outside] {
+        actions.push(("read_file", Action::Read(target)));
+        for tool in ["edit_file", "write_file"] {
+            actions.push((tool, Action::Change(target)));
+        }
+    }
+    for line in [
+        "cargo test",
+        "git push origin",
+        "rm -rf build",
+        "ls && rm x",
+    ] {
+        actions.push(("shell", command(line)));
+    }
+    actions
+}
+
+#[test]
+fn project_rules_can_narrow_permissions_but_never_widen_them() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{"permissions": {"allow": ["edit_file", "shell:cargo *", "shell:git *"]}}"#,
+    );
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"permissions": {
+            "allow": ["shell", "write_file", "read_file:/**"],
+            "ask": ["shell:git push *"],
+            "deny": ["edit_file:secrets/**", "shell:rm *"]}}"#,
+    );
+    let found = scratch.find();
+    let user = Rules::new(found.settings(false, Vec::new()).rules());
+    let combined = Rules::new(found.settings(true, Vec::new()).rules());
+    for (tool, action) in actions() {
+        let before = user.check(tool, action).decision;
+        let after = combined.check(tool, action).decision;
+        assert!(
+            after >= before,
+            "{tool} {action:?}: {before:?} became {after:?}"
+        );
+    }
+    // The narrowing rules apply.
+    let secret = Target {
+        absolute: "/work/secrets/key",
+        relative: Some("secrets/key"),
+    };
+    assert_eq!(
+        combined.check("edit_file", Action::Change(secret)).decision,
+        Decision::Deny
+    );
+    let push = Action::Command {
+        line: "git push origin",
+        syntax: Syntax::Posix,
+    };
+    assert_eq!(user.check("shell", push).decision, Decision::Allow);
+    assert_eq!(combined.check("shell", push).decision, Decision::Ask);
+}
+
+// ---- The schema -----------------------------------------------------------
+
+#[test]
+fn unknown_keys_name_the_closest_setting_with_their_file_and_line() {
+    let file = File::parse(
+        "{\n  \"modle\": \"x\",\n  \"permissions\": {\n    \"deni\": [\"shell\"]\n  },\n  \"permission\": {}\n}\n",
+        "user-settings.json",
+        Layer::User,
+    );
+    assert!(file.entries.is_empty());
+    assert_eq!(file.problems.len(), 3, "{:?}", file.problems);
+    let [model, deny, group] = &file.problems[..] else {
+        unreachable!()
+    };
+    for (problem, key, line, closest) in [
+        (model, "modle", "line 2", "model"),
+        (deny, "permissions.deni", "line 4", "permissions.deny"),
+        (group, "permission", "line 6", "permissions"),
+    ] {
+        assert!(problem.contains(&format!("{key} ")), "{problem}");
+        assert!(
+            problem.contains(&format!("user-settings.json, {line}")),
+            "{problem}"
+        );
+        assert!(
+            problem.ends_with(&format!("the closest is {closest}.")),
+            "{problem}"
+        );
+    }
+}
+
+#[test]
+fn invalid_values_are_reported_and_the_layer_below_applies() {
+    let file = File::parse(
+        r#"{"model": "two words",
+            "instructions": {"max_file_bytes": 0, "max_total_bytes": 4096},
+            "permissions": {"deny": ["shell:", 5, "browser", "edit_file"], "ask": "shell"}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    let kept: Vec<(&str, String)> = file
+        .entries
+        .iter()
+        .map(|entry| (entry.key, entry.value.to_string()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("instructions.max_total_bytes", "4096".into()),
+            ("permissions.deny", "\"edit_file\"".into())
+        ]
+    );
+    assert_eq!(file.problems.len(), 6, "{:?}", file.problems);
+    for problem in &file.problems {
+        assert!(problem.starts_with("Ignored "), "{problem}");
+        // A rejected value is not repeated.
+        assert!(!problem.contains("two words"), "{problem}");
+    }
+    let settings = Settings::new(file.entries);
+    assert_eq!(settings.limits().file, Limits::default().file);
+    assert!(settings.model().is_none());
+
+    for (text, problem) in [
+        ("{", "not valid JSON"),
+        ("[]", "a JSON object"),
+        (r#"{"permissions": []}"#, "permissions"),
+    ] {
+        let file = File::parse(text, "user-settings.json", Layer::User);
+        assert!(file.entries.is_empty());
+        assert_eq!(file.problems.len(), 1, "{text}: {:?}", file.problems);
+        assert!(file.problems[0].contains(problem), "{:?}", file.problems);
+    }
+}
+
+#[test]
+fn rules_and_models_are_checked_the_same_way_everywhere() {
+    assert!(rule(Decision::Allow, "shell:cargo test *").is_ok());
+    assert_eq!(
+        rule(Decision::Deny, "browser").unwrap_err(),
+        "the tool must be read_file, edit_file, write_file or shell"
+    );
+    assert!(rule(Decision::Ask, "shell:").is_err());
+    for (id, valid) in [
+        ("gpt-test", true),
+        ("anthropic:claude-test", true),
+        ("openai:gpt-test", true),
+        ("anthropic:", false),
+        ("", false),
+        ("two words", false),
+    ] {
+        assert_eq!(super::valid_model(id), valid, "{id}");
+    }
+    assert!(super::valid_model(&"m".repeat(256)));
+    assert!(!super::valid_model(&"m".repeat(257)));
+}
+
+#[test]
+fn an_earlier_release_settings_file_is_noticed_but_never_read() {
+    let scratch = Scratch::new();
+    scratch.put("home/work/.axio/settings.json", "not json at all");
+    let found = scratch.find();
+    let notices = found.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(".axio/settings.json"), "{}", notices[0]);
+    assert!(
+        notices[0].contains("project-settings.json"),
+        "{}",
+        notices[0]
+    );
+    assert!(found.project.is_empty());
+    assert!(found.waiting().next().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_files_must_be_regular_files_inside_the_project() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    scratch.put("outside/settings.json", r#"{"model": "linked"}"#);
+    fs::create_dir_all(scratch.path("home/work/.axio")).unwrap();
+    symlink(
+        scratch.path("outside/settings.json"),
+        scratch.path("home/work/.axio/project-settings.json"),
+    )
+    .unwrap();
+    let found = scratch.find();
+    assert!(found.waiting().next().is_none());
+    let notices = found.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("symbolic link"), "{}", notices[0]);
+
+    // A linked .axio folder is not read either.
+    fs::remove_dir_all(scratch.path("home/work/.axio")).unwrap();
+    scratch.put("outside/project-settings.json", r#"{"model": "linked"}"#);
+    symlink(scratch.path("outside"), scratch.path("home/work/.axio")).unwrap();
+    let found = scratch.find();
+    assert!(found.waiting().next().is_none());
+    assert_eq!(found.notices().len(), 1, "{:?}", found.notices());
+
+    // The user's own file may be a link, as dotfile managers make them.
+    fs::create_dir_all(scratch.path("config")).unwrap();
+    symlink(
+        scratch.path("outside/settings.json"),
+        scratch.path("config/user-settings.json"),
+    )
+    .unwrap();
+    let settings = scratch.find().settings(false, Vec::new());
+    assert_eq!(settings.model().unwrap().value, "linked");
+}
+
+#[test]
+fn files_are_named_as_people_read_them() {
+    let scratch = Scratch::new();
+    scratch.put("config/user-settings.json", r#"{"model": "a"}"#);
+    let found = scratch.find();
+    let user = found.user.as_ref().unwrap();
+    assert!(user.name.ends_with("user-settings.json"), "{}", user.name);
+    // Inside home, the user's file is named under ~.
+    let places = Places {
+        config: Some(scratch.path("home/.config/axio")),
+        ..scratch.places()
+    };
+    scratch.put("home/.config/axio/user-settings.json", r#"{"model": "a"}"#);
+    let found = Found::find(&scratch.work(), &places);
+    assert_eq!(
+        found.user.unwrap().name,
+        "~/.config/axio/user-settings.json"
+    );
+    // A project file above the working directory is named from it.
+    fs::create_dir(scratch.path("home/work/.git")).unwrap();
+    scratch.put("home/work/.axio/project-settings.json", r#"{"model": "b"}"#);
+    fs::create_dir_all(scratch.path("home/work/src/inner")).unwrap();
+    let found = Found::find(&scratch.path("home/work/src/inner"), &places);
+    assert_eq!(found.project[0].name, "../../.axio/project-settings.json");
+}
+
+// ---- Trust ----------------------------------------------------------------
+
+#[test]
+fn trust_is_recorded_per_folder_in_the_data_folder() {
+    let scratch = Scratch::new();
+    let trust = Trust::new(&scratch.path("data"));
+    assert_eq!(trust.path(), scratch.path("data/trusted-folders.json"));
+    let (one, two) = (scratch.work(), scratch.path("home"));
+    assert_eq!(trust.get(&one).unwrap(), None);
+    assert!(!scratch.path("data").exists(), "reading creates nothing");
+    trust.set(&one, true).unwrap();
+    trust.set(&two, false).unwrap();
+    assert_eq!(trust.get(&one).unwrap(), Some(true));
+    assert_eq!(trust.get(&two).unwrap(), Some(false));
+    // A decision applies to its own folder only.
+    assert_eq!(trust.get(&one.join("src")).unwrap(), None);
+    trust.set(&one, false).unwrap();
+    assert_eq!(trust.get(&one).unwrap(), Some(false));
+    let record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(trust.path()).unwrap()).unwrap();
+    assert_eq!(record["format"], 1);
+    assert_eq!(record["folders"][one.to_str().unwrap()]["trusted"], false);
+    // Nothing is left beside the record but its lock.
+    let mut names: Vec<String> = fs::read_dir(scratch.path("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["trusted-folders.json", "trusted-folders.lock"]);
+}
+
+#[test]
+fn a_trust_record_that_does_not_parse_is_refused_and_left_alone() {
+    let scratch = Scratch::new();
+    scratch.put("data/trusted-folders.json", "{\"folders\": ");
+    let trust = Trust::new(&scratch.path("data"));
+    assert!(trust.get(&scratch.work()).is_err());
+    assert!(trust.set(&scratch.work(), true).is_err());
+    assert_eq!(fs::read_to_string(trust.path()).unwrap(), "{\"folders\": ");
+}
+
+#[test]
+fn concurrent_trust_decisions_all_persist() {
+    let scratch = Scratch::new();
+    let folders: Vec<PathBuf> = (0..8)
+        .map(|index| scratch.path(&format!("folder-{index}")))
+        .collect();
+    std::thread::scope(|scope| {
+        for folder in &folders {
+            let data = scratch.path("data");
+            scope.spawn(move || Trust::new(&data).set(folder, true).unwrap());
+        }
+    });
+    let trust = Trust::new(&scratch.path("data"));
+    for folder in &folders {
+        assert_eq!(trust.get(folder).unwrap(), Some(true), "{folder:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_trust_record_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let trust = Trust::new(&scratch.path("data/nested"));
+    trust.set(&scratch.work(), true).unwrap();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&scratch.path("data/nested")), 0o700);
+    assert_eq!(mode(trust.path()), 0o600);
+}

@@ -183,16 +183,19 @@ and the session records behind the model input are in
      first and listed.
   3. A changed cap takes effect in the next session.
 - **Verification.** Unit test; scripted provider fixture.
-- **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
-  hold for instruction files, with 32 KiB per file and 64 KiB in total.
-  A cut file is marked for the model and reported on stderr or as a
-  notice, and files left out at the total are listed. Skills and tool
-  declarations have no caps yet, and caps cannot be changed until
-  settings exist (statement 3). Evidence:
+- **Stage.** 07 · **Status.** Partially implemented: every statement
+  holds for instruction files, with 32 KiB per file and 64 KiB in total
+  by default. A cut file is marked for the model and reported on stderr
+  or as a notice, and files left out at the total are listed. The caps
+  are the settings `instructions.max_file_bytes` and
+  `instructions.max_total_bytes`, read when a session or run starts;
+  there is no flag for them. Skills and tool declarations have no caps
+  yet. Evidence:
   `crates/axio-runtime/src/instructions/tests.rs`
   `a_file_over_its_limit_is_cut_and_marked` and
   `the_total_limit_drops_files_farthest_from_the_work_first`;
-  `tests/cli.rs` `instruction_files_reach_the_model_and_are_listed` ·
+  `tests/cli.rs` `instruction_files_reach_the_model_and_are_listed`;
+  `tests/cli/settings.rs` `instruction_limits_come_from_settings` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-008 · Link policy for instruction files

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 mod fault;
 mod format;
 mod history;
-mod storage;
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -45,9 +45,7 @@ use storage::Access;
 /// higher version opens read-only.
 pub const FORMAT: u32 = 1;
 
-/// The environment variable that moves all of Axio's user data into one
-/// directory. A working name.
-pub const DIR_VARIABLE: &str = "AXIO_DIR";
+pub use crate::places::DIR_VARIABLE;
 
 /// The first record of every log.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

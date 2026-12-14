@@ -1,0 +1,648 @@
+//! Settings: one schema, files in layers, and trust for a project's files.
+//!
+//! Settings combine from lowest to highest: built-in defaults, the user's
+//! file, the project's shared file, its local untracked overrides, the
+//! environment and command-line flags ([`Layer`]). The highest layer's
+//! value of a setting applies. Objects merge key by key, and rule lists
+//! combine, each entry keeping the layer it came from.
+//!
+//! [`Found::find`] reads the user's file from the configuration folder and
+//! the project's files from `.axio/` in the project folder, which is never
+//! the home folder. The schema says which settings exist and which a
+//! project may set: none that could widen what Axio may do. A project's
+//! files apply only once the user trusts its folder, and [`Trust`] keeps
+//! those decisions in the data folder, outside every repository. The file
+//! names are working names.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path};
+
+use axio_core::permission::{Decision, Rule};
+use serde_json::Value;
+
+use crate::instructions::Limits;
+use crate::places::Places;
+use crate::{files, shell};
+
+#[cfg(test)]
+mod tests;
+mod trust;
+
+pub use trust::{TRUST_FILE, Trust};
+
+/// The user's settings, in the configuration folder.
+pub const USER_FILE: &str = "user-settings.json";
+/// The folder of a project's settings.
+pub const PROJECT_FOLDER: &str = ".axio";
+/// A project's shared settings, inside [`PROJECT_FOLDER`].
+pub const PROJECT_FILE: &str = "project-settings.json";
+/// A project's local, untracked overrides, beside [`PROJECT_FILE`].
+pub const LOCAL_FILE: &str = "local-settings.json";
+/// An earlier release's project settings, which are never read.
+const EARLIER_FILE: &str = "settings.json";
+
+/// The most bytes a settings file may hold.
+const FILE_LIMIT: u64 = 256 * 1024;
+/// The largest instruction limit a setting may choose.
+const BYTES_LIMIT: u64 = 1024 * 1024;
+/// The longest model id, without its provider prefix.
+pub const MODEL_LIMIT: usize = 256;
+/// The tools a rule may name.
+pub const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
+
+/// Where a value comes from, lowest first. A higher layer wins.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Layer {
+    Default,
+    User,
+    Project,
+    Local,
+    Environment,
+    Flag,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Model,
+    Rules(Decision),
+    Bytes,
+}
+
+struct Key {
+    name: &'static str,
+    kind: Kind,
+    /// Whether a project may set it. Settings that could widen what Axio
+    /// may do are the user's alone.
+    shared: bool,
+}
+
+const MODEL: &str = "model";
+const FILE_BYTES: &str = "instructions.max_file_bytes";
+const TOTAL_BYTES: &str = "instructions.max_total_bytes";
+
+/// Every setting there is. Approval rules that allow are the user's
+/// alone; those that ask or deny only narrow what Axio may do.
+const SCHEMA: [Key; 6] = [
+    Key {
+        name: MODEL,
+        kind: Kind::Model,
+        shared: true,
+    },
+    Key {
+        name: "permissions.allow",
+        kind: Kind::Rules(Decision::Allow),
+        shared: false,
+    },
+    Key {
+        name: "permissions.ask",
+        kind: Kind::Rules(Decision::Ask),
+        shared: true,
+    },
+    Key {
+        name: "permissions.deny",
+        kind: Kind::Rules(Decision::Deny),
+        shared: true,
+    },
+    Key {
+        name: FILE_BYTES,
+        kind: Kind::Bytes,
+        shared: true,
+    },
+    Key {
+        name: TOTAL_BYTES,
+        kind: Kind::Bytes,
+        shared: true,
+    },
+];
+
+fn schema(name: &str) -> Option<&'static Key> {
+    SCHEMA.iter().find(|key| key.name == name)
+}
+
+/// The first setting inside `name` when it names an object of settings.
+fn group(name: &str) -> Option<&'static str> {
+    SCHEMA.iter().map(|key| key.name).find(|key| {
+        key.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+/// Checks a rule as a flag or a file writes it: `TOOL` or `TOOL:PATTERN`
+/// for one of the [`TOOLS`].
+pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
+    let rule = Rule::parse(decision, text)?;
+    if !TOOLS.contains(&rule.tool()) {
+        return Err("the tool must be read_file, edit_file, write_file or shell".into());
+    }
+    Ok(rule)
+}
+
+/// Whether `id`, after an optional `anthropic:` or `openai:` prefix, is 1
+/// to [`MODEL_LIMIT`] visible ASCII characters.
+pub fn valid_model(id: &str) -> bool {
+    let id = ["anthropic:", "openai:"]
+        .iter()
+        .find_map(|prefix| id.strip_prefix(prefix))
+        .unwrap_or(id);
+    !id.is_empty() && id.len() <= MODEL_LIMIT && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// One setting's value, or one entry of a rule list, and where it came
+/// from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub key: &'static str,
+    pub value: Value,
+    pub layer: Layer,
+    /// The file it came from, named as people read it.
+    pub file: Option<String>,
+}
+
+impl Entry {
+    /// A model chosen outside a file. Its form is checked where the
+    /// provider is chosen, so the error can name the flag or variable.
+    pub fn model(id: &str, layer: Layer) -> Entry {
+        Entry {
+            key: MODEL,
+            value: id.into(),
+            layer,
+            file: None,
+        }
+    }
+
+    /// A rule given outside a file, already checked with [`rule`].
+    pub fn rule(decision: Decision, text: &str, layer: Layer) -> Entry {
+        let key = SCHEMA
+            .iter()
+            .find(|key| matches!(key.kind, Kind::Rules(kind) if kind == decision))
+            .expect("a list for every decision");
+        Entry {
+            key: key.name,
+            value: text.into(),
+            layer,
+            file: None,
+        }
+    }
+}
+
+/// A settings file, checked against the schema.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    /// The file's name as people read it.
+    pub name: String,
+    pub layer: Layer,
+    /// The values the file sets that its layer may set.
+    pub entries: Vec<Entry>,
+    /// Settings this project file sets that only the user may set.
+    pub user_only: Vec<&'static str>,
+    /// One line for each part of the file that was ignored, and why.
+    pub problems: Vec<String>,
+}
+
+impl File {
+    fn new(name: &str, layer: Layer) -> File {
+        File {
+            name: name.into(),
+            layer,
+            entries: Vec::new(),
+            user_only: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    /// Checks the text of a file at `layer`. An unknown key, or an invalid
+    /// value, is left out with a problem naming its line, so the layer
+    /// below applies.
+    pub fn parse(text: &str, name: &str, layer: Layer) -> File {
+        let mut file = File::new(name, layer);
+        let top = match serde_json::from_str(text) {
+            Ok(Value::Object(top)) => top,
+            Ok(_) => {
+                file.problems.push(format!(
+                    "Ignored {name}: settings are a JSON object, with a key for each setting."
+                ));
+                return file;
+            }
+            Err(error) => {
+                file.problems
+                    .push(format!("Ignored {name}: it is not valid JSON: {error}."));
+                return file;
+            }
+        };
+        let lines = lines(text);
+        let mut problems = Vec::new();
+        for (key, value) in top {
+            match value {
+                Value::Object(inner) if group(&key).is_some() => {
+                    for (leaf, value) in inner {
+                        file.set(format!("{key}.{leaf}"), value, &lines, &mut problems);
+                    }
+                }
+                value => file.set(key, value, &lines, &mut problems),
+            }
+        }
+        problems.sort_by_key(|(line, _)| *line);
+        file.problems = problems.into_iter().map(|(_, problem)| problem).collect();
+        file
+    }
+
+    fn set(
+        &mut self,
+        name: String,
+        value: Value,
+        lines: &[(String, usize)],
+        problems: &mut Vec<(usize, String)>,
+    ) {
+        let line = lines
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == name)
+            .map_or(0, |(_, line)| *line);
+        let place = match line {
+            0 => self.name.clone(),
+            line => format!("{}, line {line}", self.name),
+        };
+        let mut problem = |why: String| problems.push((line, format!("Ignored {why}.")));
+        let Some(key) = schema(&name) else {
+            match group(&name) {
+                Some(first) => problem(format!(
+                    "{name} in {place}: it is an object of settings, such as {first}"
+                )),
+                None => problem(format!(
+                    "{name} in {place}: there is no such setting; the closest is {}",
+                    closest(&name)
+                )),
+            }
+            return;
+        };
+        if self.layer >= Layer::Project && !key.shared {
+            self.user_only.push(key.name);
+            return;
+        }
+        let mut keep = |value: Value| {
+            self.entries.push(Entry {
+                key: key.name,
+                value,
+                layer: self.layer,
+                file: Some(self.name.clone()),
+            })
+        };
+        match key.kind {
+            Kind::Model if value.as_str().is_some_and(valid_model) => keep(value),
+            Kind::Model => problem(format!(
+                "{name} in {place}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters, \
+                 after an optional anthropic: or openai: prefix"
+            )),
+            Kind::Bytes
+                if value
+                    .as_u64()
+                    .is_some_and(|n| (1..=BYTES_LIMIT).contains(&n)) =>
+            {
+                keep(value);
+            }
+            Kind::Bytes => problem(format!(
+                "{name} in {place}: it is a whole number of bytes from 1 to 1,048,576"
+            )),
+            Kind::Rules(decision) => {
+                let Value::Array(items) = value else {
+                    problem(format!(
+                        "{name} in {place}: it is a list of rules, such as [\"shell:cargo test *\"]"
+                    ));
+                    return;
+                };
+                for item in items {
+                    let checked = match item.as_str() {
+                        Some(text) => rule(decision, text).map(|_| ()),
+                        None => Err("a rule is text, such as \"edit_file:src/**\"".into()),
+                    };
+                    match checked {
+                        Ok(()) => keep(item),
+                        Err(why) => problem(format!("a rule in {name} in {place}: {why}")),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The setting or group whose name is closest to `name`, by edit
+/// distance over the whole name or its last part.
+fn closest(name: &str) -> &'static str {
+    let last = |name: &str| name.rsplit('.').next().unwrap_or("").to_owned();
+    let groups = SCHEMA
+        .iter()
+        .filter_map(|key| key.name.split_once('.').map(|(group, _)| group));
+    let candidates = SCHEMA.iter().map(|key| key.name).chain(groups);
+    candidates
+        .min_by_key(|candidate| {
+            distance(name, candidate).min(distance(&last(name), &last(candidate)))
+        })
+        .unwrap_or(MODEL)
+}
+
+/// The Levenshtein distance between two names.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != y))
+                .min(row[j] + 1)
+                .min(above + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// The line of each key of an object nested at most two deep, by its
+/// dotted name. The text has already parsed as JSON.
+fn lines(text: &str) -> Vec<(String, usize)> {
+    // Each open container: whether it is an object, its latest key and
+    // whether a key comes next.
+    let mut stack: Vec<(bool, Option<String>, bool)> = Vec::new();
+    let mut found = Vec::new();
+    let mut line = 1;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => line += 1,
+            '{' => stack.push((true, None, true)),
+            '[' => stack.push((false, None, false)),
+            '}' | ']' => {
+                stack.pop();
+            }
+            ',' | ':' => {
+                if let Some(top) = stack.last_mut() {
+                    top.2 = top.0 && c == ',';
+                }
+            }
+            '"' => {
+                let mut text = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => text.extend(chars.next()),
+                        c => text.push(c),
+                    }
+                }
+                let Some(top) = stack.last_mut().filter(|top| top.0 && top.2) else {
+                    continue;
+                };
+                top.1 = Some(text);
+                if stack.len() <= 2 && stack.iter().all(|frame| frame.0) {
+                    let names: Vec<&str> = stack
+                        .iter()
+                        .filter_map(|frame| frame.1.as_deref())
+                        .collect();
+                    found.push((names.join("."), line));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Reads the settings file at `path`, or returns `None` when there is
+/// none. A project's file must be a regular file inside it; the user's may
+/// be a link to one.
+fn read(path: &Path, name: String, layer: Layer) -> Option<File> {
+    let metadata = if layer >= Layer::Project {
+        fs::symlink_metadata(path)
+    } else {
+        fs::metadata(path)
+    };
+    let text = match metadata {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => Err("it could not be read"),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("it is a symbolic link, which a project's settings file may not be")
+        }
+        Ok(metadata) if !metadata.is_file() => Err("it is not a regular file"),
+        Ok(metadata) if metadata.len() > FILE_LIMIT => Err("it is larger than 256 KiB"),
+        Ok(_) => {
+            let mut text = String::new();
+            fs::File::open(path)
+                .and_then(|file| file.take(FILE_LIMIT).read_to_string(&mut text))
+                .map(|_| text)
+                .map_err(|_| "it could not be read as UTF-8 text")
+        }
+    };
+    Some(match text {
+        Ok(text) => File::parse(&text, &name, layer),
+        Err(why) => {
+            let mut file = File::new(&name, layer);
+            file.problems.push(format!("Ignored {name}: {why}."));
+            file
+        }
+    })
+}
+
+/// The settings files for a working directory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub user: Option<File>,
+    /// The project folder, canonical, or `None` in the home folder.
+    pub folder: Option<std::path::PathBuf>,
+    /// The project's shared file, then its local overrides, those that
+    /// exist.
+    pub project: Vec<File>,
+    /// Notices about the project's settings folder itself.
+    notes: Vec<String>,
+}
+
+impl Found {
+    /// Reads the user's file and the project's files for `workspace`, a
+    /// canonical path. An earlier release's `.axio/settings.json` is
+    /// noticed and never read.
+    pub fn find(workspace: &Path, places: &Places) -> Found {
+        let home = places
+            .home
+            .as_deref()
+            .and_then(|home| fs::canonicalize(home).ok());
+        let user = places.config.as_ref().and_then(|config| {
+            let shown = fs::canonicalize(config)
+                .unwrap_or_else(|_| config.clone())
+                .join(USER_FILE);
+            let name = match home
+                .as_deref()
+                .and_then(|home| shown.strip_prefix(home).ok())
+            {
+                Some(rest) => format!("~/{}", slashes(rest)),
+                None => shown.display().to_string(),
+            };
+            read(&config.join(USER_FILE), name, Layer::User)
+        });
+        let mut found = Found {
+            user,
+            folder: places.project(workspace),
+            project: Vec::new(),
+            notes: Vec::new(),
+        };
+        let Some(folder) = &found.folder else {
+            return found;
+        };
+        let depth = workspace.components().count() - folder.components().count();
+        let shown = format!("{}{PROJECT_FOLDER}", "../".repeat(depth));
+        let dir = folder.join(PROJECT_FOLDER);
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                found.notes.push(format!(
+                    "Ignored {shown}: it is a symbolic link, and a project's settings must be \
+                     inside the project."
+                ));
+                return found;
+            }
+            Ok(metadata) if metadata.is_dir() => {}
+            _ => return found,
+        }
+        if fs::symlink_metadata(dir.join(EARLIER_FILE)).is_ok() {
+            found.notes.push(format!(
+                "Ignored {shown}/{EARLIER_FILE}: it belongs to an earlier release of Axio, which \
+                 this version does not read. Project settings go in {shown}/{PROJECT_FILE}."
+            ));
+        }
+        for (file, layer) in [(PROJECT_FILE, Layer::Project), (LOCAL_FILE, Layer::Local)] {
+            let name = format!("{shown}/{file}");
+            found.project.extend(read(&dir.join(file), name, layer));
+        }
+        found
+    }
+
+    /// The settings from every file, the project's only when `trusted`,
+    /// below `more` from the environment and flags.
+    pub fn settings(&self, trusted: bool, more: impl IntoIterator<Item = Entry>) -> Settings {
+        let project = self.project.iter().filter(|_| trusted);
+        let files = self.user.iter().chain(project);
+        Settings::new(
+            files
+                .flat_map(|file| file.entries.iter().cloned())
+                .chain(more),
+        )
+    }
+
+    /// What trusting the folder would apply: every value its files set
+    /// that a project may set.
+    pub fn waiting(&self) -> impl Iterator<Item = &Entry> {
+        self.project.iter().flat_map(|file| file.entries.iter())
+    }
+
+    /// One line for each problem with the files, and one naming every
+    /// setting a project file sets that only the user may set.
+    pub fn notices(&self) -> Vec<String> {
+        let files = self.user.iter().chain(&self.project);
+        let mut notices: Vec<String> = self
+            .notes
+            .iter()
+            .chain(files.flat_map(|file| &file.problems))
+            .cloned()
+            .collect();
+        let user_only: Vec<String> = self
+            .project
+            .iter()
+            .flat_map(|file| {
+                file.user_only
+                    .iter()
+                    .map(move |key| format!("{key} in {}", file.name))
+            })
+            .collect();
+        if let Some((last, rest)) = user_only.split_last() {
+            let (named, these) = match rest {
+                [] => (last.clone(), "this"),
+                rest => (format!("{} and {last}", rest.join(", ")), "these"),
+            };
+            notices.push(format!(
+                "Ignored {named}: only your user settings may set {these}, so a project cannot \
+                 widen what Axio may do."
+            ));
+        }
+        notices
+    }
+}
+
+/// Settings combined from their layers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Every value, lowest layer first.
+    entries: Vec<Entry>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::new([])
+    }
+}
+
+impl Settings {
+    /// Combines values from any layers with the built-in defaults. Within
+    /// a layer, a later value wins.
+    pub fn new(entries: impl IntoIterator<Item = Entry>) -> Settings {
+        let limits = Limits::default();
+        let defaults =
+            [(FILE_BYTES, limits.file), (TOTAL_BYTES, limits.total)].map(|(key, bytes)| Entry {
+                key,
+                value: bytes.into(),
+                layer: Layer::Default,
+                file: None,
+            });
+        let mut entries: Vec<Entry> = defaults.into_iter().chain(entries).collect();
+        entries.sort_by_key(|entry| entry.layer);
+        Settings { entries }
+    }
+
+    /// The value that applies: the one from the highest layer.
+    pub fn get(&self, key: &str) -> Option<&Entry> {
+        self.entries.iter().rev().find(|entry| entry.key == key)
+    }
+
+    /// Every value of a list, lowest layer first.
+    pub fn all(&self, key: &str) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.key == key)
+            .collect()
+    }
+
+    pub fn model(&self) -> Option<&Entry> {
+        self.get(MODEL)
+    }
+
+    /// The approval rules of every layer. Their order does not matter.
+    pub fn rules(&self) -> Vec<Rule> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match schema(entry.key)?.kind {
+                Kind::Rules(decision) => Rule::parse(decision, entry.value.as_str()?).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn limits(&self) -> Limits {
+        let bytes = |key| {
+            self.get(key)
+                .and_then(|entry| entry.value.as_u64())
+                .map_or(0, |bytes| bytes as usize)
+        };
+        Limits {
+            file: bytes(FILE_BYTES),
+            total: bytes(TOTAL_BYTES),
+        }
+    }
+}
+
+/// A relative path with `/` between folders, as people write it.
+fn slashes(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}

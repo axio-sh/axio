@@ -13,6 +13,8 @@ use serde_json::Value;
 mod interactive;
 #[path = "cli/resume.rs"]
 mod resume;
+#[path = "cli/settings.rs"]
+mod settings;
 
 /// A new child holds copies of this process's descriptors until it runs
 /// its program. Tests start children while holding this lock, so a test
@@ -173,10 +175,19 @@ impl Workspace {
         fs::read_to_string(self.0.join(name)).unwrap()
     }
 
-    /// The variables that name the home folder, set to the workspace's
-    /// root, so no instruction file in a real home is ever read.
-    fn home(&self) -> [(&'static str, &Path); 2] {
-        [("HOME", &self.0), ("USERPROFILE", &self.0)]
+    /// The variables that name the home folder and the platform's
+    /// configuration and data folders, set inside the workspace's root, so
+    /// no instruction, settings or trust file of a real user is ever read
+    /// or written, even by a test that unsets `AXIO_DIR`.
+    fn home(&self) -> [(&'static str, PathBuf); 6] {
+        [
+            ("HOME", self.0.clone()),
+            ("USERPROFILE", self.0.clone()),
+            ("XDG_CONFIG_HOME", self.0.join("config")),
+            ("XDG_DATA_HOME", self.0.join("local")),
+            ("APPDATA", self.0.join("config")),
+            ("LOCALAPPDATA", self.0.join("local")),
+        ]
     }
 }
 
@@ -201,9 +212,19 @@ const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
+    let mut command = axio_in(workspace, &[]);
+    command.arg("ask").args(args);
+    if let Some(script) = script {
+        command.env(SCRIPT, script);
+    }
+    command
+}
+
+/// `axio` in the workspace with no terminal and every variable that could
+/// reach a real user's files or keys replaced or removed.
+fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
     command
-        .arg("ask")
         .args(args)
         .current_dir(workspace.work())
         .env("AXIO_DIR", workspace.data())
@@ -218,9 +239,6 @@ fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> C
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(script) = script {
-        command.env(SCRIPT, script);
-    }
     command
 }
 

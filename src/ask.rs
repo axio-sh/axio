@@ -8,11 +8,12 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 
-use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
+use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
 use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
 use axio_runtime::files::{self, Files};
-use axio_runtime::instructions::Instructions;
+use axio_runtime::places::Places;
 use axio_runtime::session::{Store, Writer};
+use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Environment, Shell};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
@@ -22,9 +23,6 @@ use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
 mod json;
-
-/// The tools a rule may name.
-const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
 
 const SYNTAX: Syntax = if cfg!(windows) {
     Syntax::Cmd
@@ -41,8 +39,8 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 struct Options {
     help: bool,
     json: bool,
-    model: Option<String>,
-    rules: Vec<Rule>,
+    /// The model and rules the flags set: the highest settings layer.
+    flags: Vec<Entry>,
     session: Choice,
     prompt: Option<String>,
 }
@@ -52,8 +50,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut options = Options {
         help: false,
         json: false,
-        model: None,
-        rules: Vec::new(),
+        flags: Vec::new(),
         session: Choice::New,
         prompt: None,
     };
@@ -110,18 +107,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                 },
             };
             let Some(decision) = decision else {
-                options.model = Some(value);
+                options.flags.push(Entry::model(&value, Layer::Flag));
                 continue;
             };
-            let rule = Rule::parse(decision, &value)
+            settings::rule(decision, &value)
                 .map_err(|problem| format!("Invalid {flag} rule: {problem}."))?;
-            if !TOOLS.contains(&rule.tool()) {
-                return Err(format!(
-                    "Invalid {flag} rule: the tool must be read_file, edit_file, write_file \
-                     or shell."
-                ));
-            }
-            options.rules.push(rule);
+            options
+                .flags
+                .push(Entry::rule(decision, &value, Layer::Flag));
             continue;
         }
         if options.prompt.is_some() {
@@ -157,8 +150,26 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
-    // Nothing else is read or created until a model is set up.
-    let provider = match provider::choose(options.model.as_deref()) {
+    let places = match Places::from_env() {
+        Ok(places) => places,
+        Err(error) => return report(2, &format!("{error}.")),
+    };
+    let files = match std::env::current_dir().and_then(Files::new) {
+        Ok(files) => files,
+        Err(_) => return report(1, "Could not open the working directory."),
+    };
+    // Settings may name the model, so they are read first. A headless run
+    // never asks about trust: an untrusted folder's settings are listed
+    // and not applied. Nothing is created until a model is set up.
+    let loaded = crate::settings::load(files.root(), &places, options.flags);
+    let trusted = loaded.trusted();
+    let mut notices = loaded.notices.clone();
+    notices.extend(loaded.untrusted());
+    for notice in &notices {
+        stdio::diagnostic(notice);
+    }
+    let applied = loaded.settings(trusted);
+    let provider = match provider::choose(applied.model()) {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
@@ -173,10 +184,6 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 &format!("Could not find a folder for sessions: {error}."),
             );
         }
-    };
-    let files = match std::env::current_dir().and_then(Files::new) {
-        Ok(files) => files,
-        Err(_) => return report(1, "Could not open the working directory."),
     };
     let workspace = files.root().to_string_lossy().into_owned();
     let found = match session::find(&store, options.session, &workspace) {
@@ -239,11 +246,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
              run again."
         ));
     }
-    let loaded = context::load(files.root());
-    for warning in context::warnings(&loaded) {
+    let limits = applied.limits();
+    let found = context::load(files.root(), &places, limits);
+    for warning in context::warnings(&found, limits) {
         stdio::diagnostic(&warning);
     }
-    let listing = context::listing(&loaded);
+    // Written after `turn.started`.
+    let mut listed = Vec::new();
+    if !notices.is_empty() || loaded.found.waiting().next().is_some() {
+        listed.push(json::settings(&notices, trusted, loaded.found.waiting()));
+    }
+    if !found.files.is_empty() || !found.skipped.is_empty() {
+        listed.push(json::instructions(&found));
+    }
+    let listing = context::listing(&found);
     if !listing.is_empty()
         && let Err(error) = session.instructions(&listing)
     {
@@ -257,14 +273,19 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let run = Run {
-        rules: Rules::new(options.rules),
+        rules: Rules::new(applied.rules()),
         shell: Shell::new(files.root(), Environment::inherit(&[])),
         files,
         runtime,
         provider: provider.session(session.id()),
         history: branch.history,
     };
-    run.execute(turn, &token, &prompt, &loaded, options.json, session)
+    let instructions = context::instructions(&found);
+    let output = Output {
+        json: options.json,
+        listed,
+    };
+    run.execute(turn, &token, &prompt, &instructions, output, session)
 }
 
 struct Run {
@@ -276,6 +297,13 @@ struct Run {
     /// The conversation a continued session holds, with its compactions
     /// applied.
     history: History,
+}
+
+/// How the run reports: as text, or as JSON events starting with `listed`
+/// after `turn.started`.
+struct Output {
+    json: bool,
+    listed: Vec<Value>,
 }
 
 /// A call the rules did not let run.
@@ -296,8 +324,9 @@ struct Called {
 /// executor.
 struct Host<'t> {
     json: bool,
-    /// The `instructions` event, written after `turn.started`.
-    listed: Option<Value>,
+    /// The `settings` and `instructions` events, written after
+    /// `turn.started`.
+    listed: Vec<Value>,
     out: Out<'t>,
     session: Writer,
     session_error: Option<String>,
@@ -314,14 +343,14 @@ impl Run {
         turn: Turn,
         token: &StopToken,
         prompt: &str,
-        found: &Instructions,
-        json: bool,
+        instructions: &str,
+        output: Output,
         session: Writer,
     ) -> u8 {
+        let json = output.json;
         let host = RefCell::new(Host {
             json,
-            listed: (!found.files.is_empty() || !found.skipped.is_empty())
-                .then(|| json::instructions(found)),
+            listed: output.listed,
             out: Out {
                 token,
                 hold: json,
@@ -338,9 +367,8 @@ impl Run {
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
-        let instructions = context::instructions(found);
         let prompt = Prompt {
-            instructions: &instructions,
+            instructions,
             history: self.history.entries(),
             text: prompt,
         };
@@ -590,10 +618,10 @@ impl Host<'_> {
                 Some(value) => self.out.line(&value),
                 None => Ok(()),
             };
-            if matches!(event, Event::TurnStarted)
-                && let Some(listed) = self.listed.take()
-            {
-                shown = shown.and_then(|()| self.out.line(&listed));
+            if matches!(event, Event::TurnStarted) {
+                for listed in std::mem::take(&mut self.listed) {
+                    shown = shown.and_then(|()| self.out.line(&listed));
+                }
             }
             shown
         } else {

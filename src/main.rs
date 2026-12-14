@@ -10,6 +10,7 @@ mod context;
 mod interactive;
 mod provider;
 mod session;
+mod settings;
 mod stdio;
 
 const HELP: &str = "Axio
@@ -26,6 +27,12 @@ to keep, summarises older work. Otherwise it shows this help.
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
 the repository root to the working directory.
+
+Settings are JSON files: user-settings.json in that same folder, then
+the project's .axio/project-settings.json and .axio/local-settings.json
+once you trust its folder, which axio asks about once. AXIO_MODEL and
+flags override them. A project's settings can choose the model and add
+ask and deny rules, but never allow rules.
 
 SESSION chooses the session to record into, for axio and axio ask:
   --continue       Continue the latest session in this folder

@@ -9,15 +9,15 @@ live is part of the open data-location decision under
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| CFG-001 | Layered settings with clear precedence | ✓ | 04 | Planned |
-| CFG-002 | Project settings limited to safe keys | ✓ | 07 | Planned |
+| CFG-001 | Layered settings with clear precedence | ✓ | 04 | Implemented |
+| CFG-002 | Project settings limited to safe keys | ✓ | 07 | Partially implemented |
 | CFG-003 | Relocatable user directory |  | 06 | Planned |
 | CFG-004 | Platform-conventional data locations |  | 06 | Planned |
 | CFG-005 | Environment variable overrides | ✓ | 04 | Partially implemented |
-| CFG-006 | Settings validation with suggestions | ✓ | 04 | Planned |
+| CFG-006 | Settings validation with suggestions | ✓ | 04 | Partially implemented |
 | CFG-007 | Published settings schema |  | 12 | Planned |
 | CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
-| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Planned |
+| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Partially implemented |
 | CFG-010 | Settings file permission hardening |  | 09 | Planned |
 | CFG-011 | Experimental feature switches |  | 13 | Deferred |
 | CFG-012 | Settings stored per session |  | 06 | Planned |
@@ -48,7 +48,23 @@ live is part of the open data-location decision under
   3. Running in the home folder reads no project settings from it.
   4. Help and version read no settings files.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 04 · **Status.** Implemented for the settings that exist:
+  the model, the allow, ask and deny rules and the two instruction
+  limits. The user file, the project file and its local overrides are
+  JSON with working names; `AXIO_MODEL` is the environment layer, and
+  `--model`, `--allow`, `--ask` and `--deny` are the flags. The project
+  is the repository root or the working directory, never the home
+  folder. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  `a_value_at_every_layer_gives_way_from_the_top_in_order`,
+  `files_the_environment_and_flags_layer_in_order`,
+  `objects_merge_key_by_key_and_rule_lists_combine_with_their_layer`
+  and `the_home_folder_is_never_treated_as_a_project`;
+  `crates/axio-runtime/src/places/tests.rs`
+  `the_project_is_the_repository_root_or_the_folder_but_never_home`;
+  `tests/cli/settings.rs` `help_and_version_read_no_settings_files`,
+  `the_model_comes_from_the_highest_layer_that_sets_it` and
+  `the_home_folder_is_never_a_project` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-002 · Project settings limited to safe keys
 
@@ -69,7 +85,22 @@ live is part of the open data-location decision under
   3. A project setting that would widen a permission has no effect; one
      that narrows it applies.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+- **Stage.** 07 · **Status.** Partially implemented: statements 2 and 3
+  hold, and statement 1 holds for approval rules that widen. A project's
+  `permissions.allow` is ignored with one notice naming each file that
+  sets it; its ask and deny rules only narrow, so they apply once the
+  folder is trusted. The permission mode and proxies are not settings
+  yet, so a project file that names them gets the unknown-key notice
+  and they have no effect. Endpoints and keys stay in the environment.
+  Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  `a_project_cannot_set_user_only_keys_and_one_notice_names_them`,
+  `before_trust_project_settings_are_listed_but_not_applied` and
+  `project_rules_can_narrow_permissions_but_never_widen_them`;
+  `tests/cli/settings.rs`
+  `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows`;
+  `tests/cli/interactive/trust.rs`
+  `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-003 · Relocatable user directory
 
@@ -132,9 +163,11 @@ live is part of the open data-location decision under
   prefix, and an `AXIO_OPENAI_ENDPOINT` or `AXIO_ANTHROPIC_ENDPOINT`
   the provider refuses each stop the run with exit code 2 and a message
   naming the variable and the expected form. Statement 1 holds for
-  `AXIO_MODEL`, which chooses the model for one process when no
-  `--model` flag does. The settings schema and its reference (statement
-  3) are later work. Evidence: `tests/cli.rs`
+  `AXIO_MODEL`, which chooses the model for one process over every
+  settings file when no `--model` flag does. A reference generated from
+  the settings schema (statement 3) is later work. Evidence:
+  `tests/cli/settings.rs`
+  `the_model_comes_from_the_highest_layer_that_sets_it`; `tests/cli.rs`
   `invalid_settings_from_the_environment_exit_2_and_name_the_variable`,
   `invalid_provider_settings_exit_2_and_name_the_setting`,
   `an_anthropic_model_needs_its_own_key_and_valid_settings` and
@@ -158,7 +191,19 @@ live is part of the open data-location decision under
   4. Format migrations change only files Axio wrote and keep a backup;
      otherwise Axio reports the change needed.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
+  hold for the user file, the project file and its local overrides. One
+  schema checks every file, variable and flag. An unknown key names its
+  file, line and closest setting; an invalid value or rule is reported
+  without repeating it, and the layer below applies. No key has been
+  retired and no format has changed, so statements 3 and 4 are later
+  work. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  `unknown_keys_name_the_closest_setting_with_their_file_and_line`,
+  `invalid_values_are_reported_and_the_layer_below_applies` and
+  `rules_and_models_are_checked_the_same_way_everywhere`;
+  `tests/cli/settings.rs`
+  `a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-007 · Published settings schema
 
@@ -211,7 +256,18 @@ live is part of the open data-location decision under
   3. New files are 0600 in a 0700 directory on Unix.
   4. A file that does not parse is left untouched and reported.
 - **Verification.** Unit test
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 07 · **Status.** Partially implemented: statements 1, 3 and
+  4 hold for the trust record, the only file Axio writes so far. Eight
+  writers, each with its own lock handle, record different folders at
+  once and every decision persists. The record is 0600 in a 0700
+  folder on Unix, and one that does not parse is left untouched and
+  reported. Writes go through a synced temporary file and a rename, but
+  no test interrupts one yet (statement 2). Settings and credential
+  writes are later work. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  `concurrent_trust_decisions_all_persist`,
+  `the_trust_record_is_private` and
+  `a_trust_record_that_does_not_parse_is_refused_and_left_alone` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-010 · Settings file permission hardening
 
