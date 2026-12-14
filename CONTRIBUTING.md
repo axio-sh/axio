@@ -71,9 +71,12 @@ git worktree add --no-track -b fix-help ../axio-fix-help origin/main
 ```
 
 A new worktree needs no setup. Let the tool that created it handle
-cleanup. For a manual worktree, follow the [merge checks](#merging)
-and confirm no one is using it and no local work remains, including
-ignored files, before running `git worktree remove ../axio-fix-help`.
+cleanup. After the pull request merges, run `cargo clean` in its
+worktree: ignored build output counts as local files and can stop the
+tool from removing the worktree. For a manual worktree, follow the
+[merge checks](#merging) and confirm no one is using it and no local
+work remains, including ignored files, before running
+`git worktree remove ../axio-fix-help`.
 
 ### Local checks
 
