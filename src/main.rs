@@ -18,9 +18,10 @@ Usage: axio [SESSION] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. /branch goes back to before
-an earlier prompt to revise it. /compact, with an optional note on what
-to keep, summarises older work. Otherwise it shows this help.
+the turn, and Ctrl+D or Ctrl+C twice exits. /resume lists this folder's
+other sessions to continue one. /branch goes back to before an earlier
+prompt to revise it. /compact, with an optional note on what to keep,
+summarises older work. Otherwise it shows this help.
 
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from

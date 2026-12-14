@@ -50,7 +50,8 @@ settings can choose one of these models but cannot define an endpoint.
 Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
-stops the turn, and Ctrl+D or Ctrl+C twice exits. `/branch` goes back to
+stops the turn, and Ctrl+D or Ctrl+C twice exits. `/resume` lists this
+folder's other sessions to continue one, `/branch` goes back to
 before an earlier prompt to revise it, and `/compact` summarises older
 work, with an optional note on what to keep.
 

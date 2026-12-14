@@ -3,16 +3,18 @@
 //! in a newer format.
 
 use std::fs;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
 use super::super::resume::{edit_notes, line, newer_log, recorded_output, records};
+use super::super::scenario::assert_unlocked;
 use super::super::server::{Reply, Server};
 use super::super::{
     ANSWER, DEV_KEY, ENDPOINT, KEY, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
     request_parts,
 };
-use super::{Session, session_log};
+use super::{COLS, ROWS, Session, session_log};
 
 /// The id in the exit line, which names the command that resumes.
 pub(super) fn exit_line(session: &mut Session) -> String {
@@ -502,4 +504,262 @@ fn branching_before_a_compaction_rebuilds_the_conversation_from_the_log() {
             .count(),
         1
     );
+}
+
+/// A finished session of the workspace's folder, one answered turn per
+/// prompt, last written `ago` before now.
+fn past_session(workspace: &Workspace, id: &str, prompts: &[&str], ago: Duration) {
+    let work = fs::canonicalize(workspace.work()).unwrap();
+    let header = json!({"format": 1, "id": id, "created": 0, "workspace": work});
+    let mut log = vec![line(0, "session", &header.to_string())];
+    for (n, prompt) in prompts.iter().enumerate() {
+        let seq = 3 * n as u64 + 1;
+        log.push(line(seq, "prompt", &json!({"text": prompt}).to_string()));
+        let answer = json!({"type": "message", "text": format!("Answered: {prompt}")});
+        log.push(line(seq + 1, "item", &answer.to_string()));
+        log.push(line(seq + 2, "commit", "{}"));
+    }
+    let name = format!("data/sessions/{id}.jsonl");
+    workspace.put(&name, &log.concat());
+    fs::File::options()
+        .write(true)
+        .open(workspace.0.join(name))
+        .unwrap()
+        .set_modified(SystemTime::now() - ago)
+        .unwrap();
+}
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+/// The names in the sessions folder, sorted.
+fn logs(workspace: &Workspace) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(workspace.data().join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".jsonl"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn resume_lists_this_folders_sessions_and_continues_the_chosen_one() {
+    let workspace = Workspace::new();
+    past_session(
+        &workspace,
+        "older",
+        &[
+            "Fix the \u{1b}[31mresize\ttest\nand its second line",
+            "Then the docs",
+        ],
+        72 * HOUR,
+    );
+    past_session(&workspace, "newer", &["Add a flag"], 2 * HOUR);
+    let elsewhere =
+        json!({"format": 1, "id": "elsewhere", "created": 0, "workspace": "/elsewhere"});
+    workspace.put(
+        "data/sessions/elsewhere.jsonl",
+        &[
+            line(0, "session", &elsewhere.to_string()),
+            line(1, "prompt", r#"{"text":"Not this folder"}"#),
+        ]
+        .concat(),
+    );
+    let newer_before = workspace.get("data/sessions/newer.jsonl");
+    // Script replies follow the session's requests, one each.
+    let reply = r#"[{"text": "Hello from the script.\n"}]"#;
+    workspace.put(
+        "twice.json",
+        &format!(r#"{{"replies": [{reply}, {reply}]}}"#),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("twice.json")));
+    // A turn first, so the session left behind has a log and a worker.
+    session.type_until(b"First\r", "Hello from the script.");
+    session.idle();
+    let known = ["elsewhere.jsonl", "newer.jsonl", "older.jsonl"];
+    let first = logs(&workspace)
+        .into_iter()
+        .find(|name| !known.contains(&name.as_str()))
+        .unwrap()
+        .trim_end_matches(".jsonl")
+        .to_owned();
+    session.type_until(b"/resume\r", "Resume which session?");
+    session.shows("Add a flag");
+    // Newest first; when it was last active, its size in turns, and its
+    // first prompt on one line with control characters escaped.
+    let contents = session.contents();
+    let newer = contents.find("2 h ago · 1 turn  · Add a flag");
+    let older = contents.find("3 days ago · 2 turns · Fix the <U+001B>[31mresize test …");
+    assert!(newer.is_some() && older.is_some(), "{contents}");
+    assert!(newer < older, "{contents}");
+    assert!(!contents.contains("second line"), "{contents}");
+    assert!(!contents.contains("Not this folder"), "{contents}");
+
+    session.send(b"\x1b[B");
+    session.type_until(b"\r", "Resumed session older after 2 turns.");
+    session.shows("› Then the docs");
+    session.shows("Answered: Then the docs");
+    // Typed at once, the prompt waits for the left session to close.
+    session.send(b"Say hello\r");
+    session.until("the second answer", |contents| {
+        contents.matches("Hello from the script.").count() == 2
+    });
+    session.idle();
+    // The session left behind is closed while this one goes on.
+    assert_unlocked(&workspace, &first);
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(exit_line(&mut session), "older");
+
+    assert_eq!(
+        prompts(&records(&workspace, "older")),
+        [
+            "Fix the \u{1b}[31mresize\ttest\nand its second line",
+            "Then the docs",
+            "Say hello"
+        ]
+    );
+    assert_eq!(workspace.get("data/sessions/newer.jsonl"), newer_before);
+    // The session left behind kept its turn.
+    assert_eq!(prompts(&records(&workspace, &first)), ["First"]);
+    let mut expected = vec![
+        "elsewhere.jsonl".to_owned(),
+        format!("{first}.jsonl"),
+        "newer.jsonl".into(),
+        "older.jsonl".into(),
+    ];
+    expected.sort();
+    assert_eq!(logs(&workspace), expected);
+}
+
+#[test]
+fn the_picker_shows_no_sessions_one_in_use_and_a_newer_format_and_esc_keeps_the_session() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/resume\r", "No other session in this folder to resume.");
+    session.send(b"\x1b");
+    session.until("the picker to close", |contents| {
+        !contents.contains("No other session")
+    });
+    session.type_until(b"Say hello\r", "Hello from the script.");
+    session.idle();
+    let id = session_log(&workspace)[0]["body"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let newer = newer_log(&workspace, "later");
+    past_session(&workspace, "busy", &["Held elsewhere"], HOUR);
+    let mut other = Session::launch(&workspace, Some(&script), &["--session", "busy"], &[]);
+    other.shows("Resumed session busy");
+
+    // The current session is not listed. The newest row is picked.
+    session.type_until(b"/resume\r", "Resume which session?");
+    session.shows("Held elsewhere");
+    let contents = session.contents();
+    assert!(
+        contents.contains("newer format · From the future"),
+        "{contents}"
+    );
+    assert!(contents.contains("in use · Held elsewhere"), "{contents}");
+    assert_eq!(contents.matches("Say hello").count(), 1, "{contents}");
+    session.type_until(b"\r", "That session was written by a newer version of Axio");
+    session.send(b"\x1b[B");
+    session.type_until(b"\r", "That session is open in another Axio");
+    session.send(b"\x1b");
+    session.until("the picker to close", |contents| {
+        !contents.contains("Resume which session?")
+    });
+    assert!(!session.contents().contains("Resumed session"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(exit_line(&mut session), id);
+
+    other.send(b"\x04");
+    assert!(other.exit().success());
+    assert_eq!(exit_line(&mut other), "busy");
+    assert_eq!(workspace.get("data/sessions/later.jsonl"), newer);
+    assert_eq!(prompts(&records(&workspace, &id)), ["Say hello"]);
+}
+
+#[test]
+fn the_picker_keeps_to_narrow_windows_and_lists_the_newest_hundred() {
+    let workspace = Workspace::new();
+    fs::create_dir_all(workspace.data().join("sessions")).unwrap();
+    for n in 0..150_u32 {
+        let prompt = format!("Prompt number {n} with words that never fit a narrow window");
+        past_session(
+            &workspace,
+            &format!("s{n:03}"),
+            &[&prompt],
+            HOUR + Duration::from_secs(60 * u64::from(n)),
+        );
+    }
+    // Listing and choosing open no connection: the server waits its
+    // whole bound for one.
+    let server = Server::start(vec![Reply::silent()]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.resize(40, 30);
+    session.type_until(b"/resume\r", "Resume which session?");
+    session.shows("50 older sessions not listed");
+    // Each row is cut to the width rather than wrapped, and the full list
+    // keeps the heading on screen.
+    session.shows("1 h ago · 1 turn · Prompt number 0 wi…");
+    assert_heading(&session);
+    for _ in 0..120 {
+        session.send(b"\x1b[B");
+    }
+    session.shows("Prompt number 99 w…");
+    assert_heading(&session);
+    let contents = session.contents();
+    assert!(!contents.contains("Prompt number 100"), "{contents}");
+    assert!(!contents.contains("never fit"), "{contents}");
+    session.type_until(b"\r", "Resumed session s099");
+    // Wide again, so the exit line fits one row.
+    session.resize(COLS, ROWS);
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(exit_line(&mut session), "s099");
+    let events = server.finish();
+    assert!(
+        matches!(&events[..], [super::super::server::Event::Failed(_)]),
+        "{events:?}"
+    );
+}
+
+/// The picker's heading is on the visible screen, not only in scrollback.
+fn assert_heading(session: &Session) {
+    let visible = session.visible();
+    assert!(visible.contains("Resume which session?"), "{visible}");
+}
+
+#[test]
+fn a_full_list_without_older_sessions_keeps_the_heading_on_screen() {
+    let workspace = Workspace::new();
+    fs::create_dir_all(workspace.data().join("sessions")).unwrap();
+    for n in 0..20_u64 {
+        past_session(
+            &workspace,
+            &format!("s{n:02}"),
+            &[&format!("Prompt {n}")],
+            HOUR + Duration::from_secs(60 * n),
+        );
+    }
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/resume\r", "Prompt 0");
+    session.shows("Enter continues it");
+    assert_heading(&session);
+    for _ in 0..25 {
+        session.send(b"\x1b[B");
+    }
+    session.shows("Prompt 19");
+    assert_heading(&session);
+    assert!(!session.contents().contains("older session"));
+    session.send(b"\x1b");
+    session.until("the picker to close", |contents| {
+        !contents.contains("Enter continues it")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }

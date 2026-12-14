@@ -712,6 +712,17 @@ whole branch, as compaction left it, and nothing from other branches.
   with a chosen id and refuses one in use. A log in a newer format, or
   with damage before its final record, cannot be opened for writing;
   the hosts then open it read-only, up to the damage.
+- **Listing sessions.** `Store::sessions` lists a workspace's sessions,
+  newest first, up to a limit, and counts the rest. It reads every
+  header, then at most `Store::SUMMARY_BYTES` (128 KiB) of each session
+  listed, for its first prompt and the prompts on the active branch of
+  that part. A record cut by the bound is a torn tail, not damage. Each
+  summary also gives the format, any damage, and whether a writer holds
+  the lock, found by taking a shared lock for a moment without creating
+  the lock file. Nothing is changed. The
+  [listing tests](../crates/axio-runtime/src/session/tests/listing.rs)
+  check the order, the workspace filter and the limit, a session held
+  by a live writer, a newer format, damage and the read bound.
 
 The [history tests](../crates/axio-runtime/src/session/tests/history.rs)
 rebuild turns and their endings, settle a call killed mid-run exactly
@@ -1391,6 +1402,27 @@ so a file the old branch changed or first read must be read again
 before it is changed. The prompt returns to the editor to revise. The
 old branch stays in the log. No file changes.
 
+**Resuming another session.** `/resume` sent as a prompt between turns
+opens a picker of this folder's other sessions, newest first: when each
+was last written, its size in turns and its first prompt on one line,
+with tabs as spaces and other control characters as escapes such as
+`<U+001B>`. A thread lists them with `Store::sessions`, so the editor
+never waits for storage. It reads every header, as `--continue` does,
+then at most 128 KiB from the start of each of the 100 newest logs; a
+log longer than that shows its count as a lower bound, such as `4+
+turns`, and the rest of the folder is counted below the list. Each row
+also says whether the session is in use, which a shared lock held for a
+moment tells, written in a newer format, or damaged; Enter on such a
+row says why it cannot be continued and keeps the picker open. Arrows
+choose, Enter continues the chosen session and Esc closes, changing
+nothing. Continuing opens the chosen log for writing first, so if that
+fails nothing changes. The provider and tools are set up again from the
+same settings, the current session closes as on exit, on its worker's
+thread, and a prompt sent meanwhile waits for it. The resumed session
+shows what `--session` would, and the exit line names it. Without a
+model, `/resume` says how to choose one and opens nothing; during a
+turn it stays in the editor.
+
 **Windows.** The session builds and lints for Windows and uses the same
 threads; console modes come from `Terminal`. It has not been run in a
 Windows console or tested there, and Ctrl+Z does not suspend.
@@ -1402,7 +1434,9 @@ pseudo-terminal, with scripted replies, a private workspace and
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
-and Ctrl+C twice. Against the loopback Responses server they check that
+and Ctrl+C twice. Against the loopback Messages server, Ctrl+C during a
+streamed reply stops the turn, closes the connection and records the
+stop, and the next prompt runs. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
@@ -1419,8 +1453,17 @@ line and `--continue`, check that a resumed session shows only its last
 turn, branch at the second of three prompts against the loopback
 Responses server and check the fourth request, branch before an edit
 and check that the new branch's edit that assumes it fails as stale,
-open a newer-format log
-read-only, and resume a log killed during a command. Against the
+open a newer-format log read-only, and resume a log killed during a
+command. With `/resume` they list two sessions of the folder and not
+one of another, check the order, the row contents and the escaped
+control characters, continue the older one after a turn in a new
+session, which closes and keeps its log, and send a prompt to it at
+once; they check that an empty list, a session in use by another
+`axio` and one in a newer format are shown and refused, and that Esc
+keeps the current session; and they list 150 sessions in a 40-column
+window, which shows the newest 100 cut to the width and counts the
+rest, keeping the heading on screen there and in a full list with
+nothing older. Against the
 loopback server they also compact, exit and continue with `axio
 --continue` and then `axio ask --continue`, checking that both send the
 summary and not the read it replaced, compact a resumed session before

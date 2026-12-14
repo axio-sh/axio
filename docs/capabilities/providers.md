@@ -381,8 +381,9 @@ router is set out in
   requests only up to the first thinking block. Effort
   settings wait for PRV-012, and no live run has been made
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
-  `axio ask` runs the provider for a model id with the `anthropic:`
-  prefix. Evidence: in `crates/axio-anthropic/src/tests.rs`,
+  `axio ask` and the interactive session run the provider for a model id
+  with the `anthropic:` prefix, and Ctrl+C during an interactive reply
+  stops the turn and closes the connection. Evidence: in `crates/axio-anthropic/src/tests.rs`,
   `a_split_at_every_byte_boundary_reports_the_same_events`,
   `decodes_every_fixture_at_every_chunk_size`,
   `rejects_events_out_of_order_or_with_the_wrong_shape`,
@@ -401,7 +402,9 @@ router is set out in
   `a_later_turn_sends_the_earlier_turns_before_its_prompt` and
   `sends_the_instructions_and_a_compacted_conversation`; in
   `tests/cli.rs`, `an_anthropic_model_edits_a_file_through_the_messages_provider` and
-  `anthropic_errors_are_reported_in_one_line_with_exit_code_1` ·
+  `anthropic_errors_are_reported_in_one_line_with_exit_code_1`; in
+  `tests/cli/interactive.rs`,
+  `ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on` ·
   **Docs.** [Offline Messages codec](../architecture.md#offline-messages-codec),
   [Messages provider](../architecture.md#messages-provider),
   [Headless tasks](../architecture.md#headless-tasks)
