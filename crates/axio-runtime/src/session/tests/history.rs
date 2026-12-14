@@ -1,13 +1,13 @@
 //! Resuming and branching: the conversation rebuilt from a log, calls
-//! that may have partly run, the latest session of a workspace and
-//! sessions named by id.
+//! that may have partly run, compaction on a branch, the latest session of
+//! a workspace and sessions named by id.
 
 use std::fs::{self, File};
 use std::time::{Duration, SystemTime};
 
-use axio_core::{Exchange, Item, Status, Stop};
+use axio_core::{Entry, History, Item, Status, Stop};
 
-use super::super::{Ending, Error, History, Point, Store, Writer};
+use super::super::{Branch, Checkpoint, Ending, Error, Point, Store, Writer};
 use super::{Scratch, call, header, line, log_path, result};
 
 fn message(text: &str) -> Item {
@@ -31,23 +31,44 @@ fn turn(writer: &mut Writer, prompt: &str) {
     writer.commit().unwrap();
 }
 
-fn exchange(prompt: &str) -> Exchange {
+/// One turn of a conversation: its prompt and items.
+type Turn = (String, Vec<Item>);
+
+fn exchange(prompt: &str) -> Turn {
     let call_id = format!("{prompt}-read");
-    Exchange {
-        prompt: prompt.into(),
-        items: vec![
+    (
+        prompt.into(),
+        vec![
             call(&call_id, "read_file", r#"{"path":"a.txt"}"#),
             result(&call_id, Status::Done, "contents"),
             message(&format!("Answered {prompt}.")),
         ],
-    }
+    )
 }
 
-fn prompts(history: &History) -> Vec<&str> {
-    history
-        .exchanges
+/// The conversation split into turns at its prompts. It fails on a
+/// summary, which belongs to no turn.
+fn turns(history: &History) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    for entry in history.entries() {
+        match entry {
+            Entry::Prompt(text) => turns.push((text.clone(), Vec::new())),
+            Entry::Item(item) => turns.last_mut().unwrap().1.push(item.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+    turns
+}
+
+fn prompts(branch: &Branch) -> Vec<&str> {
+    branch
+        .history
+        .entries()
         .iter()
-        .map(|exchange| exchange.prompt.as_str())
+        .filter_map(|entry| match entry {
+            Entry::Prompt(text) => Some(text.as_str()),
+            _ => None,
+        })
         .collect()
 }
 
@@ -65,27 +86,23 @@ fn history_rebuilds_each_turn_of_the_log() {
     writer.commit().unwrap();
     drop(writer);
 
-    let history = store.read(&id).unwrap().history();
+    let branch = store.read(&id).unwrap().branch();
     assert_eq!(
-        history.exchanges,
-        [
-            exchange("one"),
-            Exchange {
-                prompt: "two".into(),
-                items: vec![message("Partly.")],
-            },
-        ]
+        turns(&branch.history),
+        [exchange("one"), ("two".into(), vec![message("Partly.")])]
     );
+    // Each entry is marked with its record's sequence number.
+    assert_eq!(branch.history.marks(), [1, 2, 4, 5, 7, 8]);
     assert_eq!(
-        history.prompts,
+        branch.prompts,
         [Point { seq: 1, parent: 0 }, Point { seq: 7, parent: 6 }]
     );
-    assert_eq!(history.ending, Ending::Stopped(Stop::Cancelled));
-    assert_eq!(history.uncertain().count(), 0);
-    assert_eq!(history.unknown, 0);
+    assert_eq!(branch.ending, Ending::Stopped(Stop::Cancelled));
+    assert_eq!(branch.uncertain().count(), 0);
+    assert_eq!(branch.unknown, 0);
 
     let (log, _writer) = store.open(&id).unwrap();
-    assert_eq!(log.history(), history);
+    assert_eq!(log.branch(), branch);
 }
 
 #[test]
@@ -96,7 +113,7 @@ fn how_the_latest_turn_ended() {
         let mut writer = store.create("/w").unwrap();
         write(&mut writer);
         writer.commit().unwrap();
-        store.read(writer.id()).unwrap().history().ending
+        store.read(writer.id()).unwrap().branch().ending
     };
     assert_eq!(ending(&|_| {}), Ending::Empty);
     assert_eq!(ending(&|writer| turn(writer, "one")), Ending::Finished);
@@ -147,9 +164,10 @@ fn a_call_without_a_result_may_have_partly_run_and_is_settled_once() {
     drop(writer);
 
     let (log, mut writer) = store.open(&id).unwrap();
-    let mut history = log.history();
-    assert_eq!(history.ending, Ending::Unfinished);
-    let last = &history.exchanges[1].items;
+    let mut branch = log.branch();
+    assert_eq!(branch.ending, Ending::Unfinished);
+    let turned = turns(&branch.history);
+    let last = &turned[1].1;
     assert_eq!(last.len(), 4);
     let Item::ToolResult {
         call_id,
@@ -162,23 +180,23 @@ fn a_call_without_a_result_may_have_partly_run_and_is_settled_once() {
     assert_eq!((call_id.as_str(), *status), ("b", Status::Interrupted));
     assert!(output.contains("may have partly run"), "{output}");
     assert!(output.contains("not run again"), "{output}");
-    let uncertain: Vec<&Item> = history.uncertain().collect();
+    let uncertain: Vec<&Item> = branch.uncertain().collect();
     assert_eq!(uncertain, [&call("b", "shell", r#"{"command":"b"}"#)]);
     // A read-only view rebuilds the same conversation without writing.
-    assert_eq!(store.read(&id).unwrap().history(), history);
+    assert_eq!(store.read(&id).unwrap().branch(), branch);
 
     let before = log.records.len();
-    writer.settle(&mut history).unwrap();
-    writer.settle(&mut history).unwrap();
+    writer.settle(&mut branch).unwrap();
+    writer.settle(&mut branch).unwrap();
     drop(writer);
     let log = store.read(&id).unwrap();
     assert_eq!(log.records.len(), before + 2, "one result and a commit");
     assert_eq!(log.committed, log.records.len());
-    let settled = log.history();
-    assert_eq!(settled.exchanges, history.exchanges);
+    let settled = log.branch();
+    assert_eq!(settled.history.entries(), branch.history.entries());
     assert_eq!(settled.uncertain().count(), 1);
     let (_, mut writer) = store.open(&id).unwrap();
-    let mut again = store.read(&id).unwrap().history();
+    let mut again = store.read(&id).unwrap().branch();
     writer.settle(&mut again).unwrap();
     drop(writer);
     assert_eq!(store.read(&id).unwrap().records.len(), before + 2);
@@ -194,14 +212,15 @@ fn a_branch_follows_an_earlier_record_and_keeps_the_old_one() {
         turn(&mut writer, prompt);
     }
     let old = fs::read(log_path(&store, &id)).unwrap();
-    let mut history = store.read(&id).unwrap().history();
+    let branch = store.read(&id).unwrap().branch();
     let leaf = writer.head();
     // Back to just before the second prompt, then a revised one.
-    let point = history.prompts[1];
+    let point = branch.prompts[1];
     writer.branch(point.parent).unwrap();
     assert_eq!(writer.head(), point.parent);
-    history.truncate(1);
-    assert_eq!(prompts(&history), ["one"]);
+    let before = store.read(&id).unwrap().branch_from(point.parent);
+    assert_eq!(prompts(&before), ["one"]);
+    assert_eq!(before.ending, Ending::Finished);
     turn(&mut writer, "two, revised");
     assert!(matches!(writer.branch(leaf + 100), Err(Error::NoRecord)));
     drop(writer);
@@ -209,11 +228,11 @@ fn a_branch_follows_an_earlier_record_and_keeps_the_old_one() {
     let bytes = fs::read(log_path(&store, &id)).unwrap();
     assert_eq!(&bytes[..old.len()], &old[..], "earlier records unchanged");
     let log = store.read(&id).unwrap();
-    let revised = log.history();
+    let revised = log.branch();
     assert_eq!(prompts(&revised), ["one", "two, revised"]);
     assert_eq!(revised.prompts[1].parent, point.parent);
-    assert_eq!(revised.exchanges[0], exchange("one"));
-    assert_eq!(prompts(&log.history_from(leaf)), ["one", "two", "three"]);
+    assert_eq!(turns(&revised.history)[0], exchange("one"));
+    assert_eq!(prompts(&log.branch_from(leaf)), ["one", "two", "three"]);
     assert_eq!(log.records[point.seq as usize - 1].seq, point.seq);
 
     // Reopening continues the newest branch.
@@ -222,7 +241,7 @@ fn a_branch_follows_an_earlier_record_and_keeps_the_old_one() {
     turn(&mut writer, "four");
     drop(writer);
     let log = store.read(&id).unwrap();
-    assert_eq!(prompts(&log.history()), ["one", "two, revised", "four"]);
+    assert_eq!(prompts(&log.branch()), ["one", "two, revised", "four"]);
 }
 
 #[test]
@@ -239,9 +258,9 @@ fn branching_with_uncommitted_records_commits_them_on_the_old_branch() {
     drop(writer);
     let log = store.read(&id).unwrap();
     assert_eq!(log.committed, log.records.len());
-    assert_eq!(prompts(&log.history()), ["again"]);
+    assert_eq!(prompts(&log.branch()), ["again"]);
     let leaf = log.records.len() as u64 - 2;
-    assert_eq!(prompts(&log.history_from(leaf)), ["one", "two"]);
+    assert_eq!(prompts(&log.branch_from(leaf)), ["one", "two"]);
 }
 
 #[test]
@@ -255,9 +274,155 @@ fn unknown_records_on_the_branch_are_counted() {
     bytes.extend(line(3, Some(2), "item", r#"{"type":"image","data":"…"}"#).bytes());
     bytes.extend(line(4, Some(3), "item", r#"{"type":"message","text":"Hi."}"#).bytes());
     fs::write(log_path(&store, "later"), &bytes).unwrap();
-    let history = store.read("later").unwrap().history();
-    assert_eq!(history.unknown, 2);
-    assert_eq!(history.exchanges[0].items, [message("Hi.")]);
+    let branch = store.read("later").unwrap().branch();
+    assert_eq!(branch.unknown, 2);
+    assert_eq!(turns(&branch.history)[0].1, [message("Hi.")]);
+}
+
+/// Compacts the active branch as the interactive session does, keeping at
+/// most `keep` estimated tokens, and returns the conversation the
+/// checkpoint leaves.
+fn compact(store: &Store, writer: &mut Writer, keep: u64, summary: &str) -> History {
+    writer.commit().unwrap();
+    let mut history = store.read(writer.id()).unwrap().branch().history;
+    let cut = history.plan(keep).unwrap();
+    let seq = writer.next_seq();
+    let checkpoint = Checkpoint {
+        boundary: history.marks().get(cut).copied().unwrap_or(seq),
+        before: history.tokens(),
+        after: 0,
+        summary: summary.into(),
+    };
+    assert_eq!(writer.compaction(&checkpoint).unwrap(), seq);
+    writer.commit().unwrap();
+    history.compact(cut, seq, summary.into());
+    history
+}
+
+fn summaries(branch: &Branch) -> Vec<&str> {
+    branch
+        .history
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Summary(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_compaction_belongs_to_the_branch_it_was_written_on() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    for prompt in ["one", "two", "three"] {
+        turn(&mut writer, prompt);
+    }
+    // Keep only the latest turn: the first two lose their reads.
+    let compacted = compact(&store, &mut writer, 30, "## Progress\nRead a.txt twice.");
+    let log = store.read(&id).unwrap();
+    let branch = log.branch();
+    assert_eq!(branch.history, compacted);
+    assert_eq!(summaries(&branch), ["## Progress\nRead a.txt twice."]);
+    assert!(!branch.history.entries().contains(&Entry::Item(call(
+        "one-read",
+        "read_file",
+        r#"{"path":"a.txt"}"#
+    ))));
+    assert_eq!(prompts(&branch), ["one", "two", "three"]);
+    assert_eq!(branch.prompts.len(), 3);
+    assert_eq!(branch.ending, Ending::Finished);
+    let compacted_leaf = writer.head();
+
+    // A branch before the third prompt starts before the compaction, so
+    // it is rebuilt from the records in full.
+    let point = branch.prompts[2];
+    let before = log.branch_from(point.parent);
+    assert_eq!(turns(&before.history), [exchange("one"), exchange("two")]);
+    writer.branch(point.parent).unwrap();
+    turn(&mut writer, "three, revised");
+    let log = store.read(&id).unwrap();
+    assert_eq!(
+        turns(&log.branch().history),
+        [exchange("one"), exchange("two"), exchange("three, revised")]
+    );
+    // The compacted branch keeps its summary.
+    let old = log.branch_from(compacted_leaf);
+    assert_eq!(old.history, compacted);
+
+    // A branch after the compaction carries it.
+    writer.branch(compacted_leaf).unwrap();
+    turn(&mut writer, "four");
+    let later = store.read(&id).unwrap().branch();
+    assert_eq!(summaries(&later), ["## Progress\nRead a.txt twice."]);
+    assert_eq!(prompts(&later), ["one", "two", "three", "four"]);
+    let (fourth, items) = turns_after_summary(&later);
+    assert_eq!(fourth, ["three", "four"]);
+    assert_eq!(items, 6);
+}
+
+/// The prompts after the latest summary, and how many items follow it.
+fn turns_after_summary(branch: &Branch) -> (Vec<&str>, usize) {
+    let entries = branch.history.entries();
+    let start = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Summary(_)))
+        .unwrap();
+    let after = &entries[start + 1..];
+    let prompts = after
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Prompt(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let items = after
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Item(_)))
+        .count();
+    (prompts, items)
+}
+
+#[test]
+fn calls_that_may_have_partly_run_are_reported_after_a_compaction() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    turn(&mut writer, "one");
+    writer.prompt("count").unwrap();
+    writer
+        .item(&call("a", "shell", r#"{"command":"a"}"#))
+        .unwrap();
+    writer.commit().unwrap();
+    writer
+        .item(&result("a", Status::Interrupted, "stopped"))
+        .unwrap();
+    writer.interrupted(Stop::Cancelled).unwrap();
+    // Nothing kept: every read and call becomes the summary.
+    let compacted = compact(&store, &mut writer, 0, "## Progress\nCounted.");
+    drop(writer);
+
+    let (log, mut writer) = store.open(&id).unwrap();
+    let mut branch = log.branch();
+    assert_eq!(branch.history, compacted);
+    assert!(
+        !branch
+            .history
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(Item::ToolCall { .. })))
+    );
+    assert_eq!(branch.ending, Ending::Stopped(Stop::Cancelled));
+    let uncertain: Vec<&Item> = branch.uncertain().collect();
+    assert_eq!(uncertain, [&call("a", "shell", r#"{"command":"a"}"#)]);
+    // The call has its result, so nothing is settled.
+    let records = log.records.len();
+    writer.settle(&mut branch).unwrap();
+    drop(writer);
+    assert_eq!(store.read(&id).unwrap().records.len(), records);
 }
 
 /// Sets a log's modification time, so the order does not depend on the
@@ -374,9 +539,11 @@ fn a_thousand_turns_resume_whole() {
     let store = scratch.store();
     let id = thousand_turns(&store);
     let (log, mut writer) = store.open(&id).unwrap();
-    let mut history = log.history();
-    writer.settle(&mut history).unwrap();
-    assert_eq!(history.exchanges.len(), 1000);
-    assert_eq!(history.ending, Ending::Finished);
-    assert!(history.exchanges.iter().all(|turn| turn.items.len() == 4));
+    let mut branch = log.branch();
+    writer.settle(&mut branch).unwrap();
+    let turned = turns(&branch.history);
+    assert_eq!(turned.len(), 1000);
+    assert_eq!(branch.prompts.len(), 1000);
+    assert_eq!(branch.ending, Ending::Finished);
+    assert!(turned.iter().all(|(_, items)| items.len() == 4));
 }

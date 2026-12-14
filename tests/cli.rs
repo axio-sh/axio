@@ -172,6 +172,12 @@ impl Workspace {
     fn get(&self, name: &str) -> String {
         fs::read_to_string(self.0.join(name)).unwrap()
     }
+
+    /// The variables that name the home folder, set to the workspace's
+    /// root, so no instruction file in a real home is ever read.
+    fn home(&self) -> [(&'static str, &Path); 2] {
+        [("HOME", &self.0), ("USERPROFILE", &self.0)]
+    }
 }
 
 impl Drop for Workspace {
@@ -201,6 +207,7 @@ fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> C
         .args(args)
         .current_dir(workspace.work())
         .env("AXIO_DIR", workspace.data())
+        .envs(workspace.home())
         // A developer's own key, model or endpoint must never reach a test.
         .env_remove(SCRIPT)
         .env_remove(MODEL)
@@ -805,7 +812,7 @@ fn ask_never_reads_a_terminal() {
 /// connection. These tests use only part of it.
 #[allow(dead_code)]
 #[path = "../crates/axio-runtime/src/provider/tests/server.rs"]
-mod server;
+pub(crate) mod server;
 
 use server::{Reply, Server};
 
@@ -1057,6 +1064,94 @@ fn the_session_log_records_the_provider_turn() {
         assert_eq!(body["prompt_cache_key"], id.as_str());
         server.closed();
     }
+}
+
+#[test]
+fn instruction_files_reach_the_model_and_are_listed() {
+    let workspace = Workspace::new();
+    workspace.put("data/AGENTS.md", "Answer briefly.\n");
+    workspace.put("work/AGENTS.md", "Indent with tabs.\n");
+    workspace.put("AGENTS.md", &"x".repeat(40 * 1024));
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &["--json", "--model", "fixture-model", "Say hello"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    // The file at the top of the walk, the home folder here, is over its
+    // limit, and the user is told.
+    let error = text(&output.stderr);
+    assert_eq!(error.lines().count(), 1, "{error}");
+    assert!(error.contains("../AGENTS.md"), "{error}");
+    assert!(error.contains("32,768"), "{error}");
+
+    let (_, body) = request_parts(&server.request());
+    server.closed();
+    let instructions = body["instructions"].as_str().unwrap();
+    assert!(instructions.starts_with("You are Axio"), "{instructions}");
+    let personal = instructions.find("Answer briefly.").unwrap();
+    let home = instructions.find("xxxx").unwrap();
+    let project = instructions.find("Indent with tabs.").unwrap();
+    assert!(personal < home && home < project, "{instructions}");
+    assert!(
+        instructions.contains("Axio cut this file"),
+        "{instructions}"
+    );
+    assert_eq!(body["input"][0]["content"], "Say hello");
+
+    let events = events(&output);
+    assert_eq!(events[0]["type"], "turn.started");
+    assert_eq!(events[1]["type"], "instructions");
+    let names: Vec<&str> = events[1]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["~/data/AGENTS.md", "../AGENTS.md", "AGENTS.md"]);
+    assert_eq!(events[1]["files"][1]["truncated"], true);
+    assert_eq!(events[1]["files"][1]["bytes"], 32 * 1024);
+
+    let id = result(&events)["session"].as_str().unwrap().to_owned();
+    let log = workspace.get(&format!("data/sessions/{id}.jsonl"));
+    let record: Value = serde_json::from_str(log.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(record["kind"], "instructions");
+    let states: Vec<(&str, &str)> = record["body"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["source"].as_str().unwrap(),
+                file["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("personal", "loaded"),
+            ("project", "truncated"),
+            ("project", "loaded")
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_instruction_file_linking_outside_its_folder_is_not_loaded() {
+    let workspace = Workspace::new();
+    workspace.put("secret.md", "Never shown to the model.");
+    std::os::unix::fs::symlink("../secret.md", workspace.work().join("AGENTS.md")).unwrap();
+    let output = ask(&workspace, Some(&fixture("answer.json")), &["Say hello"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello from the script.\n");
+    let error = text(&output.stderr);
+    assert_eq!(
+        error,
+        "Skipped AGENTS.md: it links outside its folder, which an instruction file may not.\n"
+    );
 }
 
 #[test]
@@ -1353,6 +1448,14 @@ fn an_anthropic_model_edits_a_file_through_the_messages_provider() {
         assert!(!head.contains(&OTHER_KEY.to_ascii_lowercase()));
         assert!(!head.contains("authorization"));
         assert_eq!(body["model"], "fixture-model");
+        // The built-in prompt is the system prompt and ends the cached
+        // prefix.
+        let system = &body["system"][0];
+        assert!(
+            system["text"].as_str().unwrap().starts_with("You are Axio"),
+            "{body}"
+        );
+        assert_eq!(system["cache_control"]["type"], "ephemeral");
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages[0]["content"][0]["text"], "Change one to two");
         assert_eq!(messages.len(), [1, 3, 5][step], "{body}");

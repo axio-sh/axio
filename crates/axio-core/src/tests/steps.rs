@@ -2,7 +2,7 @@ use super::tools::{read_tool, write_tool};
 use super::{WATCHDOG, describe};
 use crate::script::{self, Step};
 use crate::{
-    Batch, Ended, Event, Exchange, Item, Reason, Request, Status, Stop, Stream, Tool, turn,
+    Batch, Ended, Entry, Event, Item, Prompt, Reason, Request, Status, Stop, Stream, Tool, turn,
 };
 use std::collections::HashSet;
 use std::io;
@@ -707,27 +707,23 @@ fn a_refused_call_is_answered_without_running_and_the_turn_continues() {
 #[test]
 fn every_request_of_a_later_turn_carries_the_earlier_turns() {
     let earlier = [
-        Exchange {
-            prompt: "First".into(),
-            items: vec![
-                call_item("a", "read_file", r#"{"path":"a.txt"}"#),
-                result("a", Status::Done, "one"),
-                Item::Message {
-                    text: "It says one.".into(),
-                },
-            ],
-        },
-        Exchange {
-            prompt: "Second".into(),
-            items: Vec::new(),
-        },
+        Entry::Prompt("First".into()),
+        Entry::Item(call_item("a", "read_file", r#"{"path":"a.txt"}"#)),
+        Entry::Item(result("a", Status::Done, "one")),
+        Entry::Item(Item::Message {
+            text: "It says one.".into(),
+        }),
+        Entry::Prompt("Second".into()),
     ];
     let replies = [vec![read("b")], vec![Step::Text("Done.".into())]];
     let mut seen = Vec::new();
     let (turn, _cancel) = turn();
-    let ended = turn.run_steps_after(
-        &earlier,
-        "sample",
+    let ended = turn.run_steps(
+        Prompt {
+            history: &earlier,
+            text: "sample",
+            ..Prompt::default()
+        },
         &[read_tool()],
         3,
         |request, stream| {

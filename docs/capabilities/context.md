@@ -11,14 +11,14 @@ and the session records behind the model input are in
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| CTX-001 | Compact built-in system prompt | ✓ | 04 | Planned |
+| CTX-001 | Compact built-in system prompt | ✓ | 04 | Partially implemented |
 | CTX-002 | Environment context | ✓ | 04 | Planned |
 | CTX-003 | Point the model at Axio's documentation |  | 13 | Deferred |
 | CTX-004 | Replace or extend the system prompt |  | 08 | Planned |
-| CTX-005 | `AGENTS.md` instruction files | ✓ | 07 | Planned |
+| CTX-005 | `AGENTS.md` instruction files | ✓ | 07 | Partially implemented |
 | CTX-006 | Nested instructions loaded on first use |  | 07 | Planned |
-| CTX-007 | Instruction and context size limits |  | 07 | Planned |
-| CTX-008 | Link policy for instruction files |  | 07 | Planned |
+| CTX-007 | Instruction and context size limits |  | 07 | Partially implemented |
+| CTX-008 | Link policy for instruction files |  | 07 | Implemented |
 | CTX-009 | Instruction change detection |  | 13 | Planned |
 | CTX-010 | Instructions in linked worktrees |  | 11 | Planned |
 | CTX-011 | Rules folders |  | 13 | Deferred |
@@ -54,7 +54,16 @@ and the session records behind the model input are in
   3. The prompt is identical across runs with the same version and
      settings.
 - **Verification.** Unit test.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 3
+  hold. The prompt is a constant of four sections, held to a 1,024-byte
+  budget, and is the same on every run. The Responses provider sends it
+  as the request's `instructions` and the Messages provider as the
+  system prompt, which ends the cached prefix. Identifying its sections
+  in the session record waits for SES-042. Evidence: `src/context.rs`
+  `the_built_in_prompt_is_sectioned_and_within_its_budget`;
+  `tests/cli.rs`
+  `an_anthropic_model_edits_a_file_through_the_messages_provider` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-002 · Environment context
 
@@ -127,7 +136,19 @@ and the session records behind the model input are in
   2. No file above the repository root is loaded.
   3. The loaded files are listed in the context view and the session.
 - **Verification.** Unit test; scripted provider fixture.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
+  hold, and statement 3 for the session: an `instructions` record, an
+  `instructions` JSON event and, in the interactive session, a notice
+  list the files. The context view is CTX-019. Evidence:
+  `crates/axio-runtime/src/instructions/tests.rs`
+  `files_load_from_the_repository_root_to_the_working_directory` and
+  `outside_a_repository_the_walk_stops_at_home`; `tests/cli.rs`
+  `instruction_files_reach_the_model_and_are_listed`;
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`;
+  `crates/axio-runtime/src/provider/tests/anthropic.rs`
+  `sends_the_instructions_and_a_compacted_conversation` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-006 · Nested instructions loaded on first use
 
@@ -162,7 +183,17 @@ and the session records behind the model input are in
      first and listed.
   3. A changed cap takes effect in the next session.
 - **Verification.** Unit test; scripted provider fixture.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Partially implemented: statements 1 and 2
+  hold for instruction files, with 32 KiB per file and 64 KiB in total.
+  A cut file is marked for the model and reported on stderr or as a
+  notice, and files left out at the total are listed. Skills and tool
+  declarations have no caps yet, and caps cannot be changed until
+  settings exist (statement 3). Evidence:
+  `crates/axio-runtime/src/instructions/tests.rs`
+  `a_file_over_its_limit_is_cut_and_marked` and
+  `the_total_limit_drops_files_farthest_from_the_work_first`;
+  `tests/cli.rs` `instruction_files_reach_the_model_and_are_listed` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-008 · Link policy for instruction files
 
@@ -178,7 +209,13 @@ and the session records behind the model input are in
      is reported.
   2. A link within the folder loads normally.
 - **Verification.** Unit test.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Implemented: links are tested on Unix;
+  Windows runs the same check without a link test. Evidence:
+  `crates/axio-runtime/src/instructions/tests.rs`
+  `a_link_may_lead_only_inside_its_own_folder` and
+  `a_personal_file_may_link_within_home`; `tests/cli.rs`
+  `an_instruction_file_linking_outside_its_folder_is_not_loaded` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-009 · Instruction change detection
 

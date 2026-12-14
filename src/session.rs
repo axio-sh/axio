@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use axio_core::Item;
-use axio_runtime::session::{Error, History, Store, Writer};
+use axio_runtime::session::{Branch, Error, Store, Writer};
 
 /// The session flags given, at most one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -151,7 +151,8 @@ pub(crate) fn find(store: &Store, choice: Choice, workspace: &str) -> Result<Fou
 /// A session opened to continue.
 pub(crate) struct Opened {
     pub(crate) id: String,
-    pub(crate) history: History,
+    /// The active branch, with its compactions applied.
+    pub(crate) branch: Branch,
     /// The writer, or why the session opens read-only.
     pub(crate) writer: Result<Writer, String>,
 }
@@ -164,11 +165,11 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
     let failed = |error: Error| format!("Could not open the session: {error}.");
     let read_only = match store.open(id) {
         Ok((log, mut writer)) => {
-            let mut history = log.history();
-            writer.settle(&mut history).map_err(failed)?;
+            let mut branch = log.branch();
+            writer.settle(&mut branch).map_err(failed)?;
             return Ok(Opened {
                 id: id.to_owned(),
-                history,
+                branch,
                 writer: Ok(writer),
             });
         }
@@ -186,15 +187,15 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
     let log = store.read(id).map_err(failed)?;
     Ok(Opened {
         id: id.to_owned(),
-        history: log.history(),
+        branch: log.branch(),
         writer: Err(read_only),
     })
 }
 
 /// The calls of the latest turn that may have partly run, as
 /// `(call_id, name, arguments)`.
-pub(crate) fn uncertain(history: &History) -> Vec<(&str, &str, &str)> {
-    history
+pub(crate) fn uncertain(branch: &Branch) -> Vec<(&str, &str, &str)> {
+    branch
         .uncertain()
         .filter_map(|item| match item {
             Item::ToolCall {

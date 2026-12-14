@@ -55,13 +55,17 @@ fn runs_a_file_task_across_three_requests() {
         Reply::stream(ANSWER),
     ]);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = provider(&server).system("Be brief.");
+    let mut provider = provider(&server);
     let mut files = Files::new(folder.path()).unwrap();
     let tools = Files::tools();
     let (turn, _) = turn();
     let mut text = String::new();
     let ended = turn.run_steps(
-        "Change one to two in notes.txt.",
+        Prompt {
+            instructions: "Be brief.",
+            text: "Change one to two in notes.txt.",
+            ..Prompt::default()
+        },
         &tools,
         10,
         |request, stream| provider.step(&runtime, request, stream),
@@ -203,35 +207,32 @@ fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
     let runtime = Runtime::start(Config::default()).unwrap();
     let mut provider = provider(&server);
     let history = [
-        Exchange {
-            prompt: "Read notes.txt.".into(),
-            items: vec![
-                Item::Reasoning {
-                    text: "Reading it.".into(),
-                },
-                Item::ToolCall {
-                    call_id: "toolu_read".into(),
-                    name: "read_file".into(),
-                    arguments: r#"{"path":"notes.txt"}"#.into(),
-                },
-                Item::ToolResult {
-                    call_id: "toolu_read".into(),
-                    status: Status::Interrupted,
-                    output: "may have partly run".into(),
-                },
-            ],
-        },
-        Exchange {
-            prompt: "Try again.".into(),
-            items: vec![Item::Message {
-                text: "It says one.".into(),
-            }],
-        },
+        Entry::Prompt("Read notes.txt.".into()),
+        Entry::Item(Item::Reasoning {
+            text: "Reading it.".into(),
+        }),
+        Entry::Item(Item::ToolCall {
+            call_id: "toolu_read".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"notes.txt"}"#.into(),
+        }),
+        Entry::Item(Item::ToolResult {
+            call_id: "toolu_read".into(),
+            status: Status::Interrupted,
+            output: "may have partly run".into(),
+        }),
+        Entry::Prompt("Try again.".into()),
+        Entry::Item(Item::Message {
+            text: "It says one.".into(),
+        }),
     ];
     let (turn, _) = turn();
-    let ended = turn.run_steps_after(
-        &history,
-        "Say hello.",
+    let ended = turn.run_steps(
+        Prompt {
+            history: &history,
+            text: "Say hello.",
+            ..Prompt::default()
+        },
         &[],
         4,
         |request, stream| provider.step(&runtime, request, stream),
@@ -254,6 +255,86 @@ fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
                 {"type":"text", "text":"Try again."}]},
             {"role":"assistant", "content":[{"type":"text", "text":"It says one."}]},
             {"role":"user", "content":[{"type":"text", "text":"Say hello."}]},
+        ])
+    );
+    // No instructions, no system prompt.
+    assert_eq!(body.get("system"), None);
+    released(runtime);
+}
+
+/// The instructions become the system prompt, which ends the stable prefix
+/// and carries its cache marker. A summary is user text like a prompt, so
+/// the messages still alternate, and tool results still lead the user
+/// message that answers them.
+#[test]
+fn sends_the_instructions_and_a_compacted_conversation() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = provider(&server);
+    let history = [
+        Entry::Prompt("Read a.txt".into()),
+        Entry::Item(Item::Message {
+            text: "It says alpha.".into(),
+        }),
+        Entry::Summary("## Goal\nRead files.".into()),
+        Entry::Prompt("Read b.txt".into()),
+        Entry::Item(Item::Reasoning {
+            text: "No signature to replay.".into(),
+        }),
+        Entry::Item(Item::ToolCall {
+            call_id: "toolu_b".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"b.txt"}"#.into(),
+        }),
+        Entry::Item(Item::ToolResult {
+            call_id: "toolu_b".into(),
+            status: Status::Interrupted,
+            output: "may have partly run".into(),
+        }),
+    ];
+    let tools = Files::tools();
+    let (turn, _) = turn();
+    let ended = turn.run_steps(
+        Prompt {
+            instructions: "Follow AGENTS.md.",
+            history: &history,
+            text: "Say hello.",
+        },
+        &tools,
+        1,
+        |request, stream| provider.step(&runtime, request, stream),
+        |_| unreachable!("the reply has no calls"),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (_, body) = split(&server.request());
+    server.closed();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let ephemeral = json!({"type":"ephemeral"});
+    assert_eq!(
+        body["system"],
+        json!([{"type":"text", "text":"Follow AGENTS.md.", "cache_control":ephemeral}])
+    );
+    let declared = body["tools"].as_array().unwrap();
+    assert!(
+        declared
+            .iter()
+            .all(|tool| tool.get("cache_control").is_none())
+    );
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user", "content":[{"type":"text", "text":"Read a.txt"}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"It says alpha."}]},
+            {"role":"user", "content":[
+                {"type":"text", "text":"## Goal\nRead files."},
+                {"type":"text", "text":"Read b.txt"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"toolu_b",
+             "name":"read_file", "input":{"path":"b.txt"}}]},
+            {"role":"user", "content":[
+                {"type":"tool_result", "tool_use_id":"toolu_b",
+                 "content":"may have partly run", "is_error":true},
+                {"type":"text", "text":"Say hello."}]},
         ])
     );
     released(runtime);

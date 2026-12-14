@@ -1,10 +1,12 @@
 //! The conversation a log holds. Records form a tree through their parent
-//! links; the active branch is the chain of parents from the last record,
-//! and it is rebuilt here as the turns the next turn continues.
+//! links; the active branch is the chain of parents from the last record.
+//! It is rebuilt here in one pass as the conversation the next turn
+//! continues, with each compaction recorded on the branch applied where
+//! it was recorded.
 
 use std::collections::HashSet;
 
-use axio_core::{Exchange, Item, Kind, Status, Stop};
+use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
 use super::{Body, Log, Record};
 
@@ -12,21 +14,28 @@ use super::{Body, Log, Record};
 pub const SETTLED: &str = "Axio stopped while this call was running, so its outcome is unknown \
                            and it may have partly run. It was not run again.";
 
-/// The active branch of a log, as turns.
+/// The active branch of a log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
-pub struct History {
-    /// Each turn's prompt and items, oldest first. A tool call the log has
-    /// no result for is answered as interrupted, so every call is followed
-    /// by its result and the conversation can be sent again.
-    pub exchanges: Vec<Exchange>,
-    /// Where each exchange's prompt is in the log.
+pub struct Branch {
+    /// The conversation as the model sees it, each entry marked with the
+    /// sequence number of its record. A compaction replaces the entries
+    /// before its boundary with its summary, keeping every prompt and
+    /// final answer. A tool call the log has no result for is answered as
+    /// interrupted, so every call is followed by its result and the
+    /// conversation can be sent again.
+    pub history: History,
+    /// Where each prompt of the branch is in the log, oldest first.
+    /// Compaction keeps every prompt, so the n-th names the n-th prompt
+    /// of `history`.
     pub prompts: Vec<Point>,
     /// How the latest turn ended.
     pub ending: Ending,
     /// Records on the branch this version cannot interpret, written by a
     /// newer Axio.
     pub unknown: usize,
+    /// The calls of the latest turn that may have partly run.
+    uncertain: Vec<Item>,
     /// Results the latest turn lacks in the log, which
     /// [`Writer::settle`](super::Writer::settle) records.
     pub(super) missing: Vec<Item>,
@@ -54,51 +63,23 @@ pub enum Ending {
     Unfinished,
 }
 
-impl History {
-    /// The tool calls of the latest turn that may have partly run: their
-    /// result is interrupted, or was missing from the log.
+impl Branch {
+    /// The tool calls of the latest turn, as the log holds them, that may
+    /// have partly run: their result is interrupted, or was missing from
+    /// the log. A later compaction does not hide them.
     pub fn uncertain(&self) -> impl Iterator<Item = &Item> {
-        let items = self.exchanges.last().map_or(&[][..], |last| &last.items);
-        let interrupted: HashSet<&str> = items
-            .iter()
-            .filter_map(|item| match item {
-                Item::ToolResult {
-                    call_id,
-                    status: Status::Interrupted,
-                    ..
-                } => Some(call_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        items.iter().filter(move |item| {
-            matches!(item, Item::ToolCall { call_id, .. } if interrupted.contains(call_id.as_str()))
-        })
-    }
-
-    /// Keeps the first `turns` exchanges, as when a branch starts before
-    /// the next one's prompt.
-    pub fn truncate(&mut self, turns: usize) {
-        if turns < self.exchanges.len() {
-            self.exchanges.truncate(turns);
-            self.prompts.truncate(turns);
-            self.missing.clear();
-            self.ending = if turns == 0 {
-                Ending::Empty
-            } else {
-                Ending::Finished
-            };
-        }
+        self.uncertain.iter()
     }
 }
 
 impl Log {
     /// The active branch: the chain of parents from the last record.
-    pub fn history(&self) -> History {
-        self.history_from(self.records.len() as u64)
+    pub fn branch(&self) -> Branch {
+        self.branch_from(self.records.len() as u64)
     }
 
     /// The branch that ends at record `leaf`.
-    pub fn history_from(&self, leaf: u64) -> History {
+    pub fn branch_from(&self, leaf: u64) -> Branch {
         let mut chain = Vec::new();
         let mut next = Some(leaf);
         // Parents always name earlier records, so this ends.
@@ -114,64 +95,78 @@ impl Log {
     }
 }
 
-fn project(chain: &[&Record]) -> History {
-    let mut history = History::default();
+fn project(chain: &[&Record]) -> Branch {
+    let mut branch = Branch::default();
     let mut stop = None;
-    for record in chain {
+    // Where the latest turn's records start in the chain.
+    let mut latest = chain.len();
+    for (index, record) in chain.iter().enumerate() {
         match &record.body {
             Body::Prompt { text } => {
-                close(&mut history, false);
-                history.exchanges.push(Exchange {
-                    prompt: text.clone(),
-                    items: Vec::new(),
-                });
-                history.prompts.push(Point {
+                close(&mut branch.history);
+                branch.history.push(record.seq, Entry::Prompt(text.clone()));
+                branch.prompts.push(Point {
                     seq: record.seq,
                     parent: record.parent.unwrap_or(0),
                 });
+                latest = index + 1;
                 stop = None;
             }
-            Body::Item(item) => match history.exchanges.last_mut() {
-                Some(exchange) => exchange.items.push(item.clone()),
-                None => history.unknown += 1,
-            },
+            Body::Item(item) if !branch.prompts.is_empty() => {
+                branch.history.push(record.seq, Entry::Item(item.clone()));
+            }
+            Body::Item(_) | Body::Unknown { .. } => branch.unknown += 1,
             Body::Interrupted(reason) => stop = Some(*reason),
-            Body::Commit => {}
-            Body::Unknown { .. } => history.unknown += 1,
+            Body::Compaction(checkpoint) => {
+                let cut = branch.history.cut_at(checkpoint.boundary);
+                branch
+                    .history
+                    .compact(cut, record.seq, checkpoint.summary.clone());
+            }
+            Body::Instructions(_) | Body::Commit => {}
         }
     }
-    close(&mut history, true);
-    history.ending = match (history.exchanges.last(), stop) {
-        (None, _) => Ending::Empty,
-        (Some(_), Some(stop)) => Ending::Stopped(stop),
-        (Some(_), None) if !history.missing.is_empty() => Ending::Unfinished,
-        (Some(last), None) => match last.items.last().map(Item::kind) {
+    branch.missing = close(&mut branch.history);
+    let turn = chain.get(latest..).unwrap_or_default();
+    branch.uncertain = uncertain(turn);
+    let last = turn.iter().rev().find_map(|record| match &record.body {
+        Body::Item(item) => Some(item.kind()),
+        _ => None,
+    });
+    branch.ending = match (branch.prompts.is_empty(), stop) {
+        (true, _) => Ending::Empty,
+        (false, Some(stop)) => Ending::Stopped(stop),
+        (false, None) if !branch.missing.is_empty() => Ending::Unfinished,
+        (false, None) => match last {
             Some(Kind::Message | Kind::Reasoning) => Ending::Finished,
             _ => Ending::Unfinished,
         },
     };
-    history
+    branch
 }
 
-/// Answers each call of the latest exchange that has no result. For the
-/// final exchange the answers are also kept to be recorded.
-fn close(history: &mut History, last: bool) {
-    let Some(exchange) = history.exchanges.last_mut() else {
-        return;
-    };
-    let answered: HashSet<&str> = exchange
-        .items
+/// Answers each call of the latest turn of `history` that has no result,
+/// and returns the answers. A compaction may have replaced a call of that
+/// turn, and then it needs none. Each answer takes the latest entry's
+/// mark: it has no record of its own until it is settled.
+fn close(history: &mut History) -> Vec<Item> {
+    let entries = history.entries();
+    let start = entries
         .iter()
-        .filter_map(|item| match item {
-            Item::ToolResult { call_id, .. } => Some(call_id.as_str()),
+        .rposition(|entry| matches!(entry, Entry::Prompt(_)))
+        .map_or(entries.len(), |index| index + 1);
+    let turn = &entries[start..];
+    let answered: HashSet<&str> = turn
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(Item::ToolResult { call_id, .. }) => Some(call_id.as_str()),
             _ => None,
         })
         .collect();
-    let missing: Vec<Item> = exchange
-        .items
+    let missing: Vec<Item> = turn
         .iter()
-        .filter_map(|item| match item {
-            Item::ToolCall { call_id, .. } if !answered.contains(call_id.as_str()) => {
+        .filter_map(|entry| match entry {
+            Entry::Item(Item::ToolCall { call_id, .. }) if !answered.contains(call_id.as_str()) => {
                 Some(Item::ToolResult {
                     call_id: call_id.clone(),
                     status: Status::Interrupted,
@@ -181,8 +176,38 @@ fn close(history: &mut History, last: bool) {
             _ => None,
         })
         .collect();
-    exchange.items.extend(missing.iter().cloned());
-    if last {
-        history.missing = missing;
+    let mark = history.marks().last().copied().unwrap_or(0);
+    for item in &missing {
+        history.push(mark, Entry::Item(item.clone()));
     }
+    missing
+}
+
+/// The calls among the latest turn's records whose result is interrupted
+/// or missing.
+fn uncertain(turn: &[&Record]) -> Vec<Item> {
+    let mut answered = HashSet::new();
+    let mut interrupted = HashSet::new();
+    for record in turn {
+        if let Body::Item(Item::ToolResult {
+            call_id, status, ..
+        }) = &record.body
+        {
+            answered.insert(call_id.as_str());
+            if *status == Status::Interrupted {
+                interrupted.insert(call_id.as_str());
+            }
+        }
+    }
+    turn.iter()
+        .filter_map(|record| match &record.body {
+            Body::Item(item @ Item::ToolCall { call_id, .. })
+                if interrupted.contains(call_id.as_str())
+                    || !answered.contains(call_id.as_str()) =>
+            {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }

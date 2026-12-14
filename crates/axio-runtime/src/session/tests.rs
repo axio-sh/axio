@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axio_core::script::{self, Step};
-use axio_core::{Effect, Item, Reason, Status, Stop, Tool};
+use axio_core::summary;
+use axio_core::{Effect, Entry, History, Item, Prompt, Reason, Status, Stop, Tool};
 
 use super::fault::{Fault, Journal, Op};
 use super::format::crc32c;
-use super::{Body, Error, FORMAT, Log, Record, Store, Writer, storage};
+use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer, storage};
 
 mod history;
 
@@ -858,10 +859,10 @@ fn resuming_a_thousand_turns() {
     for _ in 0..20 {
         let start = std::time::Instant::now();
         let (log, mut writer) = store.open(&id).unwrap();
-        let mut history = log.history();
-        writer.settle(&mut history).unwrap();
+        let mut branch = log.branch();
+        writer.settle(&mut branch).unwrap();
         times.push(start.elapsed());
-        assert_eq!(history.exchanges.len(), 1000);
+        assert_eq!(branch.prompts.len(), 1000);
     }
     times.sort();
     println!(
@@ -905,4 +906,134 @@ fn the_documented_example_is_what_the_writer_produces() {
     let log = store.read("documented").unwrap();
     assert_eq!(log.header.created, 1_765_700_000_000);
     assert_eq!((log.records.len(), log.committed), (6, 6));
+}
+
+/// Runs one turn that reads a file and answers, recording it, and adds it
+/// to `history` with each record's sequence number as its mark.
+fn read_turn(writer: &mut Writer, history: &mut History, prompt: &str, output: &str) {
+    let seq = writer.prompt(prompt).unwrap();
+    let tools = [read_tool()];
+    let (turn, _cancel) = axio_core::turn();
+    let ended = turn.run_steps(
+        Prompt {
+            instructions: "",
+            history: history.entries(),
+            text: prompt,
+        },
+        &tools,
+        4,
+        |request, stream| match request.step {
+            1 => script::play(
+                &[
+                    Step::Text("Reading.".into()),
+                    Step::ToolCall {
+                        call_id: format!("call-{seq}"),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    },
+                ],
+                stream,
+            ),
+            _ => script::play(&[Step::Text(format!("Answer {seq}."))], stream),
+        },
+        |batch| batch.report(0, Ok(output.into())),
+        |event| writer.record(event).map_err(io::Error::from),
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    writer.commit().unwrap();
+    history.push(seq, Entry::Prompt(prompt.into()));
+    assert_eq!(writer.turn_items().len(), ended.items.len());
+    for (item, &seq) in ended.items.into_iter().zip(writer.turn_items()) {
+        history.push(seq, Entry::Item(item));
+    }
+}
+
+#[test]
+fn a_compaction_checkpoint_keeps_every_earlier_record() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    let mut history = History::new();
+    read_turn(&mut writer, &mut history, "Read a.txt", &"a".repeat(400));
+    read_turn(&mut writer, &mut history, "Read it again", "alpha");
+    let before = store.read(&id).unwrap().records;
+
+    let cut = history.plan(20).unwrap();
+    let boundary = history
+        .marks()
+        .get(cut)
+        .copied()
+        .unwrap_or(writer.next_seq());
+    let summary = summary::summary("## Progress\nRead a.txt twice.", None);
+    let checkpoint = Checkpoint {
+        boundary,
+        before: history.tokens(),
+        after: 0,
+        summary: summary.clone(),
+    };
+    let seq = writer.compaction(&checkpoint).unwrap();
+    writer.commit().unwrap();
+    history.compact(cut, seq, summary);
+
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.records[..before.len()], before[..]);
+    assert_eq!(log.records[before.len()].seq, seq);
+    assert_eq!(log.records[before.len()].body, Body::Compaction(checkpoint));
+    let bytes = fs::read_to_string(log_path(&store, &id)).unwrap();
+    let line = bytes.lines().nth(seq as usize).unwrap();
+    let record: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(record["kind"], "compaction");
+    assert_eq!(record["body"]["boundary"], boundary);
+    assert!(record["body"]["before"].as_u64().unwrap() > 100);
+    assert!(
+        record["body"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("## Ledger")
+    );
+
+    // The log rebuilds what the model sees, including the compaction.
+    assert_eq!(log.branch().history, history);
+    read_turn(&mut writer, &mut history, "And once more", "alpha");
+    assert_eq!(store.read(&id).unwrap().branch().history, history);
+    let prompts = history
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Prompt(_)))
+        .count();
+    assert_eq!(prompts, 3);
+}
+
+#[test]
+fn the_instruction_files_are_listed_in_the_session() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    let listed = vec![
+        Listed {
+            path: "~/.config/axio/AGENTS.md".into(),
+            source: "personal".into(),
+            state: "loaded".into(),
+            bytes: 120,
+            size: Some(120),
+        },
+        Listed {
+            path: "/work/project/AGENTS.md".into(),
+            source: "project".into(),
+            state: "link".into(),
+            bytes: 0,
+            size: None,
+        },
+    ];
+    assert_eq!(writer.instructions(&listed).unwrap(), 1);
+    writer.commit().unwrap();
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.records[0].body, Body::Instructions(listed));
+    let bytes = fs::read_to_string(log_path(&store, &id)).unwrap();
+    let record: serde_json::Value = serde_json::from_str(bytes.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(record["kind"], "instructions");
+    assert_eq!(record["body"]["files"][1]["state"], "link");
+    assert!(record["body"]["files"][1].get("size").is_none());
 }

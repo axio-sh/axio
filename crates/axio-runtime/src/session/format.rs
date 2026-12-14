@@ -8,7 +8,7 @@ use axio_core::{Item, Reason, Status, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Body, Damage, Error, Header, Record};
+use super::{Body, Checkpoint, Damage, Error, Header, Listed, Record};
 
 /// `,"crc":"` + eight hex digits + `"}`.
 const SUFFIX: usize = 18;
@@ -47,7 +47,14 @@ pub(super) enum Entry<'a> {
     Prompt(&'a str),
     Item(&'a Item),
     Interrupted(Stop),
+    Instructions(&'a [Listed]),
+    Compaction(&'a Checkpoint),
     Commit,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Files<T> {
+    files: T,
 }
 
 #[derive(Serialize)]
@@ -212,6 +219,8 @@ pub(super) fn encode(
         Entry::Prompt(_) => "prompt",
         Entry::Item(_) => "item",
         Entry::Interrupted(_) => "interrupted",
+        Entry::Instructions(_) => "instructions",
+        Entry::Compaction(_) => "compaction",
         Entry::Commit => "commit",
     };
     let parent = match parent {
@@ -235,6 +244,8 @@ pub(super) fn encode(
                 stop: stop_name(*stop),
             },
         ),
+        Entry::Instructions(files) => serde_json::to_writer(&mut *line, &Files { files }),
+        Entry::Compaction(checkpoint) => serde_json::to_writer(&mut *line, checkpoint),
         Entry::Commit => serde_json::to_writer(&mut *line, &Empty {}),
     }
     .map_err(std::io::Error::from)?;
@@ -316,6 +327,13 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
                     kind: envelope.kind,
                 },
             }
+        }
+        "instructions" => {
+            let Files { files } = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            Body::Instructions(files)
+        }
+        "compaction" => {
+            Body::Compaction(serde_json::from_value(envelope.body).map_err(|_| malformed)?)
         }
         "commit" => Body::Commit,
         _ => Body::Unknown {

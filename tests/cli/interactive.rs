@@ -19,9 +19,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::server::{Reply, Server};
 use super::{
-    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace,
-    fixture, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ,
+    SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -180,6 +181,18 @@ impl Session {
         Session::launch(workspace, script, &[], &[])
     }
 
+    /// A session whose model is served by the loopback server, with a
+    /// synthetic key, and these arguments.
+    fn responses(workspace: &Workspace, server: &Server, args: &[&str]) -> Session {
+        let url = server.url();
+        let vars = [
+            (MODEL, "fixture-model"),
+            (KEY_VARIABLE, KEY),
+            (ENDPOINT, url.as_str()),
+        ];
+        Session::launch(workspace, None, args, &vars)
+    }
+
     /// `axio` with these arguments and extra variables.
     fn launch(
         workspace: &Workspace,
@@ -195,6 +208,7 @@ impl Session {
             .args(args)
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
+            .envs(workspace.home())
             // A developer's own key, model or endpoint must never reach a test.
             .env_remove(SCRIPT)
             .env_remove(MODEL)
@@ -422,6 +436,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
             Command::new(env!("CARGO_BIN_EXE_axio"))
                 .current_dir(workspace.work())
                 .env("AXIO_DIR", workspace.data())
+                .envs(workspace.home())
                 .env_remove(MODEL)
                 .env_remove(ENDPOINT)
                 .env_remove(KEY_VARIABLE)
@@ -711,4 +726,279 @@ fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     session.send(b"\x04");
     assert!(session.exit().success());
     assert!(!workspace.data().exists(), "no session without a model");
+}
+
+#[test]
+fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
+    let workspace = Workspace::new();
+    workspace.put("work/AGENTS.md", "Indent with tabs.\n");
+    // Long enough that the summary is smaller than the read it replaces.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(100)),
+    );
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.shows("Following the instructions in AGENTS.md");
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(b"/compact keep the file names\r", "Compacted 3 items");
+    // The done row has the estimates before and after and the tokens the
+    // summary request used.
+    session.shows(" tokens · ");
+    session.shows("used 18 tokens");
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    // Every turn's request carries the instructions; the earlier turn
+    // follows into the second request.
+    for n in [0, 1, 3] {
+        let instructions = requests[n]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("Indent with tabs."), "{instructions}");
+    }
+    // The summary request asks for the documented sections and holds the
+    // turn and the note, without tools.
+    let summary = &requests[2];
+    assert!(
+        summary["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("## Ledger")
+    );
+    assert!(summary.get("tools").is_none(), "{summary}");
+    let asked = summary["input"][0]["content"].as_str().unwrap();
+    assert!(asked.contains("Change one to two"), "{asked}");
+    assert!(asked.contains("keep the file names"), "{asked}");
+    // After compaction the prompt and the final answer are there word for
+    // word, the call and its result are replaced by the summary.
+    let input = requests[3]["input"].as_array().unwrap();
+    let shown: Vec<(&str, &str)> = input
+        .iter()
+        .map(|item| {
+            (
+                item["role"]
+                    .as_str()
+                    .unwrap_or(item["type"].as_str().unwrap()),
+                item["content"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown[0], ("user", "Change one to two"));
+    assert_eq!(shown[1].0, "user");
+    assert!(
+        shown[1].1.contains("## Progress\nHello, world."),
+        "{shown:?}"
+    );
+    assert_eq!(shown[2], ("assistant", "notes.txt now says two."));
+    assert_eq!(shown[3], ("user", "Say hello"));
+    assert!(server.finish().is_empty());
+
+    // The log keeps every record and adds one checkpoint with its boundary.
+    let records = session_log(&workspace);
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[1], "instructions");
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "compaction").count(),
+        1
+    );
+    assert_eq!(kinds.iter().filter(|kind| **kind == "prompt").count(), 2);
+    let checkpoint = records
+        .iter()
+        .find(|record| record["kind"] == "compaction")
+        .unwrap();
+    let boundary = checkpoint["body"]["boundary"].as_u64().unwrap();
+    assert_eq!(records[boundary as usize]["body"]["type"], "message");
+    // The counts are estimates, and compaction only ever shortens.
+    let after = checkpoint["body"]["after"].as_u64().unwrap();
+    assert!(after > 0, "{checkpoint}");
+    assert!(
+        after < checkpoint["body"]["before"].as_u64().unwrap(),
+        "{checkpoint}"
+    );
+    assert!(
+        checkpoint["body"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("## Ledger")
+    );
+}
+
+#[test]
+fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies": [[{"text": "Working."}, {"pause_ms": 20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"/compact\r", "Nothing to compact yet");
+    session.type_until(b"Wait\r", "Working.");
+    session.type_until(b"/compact\r", "Compaction waits for the turn to end");
+    // The command stays in the draft to send again.
+    session.shows("› /compact");
+    session.type_until(b"\x03", "Stopped.");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
+}
+
+/// When the work kept as it is already reaches back past everything
+/// compaction could replace, `/compact` asks the model for nothing.
+#[test]
+fn compact_refuses_when_nothing_older_than_the_recent_work_could_go() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let story = "Once upon a time. ".repeat(120);
+    workspace.put(
+        "window.json",
+        &format!(
+            r#"{{"replies": [
+                [{{"text": "{story}"}}],
+                [{{"tool_call": {{"id": "read", "name": "read_file", "arguments": {{"path": "notes.txt"}}}}}}],
+                [{{"text": "It says one."}}],
+                [{{"text": "Still one."}}]
+            ]}}"#
+        ),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("window.json")));
+    session.type_until(b"Tell a story\r", "Once upon a time.");
+    session.idle();
+    session.type_until(b"Read the notes\r", "It says one.");
+    session.idle();
+    session.type_until(
+        b"/compact\r",
+        "Nothing older than the recent work to compact.",
+    );
+    session.idle();
+    // No summary request took a reply.
+    session.type_until(b"And now?\r", "Still one.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
+}
+
+/// A summary that would not be smaller than what it replaces is thrown
+/// away: nothing is recorded and the next request is unchanged.
+#[test]
+fn compact_refuses_a_summary_no_smaller_than_what_it_replaces() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(
+        b"/compact\r",
+        "Not compacted: the summary would not be smaller than what it replaces.",
+    );
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(requests[2].get("tools").is_none(), "the summary request");
+    // The next request carries the turn as it was, with no summary.
+    let kinds: Vec<&str> = requests[3]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "message",
+            "function_call",
+            "function_call_output",
+            "message",
+            "message"
+        ]
+    );
+    assert_eq!(requests[3]["input"][4]["content"], "Say hello");
+    assert!(server.finish().is_empty());
+    let records = session_log(&workspace);
+    assert!(records.iter().all(|record| record["kind"] != "compaction"));
+}
+
+#[test]
+fn a_scripted_summary_replaces_the_older_items_with_its_ledger() {
+    let workspace = Workspace::new();
+    // Long enough that the summary is smaller than the read it replaces.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(100)),
+    );
+    workspace.put(
+        "compact.json",
+        r###"{"replies": [
+            [{"tool_call": {"id": "read", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+            [{"text": "It says one."}],
+            [{"text": "## Goal\nRead the notes.\n\n## Ledger\n- notes.txt holds one line"}],
+            [{"text": "Still one."}]
+        ]}"###,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("compact.json")));
+    session.type_until(b"Read the notes\r", "It says one.");
+    session.idle();
+    session.type_until(b"/compact\r", "Compacted 2 items");
+    session.idle();
+    session.type_until(b"And now?\r", "Still one.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let checkpoint = records
+        .iter()
+        .find(|record| record["kind"] == "compaction")
+        .expect("a compaction record");
+    let summary = checkpoint["body"]["summary"].as_str().unwrap();
+    assert!(summary.contains("## Goal\nRead the notes."), "{summary}");
+    assert!(
+        summary.contains("## Next steps\nNone recorded."),
+        "{summary}"
+    );
+    assert!(
+        summary.ends_with("## Ledger\n- notes.txt holds one line\n"),
+        "{summary}"
+    );
+    // The answer is kept as it was; the call and its result are behind
+    // the boundary.
+    let boundary = checkpoint["body"]["boundary"].as_u64().unwrap() as usize;
+    assert_eq!(records[boundary]["body"]["text"], "It says one.");
+    assert!(
+        records[..boundary]
+            .iter()
+            .any(|record| record["body"]["type"] == "tool_result")
+    );
 }

@@ -6,7 +6,7 @@
 //! travels only in the `x-api-key` header of this provider's own requests.
 
 use axio_anthropic::{Decoder, Error as Wire, Input, Options, Thinking, Tool, encode};
-use axio_core::{Item, Status, Stop, Stream};
+use axio_core::{Entry, Item, Status, Stop, Stream};
 
 use super::{Failure, Key, Outcome, USER_AGENT, checked_endpoint, open, settled};
 use crate::{Request, Runtime};
@@ -34,7 +34,6 @@ pub struct Messages {
     endpoint: String,
     key: Key,
     model: String,
-    system: Option<String>,
     max_tokens: u32,
     /// Thinking decoded in this turn, in transcript order.
     replay: Vec<Thinking>,
@@ -50,7 +49,6 @@ impl Messages {
             endpoint: ENDPOINT.into(),
             key,
             model: model.into(),
-            system: None,
             max_tokens: MAX_TOKENS,
             replay: Vec::new(),
             usage: Vec::new(),
@@ -62,12 +60,6 @@ impl Messages {
     pub fn endpoint(mut self, url: &str) -> Result<Messages, Failure> {
         self.endpoint = checked_endpoint(url)?;
         Ok(self)
-    }
-
-    /// Instructions sent before the messages of every request.
-    pub fn system(mut self, text: impl Into<String>) -> Messages {
-        self.system = Some(text.into());
-        self
     }
 
     pub fn max_tokens(mut self, tokens: u32) -> Messages {
@@ -146,12 +138,14 @@ impl Messages {
         }
     }
 
-    /// Encodes the request: the earlier turns, the prompt, then this turn's
-    /// items. The n-th reasoning item of the turn is the n-th thinking
-    /// block this provider decoded in it; it is sent back only while its
-    /// text is unchanged. Earlier turns' thinking is left out, as its
-    /// signature is not kept. Blank messages are left out, since the API
-    /// refuses blank text.
+    /// Encodes the request: the instructions as the system prompt, then
+    /// the conversation before the turn, the prompt and the turn's items.
+    /// Prompts and summaries go as user text; one that follows tool results
+    /// joins their user message, after them. The n-th reasoning item of the turn is the
+    /// n-th thinking block this provider decoded in it; it is sent back only
+    /// while its text is unchanged. Earlier turns' thinking is left out, as
+    /// its signature is not kept. Blank messages are left out, since the
+    /// API refuses blank text.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
         let tools: Vec<Tool<'_>> = request
             .tools
@@ -162,58 +156,63 @@ impl Messages {
                 input_schema: tool.parameters(),
             })
             .collect();
-        let mut input = Vec::new();
-        for earlier in request.history {
-            input.push(Input::User(&earlier.prompt));
-            push_items(&mut input, &earlier.items, None);
+        let mut input = Vec::with_capacity(request.history.len() + request.items.len() + 1);
+        for entry in request.history {
+            match entry {
+                Entry::Prompt(text) | Entry::Summary(text) => input.push(Input::User(text)),
+                Entry::Item(item) => push(&mut input, item, None),
+                _ => {}
+            }
         }
         input.push(Input::User(request.prompt));
-        push_items(&mut input, request.items, Some(&mut self.replay.iter()));
+        let mut replay = self.replay.iter();
+        for item in request.items {
+            push(&mut input, item, Some(&mut replay));
+        }
         let options = Options {
             model: &self.model,
-            system: self.system.as_deref(),
+            system: Some(request.instructions).filter(|text| !text.trim().is_empty()),
             max_tokens: self.max_tokens,
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
     }
 }
 
-/// Appends a turn's items as input. Thinking is sent only from `replay`.
-fn push_items<'a>(
+/// Adds one finished item to the input. Thinking is sent back only from
+/// `replay`, the thinking decoded in this turn, in order.
+fn push<'a>(
     input: &mut Vec<Input<'a>>,
-    items: &'a [Item],
-    mut replay: Option<&mut std::slice::Iter<'a, Thinking>>,
+    item: &'a Item,
+    replay: Option<&mut std::slice::Iter<'a, Thinking>>,
 ) {
-    for item in items {
-        match item {
-            Item::Message { text } if !text.trim().is_empty() => input.push(Input::Assistant(text)),
-            Item::Reasoning { text } => {
-                if let Some(thinking) = replay.as_mut().and_then(|replay| replay.next())
-                    && thinking.matches(text)
-                {
-                    input.push(Input::Thinking(thinking));
-                }
+    match item {
+        Item::Message { text } if !text.trim().is_empty() => input.push(Input::Assistant(text)),
+        Item::Reasoning { text } => {
+            if let Some(thinking) = replay.and_then(Iterator::next)
+                && thinking.matches(text)
+            {
+                input.push(Input::Thinking(thinking));
             }
-            Item::ToolCall {
-                call_id,
-                name,
-                arguments,
-            } => input.push(Input::Call {
-                call_id,
-                name,
-                arguments,
-            }),
-            Item::ToolResult {
-                call_id,
-                status,
-                output,
-            } => input.push(Input::Output {
-                call_id,
-                output,
-                error: *status != Status::Done,
-            }),
-            _ => {}
         }
+        Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => input.push(Input::Call {
+            call_id,
+            name,
+            arguments,
+        }),
+        Item::ToolResult {
+            call_id,
+            status,
+            output,
+        } => input.push(Input::Output {
+            call_id,
+            output,
+            error: *status != Status::Done,
+        }),
+        _ => {}
     }
 }
 

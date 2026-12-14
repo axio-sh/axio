@@ -1,5 +1,5 @@
 //! The development-only scripted provider. It replays a script file of
-//! replies, one per request, so `axio ask` can run end to end without a
+//! replies, one per request in the order a session makes them, so `axio ask` can run end to end without a
 //! live provider. It is temporary and goes with `demo` before a public
 //! release.
 //!

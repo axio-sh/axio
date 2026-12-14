@@ -2,13 +2,15 @@
 
 The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
-turn, provider invocation, cancellation and outcome. The separate
+turn, provider invocation, cancellation and outcome, and plans
+compaction. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) and
 [axio-anthropic](../crates/axio-anthropic/src/lib.rs) packages own
 offline wire encoding and decoding, one wire format each, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
 the HTTPS transport, the Responses and Messages providers, the built-in
-file tools, the session store, the process door and the shell tool. The
+file tools, the session store, the instruction file loader, the process
+door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
 terminal renderer. All six packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
@@ -39,8 +41,9 @@ describes the proposed direction.
 ## Tool steps
 
 [`Turn::run_steps`](../crates/axio-core/src/step.rs) runs a turn across
-several requests. Each request carries the prompt, the declared tools
-and every finished item so far. When a reply ends, Core completes any
+several requests. Each request carries the standing instructions, the
+conversation before the turn, the prompt, the declared tools and every
+finished item so far. When a reply ends, Core completes any
 item the provider left open. A tool call among them was cut off and
 never runs. Core then checks every call against its
 [declaration](../crates/axio-core/src/tool.rs) before any runs, and
@@ -56,9 +59,10 @@ or never ran. Unlike a plain turn, a turn with tools keeps its finished
 items until it ends, because each request sends them again. An executor
 can also refuse a call, answering it as not run for a reason the
 model sees; `axio ask` refuses calls its
-[approval rules](#headless-tasks) do not allow. `Turn::run_steps_after`
-runs a turn that continues a conversation: every request also carries
-the earlier turns, each a prompt with its items, before the prompt.
+[approval rules](#headless-tasks) do not allow. The turn's `Prompt`
+can also carry standing instructions and the conversation before it,
+as a list of `Entry` values: earlier prompts, finished items and
+compaction summaries. Every request carries both before the prompt.
 
 ## Offline Responses codec
 
@@ -243,8 +247,8 @@ every phase.
 
 [`Responses`](../crates/axio-runtime/src/provider/mod.rs) in the runtime
 is a provider for `Turn::run_steps`. For each step it maps the
-conversation to the codec's input: the earlier turns a continued
-session carries, the prompt, then the turn's transcript. It sends one
+conversation to the codec's input: the conversation before the turn,
+as compaction left it, the prompt, then the turn's transcript. It sends one
 POST with `Runtime::fetch`
 and feeds each body chunk to a decoder, so items reach Core as they
 arrive. It returns at the terminal event and drops the response, which
@@ -258,6 +262,12 @@ configured, as [Headless tasks](#headless-tasks) describes.
   writes. Interrupting the turn cancels lookup, connect, the handshake,
   the wait for the head or the body read, and the turn ends cancelled
   rather than failed.
+- **Conversation.** The standing instructions go in the request's
+  `instructions` field, before the tools and input, so the prefix stays
+  byte-stable. The input starts with the conversation before the turn:
+  earlier prompts and compaction summaries as user text, then messages,
+  tool calls and results. Reasoning from earlier turns is left out. The
+  turn's prompt and items follow.
 - **Reasoning replay.** With reasoning on, each reply's encrypted
   reasoning is kept for the rest of the turn. A later request sends the
   n-th reasoning item of the transcript back with its encrypted content
@@ -299,8 +309,10 @@ cancellation and failure handling.
 
 - **Requests.** Each step sends one POST with `anthropic-version:
   2023-06-01`, the version the codec speaks. Blank assistant text is
-  left out of the transcript, as the API refuses it. A system prompt
-  can be set, and the output limit defaults to 32,768 tokens. The
+  left out of the transcript, as the API refuses it. The request's
+  standing instructions become the system prompt, which carries the
+  cache marker that ends the stable prefix; without instructions the
+  last tool carries it. The output limit defaults to 32,768 tokens. The
   Messages API has no prompt cache key; the codec's markers do that
   work.
 - **Thinking replay.** Each reply's thinking blocks are kept for the
@@ -308,10 +320,13 @@ cancellation and failure handling.
   transcript back as the n-th block decoded, with its signature or
   redacted data, only while its text is unchanged. Step 1 starts a new
   turn.
-- **Earlier turns.** A continued conversation sends each earlier turn's
-  prompt and items before the prompt, as the Responses provider does.
-  Their thinking is left out, since its signature is not kept. A prompt
-  after a turn that ended in tool results joins their user message.
+- **Conversation.** The conversation before the turn comes before the
+  prompt, as in the Responses provider: earlier prompts and compaction
+  summaries as user text, then messages, tool calls and results.
+  Adjacent user text shares one user message, so the roles still
+  alternate, and a prompt or summary after tool results joins their
+  user message after them. Earlier thinking is left out, since its
+  signature is not kept.
 - **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
   this provider reads, under the same rules, and travels only in the
   `x-api-key` header. The endpoint rule is the same.
@@ -324,7 +339,8 @@ The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
 replay the Messages fixtures from the same loopback server: the file
 task across three requests with every header and body, the thinking
 replay and the byte-stable prefix; earlier turns before the prompt;
-each error type; a redirect; unsafe
+the instructions as the system prompt with its cache marker, and a
+compacted conversation that still alternates; each error type; a redirect; unsafe
 endpoints; cancellation during lookup, while waiting for the head and
 while reading the body; and a reply cut off mid-call.
 
@@ -434,6 +450,8 @@ this order:
 | --- | --- |
 | `session` | Only at `seq` 0: `format` (an integer), `id`, `created` (milliseconds since the Unix epoch) and `workspace` |
 | `prompt` | `text`: the user's prompt for a turn |
+| `instructions` | `files`: each instruction file the session found, in prompt order, then those left out, with `path` (its name as shown to the user), `source` (`personal` or `project`), `state` (`loaded`, `truncated`, or why it was left out: `link`, `total`, `text` or `unreadable`), `bytes` sent to the model and, for a file that was read, its `size` |
+| `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
 | `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status` and `output` |
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
@@ -511,14 +529,16 @@ recorded.
 ### Resuming and branching
 
 Records form a tree through their parents. The active branch is the
-chain of parents from the last record, and `Log::history` rebuilds it
-as the conversation a resumed session continues: each prompt with the
-items after it, an `interrupted` record ending its turn early, and
-commit records skipped. Records of kinds this version does not know
-are counted, and the interactive session says how many it cannot show.
-Each request of a later turn carries every earlier turn of the branch
-before its prompt (`Turn::run_steps_after`), so the model sees the
-whole branch and nothing from other branches.
+chain of parents from the last record, and `Log::branch` rebuilds it
+in one pass as the conversation a resumed session continues: a Core
+`History` of each prompt and the items after it, each marked with its
+record's sequence number, with each `compaction` record on the branch
+applied where it was recorded. An `interrupted` record ends its turn
+early, and commit and `instructions` records are skipped. Records of
+kinds this version does not know are counted, and the interactive
+session says how many it cannot show. Each request of a later turn
+carries that conversation before its prompt, so the model sees the
+whole branch, as compaction left it, and nothing from other branches.
 
 - **Calls that may have partly run.** A tool call is durable before it
   runs, so a process killed while a tool ran leaves the call without a
@@ -526,14 +546,22 @@ whole branch and nothing from other branches.
   `interrupted`, saying its outcome is unknown and it was not run
   again, and `Writer::settle` records those answers when the session
   is opened for writing. Nothing is ever run again on resume. The
-  history also says how the latest turn ended: with an answer, stopped
-  early for a reason, or unfinished because Axio exited during it.
+  branch also says how the latest turn ended: with an answer, stopped
+  early for a reason, or unfinished because Axio exited during it, and
+  which of its calls may have partly run. Both come from the latest
+  turn's records, so a compaction that replaced those calls does not
+  hide them.
 - **Branches.** `Writer::branch` makes the next record follow an
   earlier one, committing first anything not yet committed so it stays
   on its own branch. A branch before a prompt follows that prompt's
   parent. Earlier records are never changed, so the old branch still
-  rebuilds as it was (`Log::history_from` its last record); choosing it
+  rebuilds as it was (`Log::branch_from` its last record); choosing it
   again waits for a tree view.
+- **Compaction on a branch.** A `compaction` record belongs to the
+  branch it was written on. A branch that starts before it does not
+  contain it, so that branch is rebuilt from the full records it holds,
+  without the summary; a branch that starts after it keeps the
+  summary.
 - **Finding a session.** `Store::latest` names the session of a
   workspace whose log was written last, reading only each log's
   header. `Store::find` lists the ids that start with a prefix, and an
@@ -545,12 +573,14 @@ whole branch and nothing from other branches.
 The [history tests](../crates/axio-runtime/src/session/tests/history.rs)
 rebuild turns and their endings, settle a call killed mid-run exactly
 once, branch before an earlier prompt and keep the old branch byte for
-byte, find the latest session per workspace and sessions by prefix, and
-refuse a chosen id in use. Resuming a 1,000-turn log (opening it for
-writing, which verifies every record, and rebuilding its history) took
-39 ms in a local debug build; `resuming_a_thousand_turns` measures it
-in release builds against the 50 ms target, and a hosted measurement
-is still to be recorded.
+byte, apply a checkpoint only on its own branch, report calls that may
+have partly run after a compaction replaced them, find the latest
+session per workspace and sessions by prefix, and refuse a chosen id in
+use. Resuming a 1,000-turn log (opening it for
+writing, which verifies every record, and rebuilding its branch) took a
+median of 36 ms in a local debug build and 5.2 ms in a local release
+build with `resuming_a_thousand_turns`, against the 50 ms target; a
+hosted measurement is still to be recorded.
 
 ## Process door and shell tool
 
@@ -816,6 +846,72 @@ group. Windows console modes are not yet covered by a test. The
 [allocation workloads](../crates/axio-term/tests/allocations.rs)
 `inline-render-60` and `inline-render-1000` join CI's counters.
 
+## Instructions and compaction
+
+**Instructions.** [The loader](../crates/axio-runtime/src/instructions/mod.rs)
+reads `AGENTS.md`, an open format, from two places. The personal file
+is `AGENTS.md` in `AXIO_DIR` when that is set, otherwise in
+`$XDG_CONFIG_HOME/axio` or `~/.config/axio` on Linux and macOS and
+`%APPDATA%\axio` on Windows. Project files come from each folder from
+the repository root down to the working directory. A folder with a
+`.git`, `.hg` or `.jj` entry is a root. Outside a repository the walk
+starts at the home folder when the working directory is inside it, and
+otherwise reads only the working directory.
+
+- **Links.** A project file may be a symbolic link only to a file inside
+  its own folder, and the personal file only to one inside the home
+  folder. Other links are left out and reported.
+- **Limits.** Each file is cut at 32 KiB, at a character boundary.
+  Files are then admitted until 64 KiB in total: the personal file
+  first, then project files from the working directory outward, so the
+  files farthest from the work are left out first. A file that is not
+  UTF-8 or cannot be read is left out too. The limits are fixed until
+  settings exist.
+- **Prompt.** [The CLI](../src/context.rs) sends a built-in prompt of
+  under 1 KiB, in sections for the workspace, tools, safety and
+  verification, then an `Instructions` section with each file under its
+  name: the personal file, then project files from the root down, so
+  closer files come later and win. A cut file ends with a line saying
+  so. The same text goes with every request of the session.
+
+**Compaction.** [Core's planner](../crates/axio-core/src/context.rs)
+works on the conversation as a `History` of prompts, items and
+summaries, each marked with its record's sequence number.
+
+- **Cut.** Compaction keeps the newest entries within a budget verbatim:
+  20,000 estimated tokens, at four bytes a token, or a quarter of the
+  conversation when that is less. It prefers to keep whole turns. When
+  the latest turn alone is over the budget, it cuts inside that turn,
+  so its older part is summarised. No cut separates a tool call from its
+  result. Before the cut, every prompt and each turn's final answer stay
+  word for word; other items, and earlier summaries, are replaced. When
+  the entries kept already reach back past everything that could be
+  replaced, there is nothing older to compact, and nothing happens.
+- **Summary.** [The request](../crates/axio-core/src/summary.rs) sends
+  the replaced entries as a bounded transcript, with the user's note,
+  under its own instructions and with no tools. Axio keeps the reply as
+  a summary with the sections `Goal`, `Constraints`, `Progress`, `Next
+  steps` and `Ledger`, filling a missing section with `None recorded.`
+  The ledger lists rules, facts and decisions one per line. Axio
+  carries every entry of the previous summary's ledger forward itself,
+  then adds the new ones, so none is lost when the model leaves one
+  out. A summary that would not make the conversation smaller than it
+  was is refused: nothing is recorded and the conversation stays as it
+  was.
+- **Record.** A `compaction` record holds the `boundary`, the sequence
+  number of the first record kept as it was, or the checkpoint's own
+  when none was; `before` and `after`, the estimated tokens of the
+  conversation; and the `summary`. Every earlier record stays in the
+  log. `Log::branch` replays prompts and items and applies each
+  checkpoint on the branch where it was recorded, so a reader, and a
+  resumed session, rebuilds the conversation the model saw.
+
+The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
+budget, cuts inside one long turn, calls and results kept together,
+nothing to drop, nothing older than the entries kept and replaying a
+boundary. Loader tests use synthetic
+repositories with a private home and data folder.
+
 ## Interactive session
 
 `axio` with no arguments opens [the session](../src/interactive.rs)
@@ -833,13 +929,17 @@ also wakes every 250 ms to notice a resize, a resume after a stop and
 the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
 lasts the whole session, the shell tool, the runtime and the session
-writer, runs one turn at a time and sends owned updates back: text as
-it streams, call rows, approvals and the turn's end.
+writer, the standing instructions and the conversation, runs one turn
+or compaction at a time and sends owned updates back: text as it
+streams, call rows, approvals, compactions and the turn's end.
 
-**Turns.** Each prompt is a turn that carries every earlier turn of
-the session's active branch. A new session's log is created at the
-first prompt that can run, and each prompt appends a prompt record and
-its turn's items and commits as `axio ask` does. The provider comes from the same
+**Turns.** Instruction files are found when the session opens, and a
+notice names those that loaded and any cut or left out. Each prompt is
+a turn that carries every earlier turn of the session's active branch,
+as compaction left them. A new session's log is created at the first
+prompt that can run; the first prompt of a run adds an `instructions`
+record when any file was found, and each prompt appends a prompt record
+and its turn's items and commits as `axio ask` does. The provider comes from the same
 [entry point](../src/provider.rs) as for `axio ask`, without a model
 flag: the development script when one is named, otherwise the Responses
 provider for `AXIO_MODEL`, with the session id as its prompt cache key.
@@ -851,6 +951,20 @@ while Axio works, with Enter or Alt+Enter, waits in the live region as
 `queued` and is sent as the next prompt when the turn ends, because a
 turn cannot take steering yet. If the turn stops, the queued drafts
 return to the editor instead.
+
+**Compaction.** `/compact`, with an optional note on what to keep,
+compacts the conversation between turns, as
+[below](#instructions-and-compaction) describes. While it runs, a row
+says `Compacting the conversation` and Esc or Ctrl+C stops it; the row
+then ends as `Compacted 3 items · ~4,210 → ~1,050 tokens · 2.1 s ·
+used 3,900 tokens`, or says why nothing changed: there is nothing older
+than the work kept as it is, without asking the model, or the summary
+would not be smaller than what it replaces, and then nothing is
+recorded. Sent while a turn runs, the command stays in the draft with a
+notice to send it again when the turn ends. Before a session's first
+turn there is nothing to compact, and the session says so; a resumed
+session can compact before its next prompt. Compaction does not start
+on its own yet.
 
 **Approvals.** A call the rules allow runs. A denied call is refused
 as in `axio ask`. A call that needs approval waits for the user: the
@@ -900,9 +1014,11 @@ the terminal.
 **Branching.** `/branch` sent as a prompt opens a picker of the active
 branch's prompts, newest first. Arrows choose, Enter branches and Esc
 closes. Choosing a prompt goes back to just before it: the worker
-drops it and later turns from the history and makes the next record
-follow the prompt's parent, and the prompt returns to the editor to
-revise. The old branch stays in the log. No file changes.
+makes the next record follow the prompt's parent and rebuilds the
+conversation from the log up to that parent, so a compaction recorded
+after the prompt no longer applies and what it replaced is sent again.
+The prompt returns to the editor to revise. The old branch stays in the
+log. No file changes.
 
 **Windows.** The session builds and lints for Windows and uses the same
 threads; console modes come from `Terminal`. It has not been run in a
@@ -915,13 +1031,28 @@ pseudo-terminal, with scripted replies, a private workspace and
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
-and Ctrl+C twice. After each exit they compare the terminal's settings
-and modes with those before launch, and they read the session log.
+and Ctrl+C twice. Against the loopback Responses server they check that
+an `AGENTS.md` reaches every request, that `/compact` sends its note
+and the transcript in a request without tools, that the next request
+holds the prompt, the final answer and the summary and no tool call,
+and that the log gains one checkpoint. They also check that a summary
+no smaller than what it replaces is refused, records nothing and leaves
+the next request unchanged. With scripted replies, they check that the
+script's summary is recorded in its sections with its ledger, and that
+`/compact` before the first turn, during one, and when nothing is older
+than the work kept changes nothing and asks the model for nothing. After
+each exit they compare the terminal's settings and modes with those
+before launch, and they read the session log.
 [Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
 line and `--continue`, check that a resumed session shows only its last
 turn, branch at the second of three prompts against the loopback
 Responses server and check the fourth request, open a newer-format log
-read-only, and resume a log killed during a command. The
+read-only, and resume a log killed during a command. Against the
+loopback server they also compact, exit and continue with `axio
+--continue` and then `axio ask --continue`, checking that both send the
+summary and not the read it replaced, compact a resumed session before
+its next prompt, and branch before a compaction, checking that the
+request holds the read again in full and no summary. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 
@@ -940,16 +1071,20 @@ the prompt. With no model configured, or no usable key for it, the run
 prints one stderr line and exits 2 before reading anything else. An
 invalid model id or endpoint, or an unusable `AXIO_DIR` or script, also
 exits 2 and names its flag or variable without repeating the value. Once the prompt is accepted, the
-run creates a session, starts the runtime's I/O thread and runs
-`Turn::run_steps` in the current directory with the three file tools,
-the shell tool and Core's limit of 50 requests.
+run creates a session, finds the instruction files and records them,
+starts the runtime's I/O thread and runs `Turn::run_steps` in the
+current directory with the three file tools, the shell tool and Core's
+limit of 50 requests. A file that was cut or left out gets one stderr
+line, such as `Skipped AGENTS.md: it links outside its folder, which an
+instruction file may not.`
 
 **Provider.** [One entry point](../src/provider.rs) chooses the
 provider for a turn, so every command that runs turns makes the same
 choice from the environment and an optional model flag.
 
 - **Script.** For development and tests, `AXIO_DEV_SCRIPT` names a
-  [script file](../src/provider/script.rs) of replies, one per request,
+  [script file](../src/provider/script.rs) of replies, one per request
+  in the order the session makes them, across turns and compaction,
   made of text and reasoning deltas, tool calls, pauses and failures.
   It wins over any model. It replays the same replies whatever the
   prompt, and a request past the last reply fails the run. The variable
@@ -1047,7 +1182,8 @@ be recorded stops the run before its tools run, and the run fails with
 exit code 1. The session id is in the result. `--continue`, `--session`
 and `--new-session` choose the session as in the
 [interactive session](#interactive-session), and a continued run sends
-the earlier turns of the session's active branch with its prompt. The
+the conversation of the session's active branch, as compaction left
+it, with its prompt. The
 session is found before the prompt is read, so an unknown or ambiguous
 id, a chosen id in use, or `--continue` in a folder without a session,
 exits 2. It is opened once the prompt is accepted. A session that
@@ -1069,6 +1205,7 @@ or input error or while setting up, writes only its stderr line.
 | Type | Fields |
 | --- | --- |
 | `turn.started` | `version` (1), `experimental` (true), `session` |
+| `instructions` | Right after `turn.started`, when any instruction file was found. `files`: each loaded file's `name`, `source`, `bytes` sent, `size` and `truncated`; `skipped`: each file left out with `name`, `source` and `reason` |
 | `step.started` | `step`: the request number, from 1 |
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |

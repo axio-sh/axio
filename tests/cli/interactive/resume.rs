@@ -1,5 +1,6 @@
 //! Resuming and branching in the interactive session: the exit line,
-//! `--continue`, `--session`, `/branch` and a log in a newer format.
+//! `--continue`, `--session`, `/branch`, compaction across both and a log
+//! in a newer format.
 
 use std::fs;
 
@@ -7,7 +8,10 @@ use serde_json::{Value, json};
 
 use super::super::resume::{line, newer_log, records};
 use super::super::server::{Reply, Server};
-use super::super::{ENDPOINT, KEY, KEY_VARIABLE, MODEL, TEXT, Workspace, fixture, request_parts};
+use super::super::{
+    ANSWER, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
+    request_parts,
+};
 use super::{Session, session_log};
 
 /// The id in the exit line, which names the command that resumes.
@@ -34,7 +38,13 @@ fn prompts(records: &[Value]) -> Vec<&str> {
 #[test]
 fn the_exit_line_resumes_the_session_without_reprinting_it() {
     let workspace = Workspace::new();
-    let script = fixture("answer.json");
+    // Script replies follow the session's requests, one each.
+    let reply = r#"[{"text": "Hello from the script.\n"}]"#;
+    workspace.put(
+        "twice.json",
+        &format!(r#"{{"replies": [{reply}, {reply}]}}"#),
+    );
+    let script = workspace.0.join("twice.json");
     let mut session = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
     session.shows("No earlier session in this folder");
     session.type_until(b"Say hello\r", "Hello from the script.");
@@ -199,4 +209,254 @@ fn a_resumed_session_names_a_call_that_may_have_partly_run() {
     assert_eq!(result["status"], "interrupted");
     assert_eq!(records[6]["kind"], "commit");
     assert!(!workspace.work().join("counter").exists());
+}
+
+/// A file whose read outweighs a summary, so compacting it shortens the
+/// conversation.
+fn long_notes(workspace: &Workspace) {
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(100)),
+    );
+}
+
+/// The role or type of each input item, with its text.
+fn shown(body: &Value) -> Vec<(String, String)> {
+    body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let kind = item["role"].as_str().or(item["type"].as_str()).unwrap();
+            (
+                kind.to_owned(),
+                item["content"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_compacted_session_continues_from_its_summary() {
+    let workspace = Workspace::new();
+    long_notes(&workspace);
+    let first = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+    ]);
+    let url = first.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(b"/compact\r", "Compacted 3 items");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..3 {
+        first.request();
+        first.closed();
+    }
+    assert!(first.finish().is_empty());
+
+    let second = Server::start(vec![Reply::stream(TEXT)]);
+    let url = second.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
+    resumed.shows("Resumed session");
+    resumed.shows("notes.txt now says two.");
+    resumed.type_until(b"Say hello\r", "Hello, world.");
+    resumed.idle();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    let body = request_parts(&second.request()).1;
+    second.closed();
+    assert!(second.finish().is_empty());
+    // The prompt and the final answer are there word for word; the read
+    // they led to is the summary's.
+    let input = shown(&body);
+    assert_eq!(input.len(), 4, "{input:?}");
+    assert_eq!(input[0], ("user".into(), "Change one to two".into()));
+    assert_eq!(input[1].0, "user");
+    assert!(
+        input[1].1.contains("## Progress\nHello, world."),
+        "{input:?}"
+    );
+    assert_eq!(
+        input[2],
+        ("assistant".into(), "notes.txt now says two.".into())
+    );
+    assert_eq!(input[3], ("user".into(), "Say hello".into()));
+    assert!(!body.to_string().contains("filler line"));
+
+    // `axio ask` continues the same conversation.
+    let third = Server::start(vec![Reply::stream(TEXT)]);
+    let output = ask_responses(
+        &workspace,
+        &third,
+        &["--model", "fixture-model", "--continue", "Once more"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let body = request_parts(&third.request()).1;
+    third.closed();
+    assert!(third.finish().is_empty());
+    let input = shown(&body);
+    let kinds: Vec<&str> = input.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["user", "user", "assistant", "user", "assistant", "user"]
+    );
+    assert!(
+        input[1].1.contains("## Progress\nHello, world."),
+        "{input:?}"
+    );
+    assert_eq!(input[5], ("user".into(), "Once more".into()));
+    assert!(!body.to_string().contains("filler line"));
+}
+
+#[test]
+fn a_resumed_session_compacts_before_its_next_prompt() {
+    let workspace = Workspace::new();
+    long_notes(&workspace);
+    let first = Server::start(vec![Reply::stream(READ), Reply::stream(ANSWER)]);
+    let url = first.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..2 {
+        first.request();
+        first.closed();
+    }
+    assert!(first.finish().is_empty());
+
+    let second = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let url = second.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
+    resumed.shows("Resumed session");
+    resumed.type_until(b"/compact\r", "Compacted 3 items");
+    resumed.idle();
+    // The summary is not shown, so this is the answer.
+    resumed.type_until(b"Say hello\r", "Hello, world.");
+    resumed.idle();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    let summary = request_parts(&second.request()).1;
+    second.closed();
+    let body = request_parts(&second.request()).1;
+    second.closed();
+    assert!(second.finish().is_empty());
+    assert!(summary.get("tools").is_none(), "the summary request");
+    assert!(summary.to_string().contains("filler line"));
+    let input = shown(&body);
+    let kinds: Vec<&str> = input.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["user", "user", "assistant", "user"]);
+    assert!(
+        input[1].1.contains("## Progress\nHello, world."),
+        "{input:?}"
+    );
+    assert_eq!(input[3], ("user".into(), "Say hello".into()));
+    assert!(!body.to_string().contains("filler line"));
+    let records = session_log(&workspace);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["kind"] == "compaction")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn branching_before_a_compaction_rebuilds_the_conversation_from_the_log() {
+    let workspace = Workspace::new();
+    long_notes(&workspace);
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let url = server.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.type_until(b"/compact\r", "Compacted 3 items");
+    session.idle();
+    // The newest prompt was sent before the compaction was recorded.
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.type_until(b" again", "› Say hello again");
+    session.send(b"\r");
+    // The summary is not shown, so this is the second answer on screen.
+    session.until("the revised answer", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut bodies = Vec::new();
+    for _ in 0..5 {
+        bodies.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert!(bodies[3].get("tools").is_none(), "the summary request");
+    // The branch starts before the checkpoint, so the read is back in
+    // full and there is no summary.
+    let input = shown(&bodies[4]);
+    let kinds: Vec<&str> = input.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "function_call",
+            "function_call_output",
+            "assistant",
+            "user"
+        ]
+    );
+    assert_eq!(input[4], ("user".into(), "Say hello again".into()));
+    let output = bodies[4]["input"][2]["output"].as_str().unwrap();
+    assert!(output.contains("filler line"), "{output}");
+    assert!(!bodies[4].to_string().contains("## Ledger"));
+
+    // The checkpoint stays in the log, on the branch it was written on.
+    let records = session_log(&workspace);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["kind"] == "compaction")
+            .count(),
+        1
+    );
 }

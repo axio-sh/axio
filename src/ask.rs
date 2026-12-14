@@ -9,16 +9,17 @@ use std::path::Path;
 use std::time::Duration;
 
 use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
-use axio_core::{Batch, Event, Exchange, Item, STEP_LIMIT, Status, Stop, StopToken, Turn};
+use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
 use axio_runtime::files::{self, Files};
-use axio_runtime::session::{History, Store, Writer};
+use axio_runtime::instructions::Instructions;
+use axio_runtime::session::{Store, Writer};
 use axio_runtime::shell::{self, Environment, Shell};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
 use crate::provider::{self, Provider};
 use crate::session::{self, Choice, Found};
-use crate::{report, stdio};
+use crate::{context, report, stdio};
 
 mod json;
 
@@ -205,13 +206,13 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let (mut session, history) = match found {
+    let (mut session, branch) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
-                history,
+                branch,
                 ..
-            }) => (writer, history),
+            }) => (writer, branch),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -224,7 +225,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 None => store.create(&workspace),
             };
             match created {
-                Ok(session) => (session, History::default()),
+                Ok(session) => (session, Default::default()),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -232,11 +233,21 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         }
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
-    for (call_id, name, _) in session::uncertain(&history) {
+    for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \
              run again."
         ));
+    }
+    let loaded = context::load(files.root());
+    for warning in context::warnings(&loaded) {
+        stdio::diagnostic(&warning);
+    }
+    let listing = context::listing(&loaded);
+    if !listing.is_empty()
+        && let Err(error) = session.instructions(&listing)
+    {
+        return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
     if let Err(error) = session.prompt(&prompt) {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
@@ -251,9 +262,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         files,
         runtime,
         provider: provider.session(session.id()),
-        history: history.exchanges,
+        history: branch.history,
     };
-    run.execute(turn, &token, &prompt, options.json, session)
+    run.execute(turn, &token, &prompt, &loaded, options.json, session)
 }
 
 struct Run {
@@ -262,8 +273,9 @@ struct Run {
     shell: Shell,
     runtime: Runtime,
     provider: Provider,
-    /// The earlier turns of a continued session.
-    history: Vec<Exchange>,
+    /// The conversation a continued session holds, with its compactions
+    /// applied.
+    history: History,
 }
 
 /// A call the rules did not let run.
@@ -284,6 +296,8 @@ struct Called {
 /// executor.
 struct Host<'t> {
     json: bool,
+    /// The `instructions` event, written after `turn.started`.
+    listed: Option<Value>,
     out: Out<'t>,
     session: Writer,
     session_error: Option<String>,
@@ -300,11 +314,14 @@ impl Run {
         turn: Turn,
         token: &StopToken,
         prompt: &str,
+        found: &Instructions,
         json: bool,
         session: Writer,
     ) -> u8 {
         let host = RefCell::new(Host {
             json,
+            listed: (!found.files.is_empty() || !found.skipped.is_empty())
+                .then(|| json::instructions(found)),
             out: Out {
                 token,
                 hold: json,
@@ -321,8 +338,13 @@ impl Run {
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
-        let ended = turn.run_steps_after(
-            &self.history,
+        let instructions = context::instructions(found);
+        let prompt = Prompt {
+            instructions: &instructions,
+            history: self.history.entries(),
+            text: prompt,
+        };
+        let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
@@ -564,10 +586,16 @@ impl Host<'_> {
             _ => {}
         }
         let shown = if self.json {
-            match json::event(event, self.session.id()) {
+            let mut shown = match json::event(event, self.session.id()) {
                 Some(value) => self.out.line(&value),
                 None => Ok(()),
+            };
+            if matches!(event, Event::TurnStarted)
+                && let Some(listed) = self.listed.take()
+            {
+                shown = shown.and_then(|()| self.out.line(&listed));
             }
+            shown
         } else {
             match event {
                 Event::ItemStarted {

@@ -25,6 +25,9 @@ pub struct Options<'a> {
     /// replay reasoning without server-side storage. Only for models that
     /// reason.
     pub reasoning: bool,
+    /// Standing instructions, sent before the tools and input so every
+    /// request of a session shares them as a prefix. Not blank.
+    pub instructions: Option<&'a str>,
 }
 
 /// A tool the model may call. The parameters are a JSON Schema object.
@@ -76,6 +79,8 @@ pub fn encode(
         reasoning: Option<Summaries>,
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
         include: &'a [&'a str],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instructions: Option<&'a str>,
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
         tools: &'a [Function<'a>],
         input: &'a [Input<'a>],
@@ -98,6 +103,7 @@ pub fn encode(
         } else {
             &[]
         },
+        instructions: options.instructions,
         tools,
         input,
     };
@@ -118,6 +124,9 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
         && model.bytes().all(|b| b.is_ascii_graphic())
         && options.cache_key.is_none_or(valid_id)
         && options.max_output_tokens >= 16
+        && options
+            .instructions
+            .is_none_or(|text| !text.trim().is_empty())
         && !input.is_empty();
     if !fine {
         return Err(Error::Input);

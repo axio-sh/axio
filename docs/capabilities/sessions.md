@@ -41,15 +41,15 @@ Compaction content and the model's view of history are shared with
 | SES-029 | Session statistics |  | 13 | Planned |
 | SES-030 | Recover a damaged session |  | 13 | Planned |
 | SES-031 | Session integrity checks |  | 12 | Planned |
-| SES-032 | Structured compaction summary | ✓ | 07 | Planned |
-| SES-033 | Compact on request | ✓ | 07 | Planned |
-| SES-034 | Recent turns kept at safe cut points | ✓ | 07 | Planned |
-| SES-035 | Compaction that keeps history |  | 07 | Planned |
+| SES-032 | Structured compaction summary | ✓ | 07 | Partially implemented |
+| SES-033 | Compact on request | ✓ | 07 | Implemented |
+| SES-034 | Recent turns kept at safe cut points | ✓ | 07 | Implemented |
+| SES-035 | Compaction that keeps history |  | 07 | Implemented |
 | SES-036 | Retrievable compacted records |  | 08 | Planned |
 | SES-037 | Summary claim checks |  | 14 | Research required |
 | SES-038 | Compaction model choice |  | 13 | Planned |
 | SES-039 | Provider-native compaction |  | 13 | Deferred |
-| SES-040 | Compaction progress |  | 07 | Planned |
+| SES-040 | Compaction progress |  | 07 | Partially implemented |
 | SES-041 | Append-only context edits |  | 08 | Planned |
 | SES-042 | Prompt and tools recorded in the session |  | 06 | Planned |
 | SES-043 | Stable provider session identity |  | 08 | Planned |
@@ -332,10 +332,14 @@ Compaction content and the model's view of history are shared with
   `tests/cli/resume.rs`
   `continue_resumes_the_latest_session_in_this_folder_with_its_turns`,
   `crates/axio-runtime/src/session/tests/history.rs`
-  `the_latest_session_is_the_last_written_in_its_workspace`). For
-  statement 2, opening a 1,000-turn log and rebuilding its history took
-  39 ms in a local debug build (`resuming_a_thousand_turns`); the hosted
-  benchmark to an editable prompt is still to run. The launch notice of
+  `the_latest_session_is_the_last_written_in_its_workspace`). A
+  compacted session continues from its summary, in both commands
+  (`tests/cli/interactive/resume.rs`
+  `a_compacted_session_continues_from_its_summary`). For statement 2,
+  opening a 1,000-turn log and rebuilding its branch took a median of
+  36 ms in a local debug build and 5.2 ms in a local release build
+  (`resuming_a_thousand_turns`); the hosted benchmark to an editable
+  prompt is still to run. The launch notice of
   statement 3 is not built, and `axio --continue` takes no first
   prompt yet. · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
 
@@ -458,7 +462,11 @@ Compaction content and the model's view of history are shared with
   hold. `/branch` lists the active branch's prompts, and branching at
   the second of three and sending an edit sends turn 1 and the edit
   only, with no file changed (`tests/cli/interactive/resume.rs`
-  `branching_sends_the_earlier_turns_and_the_revised_prompt`). For
+  `branching_sends_the_earlier_turns_and_the_revised_prompt`). A branch
+  that starts before a compaction is rebuilt from the full log, without
+  the summary (`branching_before_a_compaction_rebuilds_the_conversation_from_the_log`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_compaction_belongs_to_the_branch_it_was_written_on`). For
   statement 2, the old branch's records stay unchanged and rebuild the
   same history (`crates/axio-runtime/src/session/tests/history.rs`
   `a_branch_follows_an_earlier_record_and_keeps_the_old_one`), but
@@ -665,7 +673,18 @@ Compaction content and the model's view of history are shared with
   3. The summary has the documented sections.
 - **Verification.** Unit test of the projection; scripted provider
   fixture.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Partially implemented: statements 1 to 3
+  hold for compaction on request. Automatic compaction waits for
+  RUN-039. Evidence: `crates/axio-core/src/tests/context.rs`
+  `compaction_keeps_every_prompt_and_final_answer_verbatim`,
+  `ledger_entries_carry_forward_across_compactions` and
+  `a_summary_has_the_documented_sections`; `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
+  and `a_scripted_summary_replaces_the_older_items_with_its_ledger`.
+  Statement 1 also holds after the session is resumed
+  (`tests/cli/interactive/resume.rs`
+  `a_compacted_session_continues_from_its_summary`) ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-033 · Compact on request
 
@@ -679,7 +698,20 @@ Compaction content and the model's view of history are shared with
   2. Instructions given with the command appear in the summary request.
   3. It is refused while a turn is running, with a reason.
 - **Verification.** Scripted provider fixture; PTY script.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Implemented: `/compact` in the interactive
+  session, including a resumed one. A compaction that would not shorten
+  the conversation is refused with a reason and records nothing: when
+  nothing is older than the entries kept, no summary is requested, and
+  a summary no smaller than what it replaces is dropped. Protocol hosts
+  gain the command with the protocol. Evidence:
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
+  `compact_waits_for_something_to_compact_and_is_refused_mid_turn`,
+  `compact_refuses_when_nothing_older_than_the_recent_work_could_go` and
+  `compact_refuses_a_summary_no_smaller_than_what_it_replaces`;
+  `tests/cli/interactive/resume.rs`
+  `a_resumed_session_compacts_before_its_next_prompt` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-034 · Recent turns kept at safe cut points
 
@@ -696,7 +728,13 @@ Compaction content and the model's view of history are shared with
   2. The newest turns within the budget are unchanged.
   3. A single turn larger than the budget is compacted in parts.
 - **Verification.** Unit test of the cut planner.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Implemented. Evidence:
+  `crates/axio-core/src/tests/context.rs`
+  `no_cut_separates_a_call_from_its_result`,
+  `the_newest_turns_within_the_budget_stay_unchanged`,
+  `nothing_older_than_the_kept_window_means_nothing_to_compact` and
+  `a_turn_larger_than_the_budget_is_compacted_in_parts` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-035 · Compaction that keeps history
 
@@ -710,7 +748,18 @@ Compaction content and the model's view of history are shared with
   1. Every record before a compaction is still in the log afterwards.
   2. The checkpoint names its boundary and token counts before and after.
 - **Verification.** Unit test.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 07 · **Status.** Implemented. A checkpoint applies only to
+  the branch it was written on, so a branch that starts before it is
+  rebuilt from the earlier records in full. Evidence:
+  `crates/axio-runtime/src/session/tests.rs`
+  `a_compaction_checkpoint_keeps_every_earlier_record`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_compaction_belongs_to_the_branch_it_was_written_on`;
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`;
+  `tests/cli/interactive/resume.rs`
+  `branching_before_a_compaction_rebuilds_the_conversation_from_the_log` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-036 · Retrievable compacted records
 
@@ -787,7 +836,15 @@ Compaction content and the model's view of history are shared with
      cost.
   2. A turn's reported time excludes the compaction.
 - **Verification.** Scripted provider fixture; replay.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+- **Stage.** 07 · **Status.** Partially implemented: compaction shows one
+  running row and one done row with the items replaced, estimated
+  tokens before and after, the tokens the summary request used and the
+  elapsed time, or why nothing was compacted. Cost waits for model
+  prices, and turns have no timer yet (statement 2). Evidence:
+  `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
+  and `compact_refuses_a_summary_no_smaller_than_what_it_replaces` ·
+  **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## SES-041 · Append-only context edits
 
@@ -916,7 +973,10 @@ Compaction content and the model's view of history are shared with
   A resumed interactive session shows the last request, the folded
   answer, how the session ended and each call that may have partly run,
   saying it was not run again (`tests/cli/interactive/resume.rs`
-  `a_resumed_session_names_a_call_that_may_have_partly_run`). `axio ask`
+  `a_resumed_session_names_a_call_that_may_have_partly_run`), even when
+  a compaction has since replaced the call
+  (`crates/axio-runtime/src/session/tests/history.rs`
+  `calls_that_may_have_partly_run_are_reported_after_a_compaction`). `axio ask`
   writes one stderr line per such call rather than an event
   (`tests/cli/resume.rs`
   `continuing_after_a_kill_never_runs_the_interrupted_command_again`).

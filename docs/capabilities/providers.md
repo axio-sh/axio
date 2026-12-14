@@ -372,11 +372,13 @@ router is set out in
 - **Stage.** 07 · **Status.** Partially implemented: statements 1, 2
   and 4 hold against synthetic streams, for text, signed and redacted
   thinking and tool calls. Statement 3 holds for every request of a
-  turn: the system prompt, or else the last tool, carries the fixed
-  marker, the top-level automatic marker follows the conversation, and
-  each request extends the one before byte for byte. A later turn sends
-  the earlier turns first without their thinking, so its prefix matches
-  the previous turn's requests only up to the first thinking block. Effort
+  turn: the system prompt, which holds the request's standing
+  instructions, or else the last tool, carries the fixed marker, the
+  top-level automatic marker follows the conversation, and each request
+  extends the one before byte for byte. A later turn sends the
+  conversation before it first, compaction summaries as user text and
+  earlier thinking left out, so its prefix matches the previous turn's
+  requests only up to the first thinking block. Effort
   settings wait for PRV-012, and no live run has been made
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
   `axio ask` runs the provider for a model id with the `anthropic:`
@@ -395,8 +397,9 @@ router is set out in
   `classifies_failures_without_bodies_or_the_key`,
   `cancels_during_name_lookup`,
   `cancels_while_waiting_for_the_response_head`,
-  `cancels_while_reading_the_body` and
-  `a_later_turn_sends_the_earlier_turns_before_its_prompt`; in
+  `cancels_while_reading_the_body`,
+  `a_later_turn_sends_the_earlier_turns_before_its_prompt` and
+  `sends_the_instructions_and_a_compacted_conversation`; in
   `tests/cli.rs`, `an_anthropic_model_edits_a_file_through_the_messages_provider` and
   `anthropic_errors_are_reported_in_one_line_with_exit_code_1` ·
   **Docs.** [Offline Messages codec](../architecture.md#offline-messages-codec),

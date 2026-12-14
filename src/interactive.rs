@@ -15,11 +15,15 @@
 //! every platform. The worker thread runs turns and blocks on approvals.
 //! Input and updates arrive on one channel.
 //!
-//! Each prompt is a turn that continues the earlier ones of the session's
-//! active branch. A resumed session shows only its last prompt, the
-//! folded answer and how it ended, and `/branch` goes back to before an
-//! earlier prompt. A draft sent while Axio works waits as a follow-up and
-//! is sent when the turn ends, since a turn cannot take steering yet.
+//! Every request carries the built-in prompt and the instruction files
+//! found at start, and each prompt is a turn that continues the earlier
+//! ones of the session's active branch. A resumed session shows only its
+//! last prompt, the folded answer and how it ended, and `/branch` goes
+//! back to before an earlier prompt. `/compact`, with an optional note on
+//! what to keep, replaces older entries with a summary between turns; the
+//! log keeps every record. A draft sent while Axio works waits as a
+//! follow-up and is sent when the turn ends, since a turn cannot take
+//! steering yet.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -29,9 +33,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use axio_core::permission::Rules;
-use axio_core::{Item, Stop};
+use axio_core::{Entry, Item, Stop};
 use axio_runtime::files::Files;
-use axio_runtime::session::{Ending, History, Store, Writer};
+use axio_runtime::instructions::Instructions;
+use axio_runtime::session::{Branch, Ending, Store, Writer};
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::{Config, Runtime};
 use axio_term::{
@@ -41,18 +46,20 @@ use axio_term::{
 
 use crate::provider::{self, Provider};
 use crate::session::{self, Choice, Found, Opened};
-use crate::{report, stdio};
+use crate::{context, report, stdio};
 
 mod wording;
 mod worker;
 
 use wording::Shade;
-use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
+use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
 
 const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL and put an API key in \
                         OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
+const COMPACT: &str = "/compact";
+const BUSY: &str = "Compaction waits for the turn to end. Send /compact again when it has.";
 /// How often the loop wakes without input, to notice a resize, a resume
 /// and the end of the exit warning.
 const TICK: Duration = Duration::from_millis(250);
@@ -83,6 +90,7 @@ struct Model {
     provider: Provider,
     store: Store,
     files: Files,
+    found: Instructions,
     log: Log,
 }
 
@@ -90,8 +98,12 @@ struct Model {
 enum Log {
     /// Create one at the first prompt, with this id if one was chosen.
     New(Option<String>),
-    /// Continue an opened session.
-    Continue(Writer, History),
+    /// Continue an opened session, whose log is in `store`.
+    Continue {
+        store: Store,
+        writer: Writer,
+        branch: Box<Branch>,
+    },
 }
 
 enum Backend {
@@ -158,16 +170,15 @@ pub(crate) fn main(choice: Choice) -> u8 {
                 Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
                     Ok(opened) => {
                         resumed(&mut transcript, &opened);
-                        prompts = opened
-                            .history
-                            .exchanges
-                            .iter()
-                            .map(|exchange| exchange.prompt.clone())
-                            .collect();
+                        prompts = prompt_texts(&opened.branch);
                         // A session that opens read-only takes no prompts.
                         opened.writer.map(|writer| {
                             session_id = Some(opened.id);
-                            Log::Continue(writer, opened.history)
+                            Log::Continue {
+                                store,
+                                writer,
+                                branch: Box::new(opened.branch),
+                            }
                         })
                     }
                     Err(message) => return report(1, &message),
@@ -175,12 +186,16 @@ pub(crate) fn main(choice: Choice) -> u8 {
                 Err(message) => return report(2, &message),
             };
             match log {
-                Ok(log) => Backend::Ready(Box::new(Model {
-                    provider,
-                    store,
-                    files,
-                    log,
-                })),
+                Ok(log) => {
+                    let found = context::load(files.root());
+                    Backend::Ready(Box::new(Model {
+                        provider,
+                        store,
+                        files,
+                        found,
+                        log,
+                    }))
+                }
                 Err(read_only) => Backend::Broken(read_only),
             }
         }
@@ -207,6 +222,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         turn: None,
         text: None,
         rows: HashMap::new(),
+        compacting: None,
         approval: None,
         queued: Vec::new(),
         warned: None,
@@ -245,11 +261,24 @@ pub(crate) fn main(choice: Choice) -> u8 {
     code
 }
 
+/// The prompts of a branch, oldest first. Compaction keeps every prompt.
+fn prompt_texts(branch: &Branch) -> Vec<String> {
+    branch
+        .history
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Prompt(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What a resumed session shows instead of its transcript: the last
 /// prompt, the folded answer and how the session ended.
 fn resumed(transcript: &mut Transcript, opened: &Opened) {
-    let history = &opened.history;
-    let turns = history.exchanges.len();
+    let branch = &opened.branch;
+    let turns = branch.prompts.len();
     let plural = if turns == 1 { "" } else { "s" };
     transcript.notice(
         Notice::Info,
@@ -258,12 +287,22 @@ fn resumed(transcript: &mut Transcript, opened: &Opened) {
             opened.id
         ),
     );
-    if let Some(last) = history.exchanges.last() {
-        transcript.prompt(&last.prompt);
-        let answer = last.items.iter().rev().find_map(|item| match item {
-            Item::Message { text } if !text.trim().is_empty() => Some(text),
-            _ => None,
-        });
+    let entries = branch.history.entries();
+    let last = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Prompt(_)));
+    if let Some(index) = last
+        && let Entry::Prompt(prompt) = &entries[index]
+    {
+        transcript.prompt(prompt);
+        // Compaction keeps the final answer, so it is still here.
+        let answer = entries[index + 1..]
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Item(Item::Message { text }) if !text.trim().is_empty() => Some(text),
+                _ => None,
+            });
         if let Some(answer) = answer {
             let lines: Vec<&str> = answer.trim_end().lines().collect();
             let mut text = lines[..lines.len().min(RESUMED_LINES)].join("\n");
@@ -275,7 +314,7 @@ fn resumed(transcript: &mut Transcript, opened: &Opened) {
             transcript.finish(id, Outcome::Done);
         }
     }
-    let ending = match history.ending {
+    let ending = match branch.ending {
         Ending::Stopped(Stop::Cancelled) => "The last turn was stopped.",
         Ending::Stopped(_) => "The last turn ended early.",
         Ending::Unfinished => "Axio exited before the last turn ended.",
@@ -284,7 +323,7 @@ fn resumed(transcript: &mut Transcript, opened: &Opened) {
     if !ending.is_empty() {
         transcript.notice(Notice::Info, ending);
     }
-    for (id, name, arguments) in session::uncertain(history) {
+    for (id, name, arguments) in session::uncertain(branch) {
         let call = wording::Call::new(id, name, arguments);
         transcript.notice(
             Notice::Failure,
@@ -294,8 +333,8 @@ fn resumed(transcript: &mut Transcript, opened: &Opened) {
             ),
         );
     }
-    if history.unknown > 0 {
-        let count = history.unknown;
+    if branch.unknown > 0 {
+        let count = branch.unknown;
         let (records, are) = if count == 1 {
             ("record", "is")
         } else {
@@ -329,6 +368,8 @@ struct Session {
     text: Option<BlockId>,
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, BlockId>,
+    /// The row of the compaction under way.
+    compacting: Option<BlockId>,
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
     queued: Vec<String>,
@@ -359,8 +400,19 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
-        if matches!(self.backend, Backend::None) {
-            self.transcript.notice(Notice::Info, NO_MODEL);
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, NO_MODEL);
+            }
+            Backend::Ready(model) => {
+                if let Some(loaded) = context::loaded(&model.found) {
+                    self.transcript.notice(Notice::Info, &loaded);
+                }
+                for warning in context::warnings(&model.found) {
+                    self.transcript.notice(Notice::Failure, &warning);
+                }
+            }
+            _ => {}
         }
         let mut events = Vec::new();
         let mut commands = Vec::new();
@@ -425,6 +477,10 @@ impl Session {
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
             Command::Submit(text) => self.submit(text),
+            Command::Steer(text) | Command::Queue(text) if compaction(&text).is_some() => {
+                self.control.editor_mut().set_text(&text);
+                self.transcript.notice(Notice::Info, BUSY);
+            }
             Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
@@ -482,7 +538,8 @@ impl Session {
         self.control.close();
     }
 
-    /// Starts a turn for a prompt, or keeps the draft and says why not.
+    /// Starts a turn for a prompt, or a compaction for `/compact`, or
+    /// keeps the draft and says why not.
     fn submit(&mut self, text: String) {
         if text.trim().is_empty() {
             self.control.editor_mut().set_text(&text);
@@ -500,17 +557,33 @@ impl Session {
             );
             return;
         }
+        let note = compaction(&text).map(str::to_owned);
+        if note.is_some() && self.prompts.is_empty() {
+            self.transcript
+                .notice(Notice::Info, "Nothing to compact yet.");
+            return;
+        }
         let (turn, cancel) = axio_core::turn();
-        let job = Job::Prompt {
-            prompt: text.clone(),
-            turn,
+        let job = match &note {
+            Some(note) => Job::Compact {
+                note: note.clone(),
+                turn,
+            },
+            None => Job::Prompt {
+                prompt: text.clone(),
+                turn,
+            },
         };
         if !self.send(job) {
             self.control.editor_mut().set_text(&text);
             return;
         }
-        self.transcript.prompt(&text);
-        self.prompts.push(text);
+        if note.is_some() {
+            self.compacting = Some(self.transcript.output("Compacting the conversation"));
+        } else {
+            self.transcript.prompt(&text);
+            self.prompts.push(text);
+        }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
     }
@@ -600,11 +673,16 @@ impl Session {
             provider,
             store,
             files,
+            found,
             log,
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let (session, history) = match log {
-            Log::Continue(writer, history) => (writer, history),
+        let (store, mut session, branch) = match log {
+            Log::Continue {
+                store,
+                writer,
+                branch,
+            } => (store, writer, *branch),
             Log::New(id) => {
                 let created = match id {
                     Some(id) => store.create_named(&id, &workspace),
@@ -612,18 +690,25 @@ impl Session {
                 };
                 let writer =
                     created.map_err(|error| format!("Could not start a session: {error}."))?;
-                (writer, History::default())
+                (store, writer, Branch::default())
             }
         };
         self.session_id = Some(session.id().to_owned());
+        let listing = context::listing(&found);
+        if !listing.is_empty() {
+            session
+                .instructions(&listing)
+                .map_err(|error| format!("Could not record the session: {error}."))?;
+        }
         let provider = provider.session(session.id());
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
         let (jobs, receiver) = mpsc::channel();
         let worker = Worker {
             provider,
+            store,
             session,
-            history,
+            branch,
             runtime,
             tools: Tools {
                 rules: Rules::new(Vec::new()),
@@ -633,6 +718,7 @@ impl Session {
                 out: self.sender.clone(),
                 next: 0,
             },
+            instructions: context::instructions(&found),
         };
         let thread = thread::Builder::new()
             .name("axio-turns".into())
@@ -684,6 +770,29 @@ impl Session {
                 }
             }
             Update::Approval(approval) => self.open(approval),
+            Update::Compacted(result) => {
+                let id = self
+                    .compacting
+                    .take()
+                    .unwrap_or_else(|| self.transcript.output(""));
+                let (title, outcome) = match result {
+                    Ok(title) => (title, Outcome::Done),
+                    Err(Uncompacted::Nothing) => (
+                        "Nothing older than the recent work to compact.".into(),
+                        Outcome::Done,
+                    ),
+                    Err(Uncompacted::Larger) => (
+                        "Not compacted: the summary would not be smaller than what it replaces."
+                            .into(),
+                        Outcome::Done,
+                    ),
+                    Err(Uncompacted::Stopped) => {
+                        ("Did not compact the conversation".into(), Outcome::Failed)
+                    }
+                };
+                self.transcript.set_title(id, &title);
+                self.transcript.finish(id, outcome);
+            }
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
             }
@@ -723,6 +832,9 @@ impl Session {
         }
         for (_, id) in self.rows.drain() {
             self.transcript.finish(id, Outcome::Done);
+        }
+        if let Some(id) = self.compacting.take() {
+            self.transcript.finish(id, Outcome::Failed);
         }
         if self.approval.take().is_some() {
             self.control.close();
@@ -912,6 +1024,13 @@ impl Session {
         while self.inline.draw(&mut self.transcript, &mut out)? == Drawn::Pending {}
         out.flush()
     }
+}
+
+/// The note of a `/compact` command, empty when there is none, or `None`
+/// for any other text.
+fn compaction(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(COMPACT)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// Reads standard input until it ends, passing every byte on.

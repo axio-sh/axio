@@ -17,8 +17,9 @@
 //!
 //! Records form a tree: each names the record it follows. A record that
 //! follows an earlier one than the record before it starts a branch, and
-//! [`Log::history`] rebuilds the branch that ends at the last record as
-//! the conversation a resumed session continues.
+//! [`Log::branch`] rebuilds the branch that ends at the last record as
+//! the conversation a resumed session continues, with each compaction
+//! checkpoint on that branch applied.
 
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -37,7 +38,7 @@ mod storage;
 mod tests;
 
 use format::Entry;
-pub use history::{Ending, History, Point, SETTLED};
+pub use history::{Branch, Ending, Point, SETTLED};
 use storage::Access;
 
 /// The format version this build writes. A log whose header names a
@@ -78,11 +79,48 @@ pub enum Body {
     Item(Item),
     /// The turn stopped early for this reason.
     Interrupted(Stop),
+    /// The instruction files the session loaded, and those it left out.
+    Instructions(Vec<Listed>),
+    /// Earlier prompts and items were compacted into a summary.
+    Compaction(Checkpoint),
     /// Every earlier record was synced before anything after this one was
     /// written.
     Commit,
     /// A record this build does not understand, written by a newer Axio.
     Unknown { kind: String },
+}
+
+/// One instruction file as a session lists it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Listed {
+    pub path: String,
+    /// `personal` or `project`.
+    pub source: String,
+    /// `loaded`, `truncated`, or why the file was left out: `link`,
+    /// `total`, `text` or `unreadable`.
+    pub state: String,
+    /// Bytes of the file sent to the model.
+    pub bytes: u64,
+    /// The file's size, when it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// A compaction: the model's view of the conversation before `boundary`
+/// became the prompts and final answers there, followed by `summary`.
+/// Every earlier record stays in the log. It belongs to the branch it was
+/// written on, so a branch that starts before it is rebuilt from the
+/// records themselves.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Checkpoint {
+    /// The first record kept as it was. When it is the checkpoint's own
+    /// sequence number, nothing was.
+    pub boundary: u64,
+    /// The estimated tokens of the conversation before compaction.
+    pub before: u64,
+    /// The estimated tokens of the conversation after it.
+    pub after: u64,
+    pub summary: String,
 }
 
 /// The records of one log.
@@ -242,6 +280,8 @@ pub struct Writer {
     /// Items completed since the last durability point, kept until then
     /// so they can be written in transcript order.
     done: Vec<(ItemId, Item)>,
+    /// The sequence numbers of the items written since the last prompt.
+    items: Vec<u64>,
     line: Vec<u8>,
 }
 
@@ -351,6 +391,7 @@ impl Store {
             pending: false,
             failed: false,
             done: Vec::new(),
+            items: Vec::new(),
             line: Vec::new(),
         };
         writer.append(&Entry::Header(&header))?;
@@ -396,6 +437,7 @@ impl Store {
             pending: log.committed < log.records.len(),
             failed: false,
             done: Vec::new(),
+            items: Vec::new(),
             line: Vec::new(),
         };
         Ok((log, writer))
@@ -538,8 +580,8 @@ impl Writer {
 
     /// Records an interrupted result for each call of the latest turn the
     /// log had no result for, and commits them. Nothing is run again.
-    pub fn settle(&mut self, history: &mut History) -> Result<(), Error> {
-        for item in std::mem::take(&mut history.missing) {
+    pub fn settle(&mut self, branch: &mut Branch) -> Result<(), Error> {
+        for item in std::mem::take(&mut branch.missing) {
             self.item(&item)?;
         }
         self.commit()
@@ -573,14 +615,39 @@ impl Writer {
         Ok(())
     }
 
+    /// The sequence number the next record gets.
+    pub fn next_seq(&self) -> u64 {
+        self.next
+    }
+
     /// Appends the user's prompt and returns its sequence number.
     pub fn prompt(&mut self, text: &str) -> Result<u64, Error> {
-        self.append(&Entry::Prompt(text))
+        let seq = self.append(&Entry::Prompt(text))?;
+        self.items.clear();
+        Ok(seq)
     }
 
     /// Appends a finished item and returns its sequence number.
     pub fn item(&mut self, item: &Item) -> Result<u64, Error> {
-        self.append(&Entry::Item(item))
+        let seq = self.append(&Entry::Item(item))?;
+        self.items.push(seq);
+        Ok(seq)
+    }
+
+    /// The sequence numbers of the item records written since the latest
+    /// prompt, in order, so a host can mark the turn's items as recorded.
+    pub fn turn_items(&self) -> &[u64] {
+        &self.items
+    }
+
+    /// Lists the instruction files the session loaded and left out.
+    pub fn instructions(&mut self, files: &[Listed]) -> Result<u64, Error> {
+        self.append(&Entry::Instructions(files))
+    }
+
+    /// Appends a compaction checkpoint and returns its sequence number.
+    pub fn compaction(&mut self, checkpoint: &Checkpoint) -> Result<u64, Error> {
+        self.append(&Entry::Compaction(checkpoint))
     }
 
     /// Records that the turn stopped early.
