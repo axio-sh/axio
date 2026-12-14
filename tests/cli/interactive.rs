@@ -19,7 +19,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace, fixture, spawning, start};
+use super::{
+    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY_VARIABLE, MODEL, SCRIPT, Workspace,
+    fixture, spawning, start,
+};
 
 /// Bounds every wait for something the session should already be doing.
 const WATCHDOG: Duration = Duration::from_secs(20);
@@ -186,6 +189,8 @@ impl Session {
             .env_remove(MODEL)
             .env_remove(ENDPOINT)
             .env_remove(KEY_VARIABLE)
+            .env_remove(ANTHROPIC_ENDPOINT)
+            .env_remove(ANTHROPIC_KEY_VARIABLE)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -405,6 +410,8 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(MODEL)
                 .env_remove(ENDPOINT)
                 .env_remove(KEY_VARIABLE)
+                .env_remove(ANTHROPIC_ENDPOINT)
+                .env_remove(ANTHROPIC_KEY_VARIABLE)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)
