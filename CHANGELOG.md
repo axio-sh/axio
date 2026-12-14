@@ -117,11 +117,11 @@ names, such as `AXIO_DIR`, may change before the first release.
   starts with none. Edits are still approved one at a time. `/permissions`
   lists every rule that applies and where it comes from, and the
   project rules left off and why, without sending anything to the
-  model ([#60](https://github.com/axio-sh/axio/pull/60)).
+  model ([#61](https://github.com/axio-sh/axio/pull/61)).
 - A command line that starts with `cd` into a folder inside the
   workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
   the commands after it are judged as usual
-  ([#60](https://github.com/axio-sh/axio/pull/60)).
+  ([#61](https://github.com/axio-sh/axio/pull/61)).
 
 ### Removed
 
