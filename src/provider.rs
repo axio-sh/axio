@@ -3,18 +3,20 @@
 //! prefix `anthropic:` runs on Anthropic Messages; any other id, or one
 //! with the prefix `openai:`, runs on OpenAI Responses. [`choose`] is the
 //! one entry point, shared by every command that runs turns. It reads only
-//! the environment, so a command calls it before it reads or creates
-//! anything else.
+//! the settings and the environment, so a command calls it before it reads
+//! or creates anything else.
 
 use axio_core::{Request, Stop, Stream};
 use axio_runtime::Runtime;
 use axio_runtime::provider::anthropic::{self, Messages};
 use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses};
+use axio_runtime::settings::{self, Entry, Layer, MODEL_LIMIT};
 
 mod script;
 
-/// Names the model when no flag does. A working name.
-const MODEL_VARIABLE: &str = "AXIO_MODEL";
+/// Names the model over the settings files and below the flag. A working
+/// name.
+pub(crate) const MODEL_VARIABLE: &str = "AXIO_MODEL";
 /// Names a compatible Responses endpoint instead of the official one. A
 /// working name.
 const ENDPOINT_VARIABLE: &str = "AXIO_OPENAI_ENDPOINT";
@@ -27,11 +29,9 @@ const ANTHROPIC: &str = "anthropic:";
 /// The model id prefix that selects OpenAI Responses, as no prefix does.
 const OPENAI: &str = "openai:";
 
-pub(crate) const NO_MODEL: &str = "No model is configured. Choose one with --model or AXIO_MODEL, and put \
-                        an API key in OPENAI_API_KEY, or in ANTHROPIC_API_KEY for an anthropic: model.";
-
-/// The longest model id accepted.
-const MODEL_LIMIT: usize = 256;
+pub(crate) const NO_MODEL: &str = "No model is configured. Choose one with --model, AXIO_MODEL or the model \
+                        setting, and put an API key in OPENAI_API_KEY, or in ANTHROPIC_API_KEY for \
+                        an anthropic: model.";
 
 pub(crate) enum Provider {
     Script {
@@ -63,11 +63,11 @@ pub(crate) struct Usage {
     pub(crate) reasoning: Option<u64>,
 }
 
-/// The provider for a turn. `model` is a command-line choice, which wins
-/// over [`MODEL_VARIABLE`]. The script named by its variable wins over
-/// both. Every error is one line for stderr and means exit code 2: no
+/// The provider for a turn. `model` is the setting that applies, from the
+/// highest layer that sets one. The script named by its variable wins over
+/// any model. Every error is one line for stderr and means exit code 2: no
 /// model, an invalid setting or no usable key.
-pub(crate) fn choose(model: Option<&str>) -> Result<Provider, String> {
+pub(crate) fn choose(model: Option<&Entry>) -> Result<Provider, String> {
     if let Some(replies) = script::load()? {
         return Ok(Provider::Script {
             replies,
@@ -75,15 +75,26 @@ pub(crate) fn choose(model: Option<&str>) -> Result<Provider, String> {
             missing: None,
         });
     }
-    let (given, source) = match model {
-        Some(model) => (model.to_owned(), "--model"),
-        None => match std::env::var_os(MODEL_VARIABLE).filter(|model| !model.is_empty()) {
-            Some(model) => (model.to_str().unwrap_or("").to_owned(), MODEL_VARIABLE),
-            None => return Err(NO_MODEL.into()),
-        },
+    let Some(model) = model else {
+        return Err(NO_MODEL.into());
     };
+    // A file's model was checked when it was read; a flag or variable is
+    // checked here, so the error names it. The value is not repeated, in
+    // case it was meant as the prompt.
+    let given = model.value.as_str().unwrap_or("");
+    if !settings::valid_model(given) {
+        let source = match (model.layer, &model.file) {
+            (Layer::Flag, _) => "--model".to_owned(),
+            (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
+            (_, Some(file)) => format!("model in {file}"),
+            (_, None) => "model".to_owned(),
+        };
+        return Err(format!(
+            "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
+        ));
+    }
     if let Some(id) = given.strip_prefix(ANTHROPIC) {
-        let model = checked(id, source)?;
+        let model = id.to_owned();
         let key = key(anthropic::KEY_VARIABLE)?;
         let mut provider = Messages::new(model.clone(), key);
         if let Some(url) = endpoint(ANTHROPIC_ENDPOINT_VARIABLE)? {
@@ -93,7 +104,7 @@ pub(crate) fn choose(model: Option<&str>) -> Result<Provider, String> {
         }
         return Ok(Provider::Messages { provider, model });
     }
-    let model = checked(given.strip_prefix(OPENAI).unwrap_or(&given), source)?;
+    let model = given.strip_prefix(OPENAI).unwrap_or(given).to_owned();
     let key = key(KEY_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
     if let Some(url) = endpoint(ENDPOINT_VARIABLE)? {
@@ -118,20 +129,6 @@ fn endpoint(variable: &str) -> Result<Option<String>, String> {
             .map(Some)
             .map_err(|_| format!("Invalid {variable}: {}.", Failure::Endpoint)),
     }
-}
-
-/// A model id is 1 to [`MODEL_LIMIT`] visible ASCII characters. The
-/// rejected value is not repeated, in case it was meant as the prompt.
-fn checked(model: &str, source: &str) -> Result<String, String> {
-    if model.is_empty()
-        || model.len() > MODEL_LIMIT
-        || !model.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(format!(
-            "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
-        ));
-    }
-    Ok(model.to_owned())
 }
 
 impl Provider {

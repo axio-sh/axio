@@ -1,4 +1,5 @@
-//! Private, link-safe files and the default location.
+//! Private, link-safe files and the default location. The trust record
+//! shares the file helpers.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -11,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::DIR_VARIABLE;
 
 #[derive(Clone, Copy)]
-pub(super) enum Access {
+pub(crate) enum Access {
     /// Read only.
     Read,
     /// Read and write an existing file.
@@ -25,13 +26,13 @@ pub(super) enum Access {
 fn unsafe_path() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "refusing a session path that is a symbolic link or not a regular file",
+        "refusing a path that is a symbolic link or not a regular file",
     )
 }
 
 /// Opens a file without following a symbolic link in its final component.
 /// New files are private to the owner.
-pub(super) fn open(path: &Path, access: Access) -> io::Result<File> {
+pub(crate) fn open(path: &Path, access: Access) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     match access {
@@ -86,7 +87,7 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<File> {
 
 /// Checks that `dir` is a real directory, creating it and any missing
 /// parents privately when `create` is set.
-pub(super) fn directory(dir: &Path, create: bool) -> io::Result<()> {
+pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<()> {
     if create {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -103,14 +104,14 @@ pub(super) fn directory(dir: &Path, create: bool) -> io::Result<()> {
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "refusing a session directory that is a symbolic link or not a directory",
+            "refusing a directory that is a symbolic link or not a directory",
         ));
     }
     Ok(())
 }
 
 /// Makes a newly created entry in `dir` durable.
-pub(super) fn sync_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     // Windows has no portable way to sync a directory through the
@@ -136,7 +137,7 @@ pub(super) fn header(path: &Path) -> Option<(super::Header, std::time::SystemTim
 }
 
 /// A fresh session id: milliseconds since the epoch, then 64 random bits.
-pub(super) fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let millis = now_millis();
     let mut hasher = RandomState::new().build_hasher();
@@ -161,32 +162,12 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The sessions directory for the given environment. The override
-/// variable moves all of Axio's user data into one directory. Otherwise
-/// sessions live in the platform data directory. An earlier release's
-/// variable and directory are never consulted.
+/// The sessions directory for the given environment: `sessions` in the
+/// data folder that [`Places`](crate::places::Places) resolves.
 pub(super) fn locate(var: &dyn Fn(&str) -> Option<OsString>) -> io::Result<PathBuf> {
-    let absolute = |name: &str| {
-        var(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    if let Some(dir) = var(DIR_VARIABLE).filter(|value| !value.is_empty()) {
-        let dir = PathBuf::from(dir);
-        if !dir.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{DIR_VARIABLE} must be an absolute path"),
-            ));
-        }
-        return Ok(dir.join("sessions"));
-    }
-    let data = if cfg!(windows) {
-        absolute("LOCALAPPDATA")
-    } else {
-        absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
-    };
-    data.map(|data| data.join("axio").join("sessions"))
+    crate::places::Places::from_lookup(var)?
+        .data
+        .map(|data| data.join("sessions"))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,

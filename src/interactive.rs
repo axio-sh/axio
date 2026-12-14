@@ -15,6 +15,9 @@
 //! every platform. The worker thread runs turns and blocks on approvals.
 //! Input and updates arrive on one channel.
 //!
+//! A folder whose settings wait for trust asks with the first frame, and
+//! the session is set up again with them if the user trusts it.
+//!
 //! Every request carries the built-in prompt and the instruction files
 //! found at start, and each prompt is a turn that continues the earlier
 //! ones of the session's active branch. A resumed session shows only its
@@ -27,6 +30,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -35,8 +39,10 @@ use std::time::{Duration, Instant};
 use axio_core::permission::Rules;
 use axio_core::{Entry, Item, Stop};
 use axio_runtime::files::Files;
-use axio_runtime::instructions::Instructions;
+use axio_runtime::instructions::{Instructions, Limits};
+use axio_runtime::places::Places;
 use axio_runtime::session::{Branch, Ending, Store, Writer};
+use axio_runtime::settings::Settings;
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::{Config, Runtime};
 use axio_term::{
@@ -46,6 +52,7 @@ use axio_term::{
 
 use crate::provider::{self, Provider};
 use crate::session::{self, Choice, Found, Opened};
+use crate::settings::Loaded;
 use crate::{context, report, stdio};
 
 mod wording;
@@ -54,8 +61,8 @@ mod worker;
 use wording::Shade;
 use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker};
 
-const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL and put an API key in \
-                        OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
+const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting, and put an \
+                        API key in OPENAI_API_KEY, then start Axio again. Ctrl+D exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 const COMPACT: &str = "/compact";
@@ -91,7 +98,18 @@ struct Model {
     store: Store,
     files: Files,
     found: Instructions,
+    /// The approval rules and instruction limits the settings set.
+    rules: Rules,
+    limits: Limits,
     log: Log,
+}
+
+/// What setting up the session needs besides the settings.
+struct Start {
+    choice: Choice,
+    places: Places,
+    /// The working directory, canonical.
+    workspace: PathBuf,
 }
 
 /// The session log the worker will record into.
@@ -118,15 +136,23 @@ enum Backend {
     Broken(String),
 }
 
-/// An approval waiting for the user.
+/// An approval, or the trust question, waiting for the user.
 struct Pending {
     title: String,
     rows: Vec<(String, Shade)>,
-    reply: Sender<Answer>,
-    /// Whether `Yes, once` is highlighted rather than `No`.
+    reply: Reply,
+    /// Whether `Yes` is highlighted rather than `No`.
     yes: bool,
     /// Whether the whole diff went to the transcript, as it did not fit.
     printed: bool,
+}
+
+/// Who waits for the answer to a question.
+enum Reply {
+    /// The worker, for a call.
+    Call(Sender<Answer>),
+    /// This thread, for the trust of the folder's settings.
+    Trust,
 }
 
 pub(crate) fn main(choice: Choice) -> u8 {
@@ -134,73 +160,42 @@ pub(crate) fn main(choice: Choice) -> u8 {
     if caps.plain {
         return report(2, DUMB);
     }
+    let places = match Places::from_env() {
+        Ok(places) => places,
+        Err(error) => return report(2, &format!("{error}.")),
+    };
+    let workspace = match std::env::current_dir().and_then(std::fs::canonicalize) {
+        Ok(workspace) => workspace,
+        Err(_) => return report(1, "Could not open the working directory."),
+    };
+    // Settings may name the model, so they are read first. Settings that
+    // wait for a first answer stay off while the session is set up, and
+    // the trust question opens with the first frame.
+    let loaded = crate::settings::load(&workspace, &places, Vec::new());
     let mut transcript = Transcript::new();
+    for notice in &loaded.notices {
+        transcript.notice(Notice::Failure, notice);
+    }
+    let undecided = loaded.undecided();
+    if !undecided && let Some(line) = loaded.untrusted() {
+        transcript.notice(Notice::Info, &line);
+    }
+    let start = Start {
+        choice,
+        places,
+        workspace,
+    };
     let mut prompts = Vec::new();
     let mut session_id = None;
-    // Nothing is read or created until a model is set up. The provider is
-    // chosen as `axio ask` chooses it, without a flag.
-    let backend = match provider::choose(None) {
-        Ok(provider) => {
-            let store = match Store::locate() {
-                Ok(store) => store,
-                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                    return report(2, &format!("{error}."));
-                }
-                Err(error) => {
-                    return report(
-                        1,
-                        &format!("Could not find a folder for sessions: {error}."),
-                    );
-                }
-            };
-            let files = match std::env::current_dir().and_then(Files::new) {
-                Ok(files) => files,
-                Err(_) => return report(1, "Could not open the working directory."),
-            };
-            let workspace = files.root().to_string_lossy().into_owned();
-            let log = match session::find(&store, choice, &workspace) {
-                Ok(Found::New(id)) => Ok(Log::New(id)),
-                Ok(Found::NoLatest) => {
-                    transcript.notice(
-                        Notice::Info,
-                        "No earlier session in this folder, so this one is new.",
-                    );
-                    Ok(Log::New(None))
-                }
-                Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
-                    Ok(opened) => {
-                        resumed(&mut transcript, &opened);
-                        prompts = prompt_texts(&opened.branch);
-                        // A session that opens read-only takes no prompts.
-                        opened.writer.map(|writer| {
-                            session_id = Some(opened.id);
-                            Log::Continue {
-                                store,
-                                writer,
-                                branch: Box::new(opened.branch),
-                            }
-                        })
-                    }
-                    Err(message) => return report(1, &message),
-                },
-                Err(message) => return report(2, &message),
-            };
-            match log {
-                Ok(log) => {
-                    let found = context::load(files.root());
-                    Backend::Ready(Box::new(Model {
-                        provider,
-                        store,
-                        files,
-                        found,
-                        log,
-                    }))
-                }
-                Err(read_only) => Backend::Broken(read_only),
-            }
-        }
-        Err(message) if message == provider::NO_MODEL => Backend::None,
-        Err(message) => return report(2, &message),
+    let backend = match setup(
+        &start,
+        &loaded.settings(loaded.trusted()),
+        &mut transcript,
+        &mut prompts,
+        &mut session_id,
+    ) {
+        Ok(backend) => backend,
+        Err((code, message)) => return report(code, &message),
     };
     let terminal = match Terminal::enter() {
         Ok(terminal) => terminal,
@@ -231,6 +226,8 @@ pub(crate) fn main(choice: Choice) -> u8 {
         prompts,
         picker: None,
         session_id,
+        start,
+        trust: undecided.then(|| Box::new(loaded)),
     };
     let result = session.run();
     let Session {
@@ -259,6 +256,75 @@ pub(crate) fn main(choice: Choice) -> u8 {
         );
     }
     code
+}
+
+/// Chooses the provider and finds the session to record into, as `axio
+/// ask` does without its flags. Without a model nothing is read or
+/// created. An error is an exit code and one line.
+fn setup(
+    start: &Start,
+    settings: &Settings,
+    transcript: &mut Transcript,
+    prompts: &mut Vec<String>,
+    session_id: &mut Option<String>,
+) -> Result<Backend, (u8, String)> {
+    let provider = match provider::choose(settings.model()) {
+        Ok(provider) => provider,
+        Err(message) if message == provider::NO_MODEL => return Ok(Backend::None),
+        Err(message) => return Err((2, message)),
+    };
+    let store = match Store::locate() {
+        Ok(store) => store,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return Err((2, format!("{error}.")));
+        }
+        Err(error) => {
+            return Err((1, format!("Could not find a folder for sessions: {error}.")));
+        }
+    };
+    let files = Files::new(&start.workspace)
+        .map_err(|_| (1, "Could not open the working directory.".to_owned()))?;
+    let workspace = files.root().to_string_lossy().into_owned();
+    let log = match session::find(&store, start.choice.clone(), &workspace) {
+        Ok(Found::New(id)) => Ok(Log::New(id)),
+        Ok(Found::NoLatest) => {
+            transcript.notice(
+                Notice::Info,
+                "No earlier session in this folder, so this one is new.",
+            );
+            Ok(Log::New(None))
+        }
+        Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
+            Ok(opened) => {
+                resumed(transcript, &opened);
+                *prompts = prompt_texts(&opened.branch);
+                // A session that opens read-only takes no prompts.
+                opened.writer.map(|writer| {
+                    *session_id = Some(opened.id);
+                    Log::Continue {
+                        store,
+                        writer,
+                        branch: Box::new(opened.branch),
+                    }
+                })
+            }
+            Err(message) => return Err((1, message)),
+        },
+        Err(message) => return Err((2, message)),
+    };
+    let limits = settings.limits();
+    Ok(match log {
+        Ok(log) => Backend::Ready(Box::new(Model {
+            provider,
+            store,
+            found: context::load(files.root(), &start.places, limits),
+            files,
+            rules: Rules::new(settings.rules()),
+            limits,
+            log,
+        })),
+        Err(read_only) => Backend::Broken(read_only),
+    })
 }
 
 /// The prompts of a branch, oldest first. Compaction keeps every prompt.
@@ -384,6 +450,9 @@ struct Session {
     picker: Option<usize>,
     /// The session the exit line resumes.
     session_id: Option<String>,
+    start: Start,
+    /// The folder's settings while the trust question waits.
+    trust: Option<Box<Loaded>>,
 }
 
 impl Session {
@@ -400,19 +469,10 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
-        match &self.backend {
-            Backend::None => {
-                self.transcript.notice(Notice::Info, NO_MODEL);
-            }
-            Backend::Ready(model) => {
-                if let Some(loaded) = context::loaded(&model.found) {
-                    self.transcript.notice(Notice::Info, &loaded);
-                }
-                for warning in context::warnings(&model.found) {
-                    self.transcript.notice(Notice::Failure, &warning);
-                }
-            }
-            _ => {}
+        if self.trust.is_some() {
+            self.ask_trust();
+        } else {
+            self.welcome();
         }
         let mut events = Vec::new();
         let mut commands = Vec::new();
@@ -489,7 +549,17 @@ impl Session {
                 }
                 self.running.stop();
             }
-            Command::Decline => self.answer((!stopping).then_some(Answer::No)),
+            Command::Decline => {
+                // Esc leaves the trust question for next time.
+                let later = matches!(
+                    self.approval,
+                    Some(Pending {
+                        reply: Reply::Trust,
+                        ..
+                    })
+                );
+                self.answer((!stopping && !later).then_some(Answer::No));
+            }
             Command::Answer(key) => {
                 let plain = key.mods.without(Modifiers::SHIFT).is_empty();
                 let yes = self.approval.as_ref().is_some_and(|pending| pending.yes);
@@ -528,14 +598,168 @@ impl Session {
         Ok(false)
     }
 
-    /// Answers the open approval; `None` withdraws it as the turn stops.
+    /// Answers the open question; `None` withdraws an approval as the
+    /// turn stops, and leaves the trust question for next time.
     fn answer(&mut self, answer: Option<Answer>) {
-        if let Some(pending) = self.approval.take()
-            && let Some(answer) = answer
-        {
-            let _ = pending.reply.send(answer);
-        }
+        let pending = self.approval.take();
         self.control.close();
+        match pending.map(|pending| pending.reply) {
+            Some(Reply::Call(reply)) => {
+                if let Some(answer) = answer {
+                    let _ = reply.send(answer);
+                }
+            }
+            Some(Reply::Trust) => self.decide(answer),
+            None => {}
+        }
+    }
+
+    /// The notices of a session that is set up: no model, or the
+    /// instruction files that loaded and any cut or left out.
+    fn welcome(&mut self) {
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, NO_MODEL);
+            }
+            Backend::Ready(model) => {
+                if let Some(loaded) = context::loaded(&model.found) {
+                    self.transcript.notice(Notice::Info, &loaded);
+                }
+                for warning in context::warnings(&model.found, model.limits) {
+                    self.transcript.notice(Notice::Failure, &warning);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks whether to trust the folder's settings, listing each that
+    /// would apply. `No` is highlighted.
+    fn ask_trust(&mut self) {
+        let Some(loaded) = &self.trust else {
+            return;
+        };
+        let mut rows = Vec::new();
+        if let Some(folder) = &loaded.found.folder {
+            rows.push((folder.display().to_string(), Shade::Path));
+        }
+        for file in loaded
+            .found
+            .project
+            .iter()
+            .filter(|file| !file.entries.is_empty())
+        {
+            rows.push((format!("{} would set", file.name), Shade::Note));
+            for entry in &file.entries {
+                rows.push((format!("  {} = {}", entry.key, entry.value), Shade::Context));
+            }
+        }
+        rows.push((
+            "A project can choose the model, and with it the provider and API key, and add \
+             ask and deny rules. The answer is kept for this folder."
+                .into(),
+            Shade::Note,
+        ));
+        self.open(
+            "Trust the settings in this folder?".into(),
+            rows,
+            Reply::Trust,
+        );
+    }
+
+    /// Records the answer to the trust question and, when the folder is
+    /// trusted, sets the session up again with its settings. `None`
+    /// records nothing, so the next session asks again.
+    fn decide(&mut self, answer: Option<Answer>) {
+        let Some(loaded) = self.trust.take() else {
+            return;
+        };
+        let Some(answer) = answer else {
+            self.transcript.notice(
+                Notice::Info,
+                "This folder's settings stay off for now. Axio asks again next time.",
+            );
+            if !self.closing {
+                self.welcome();
+            }
+            return;
+        };
+        let trusted = answer == Answer::Yes;
+        let saved = match (&loaded.trust, &loaded.found.folder) {
+            (Some(trust), Some(folder)) => trust.set(folder, trusted).map_err(|error| {
+                format!(
+                    "Could not save the answer in {}: {error}",
+                    trust.path().display()
+                )
+            }),
+            _ => Err("Could not save the answer: there is no data folder".into()),
+        };
+        if let Err(problem) = &saved {
+            self.transcript.notice(
+                Notice::Failure,
+                &format!("{problem}. It holds for this session only."),
+            );
+        }
+        if trusted {
+            let files: Vec<&str> = loaded
+                .found
+                .project
+                .iter()
+                .filter(|file| !file.entries.is_empty())
+                .map(|file| file.name.as_str())
+                .collect();
+            self.transcript.notice(
+                Notice::Info,
+                &format!("Trusted this folder. Applying {}.", files.join(" and ")),
+            );
+            self.apply(&loaded.settings(true));
+        } else if let (Ok(()), Some(trust)) = (saved, &loaded.trust) {
+            self.transcript.notice(
+                Notice::Info,
+                &format!(
+                    "This folder's settings stay off. To be asked again, remove the folder from \
+                     {}.",
+                    trust.path().display()
+                ),
+            );
+        }
+        self.welcome();
+    }
+
+    /// Sets the session up again with a trusted folder's settings. The
+    /// worker has not started, since the question took every key.
+    fn apply(&mut self, settings: &Settings) {
+        let backend = std::mem::replace(&mut self.backend, Backend::None);
+        self.backend = match backend {
+            Backend::Ready(mut model) => match provider::choose(settings.model()) {
+                Ok(provider) => {
+                    model.provider = provider;
+                    model.rules = Rules::new(settings.rules());
+                    model.limits = settings.limits();
+                    model.found =
+                        context::load(model.files.root(), &self.start.places, model.limits);
+                    Backend::Ready(model)
+                }
+                Err(problem) => {
+                    self.transcript.notice(Notice::Failure, &problem);
+                    Backend::Broken(problem)
+                }
+            },
+            Backend::None => match setup(
+                &self.start,
+                settings,
+                &mut self.transcript,
+                &mut self.prompts,
+                &mut self.session_id,
+            ) {
+                Ok(backend) => backend,
+                Err((_, problem)) => {
+                    self.transcript.notice(Notice::Failure, &problem);
+                    Backend::Broken(problem)
+                }
+            },
+            other => other,
+        };
     }
 
     /// Starts a turn for a prompt, or a compaction for `/compact`, or
@@ -674,7 +898,9 @@ impl Session {
             store,
             files,
             found,
+            rules,
             log,
+            ..
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
         let (store, mut session, branch) = match log {
@@ -711,7 +937,7 @@ impl Session {
             branch,
             runtime,
             tools: Tools {
-                rules: Rules::new(Vec::new()),
+                rules,
                 shell: Shell::new(files.root(), Environment::inherit(&[])),
                 files,
                 running: Arc::clone(&self.running),
@@ -769,7 +995,9 @@ impl Session {
                     self.control.set_work(Work::Responding);
                 }
             }
-            Update::Approval(approval) => self.open(approval),
+            Update::Approval(Approval { title, rows, reply }) => {
+                self.open(title, rows, Reply::Call(reply));
+            }
             Update::Compacted(result) => {
                 let id = self
                     .compacting
@@ -804,8 +1032,7 @@ impl Session {
         }
     }
 
-    fn open(&mut self, approval: Approval) {
-        let Approval { title, rows, reply } = approval;
+    fn open(&mut self, title: String, rows: Vec<(String, Shade)>, reply: Reply) {
         // A diff that does not fit beside the editor goes to the
         // transcript whole, so all of it can be read before answering.
         let room = self.half().saturating_sub(5);
@@ -819,8 +1046,8 @@ impl Session {
         self.approval = Some(Pending {
             title,
             rows,
+            yes: matches!(reply, Reply::Call(_)),
             reply,
-            yes: true,
             printed,
         });
         self.control.open_prompt(Instant::now());
@@ -968,8 +1195,18 @@ impl Session {
             } else {
                 (Style::PLAIN, CHOSEN)
             };
+            let (label, hint) = match pending.reply {
+                Reply::Call(_) => (
+                    "Yes, once",
+                    "y yes · n no · arrows and Enter choose · Esc declines",
+                ),
+                Reply::Trust => (
+                    "Yes, trust",
+                    "y trusts · n keeps them off · Esc asks next time",
+                ),
+            };
             above.push(vec![
-                ("Yes, once".into(), yes),
+                (label.into(), yes),
                 ("   ".into(), Style::PLAIN),
                 ("No".into(), no),
             ]);
@@ -979,10 +1216,7 @@ impl Session {
                     DIM,
                 )]);
             }
-            above.push(vec![(
-                "y yes · n no · arrows and Enter choose · Esc declines".into(),
-                DIM,
-            )]);
+            above.push(vec![(hint.into(), DIM)]);
         } else {
             match self.control.work() {
                 Work::Idle => {}

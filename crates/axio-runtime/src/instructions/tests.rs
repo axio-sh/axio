@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,8 +40,9 @@ impl Scratch {
     /// Personal instructions in `config`, with the scratch folder as home.
     fn places(&self) -> Places {
         Places {
-            personal: Some(self.path("config")),
+            config: Some(self.path("config")),
             home: Some(self.0.clone()),
+            data: None,
         }
     }
 }
@@ -99,8 +99,8 @@ fn outside_a_repository_the_walk_stops_at_home() {
     scratch.put("home/x/AGENTS.md", "Project.");
     let work = scratch.folder("home/x/y");
     let places = Places {
-        personal: None,
         home: Some(scratch.path("home")),
+        ..Places::default()
     };
     let loaded = load(&work, &places, Limits::default());
     assert_eq!(
@@ -247,74 +247,13 @@ fn a_personal_file_may_link_within_home() {
     assert_eq!(loaded.skipped[0].source, Source::Personal);
 }
 
-fn places(pairs: &[(&str, &str)]) -> Places {
-    Places::from_lookup(&|name| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| OsString::from(value))
-    })
-}
-
-#[cfg(unix)]
-#[test]
-fn personal_instructions_live_in_the_configuration_directory() {
-    let home = Some(PathBuf::from("/srv/profile"));
-    let with = |pairs: &[(&str, &str)]| places(pairs).personal;
-    assert_eq!(
-        with(&[("AXIO_DIR", "/srv/axio"), ("HOME", "/srv/profile")]),
-        Some(PathBuf::from("/srv/axio"))
-    );
-    assert_eq!(
-        with(&[("XDG_CONFIG_HOME", "/srv/config"), ("HOME", "/srv/profile")]),
-        Some(PathBuf::from("/srv/config/axio"))
-    );
-    assert_eq!(
-        with(&[("XDG_CONFIG_HOME", "config"), ("HOME", "/srv/profile")]),
-        Some(PathBuf::from("/srv/profile/.config/axio"))
-    );
-    // A relative override, or an earlier release's variable, is ignored.
-    assert_eq!(
-        with(&[
-            ("AXIO_DIR", "axio"),
-            ("AXIO_HOME", "/srv/earlier"),
-            ("HOME", "/srv/profile")
-        ]),
-        Some(PathBuf::from("/srv/profile/.config/axio"))
-    );
-    assert_eq!(with(&[]), None);
-    assert_eq!(places(&[("HOME", "/srv/profile")]).home, home);
-    assert_eq!(places(&[("HOME", "profile")]).home, None);
-}
-
-#[cfg(windows)]
-#[test]
-fn personal_instructions_live_in_the_configuration_directory() {
-    let with = |pairs: &[(&str, &str)]| places(pairs).personal;
-    assert_eq!(
-        with(&[
-            ("AXIO_DIR", r"D:\axio"),
-            ("APPDATA", r"D:\profile\AppData\Roaming")
-        ]),
-        Some(PathBuf::from(r"D:\axio"))
-    );
-    assert_eq!(
-        with(&[("APPDATA", r"D:\profile\AppData\Roaming")]),
-        Some(PathBuf::from(r"D:\profile\AppData\Roaming\axio"))
-    );
-    assert_eq!(with(&[]), None);
-    assert_eq!(
-        places(&[("USERPROFILE", r"D:\profile")]).home,
-        Some(PathBuf::from(r"D:\profile"))
-    );
-}
-
 #[test]
 fn nothing_is_read_from_a_missing_personal_folder() {
     let scratch = Scratch::new();
     let places = Places {
-        personal: Some(scratch.path("missing")),
+        config: Some(scratch.path("missing")),
         home: Some(PathBuf::from(Path::new("/nonexistent-home"))),
+        data: None,
     };
     let loaded = load(&scratch.0, &places, Limits::default());
     assert!(loaded.files.is_empty() && loaded.skipped.is_empty());

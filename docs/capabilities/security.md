@@ -25,7 +25,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-013 | Operating-system sandbox for commands |  | 09 | Planned |
 | SEC-014 | Run tools in a local virtual machine or container |  | 14 | Deferred |
 | SEC-015 | Destructive session action guards |  | 06 | Planned |
-| SEC-016 | Workspace trust for repository-supplied configuration | ✓ | 07 | Planned |
+| SEC-016 | Workspace trust for repository-supplied configuration | ✓ | 07 | Partially implemented |
 | SEC-017 | Headless trust defaults |  | 09 | Planned |
 | SEC-018 | Terminal-safe rendering of untrusted text | ✓ | 03 | Partially implemented |
 | SEC-019 | Redact credentials from outputs | ✓ | 06 | Partially implemented |
@@ -413,7 +413,24 @@ in the target architecture. The user-facing behaviour is in
      only to that path.
   4. Trusting a folder never widens permissions beyond user settings.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented: statements 2, 3
+  and 4 hold for project settings, the only configuration a repository
+  can supply so far besides instruction files. The interactive session
+  asks once per folder, listing every setting each file would apply,
+  and records `y` or `n` in the data folder under the folder's
+  canonical path. `axio ask` never asks: it treats a folder without a
+  decision as untrusted and reports the settings not applied on stderr
+  and in a `settings` event. Hooks and tool servers do not exist yet
+  (statement 1). Evidence: `tests/cli/interactive/trust.rs`
+  `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`,
+  `declining_keeps_the_settings_off_and_is_not_asked_again` and
+  `escape_leaves_the_question_for_the_next_session`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `trust_is_recorded_per_folder_in_the_data_folder` and
+  `project_rules_can_narrow_permissions_but_never_widen_them`;
+  `tests/cli/settings.rs`
+  `an_untrusted_folder_lists_its_settings_and_a_trusted_one_only_narrows` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## SEC-017 · Headless trust defaults
 

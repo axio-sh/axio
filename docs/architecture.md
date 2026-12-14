@@ -9,8 +9,9 @@ compaction. The separate
 offline wire encoding and decoding, one wire format each, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
 the HTTPS transport, the Responses and Messages providers, the built-in
-file tools, the session store, the instruction file loader, the process
-door and the shell tool. The
+file tools, the session store, the instruction file loader, the
+settings files and trust record, the process door and the shell tool.
+The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
 terminal renderer. All six packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
@@ -418,7 +419,9 @@ when that variable is unset or relative, on Linux and macOS, and in
 `%LOCALAPPDATA%\axio\sessions` on Windows. `AXIO_HOME` and `~/.axio` are
 never consulted
 ([decision 8](decisions.md#8--data-location-and-earlier-data)). Nothing
-is created until the first session is.
+is created until the first session is. [Places](../crates/axio-runtime/src/places.rs)
+resolves this data folder and the configuration folder once, for
+sessions, instruction files, settings and trust decisions.
 
 **Privacy.** On Unix, directories the store creates are 0700 and files
 0600. Files are opened without following a symbolic link, and the
@@ -867,8 +870,9 @@ otherwise reads only the working directory.
   Files are then admitted until 64 KiB in total: the personal file
   first, then project files from the working directory outward, so the
   files farthest from the work are left out first. A file that is not
-  UTF-8 or cannot be read is left out too. The limits are fixed until
-  settings exist.
+  UTF-8 or cannot be read is left out too. The two limits are the
+  settings `instructions.max_file_bytes` and
+  `instructions.max_total_bytes` ([below](#settings-and-trust)).
 - **Prompt.** [The CLI](../src/context.rs) sends a built-in prompt of
   under 1 KiB, in sections for the workspace, tools, safety and
   verification, then an `Instructions` section with each file under its
@@ -914,6 +918,136 @@ nothing to drop, nothing older than the entries kept and replaying a
 boundary. Loader tests use synthetic
 repositories with a private home and data folder.
 
+## Settings and trust
+
+[The runtime's settings module](../crates/axio-runtime/src/settings/mod.rs)
+checks settings files against one schema and combines them in layers.
+[The CLI](../src/settings.rs) adds the environment and flags and
+decides whether a project's files apply.
+
+**Files.** Settings are JSON objects, read with `serde_json`. The file
+names are working names.
+
+- **User.** `user-settings.json` in the configuration folder, beside the
+  personal `AGENTS.md`: `AXIO_DIR` when that is set, otherwise
+  `$XDG_CONFIG_HOME/axio` or `~/.config/axio` on Linux and macOS, and
+  `%APPDATA%\axio` on Windows. A relative `AXIO_DIR` is refused with
+  exit code 2 before anything is read.
+- **Project.** `.axio/project-settings.json`, to share, and
+  `.axio/local-settings.json`, for overrides kept out of version
+  control, in the project folder. That is the repository root, found as
+  for instruction files, or the working directory outside a repository.
+  The home folder is never a project, so `~/.axio` is never read. Each
+  file must be a regular file in a real `.axio` folder; a link is
+  reported and not followed. An earlier release's `.axio/settings.json`
+  gets a one-line notice and is never read
+  ([decision 8](decisions.md#8--data-location-and-earlier-data)).
+
+Help and version read no settings files. A file over 256 KiB, or one
+that does not parse, is reported and has no effect.
+
+**Layers.** From lowest to highest: built-in defaults, the user's file,
+the project's file, its local overrides, the environment and
+command-line flags. The highest layer that sets a value wins, so
+removing layers from the top reveals each one below. Objects merge key
+by key, and rule lists combine, each rule keeping the layer and file it
+came from.
+
+**Schema.** Only settings for features that exist:
+
+| Setting | Value | Project | Also set by |
+| --- | --- | --- | --- |
+| `model` | A model id, optionally after `anthropic:` or `openai:` | Yes | `AXIO_MODEL`, then `--model` |
+| `permissions.allow` | Rules, written as `--allow` takes them | No | `--allow` |
+| `permissions.ask` | Rules | Yes | `--ask` |
+| `permissions.deny` | Rules | Yes | `--deny` |
+| `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | No | — |
+| `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
+
+```json
+{
+  "model": "anthropic:example-model",
+  "permissions": {
+    "allow": ["shell:cargo test *"],
+    "deny": ["edit_file:secrets/**"]
+  },
+  "instructions": { "max_file_bytes": 16384 }
+}
+```
+
+An unknown key is reported with its file, its line and, when one is
+within three edits, the closest valid name, and has no effect. A notice
+shows at most 64 characters of a name from a file, with control
+characters escaped, so a file cannot drive the terminal, and lists at
+most 20 mistakes for each file. An invalid value or rule is reported
+without repeating it, and the layer below applies. A model or rule from
+a flag or variable is checked as before and stops the run with exit
+code 2. Endpoints, keys, proxies, a permission mode and trust defaults
+are not settings: endpoints and keys stay in the environment, so a
+project can never send a key elsewhere.
+
+**Safe keys.** `permissions.allow` would widen what Axio may do, so only
+the user's file may set it. The instruction limits are the user's too:
+they apply to the personal instruction file as well and set what every
+request costs. A project file that sets any of these has them ignored,
+with one notice naming every such key and file. Ask and deny rules only
+narrow, because deny wins over ask and ask over allow: adding them
+never lets a call run that the user's settings would not. A trusted
+project may choose the model, which also chooses the provider and so
+which of the user's keys is sent and where the code goes. The trust
+question says so, and the model runs with the user's own keys and
+endpoints.
+
+**Trust.** A project's files apply only once the user trusts its folder.
+Until then they are listed and not applied. Decisions are kept in
+`trusted-folders.json`, a working name, in the data folder, keyed by the
+project folder's canonical path:
+
+```json
+{
+  "format": 1,
+  "folders": { "/work/project": { "trusted": true } }
+}
+```
+
+The record is read only when a folder has settings waiting, without a
+lock, and reading creates nothing. A writer creates the data folder
+privately and holds a lock on `trusted-folders.lock`. It reads the
+record and refuses one that does not parse rather than overwrite it,
+keeps every other folder's decision, writes a private temporary file,
+syncs it and renames it over the record. A record that cannot be read
+leaves the folder untrusted, with a notice.
+
+- **Interactive.** When a project has settings and no decision, the
+  session is set up without them and asks with the first frame. The
+  question lists the folder, then each file and every setting it would
+  set, and highlights `No`. `y` trusts and records the folder, then sets
+  the session up again with the model, rules and instruction limits.
+  `n`, or Enter on `No`, records that the folder is not trusted. Esc
+  records nothing, so the next session asks again. The question takes
+  every key until it is answered. A declined folder's settings are
+  listed in a notice at each start.
+- **Headless.** `axio ask` never asks. In a folder without a decision,
+  or one the user declined, it writes one stderr line naming each file
+  and the settings not applied, and reports them in a `settings` event
+  with `--json`. A trusted folder's settings apply.
+
+**Verification.** [Unit tests](../crates/axio-runtime/src/settings/tests.rs)
+cover precedence across every layer, key-by-key merging, rule lists and
+their origins, the home folder, user-only keys and settings listed
+before trust. They check project rules against every kind of call to
+show that they narrow and never widen, and cover unknown keys, invalid
+values, the earlier release's file, links and the trust record: kept
+per folder, refused when it does not parse, written by concurrent
+writers and private. [Command tests](../tests/cli/settings.rs) check
+that help and version read nothing, the model at each layer, untrusted,
+declined and trusted folders with `axio ask`, the home folder, the
+instruction limits and a mistake in a file.
+[Pseudo-terminal tests](../tests/cli/interactive/trust.rs) answer the
+question with `y`, Enter and Esc. They check what it lists, that it is
+asked once, that the decision is kept outside the repository, and that
+a trusted folder can supply the model a session lacked.
+
 ## Interactive session
 
 `axio` with no arguments opens [the session](../src/interactive.rs)
@@ -943,8 +1077,9 @@ prompt that can run; the first prompt of a run adds an `instructions`
 record when any file was found, and each prompt appends a prompt record
 and its turn's items and commits as `axio ask` does. The provider comes from the same
 [entry point](../src/provider.rs) as for `axio ask`, without a model
-flag: the development script when one is named, otherwise the Responses
-provider for `AXIO_MODEL`, with the session id as its prompt cache key.
+flag: the development script when one is named, otherwise the provider
+for the `model` setting, from `AXIO_MODEL` or a [settings
+file](#settings-and-trust), with the session id as its prompt cache key.
 Without a configured model the session opens, says so, and keeps a
 sent draft in the editor; nothing is created on disk. Any other
 provider setting it cannot use, such as a missing key, ends it before
@@ -968,8 +1103,8 @@ turn there is nothing to compact, and the session says so; a resumed
 session can compact before its next prompt. Compaction does not start
 on its own yet.
 
-**Approvals.** A call the rules allow runs. A denied call is refused
-as in `axio ask`. A call that needs approval waits for the user: the
+**Approvals.** A call the rules allow runs. The rules are the
+`permissions` settings. A denied call is refused as in `axio ask`. A call that needs approval waits for the user: the
 worker sends the approval and blocks until the interface answers or
 the turn stops. An edit or write is worked out first with
 `Files::preview`, which checks the call as the tool would and writes
@@ -1068,8 +1203,9 @@ mode. With no prompt argument and a terminal on stdin, it exits 2
 instead of waiting for someone to type. Ctrl+C is registered before
 stdin is read.
 
-**Order.** Arguments come first, then the provider, the data folder and
-the prompt. With no model configured, or no usable key for it, the run
+**Order.** Arguments come first, then the data-location variable, the
+[settings](#settings-and-trust), the provider, the data folder and the
+prompt. Each settings notice is one stderr line, written first. With no model configured, or no usable key for it, the run
 prints one stderr line and exits 2 before reading anything else. An
 invalid model id or endpoint, or an unusable `AXIO_DIR` or script, also
 exits 2 and names its flag or variable without repeating the value. Once the prompt is accepted, the
@@ -1082,7 +1218,7 @@ instruction file may not.`
 
 **Provider.** [One entry point](../src/provider.rs) chooses the
 provider for a turn, so every command that runs turns makes the same
-choice from the environment and an optional model flag.
+choice from the `model` setting and the environment.
 
 - **Script.** For development and tests, `AXIO_DEV_SCRIPT` names a
   [script file](../src/provider/script.rs) of replies, one per request
@@ -1092,9 +1228,10 @@ choice from the environment and an optional model flag.
   prompt, and a request past the last reply fails the run. The variable
   and the scripted provider are temporary and go with `demo` before a
   public release. The [fixtures](../tests/fixtures/ask) are checked in.
-- **Responses.** Otherwise `--model`, or `AXIO_MODEL` without the flag,
-  names a model, and the run uses the [Responses provider](#responses-provider)
-  with the key from `OPENAI_API_KEY`. Both names are working names. No
+- **Responses.** Otherwise the `model` setting names a model, from
+  `--model`, then `AXIO_MODEL`, then the settings files, and the run
+  uses the [Responses provider](#responses-provider) with the key from
+  `OPENAI_API_KEY`. Both names are working names. No
   registry exists yet, so a model id is only checked for its form: 1 to
   256 visible ASCII characters. `AXIO_OPENAI_ENDPOINT`, also a working
   name, names a compatible server instead of the official endpoint,
@@ -1117,10 +1254,11 @@ choice from the environment and an optional model flag.
 runs ([decision 6](decisions.md#6--default-approval-mode)).
 [Core's evaluator](../crates/axio-core/src/permission.rs) is pure: the
 CLI resolves what a call would reach and passes in the path or the
-command line. Rules come from `--allow`, `--ask` and `--deny`, each
-naming a tool and an optional pattern, such as `edit_file`,
-`edit_file:src/**` or `"shell:cargo test *"`. Settings files are later
-work. Deny wins over ask and ask over allow, whatever their order. A
+command line. Rules come from the `permissions` settings of every
+layer and from `--allow`, `--ask` and `--deny`, each naming a tool and
+an optional pattern, such as `edit_file`, `edit_file:src/**` or
+`"shell:cargo test *"`. Deny wins over ask and ask over allow, whatever
+their order or layer. A
 call no rule matches gets the default: reads inside the workspace run,
 and reads outside it, edits, writes and commands need approval. A
 headless run cannot ask, so it refuses those calls.
@@ -1207,7 +1345,8 @@ or input error or while setting up, writes only its stderr line.
 | Type | Fields |
 | --- | --- |
 | `turn.started` | `version` (1), `experimental` (true), `session` |
-| `instructions` | Right after `turn.started`, when any instruction file was found. `files`: each loaded file's `name`, `source`, `bytes` sent, `size` and `truncated`; `skipped`: each file left out with `name`, `source` and `reason` |
+| `settings` | Right after `turn.started`, when a settings file needs a word or the project has settings. `notices`: the stderr lines; `trusted`: whether the project's settings apply, or null when it has none; `not_applied`: each setting waiting for trust, with `file`, `key` and `value` |
+| `instructions` | After `turn.started` and any `settings`, when any instruction file was found. `files`: each loaded file's `name`, `source`, `bytes` sent, `size` and `truncated`; `skipped`: each file left out with `name`, `source` and `reason` |
 | `step.started` | `step`: the request number, from 1 |
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |

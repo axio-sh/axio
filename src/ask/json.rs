@@ -4,6 +4,7 @@
 
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
 use axio_runtime::instructions::Instructions;
+use axio_runtime::settings::Entry;
 use serde_json::{Value, json};
 
 use crate::context;
@@ -39,6 +40,28 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::ToolResult => "tool_result",
         _ => "unknown",
     }
+}
+
+/// What the run says about settings files: its `notices`, as on stderr,
+/// whether the project folder's settings apply, or null when it has none,
+/// and those that wait for trust.
+pub(super) fn settings<'e>(
+    notices: &[String],
+    trusted: bool,
+    waiting: impl Iterator<Item = &'e Entry>,
+) -> Value {
+    let waiting: Vec<&Entry> = waiting.collect();
+    let not_applied: Vec<Value> = waiting
+        .iter()
+        .filter(|_| !trusted)
+        .map(|entry| json!({ "file": entry.file, "key": entry.key, "value": entry.value }))
+        .collect();
+    json!({
+        "type": "settings",
+        "notices": notices,
+        "trusted": (!waiting.is_empty()).then_some(trusted),
+        "not_applied": not_applied,
+    })
 }
 
 /// The instruction files the run loaded and left out.
