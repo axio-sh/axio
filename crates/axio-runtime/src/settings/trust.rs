@@ -27,7 +27,7 @@ pub struct Trust {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
     pub trusted: bool,
-    /// The digest of the shared settings the decision was made for, or
+    /// The digest of the project settings the decision was made for, or
     /// `None` for a decision recorded without one.
     pub digest: Option<String>,
 }
@@ -90,7 +90,7 @@ impl Trust {
         }))
     }
 
-    /// Records the decision for `folder`, made for shared settings with
+    /// Records the decision for `folder`, made for project settings with
     /// `digest`, keeping every other one. Writers hold a lock, write a
     /// private temporary file and rename it over the record, so a reader
     /// sees the old record or the new one. A record that does not parse,

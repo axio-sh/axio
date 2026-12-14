@@ -940,8 +940,8 @@ names are working names.
   `%APPDATA%\axio` on Windows. A relative `AXIO_DIR` is refused with
   exit code 2 before anything is read.
 - **Project.** `.axio/project-settings.json`, to share, and
-  `.axio/local-settings.json`, for overrides kept out of version
-  control, in the project folder. That is the repository root, found as
+  `.axio/local-settings.json`, for overrides meant to stay out of
+  version control, in the project folder. That is the repository root, found as
   for instruction files, or the working directory outside a repository.
   The home folder is never a project, so `~/.axio` is never read. Each
   file must be a regular file in a real `.axio` folder; a link is
@@ -1007,7 +1007,7 @@ endpoints.
 **Trust.** A project's files apply only once the user trusts its folder.
 Until then they are listed and not applied. Decisions are kept in
 `trusted-folders.json`, a working name, in the data folder, keyed by the
-project folder's canonical path. Each records the digest of the shared
+project folder's canonical path. Each records the digest of the project
 settings it was made for:
 
 ```json
@@ -1019,16 +1019,19 @@ settings it was made for:
 }
 ```
 
-The digest is SHA-256 over what `.axio/project-settings.json`, the file
-a cloned repository supplies, would apply: each value it sets that a
-project may set, in order. Keys only the user may set, layout and the
-order of keys do not count, and no file counts as an empty one. A
-decision holds only while the digest matches. When the shared settings
-change, or the decision was recorded without a digest, the folder is
-undecided again: the interactive session asks again, saying why, and
-`axio ask` leaves the settings off with one line that says to run
-`axio` there to decide. `.axio/local-settings.json` holds the user's own
-overrides and is not covered, so editing it asks nothing.
+The digest is SHA-256 over what `.axio/project-settings.json` and
+`.axio/local-settings.json` would apply, as the trust question lists
+it: each value they set that a project may set, with the file it comes
+from, in order. Both files count whether or not version control tracks
+or ignores them, since a file inside a repository may have come with
+it, and Axio never asks version control. Keys only the user may set,
+layout and the order of keys do not count, a missing file counts as an
+empty one, and the digest is the same from any folder in the project. A
+decision holds only while the digest matches. When what either file
+would apply changes, or the decision was recorded without a digest, the
+folder is undecided again: the interactive session asks again, saying
+why, and `axio ask` leaves both files' settings off with one line that
+says to run `axio` there to decide.
 
 The record is read only when a folder has settings waiting, without a
 lock, and reading creates nothing. A writer creates the data folder
@@ -1051,6 +1054,10 @@ saying why, when:
   folder;
 - `HOME` (`USERPROFILE` on Windows) is unset or empty, so the home
   folder cannot be told from a project.
+
+Outstanding for Windows parity: access control lists on the trust
+record, data folder, sessions folder and settings files are not
+checked; Unix permission checks cover them.
 
 The interactive session does not ask in these cases, since its answer
 could not be kept or trusted.
@@ -1081,16 +1088,17 @@ per folder with its digest, refused and left alone when it does not
 parse, refused when others can write it or its folder, written by
 concurrent writers, private, and whole after a write stopped at each
 step, with no temporary file left. They check that the digest changes
-with what the shared file would apply and with nothing else.
+with what either project file would apply and with nothing else.
 [Command tests](../tests/cli/settings.rs) check that help and version
 read nothing, the model at each layer, untrusted, declined and trusted
-folders with `axio ask`, changed shared settings, decisions without a
+folders with `axio ask`, changed shared settings, local overrides
+committed to a Git repository and ignored by it, decisions without a
 digest, unusable and exposed records, a missing `HOME`, the home
 folder, the instruction limits and a mistake in a file.
 [Pseudo-terminal tests](../tests/cli/interactive/trust.rs) answer the
 question with `y`, Enter and Esc. They check what it lists, that it is
-asked once and again when the shared settings change or the decision
-has no digest, that an unusable record is reported without asking,
+asked once and again when either file's settings change or the
+decision has no digest, that an unusable record is reported without asking,
 that the decision is kept outside the repository, and that a trusted
 folder can supply the model a session lacked.
 

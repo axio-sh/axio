@@ -180,6 +180,9 @@ Compaction content and the model's view of history are shared with
   application data directory; statement 3 is not yet tested. On Unix,
   the default store is also refused when its data folder or sessions
   folder belongs to another user or is writable by group or others.
+  Outstanding for Windows parity: access control lists on the trust
+  record, data folder, sessions folder and settings files are not
+  checked; Unix permission checks cover them.
   Evidence: `crates/axio-runtime/src/session/tests.rs`
   (`storage_is_private_and_refuses_symbolic_links`,
   `the_store_is_refused_in_a_data_folder_that_others_can_write`).

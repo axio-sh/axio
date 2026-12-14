@@ -72,10 +72,11 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Fixed
 
-- A trusted folder's decision now covers the shared
-  `.axio/project-settings.json` it was made for. When that file changes
-  what it would apply, `axio` asks again and `axio ask` leaves the
-  settings off until you do. A decision recorded before this change is
+- A trusted folder's decision now covers what its
+  `.axio/project-settings.json` and `.axio/local-settings.json` would
+  apply, whether or not Git tracks them. When either changes what it
+  would apply, `axio` asks again and `axio ask` leaves both off until you
+  do. A decision recorded before this change is
   asked about once more. No trust is used, with a notice saying why,
   from a trust record that cannot be read, or on Unix from a record or
   data folder that other users can change, or when `HOME` is unset.

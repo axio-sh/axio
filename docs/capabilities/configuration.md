@@ -303,8 +303,9 @@ live is part of the open data-location decision under
   the folder counts as untrusted, with a notice naming the path and the
   `chmod` that fixes it, and the session store refuses the same data
   folder. Axio does not yet correct the access itself (statement 1) or
-  check `user-settings.json`. Windows access control lists are not
-  checked. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  check `user-settings.json`. Outstanding for Windows parity: access
+  control lists on the trust record, data folder, sessions folder and
+  settings files are not checked; Unix permission checks cover them. Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `trust_is_refused_from_a_record_or_folder_that_others_can_write` and
   `a_file_or_folder_of_another_user_is_refused`;
   `crates/axio-runtime/src/session/tests.rs`

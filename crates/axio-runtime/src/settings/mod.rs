@@ -1,7 +1,7 @@
 //! Settings: one schema, files in layers, and trust for a project's files.
 //!
 //! Settings combine from lowest to highest: built-in defaults, the user's
-//! file, the project's shared file, its local untracked overrides, the
+//! file, the project's shared file, its local overrides, the
 //! environment and command-line flags ([`Layer`]). The highest layer's
 //! value of a setting applies. Objects merge key by key, and rule lists
 //! combine, each entry keeping the layer it came from.
@@ -13,7 +13,7 @@
 //! user's own instructions. A project's
 //! files apply only once the user trusts its folder, and [`Trust`] keeps
 //! those decisions in the data folder, outside every repository, each with
-//! the [`Found::digest`] of the shared file it was made for. The file
+//! the [`Found::digest`] of the project settings it was made for. The file
 //! names are working names.
 
 use std::collections::HashMap;
@@ -571,23 +571,30 @@ impl Found {
         )
     }
 
-    /// The digest of what the project's shared file would apply: each
-    /// value it sets that a project may set, in order. A trust decision
-    /// records it and holds only while it is unchanged. The local file is
-    /// the user's own and is left out; ignored keys, layout and order of
-    /// keys within the file do not count, and no shared file counts as an
-    /// empty one.
+    /// The digest of what the project's files would apply, as the trust
+    /// question lists it: each value they set that a project may set, with
+    /// the file it comes from, in order. A trust decision records it and
+    /// holds only while it is unchanged. Both the shared file and the local
+    /// overrides count, whether or not version control tracks them, since
+    /// a file inside a repository may have come with it. Ignored keys,
+    /// layout and the order of keys within a file do not count, and a
+    /// missing file counts as an empty one.
     pub fn digest(&self) -> String {
-        let shared: Vec<(&str, &Value)> = self
-            .project
-            .iter()
-            .filter(|file| file.layer == Layer::Project)
-            .flat_map(|file| &file.entries)
-            .map(|entry| (entry.key, &entry.value))
+        let applied: Vec<(&str, &str, &Value)> = self
+            .waiting()
+            // The layer names the file without the working directory's
+            // path to it, which notices include.
+            .map(|entry| {
+                let file = match entry.layer {
+                    Layer::Local => LOCAL_FILE,
+                    _ => PROJECT_FILE,
+                };
+                (file, entry.key, &entry.value)
+            })
             .collect();
-        let text = serde_json::to_vec(&shared).expect("settings serialize");
+        let text = serde_json::to_vec(&applied).expect("settings serialize");
         let mut hash = Sha256::new();
-        hash.update(b"axio project settings 1\n");
+        hash.update(b"axio project settings 2\n");
         hash.update(&text);
         let mut digest = String::from("sha256:");
         for byte in hash.finalize() {

@@ -725,9 +725,6 @@ fn the_digest_covers_what_the_shared_file_would_apply() {
         r#"{"model": "one", "permissions": {"deny": ["shell"], "allow": ["shell"]}}"#,
     );
     assert_eq!(digest(&scratch), first);
-    // Local overrides are the user's own, outside the shared file.
-    scratch.put("home/work/.axio/local-settings.json", r#"{"model": "two"}"#);
-    assert_eq!(digest(&scratch), first);
     // Any change to what would apply is a new digest.
     let mut seen = vec![first];
     for text in [
@@ -745,6 +742,65 @@ fn the_digest_covers_what_the_shared_file_would_apply() {
     // No shared file is the same as an empty one.
     fs::remove_file(scratch.path(shared)).unwrap();
     assert_eq!(&digest(&scratch), seen.last().unwrap());
+}
+
+#[test]
+fn the_digest_covers_what_the_local_file_would_apply_too() {
+    let scratch = Scratch::new();
+    let digest = |scratch: &Scratch| scratch.find().digest();
+    let local = "home/work/.axio/local-settings.json";
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    let without = digest(&scratch);
+    scratch.put(
+        local,
+        r#"{"model": "one", "permissions": {"ask": ["shell"]}}"#,
+    );
+    let first = digest(&scratch);
+    assert_ne!(first, without, "a local file adds to what applies");
+    // Layout, the order of keys and a key a project may not set do not
+    // count.
+    for text in [
+        "{\n  \"permissions\": { \"ask\": [\"shell\"] },\n  \"model\": \"one\"\n}\n",
+        r#"{"permissions": {"allow": ["shell"], "ask": ["shell"]}, "model": "one"}"#,
+        r#"{"model": "one", "permissions": {"ask": ["shell"]}, "instructions": {"max_file_bytes": 9}}"#,
+    ] {
+        scratch.put(local, text);
+        assert_eq!(digest(&scratch), first, "{text}");
+    }
+    // Any change to what it would apply is a new digest.
+    let mut seen = vec![without.clone(), first];
+    for text in [
+        r#"{"model": "two", "permissions": {"ask": ["shell"]}}"#,
+        r#"{"model": "one", "permissions": {"ask": ["shell", "edit_file"]}}"#,
+        r#"{"model": "one", "permissions": {"deny": ["shell"]}}"#,
+    ] {
+        scratch.put(local, text);
+        let next = digest(&scratch);
+        assert!(!seen.contains(&next), "{text}");
+        seen.push(next);
+    }
+    // Each value counts with the file it comes from, as the question
+    // lists it: moving a rule between the files is a change.
+    scratch.put(local, r#"{"permissions": {"deny": ["edit_file"]}}"#);
+    scratch.put("home/work/.axio/project-settings.json", "{}");
+    let moved = digest(&scratch);
+    assert!(!seen.contains(&moved));
+    // The digest does not depend on where in the project Axio runs.
+    fs::create_dir_all(scratch.work().join("src")).unwrap();
+    fs::create_dir_all(scratch.work().join(".git")).unwrap();
+    let inside = Found::find(&scratch.work().join("src"), &scratch.places());
+    assert!(inside.project[0].name.starts_with("../"));
+    assert_eq!(inside.digest(), moved);
+    // No local file is the same as an empty one.
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    scratch.put(local, "{}");
+    assert_eq!(digest(&scratch), without);
 }
 
 #[test]

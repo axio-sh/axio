@@ -247,3 +247,37 @@ fn an_unusable_trust_record_is_reported_and_not_asked_about() {
     assert!(session.exit().success());
     assert_eq!(workspace.get("data/trusted-folders.json"), "{\"folders\": ");
 }
+
+#[test]
+fn a_trusted_folder_is_asked_about_again_when_only_its_local_overrides_change() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    project_settings(&workspace);
+    workspace.put(
+        "work/.axio/local-settings.json",
+        r#"{"permissions": {"ask": ["shell"]}}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.shows(QUESTION);
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Trusted this folder.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    workspace.put(
+        "work/.axio/local-settings.json",
+        r#"{"permissions": {"ask": ["shell"], "deny": ["shell"]}}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.shows(QUESTION);
+    session.shows("changed since you last answered");
+    let contents = session.contents();
+    assert!(
+        contents.contains(".axio/local-settings.json would set"),
+        "{contents}"
+    );
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"\x1b", "Axio asks again next time.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

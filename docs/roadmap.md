@@ -231,6 +231,9 @@ images, the context view and compaction with retrievable history.
 macOS and Linux containment with escalation on denial, Windows job
 objects, trust defaults for headless runs and a network policy. Web fetch and search behind the same policy. **Acceptance:**
 automatic modes are unavailable wherever containment is missing.
+**Outstanding parity:** Windows access control checks for the trust
+record, data and sessions folders and settings files, which Unix
+permission checks already cover (CFG-010).
 
 ### 10 · Integrations
 

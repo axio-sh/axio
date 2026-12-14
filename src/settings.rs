@@ -1,7 +1,8 @@
 //! The settings a command runs with, and the trust a project folder needs
 //! before its settings apply. `axio ask` never asks: it lists a project's
 //! settings as not applied until the folder is trusted. The interactive
-//! session asks once per folder, and again when the shared settings change.
+//! session asks once per folder, and again when what the project's settings
+//! files would apply changes.
 
 use std::path::Path;
 
@@ -16,7 +17,7 @@ use crate::provider::MODEL_VARIABLE;
 pub(crate) enum Standing {
     /// No decision is recorded.
     Undecided,
-    /// The decision was made for other shared settings.
+    /// The decision was made for other project settings.
     Changed,
     /// The decision was recorded without the settings it covered.
     Unknown,
@@ -32,7 +33,7 @@ pub(crate) struct Loaded {
     /// Where decisions are kept, when there is a data folder.
     pub(crate) trust: Option<Trust>,
     pub(crate) standing: Standing,
-    /// The digest of the shared settings, which a decision records.
+    /// The digest of the project settings, which a decision records.
     pub(crate) digest: String,
     /// One line for each problem with the files or the trust record.
     pub(crate) notices: Vec<String>,

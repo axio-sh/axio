@@ -665,8 +665,8 @@ impl Session {
         }
         rows.push((
             "A project can choose the model, and with it the provider and API key, and add \
-             ask and deny rules. The answer is kept for this folder until its shared settings \
-             change."
+             ask and deny rules. The answer is kept for this folder until what its settings \
+             files would apply changes."
                 .into(),
             Shade::Note,
         ));
