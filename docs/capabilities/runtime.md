@@ -47,7 +47,7 @@ I/O thread carries it out. See the
 | RUN-036 | Nudge after an empty reply |  | 13 | Deferred |
 | RUN-037 | Continue after an output-limit cut |  | 08 | Planned |
 | RUN-038 | Recover from context overflow | ✓ | 07 | Planned |
-| RUN-039 | Automatic compaction threshold | ✓ | 07 | Planned |
+| RUN-039 | Automatic compaction threshold | ✓ | 07 | Implemented |
 | RUN-040 | Token usage accounting | ✓ | 04 | Implemented |
 | RUN-041 | Spend estimates from model prices | ✓ | 08 | Partially implemented |
 | RUN-042 | Turn timing and throughput |  | 04 | Planned |
@@ -962,7 +962,36 @@ I/O thread carries it out. See the
   2. Compaction never separates a tool call from its result.
   3. A per-model override changes the threshold.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Implemented: before each request, in the
+  interactive session and `axio ask`, a turn whose context use is over
+  the model's threshold compacts first and says so, as its own row or
+  as `compaction.started` and `compaction.completed` events (statement
+  1). Context use is the latest reply's reported input and output plus
+  an estimate for what followed, and the default threshold is nine
+  tenths of the registry's input room. The planner never cuts between a
+  call and its result, and a request compacted inside a turn keeps each
+  call with its result (statement 2). The user's
+  `compaction.thresholds` changes a model's threshold, and gives one to
+  a model the registry lacks (statement 3). Showing context use outside
+  compaction waits for CTX-018. Evidence: `tests/cli/compaction.rs`
+  `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`,
+  `a_per_model_override_changes_the_threshold`,
+  `a_model_without_a_window_compacts_only_with_an_override`,
+  `a_project_cannot_set_a_threshold`,
+  `a_compaction_that_leaves_the_context_over_the_threshold_is_not_repeated`,
+  `a_failed_compaction_still_sends_the_request_and_says_why` and
+  `interrupting_a_compaction_ends_the_run_and_the_session_continues`;
+  `tests/cli/interactive.rs`
+  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`;
+  `crates/axio-core/src/tests/context.rs`
+  `a_turn_compacted_in_progress_keeps_each_call_with_its_result`,
+  `context_use_is_the_last_reported_count_plus_an_estimate_for_what_followed`
+  and `the_estimate_is_a_token_for_every_three_bytes_within_stated_bounds`;
+  `crates/axio-runtime/src/models/tests.rs`
+  `the_compaction_threshold_leaves_room_for_a_reply_and_a_tenth_for_error`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `only_the_user_sets_compaction_thresholds_for_each_model` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## RUN-040 · Token usage accounting
 

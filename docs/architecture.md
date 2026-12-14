@@ -503,6 +503,18 @@ or wrote to the cache and those rates differ from the input rate. A
 provider that reports its own cost would replace the estimate; none does
 yet, so every cost is marked as an estimate.
 
+**Threshold.** `Model::threshold` gives the context use over which a
+turn compacts before its next request
+([below](#instructions-and-compaction)): nine tenths of the model's
+input room. The room is the context window less the reply a request
+may ask for, which is the lesser of the model's `max_output` and the
+32,768 tokens the built-in providers ask for, and at most `max_input`.
+A request at the threshold still has room for a whole reply. The tenth
+left over absorbs the error of the measure and the step that crosses
+the threshold, so the summary request, which is no larger than the
+conversation it replaces, fits too. A model without a context window,
+or with no room left, has no threshold.
+
 **Accounting.** After each step, the host takes the reply's usage from
 its provider as a `Spent`: its purpose, `turn` or `compaction`, the
 provider, the model, the usage as reported and the estimated cost.
@@ -519,9 +531,10 @@ The [registry tests](../crates/axio-runtime/src/models/tests.rs) price a
 reply from a synthetic catalogue against costs worked out by hand,
 including cache reads and writes and a reply over a tier, keep unknown
 prices and fields unknown, find models by id and alias, refuse a newer
-format and each kind of malformed catalogue, and check that every
-bundled entry has its limits, text input, prices and an official source
-and date. The [usage tests](../crates/axio-runtime/src/usage/tests.rs)
+format and each kind of malformed catalogue, work out thresholds with
+and without an input limit, and check that every bundled entry has its
+limits, a threshold, text input, prices and an official source and
+date. The [usage tests](../crates/axio-runtime/src/usage/tests.rs)
 sum totals and keep unreported counts and costs unknown.
 
 ## File tools
@@ -1220,11 +1233,93 @@ summaries, each marked with its record's sequence number.
   checkpoint on the branch where it was recorded, so a reader, and a
   resumed session, rebuilds the conversation the model saw.
 
+**Automatic compaction.** Before each request of a turn, both hosts
+compare the request's context use with the model's threshold, and
+[compact first](../src/compaction.rs) when it is over.
+
+- **Measure.** Core's `Measure` counts the tokens a request carries:
+  the input and output the provider reported for the latest reply,
+  which cover the request it answered and the items it wrote, plus an
+  estimate for the tool results appended since. A reply that reports
+  no usage leaves its own items to the estimate too. A turn's first
+  request has no count of its own. `axio ask` estimates it whole: the
+  instructions, the tool declarations, the conversation and the prompt.
+  The interactive session does the same for its first turn and after a
+  compaction or a branch, and otherwise starts from the count the
+  previous turn ended with, plus the estimated prompt.
+- **Estimate.** One token for every three bytes, rounded up. A token
+  covers at least one byte, so the estimate is at most three times too
+  low, for text as dense as one byte a token. Prose and code in Latin
+  scripts take three to four bytes a token, so for them it is about
+  right or at most a third too high. Reported output includes
+  reasoning, which later turns do not send back, so a count carried to
+  the next turn errs high, toward compacting early.
+- **Threshold.** The registry's, [above](#model-registry-and-usage),
+  or the user's `compaction.thresholds` for the model
+  ([below](#settings-and-trust)), which may lower or raise it. A model
+  without a registry entry, such as an endpoint's, compacts on its own
+  only when the user sets a threshold for it. Only the user's file sets
+  thresholds, because a low one compacts before every request, which
+  costs a summary request each time and loses detail.
+- **Compacting.** The conversation compacts as `/compact` does, with
+  the turn's prompt and its items so far and no note, and the summary
+  request stops when the turn does. A request is made only once every
+  call before it has its result, and the planner never cuts between a
+  call and its result, so the two stay together. When the cut falls
+  inside the turn, the next request sends the conversation before the
+  turn's prompt, the prompt and any answers kept, the summary, then
+  the items kept. Core's `Request::compacted` shapes it, and providers
+  send it as they send a summary between turns. Once the turn ends, the
+  next one continues the compacted conversation, as the log replays it.
+  Reasoning from before the compaction is not sent back for the rest of
+  the turn.
+- **Limits.** It compacts at most once before each request, and only
+  when something older than the newest work could go; otherwise the
+  request goes out as it is and the next one checks again. When the
+  summary would not be smaller, the summary request fails, or the
+  compaction leaves the context still over the threshold, the turn says
+  so and does not compact on its own again, so it never repeats a
+  compaction that cannot help. A failed summary request leaves the
+  conversation as it was, and the request goes ahead without
+  compacting: it may still fit, and the turn keeps its work. Ctrl+C
+  during the summary request stops the turn as it would stop a reply;
+  the log has the request's usage and no checkpoint, and the next turn
+  compacts first if it is still over. A compaction the session cannot
+  record stops the turn, as any record does.
+- **Reporting.** The interactive session shows a row,
+  `Compacting automatically: ~7,972 tokens, over the threshold of
+  6,300`, that ends as `Compacted 3 items automatically · ~7,972 →
+  ~1,087 tokens · 0.1 s · used 18 tokens · ~$0.0001` or says why
+  nothing changed, with a line below it when the turn will not compact
+  on its own again. `axio ask` writes the same lines to stderr, or with
+  `--json` the `compaction.started` and `compaction.completed` events
+  ([below](#event-stream)). The summary request's usage counts toward
+  the turn and the session in both.
+
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
 nothing to drop, nothing older than the entries kept and replaying a
-boundary. Loader tests use synthetic
-repositories with a private home and data folder.
+boundary. They also check the estimate's bounds, the measure across
+replies with and without usage, and that a request compacted inside a
+turn sends its summary after its prompt and keeps each call with its
+result. Loader tests use synthetic
+repositories with a private home and data folder. The
+[automatic compaction tests](../tests/cli/compaction.rs) run `axio ask`
+against the loopback Responses server with the test catalogue's
+`small-window-model`, whose window is 8,000 tokens. Crossing its
+threshold compacts before the second request, with the events in
+order; the summary request has no tools and holds the turn's call and
+result; the next request carries the prompt and the summary, with the
+tools; the log has one checkpoint and the summary request's usage; and
+`--continue` sends the compacted conversation. They check that an
+override lowers and raises a model's threshold, named with or without
+its provider, that one for another model changes nothing, that a
+project cannot set one, and that an endpoint's model compacts only
+with an override. A compaction that leaves the context over the
+threshold is not repeated, a failed summary request lets the request
+go ahead whole and says why, and, on Unix, Ctrl+C during the summary
+request stops the run without a checkpoint, after which the continued
+session compacts before its first request.
 
 ## Settings and trust
 
@@ -1272,6 +1367,7 @@ came from.
 | `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | No | — |
 | `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
 | `endpoints` | Named model endpoints, described below | No | — |
+| `compaction.thresholds` | Model ids and the context use in tokens, 1 to 100,000,000, over which a turn compacts first | No | — |
 
 ```json
 {
@@ -1294,6 +1390,15 @@ a flag or variable is checked as before and stops the run with exit
 code 2. Keys, proxies, a permission mode and trust defaults are not
 settings. Keys stay in the environment: an endpoint names the variable
 that holds its key, never the key.
+
+**Thresholds.** `compaction.thresholds` maps model ids, written as the
+`model` setting takes them, to tokens:
+`{"compaction": {"thresholds": {"anthropic:example-model": 150000}}}`.
+`anthropic:` and `openai:` name the provider, `NAME:` an endpoint, and
+a bare id an OpenAI model; a registry model also matches by any alias.
+Each entry is checked on its own, and a mistake names its line. The
+highest layer that sets a threshold for the session's model wins, and a
+project's thresholds are ignored with a notice.
 
 **Endpoints.** Only the user's file defines model endpoints that speak
 Chat Completions, each named by its key in `endpoints`:
@@ -1490,8 +1595,10 @@ would not be smaller than what it replaces, and then nothing is
 recorded. Sent while a turn runs, the command stays in the draft with a
 notice to send it again when the turn ends. Before a session's first
 turn there is nothing to compact, and the session says so; a resumed
-session can compact before its next prompt. Compaction does not start
-on its own yet.
+session can compact before its next prompt. A turn also compacts on its
+own before a request whose context use is over the model's threshold,
+as [below](#instructions-and-compaction) describes, and shows it as a
+row of its own.
 
 **Approvals.** A call the rules allow runs. The rules are the
 `permissions` settings. A denied call is refused as in `axio ask`. A call that needs approval waits for the user: the
@@ -1605,7 +1712,10 @@ check each turn's usage line, the compaction row's tokens and cost, the
 session total in a later turn's line and on exit, and the purposes of
 the log's `usage` records. They also check that a summary
 no smaller than what it replaces is refused, records nothing and leaves
-the next request unchanged. With scripted replies, they check that the
+the next request unchanged, and that a turn over the threshold of the
+test catalogue's `small-window-model` compacts on its own, counts the
+summary request in its usage line, and that the next turn continues the
+compacted conversation. With scripted replies, they check that the
 script's summary is recorded in its sections with its ledger, and that
 `/compact` before the first turn, during one, and when nothing is older
 than the work kept changes nothing and asks the model for nothing. After
@@ -1821,7 +1931,9 @@ or input error or while setting up, writes only its stderr line.
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
-| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. Not written for the script |
+| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
+| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
+| `compaction.completed` | `step`, `automatic`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
 | `result` | As below |
 
@@ -1850,7 +1962,7 @@ completes.
 | `session` | The session id |
 | `provider` | `openai`, `anthropic`, the name of an endpoint in the user's settings, or `script` |
 | `model` | The model id, or null for the script |
-| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` (read from the cache), `cache_write_tokens` and `reasoning_tokens`, summed over this turn's replies that reported usage. Input includes the cache reads and writes, and output the reasoning. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` (read from the cache), `cache_write_tokens` and `reasoning_tokens`, summed over this turn's replies that reported usage, summary requests included. Input includes the cache reads and writes, and output the reasoning. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
 | `cost` | This turn's [estimated cost](#model-registry-and-usage): `usd`, a number of US dollars, and `source`, `estimate`. Null for the script and when any reply's cost is unknown: the reply reported no usage or left out a count its price needs, or the model has no prices in the registry, as for an endpoint's model |
 | `session_usage` | As `usage`, over every reply the session has recorded, this turn's included |
 | `session_cost` | As `cost`, over the same replies |

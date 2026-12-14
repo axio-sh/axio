@@ -1172,3 +1172,73 @@ fn an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name() {
         file.problems
     );
 }
+
+#[test]
+fn only_the_user_sets_compaction_thresholds_for_each_model() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{
+  "compaction": {"thresholds": {
+    "anthropic:example-model": 150000,
+    "local:coder": 24000,
+    "none": 0,
+    "fraction": 0.5,
+    "huge": 100000001,
+    "words": "many"
+  }}
+}"#,
+    );
+    // A project that would compact at every request, and one more shape.
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "anthropic:example-model",
+            "compaction": {"thresholds": {"anthropic:example-model": 10}}}"#,
+    );
+    let found = scratch.find();
+    let notices = found.notices();
+    assert_eq!(notices.len(), 5, "{notices:?}");
+    // Each mistake names its model and line.
+    for (model, line) in [("none", 5), ("fraction", 6), ("huge", 7), ("words", 8)] {
+        let named = format!("Ignored the threshold for {model} in ");
+        let at = format!(", line {line}: it is a whole number of tokens from 1 to 100,000,000.");
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.starts_with(&named) && notice.ends_with(&at)),
+            "{model}: {notices:?}"
+        );
+    }
+    assert!(
+        notices.last().unwrap().starts_with(
+            "Ignored compaction.thresholds in .axio/project-settings.json: only your user \
+             settings may set this."
+        ),
+        "{notices:?}"
+    );
+    assert!(found.waiting().all(|entry| entry.key == "model"));
+    let settings = found.settings(true, Vec::new());
+    let mut thresholds = settings.thresholds();
+    thresholds.sort();
+    assert_eq!(
+        thresholds,
+        [
+            ("anthropic:example-model", 150_000),
+            ("local:coder", 24_000)
+        ]
+    );
+
+    // Anything but an object of model ids is refused whole.
+    let file = File::parse(
+        r#"{"compaction": {"thresholds": 150000}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert!(file.entries.is_empty());
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(
+        file.problems[0].contains("an object of model ids and token counts"),
+        "{:?}",
+        file.problems
+    );
+}

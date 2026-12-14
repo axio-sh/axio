@@ -41,7 +41,7 @@ Compaction content and the model's view of history are shared with
 | SES-029 | Session statistics |  | 13 | Planned |
 | SES-030 | Recover a damaged session |  | 13 | Planned |
 | SES-031 | Session integrity checks |  | 12 | Planned |
-| SES-032 | Structured compaction summary | ✓ | 07 | Partially implemented |
+| SES-032 | Structured compaction summary | ✓ | 07 | Implemented |
 | SES-033 | Compact on request | ✓ | 07 | Implemented |
 | SES-034 | Recent turns kept at safe cut points | ✓ | 07 | Implemented |
 | SES-035 | Compaction that keeps history |  | 07 | Implemented |
@@ -736,14 +736,17 @@ Compaction content and the model's view of history are shared with
   3. The summary has the documented sections.
 - **Verification.** Unit test of the projection; scripted provider
   fixture.
-- **Stage.** 07 · **Status.** Partially implemented: statements 1 to 3
-  hold for compaction on request. Automatic compaction waits for
-  RUN-039. Evidence: `crates/axio-core/src/tests/context.rs`
+- **Stage.** 07 · **Status.** Implemented: statements 1 to 3 hold for
+  compaction on request and for automatic compaction, which shares its
+  planner and summary. Evidence: `crates/axio-core/src/tests/context.rs`
   `compaction_keeps_every_prompt_and_final_answer_verbatim`,
   `ledger_entries_carry_forward_across_compactions` and
   `a_summary_has_the_documented_sections`; `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
-  and `a_scripted_summary_replaces_the_older_items_with_its_ledger`.
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
+  `a_scripted_summary_replaces_the_older_items_with_its_ledger` and
+  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`;
+  `tests/cli/compaction.rs`
+  `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`.
   Statement 1 also holds after the session is resumed
   (`tests/cli/interactive/resume.rs`
   `a_compacted_session_continues_from_its_summary`) ·
@@ -899,14 +902,15 @@ Compaction content and the model's view of history are shared with
      cost.
   2. A turn's reported time excludes the compaction.
 - **Verification.** Scripted provider fixture; replay.
-- **Stage.** 07 · **Status.** Partially implemented: compaction shows one
-  running row and one done row with the items replaced, estimated
-  tokens before and after, the tokens the summary request used and the
-  elapsed time, or why nothing was compacted. Cost waits for model
-  prices, and turns have no timer yet (statement 2). Evidence:
-  `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
-  and `compact_refuses_a_summary_no_smaller_than_what_it_replaces` ·
+- **Stage.** 07 · **Status.** Partially implemented: requested and
+  automatic compaction each show one running row and one done row with
+  the items replaced, estimated tokens before and after, the tokens the
+  summary request used, their estimated cost and the elapsed time, or
+  why nothing was compacted (statement 1). Turns have no timer yet
+  (statement 2). Evidence: `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
+  `compact_refuses_a_summary_no_smaller_than_what_it_replaces` and
+  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on` ·
   **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## SES-041 · Append-only context edits
