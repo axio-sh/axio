@@ -1,7 +1,8 @@
 # Shortcuts for Axio development. Run `just` to list them. Each recipe
 # prints the git, gh or script command it runs, so it also works without
-# just. Only `check` builds, for fast local feedback; GitHub Actions stays
-# authoritative. See CONTRIBUTING.md.
+# just. Only `check` and `live` build: `check` for fast local feedback,
+# with GitHub Actions authoritative, and `live`, the only recipe that
+# calls paid providers, for the live check. See CONTRIBUTING.md.
 
 # Keep status reads from writing the index, and print without a pager so
 # T3 action buttons never wait for input.
@@ -45,3 +46,9 @@ pr:
 # List the Markdown docs, or search them: just docs cancellation
 docs term="":
     {{ if term == "" { "git ls-files -- '*.md'" } else { "git grep -n -i -I -e " + quote(term) + " -- '*.md'" } }}
+
+# Check the paid providers within the monthly spending cap; --dry-run spends nothing
+[no-exit-message]
+live *options:
+    cargo build --locked --bin axio
+    python3 -B scripts/live.py {{ options }}

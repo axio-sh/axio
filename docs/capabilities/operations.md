@@ -46,6 +46,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-035 | Recorded sessions as regression tests | | 14 | Planned |
 | OPS-036 | Deterministic simulation with faults | | 14 | Research required |
 | OPS-037 | Local overhead apart from model time | | 08 | Planned |
+| OPS-038 | Live provider checks within a spending cap | | 08 | Implemented |
 
 ## OPS-001 · Cross-platform CI
 
@@ -749,3 +750,58 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      JSON events.
 - **Verification.** Scripted provider fixture.
 - **Stage.** 08 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+
+## OPS-038 · Live provider checks within a spending cap
+
+- **Need.** Fixtures show that Axio speaks each wire format as written,
+  but only a real provider shows that it still works with the service,
+  and paid calls must stay within the owner's budget.
+- **Behaviour.** A maintainer starts a check by hand. It runs a
+  synthetic task with tool calls against each paid provider through
+  `axio ask --json`. Before starting it works out each run's worst-case
+  cost and refuses to exceed what the month has left of the cap. It
+  stops a run whose replies reach its allowance, and records what each
+  run spent in a local spending record.
+- **Scope.** OpenAI and Anthropic, each with its own key, run from a
+  maintainer's terminal. Never in CI and never from a workflow
+  ([decision 18](../decisions.md#18--live-check-budget)). Not part of the
+  shipped executable. Measuring model quality is OPS-013.
+- **Depends on.** PRV-001, RUN-040, AUT-008
+- **Acceptance.**
+  1. Before anything runs, the check shows each run's worst case, from
+     the catalogue's prices and Axio's limits, with the month's spending
+     and what is left. A dry run stops there and spends nothing.
+  2. It refuses to start when the worst case is more than the calendar
+     month (UTC) has left of the cap, and refuses a model whose catalogue
+     entry lacks prices or a context window.
+  3. A run stops once its replies' estimated costs reach its allowance.
+  4. Each run is recorded at its worst case before Axio starts and
+     settled at its estimated cost afterwards, with a request that may
+     have been cut off counted at its worst case. A crash leaves the
+     worst case recorded.
+  5. Each run receives only its own provider's key, and no key appears
+     in the check's output or record.
+- **Verification.** Unit test; scripted provider fixture; live run.
+- **Stage.** 08 · **Status.** Implemented, not yet accepted: the owner's
+  first live run is still to come
+  ([decision 20](../decisions.md#20--implementation-and-acceptance)).
+  Statements 1 to 5 hold offline, against a fake `axio` that plays
+  scripted events and against the built `axio` with loopback servers as
+  its development endpoints. Evidence: in `scripts/test_live.py`,
+  `test_a_dry_run_spends_nothing`,
+  `test_a_request_costs_at_most_its_largest_input_and_output_at_the_dearest_rates`,
+  `test_a_run_costs_at_most_its_allowance_and_two_requests_or_the_step_limit`,
+  `test_the_limits_match_axio`,
+  `test_refuses_when_the_worst_case_exceeds_what_is_left`,
+  `test_only_runs_started_this_calendar_month_count`,
+  `test_last_months_spending_leaves_this_months_budget_whole`,
+  `test_unknown_costs_are_refused_before_anything_runs`,
+  `test_running_spend_stops_the_run`,
+  `test_axio_is_stopped_once_its_replies_cost_the_allowance`,
+  `test_the_run_is_recorded_at_its_worst_case_before_axio_starts`,
+  `test_a_crash_leaves_the_run_counted_at_its_worst_case`,
+  `test_a_run_cut_off_mid_reply_counts_that_request_at_its_worst_case`,
+  `test_axio_does_the_task_with_each_provider_at_its_estimated_cost` and
+  `test_each_provider_gets_only_its_own_key_and_no_key_is_shown` ·
+  **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
+  [design](../architecture.md#live-checks)
