@@ -63,7 +63,11 @@ guards only the offline core. Values are starting / stretch.
   [CI](../.github/ci/size.py) builds each workspace executable with the
   `ship` profile in the root manifest: opt-level `z`, fat LTO, one
   codegen unit and stripped symbols. It builds the head, then the first
-  parent as the base, with the head's toolchain and one target directory.
+  parent as the base, with the head's toolchain and one target directory,
+  so the base reuses the head's dependencies. Cargo judges workspace
+  members fresh by file times and could hand one revision the other's
+  build, so the step fails unless Cargo reports building each revision's
+  executables and workspace members itself.
   For a pull request the first parent is the base branch. A base that
   predates the profile gets the head's settings. Each platform's job
   summary shows the profile, both sizes and the difference in bytes and
