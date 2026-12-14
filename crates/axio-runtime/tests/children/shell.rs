@@ -244,10 +244,13 @@ fn commands_see_the_marker_but_not_withheld_credentials() {
             ("ANTHROPIC_API_KEY", "allowed-test-value"),
             ("AXIO", "replaced"),
             ("AXIO_TEST_KEPT", "kept"),
+            ("GATEWAY_API_KEY", "withheld-endpoint-value"),
         ]
         .map(|(name, value)| (name.into(), value.into())),
     );
-    let environment = Environment::from_vars(vars, &["ANTHROPIC_API_KEY"]);
+    // An endpoint's key is withheld like the built-in providers' keys.
+    let environment =
+        Environment::from_vars(vars, &["ANTHROPIC_API_KEY"]).withhold(&["GATEWAY_API_KEY"]);
     let shell = Shell::new(scratch.path(), environment);
     let ended = turn_with(
         &shell,
@@ -264,6 +267,7 @@ fn commands_see_the_marker_but_not_withheld_credentials() {
     );
     assert!(text.contains("\nAXIO_TEST_KEPT=kept\n"), "{text}");
     assert!(!text.contains("withheld-test-value"), "{text}");
+    assert!(!text.contains("withheld-endpoint-value"), "{text}");
     assert!(!text.contains("replaced"), "{text}");
     finish(runtime);
 }

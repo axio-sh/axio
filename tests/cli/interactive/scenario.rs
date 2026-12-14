@@ -11,7 +11,7 @@ use super::super::scenario::{
     CONTINUE, CONVERSATION, PROMPT, REPO, assert_no_command_left, assert_task_log, assert_unlocked,
     bodies, names, output, serve, shape, wait_gone, wait_held,
 };
-use super::super::{ENDPOINT, KEY, KEY_VARIABLE, MODEL, Workspace};
+use super::super::{DEV_KEY, ENDPOINT, KEY, MODEL, Workspace};
 use super::resume::exit_line;
 use super::{AFTER_GUARD, Session};
 
@@ -39,7 +39,7 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
     let url = first.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
@@ -77,7 +77,7 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
     let url = second.url();
     let vars = [
         (MODEL, "fixture-model"),
-        (KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ENDPOINT, url.as_str()),
     ];
     let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);

@@ -6,9 +6,11 @@ turn, provider invocation, cancellation and outcome, and plans
 compaction. The separate
 [axio-openai](../crates/axio-openai/src/lib.rs) and
 [axio-anthropic](../crates/axio-anthropic/src/lib.rs) packages own
-offline wire encoding and decoding, one wire format each, and
+offline wire encoding and decoding: OpenAI Responses and Chat
+Completions, and Anthropic Messages.
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
-the HTTPS transport, the Responses and Messages providers, the built-in
+the HTTPS transport, the Responses, Messages and Chat Completions
+providers, the built-in
 file tools, the session store, the instruction file loader, the
 settings files and trust record, the process door and the shell tool.
 The
@@ -220,6 +222,54 @@ exactly and pass it, and stop a turn mid-stream. The
 exact bytes, message grouping, cache markers, the byte-stable prefix and
 every refusal.
 
+## Offline Chat Completions codec
+
+The [chat module](../crates/axio-openai/src/chat/mod.rs) of axio-openai
+supports the streaming subset of the Chat Completions API that
+compatible servers share, without I/O, endpoint or credentials. It uses
+the package's SSE framer, limits, identifier rules and usage type.
+
+**Requests.** `encode` takes the model, an optional output token limit,
+the standing instructions, the tool declarations and the transcript.
+The instructions become a system message, followed by user messages,
+assistant messages and tool results with their call ids. Each reply's
+text and calls form one assistant message, whose content is `null` when
+it has only calls. Arguments that never parsed as a JSON object are
+sent as `{}`: such a call never ran, and its result says why. Reasoning
+cannot be sent back, as the API has no place for it. Streaming and
+usage reporting are on. Settings and tools come before the messages, so
+each request of a turn begins with the bytes of the one before, up to
+its last message. Invalid names, ids or settings are refused before
+encoding, and the body is capped at 16 MiB as it is written.
+
+**Decoding.** A `Decoder` takes the body one chunk at a time, as for
+Responses, and returns the reply at `data: [DONE]` without reading
+further.
+
+- The [chunk reducer](../crates/axio-openai/src/chat/events.rs) reads
+  `data:` lines and ignores comments and fields it does not know. A
+  chunk has at most one choice, at index 0, from the assistant. Content
+  streams as a Core message, and `reasoning_content`, which some local
+  servers send, as Core reasoning. A tool call starts at the next index
+  with its id and name, which later pieces may repeat, and its argument
+  pieces stream as Core tool call deltas. A call without arguments gets
+  `{}`. A reply has up to 64 calls.
+- The finish reason must agree with the reply: `tool_calls` needs a
+  call, and `stop` ends a reply with or without calls, as some servers
+  send it after calls. `length` is an incomplete reply and
+  `content_filter` or a refusal is a refusal. An `error` chunk is a
+  failure, and `[DONE]` before a finish reason a body that ended early.
+  After the finish a chunk may carry only usage, and the latest usage
+  wins. Cached and reasoning tokens must be subsets of input and output.
+- Text, reasoning and arguments share the 256 KiB output limit; the
+  framer's limits are as for Responses.
+
+The [tests](../crates/axio-openai/src/chat/tests.rs) decode each
+[fixture](../crates/axio-openai/tests/fixtures/README.md#chat-completions)
+at every chunk size and split at every byte boundary to the same Core
+events, reshape and reorder chunks, fill each limit and pass it, and
+check exact request bytes and the byte-stable prefix.
+
 ## HTTPS transport
 
 The runtime starts one `axio-io` thread with a current-thread Tokio
@@ -242,9 +292,20 @@ period or hands back those still running. Connecting, including lookup
 and the handshake, has 10 seconds, the response head 30 seconds after
 that, and each silence between body frames 30 seconds. Only `tls.rs`
 names the TLS library, so the Linux backend can change after
-measurement. The [tests](../crates/axio-runtime/src/tests.rs) run
-loopback servers with a synthetic certificate authority and cancel
-every phase.
+measurement.
+
+A request can be limited to loopback. Every address its name resolves
+to must then be a loopback address, and so must the peer of the
+connection that opens; otherwise the request fails with `NotLoopback`
+in the connect phase and nothing is sent. A name that only sounds
+local, such as `localhost`, proves nothing by itself, and an IPv4
+address mapped into IPv6 does not count. The providers limit every
+plain HTTP request this way, and every request to a local endpoint
+([decision 19](decisions.md#19--local-model-servers)).
+
+The [tests](../crates/axio-runtime/src/tests.rs) run loopback servers
+with a synthetic certificate authority, cancel every phase, and point
+names at loopback, beyond it and at mixed and mapped addresses.
 
 ## Responses provider
 
@@ -282,7 +343,10 @@ configured, as [Headless tasks](#headless-tasks) describes.
   and travels only in the authorization header to the configured
   endpoint. The endpoint defaults to the official one and can name a
   compatible server. It must use HTTPS, or plain HTTP to a loopback
-  address or `localhost`. Redirects are reported, never followed.
+  address or `localhost`, and then every connection is limited to
+  loopback in the transport. Redirects are reported, never followed.
+  The CLI sends a cloud key only to the official endpoint, as
+  [Headless tasks](#headless-tasks) describes.
 - **Failures.** A step that fails ends the turn with `Stop::Provider`,
   and `failure` says why: a missing key or refused endpoint, a request
   that cannot be encoded, a transport failure by kind and phase, a
@@ -346,6 +410,43 @@ the instructions as the system prompt with its cache marker, and a
 compacted conversation that still alternates; each error type; a redirect; unsafe
 endpoints; cancellation during lookup, while waiting for the head and
 while reading the body; and a reply cut off mid-call.
+
+## Chat Completions provider
+
+[`Chat`](../crates/axio-runtime/src/provider/chat.rs) runs the
+[Chat Completions codec](#offline-chat-completions-codec) for an
+endpoint the user defines in [settings](#settings-and-trust). It shares
+the Responses provider's transcript mapping and its request,
+cancellation and failure handling.
+
+- **Endpoints.** Requests go to the endpoint's base URL followed by
+  `/chat/completions`. A base URL is absolute, without credentials, a
+  query or a fragment. A remote endpoint must use HTTPS. A local one, a
+  model server on this machine, may use plain HTTP or HTTPS. Its host,
+  when an address, must be loopback, and every request is limited to
+  loopback in the transport, so a name that resolves elsewhere is
+  refused before anything is sent
+  ([decision 19](decisions.md#19--local-model-servers)).
+- **Credentials.** The provider takes the endpoint's own key, or none,
+  and never reads a variable itself. A key travels only in the
+  authorization header; without one, no authorization header is sent.
+  Redirects are reported, never followed, with or without a key.
+- **Conversation.** As for Responses: the instructions as a system
+  message, then the conversation before the turn, the prompt and the
+  turn's items. Reasoning is never sent back. No output limit is sent,
+  so the server's own applies, since local models differ in what they
+  accept. The API has no prompt cache key.
+- **Failures.** The same kinds and classes, plus `NotLoopback` for a
+  local endpoint that resolved elsewhere. Some servers send a numeric
+  `code`; the error's `type` classifies it then.
+
+The [tests](../crates/axio-runtime/src/provider/tests/chat.rs) replay
+the Chat fixtures from the loopback server: a keyless file task across
+three requests with every header and body and the byte-stable prefix; a
+configured key only in its header; instructions and earlier turns; each
+failure class; a redirect with and without a key; a name that resolves
+to loopback and one that resolves beyond it; the endpoint rules; and
+cancellation while waiting for the head.
 
 ## File tools
 
@@ -700,7 +801,8 @@ output, with the number of lines and bytes cut from the middle and how
 to narrow the command. Any exit code but 0 makes a failed result.
 Commands get Axio's environment without its provider credentials
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
-by name, and with `AXIO=1`. The full output is not kept yet. `axio ask`
+by name, and with `AXIO=1`. The CLI also withholds `AXIO_DEV_KEY` and
+the key variable of every endpoint in the user's settings. The full output is not kept yet. `axio ask`
 offers the tool.
 
 The [door tests](../crates/axio-runtime/tests/children/door.rs) build
@@ -1022,6 +1124,7 @@ came from.
 | `permissions.deny` | Rules | Yes | `--deny` |
 | `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | No | — |
 | `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
+| `endpoints` | Named model endpoints, described below | No | — |
 
 ```json
 {
@@ -1041,9 +1144,37 @@ characters escaped, so a file cannot drive the terminal, and lists at
 most 20 mistakes for each file. An invalid value or rule is reported
 without repeating it, and the layer below applies. A model or rule from
 a flag or variable is checked as before and stops the run with exit
-code 2. Endpoints, keys, proxies, a permission mode and trust defaults
-are not settings: endpoints and keys stay in the environment, so a
-project can never send a key elsewhere.
+code 2. Keys, proxies, a permission mode and trust defaults are not
+settings. Keys stay in the environment: an endpoint names the variable
+that holds its key, never the key.
+
+**Endpoints.** Only the user's file defines model endpoints that speak
+Chat Completions, each named by its key in `endpoints`:
+
+```json
+{
+  "endpoints": {
+    "local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true},
+    "gateway": {
+      "base_url": "https://gateway.example.test/v1",
+      "models": ["model-a"],
+      "key_variable": "GATEWAY_API_KEY"
+    }
+  }
+}
+```
+
+A name is 1 to 64 letters, digits, `-`, `_` or `.`; `openai` and
+`anthropic` belong to the built-in providers. `models` lists 1 to 64
+model ids the endpoint serves. `key_variable` names the environment
+variable that holds the endpoint's key; without it no key is sent. An
+endpoint must use HTTPS unless `local` is true. A local endpoint may not
+take its key from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or the variable
+of an endpoint that is not local, so a cloud credential never reaches
+it ([decision 19](decisions.md#19--local-model-servers)). An endpoint
+with a mistake is reported with its line and left out, and its name
+stays taken: a model that names it is refused rather than sent to
+another provider. Commands never inherit an endpoint's key variable.
 
 **Safe keys.** `permissions.allow` would widen what Axio may do, so only
 the user's file may set it. The instruction limits are the user's too:
@@ -1055,7 +1186,11 @@ never lets a call run that the user's settings would not. A trusted
 project may choose the model, which also chooses the provider and so
 which of the user's keys is sent and where the code goes. The trust
 question says so, and the model runs with the user's own keys and
-endpoints.
+endpoints. A project chooses `NAME:ID` only among the endpoints the user
+defined and the models each lists. It can never define an endpoint or
+name a key variable, so it cannot send a key anywhere the user has not
+already sent it. An id whose prefix names no user endpoint stays a
+Responses model id.
 
 **Trust.** A project's files apply only once the user trusts its folder.
 Until then they are listed and not applied. Decisions are kept in
@@ -1355,7 +1490,9 @@ stdin is read.
 prompt. Each settings notice is one stderr line, written first. With no model configured, or no usable key for it, the run
 prints one stderr line and exits 2 before reading anything else. An
 invalid model id or endpoint, or an unusable `AXIO_DIR` or script, also
-exits 2 and names its flag or variable without repeating the value. Once the prompt is accepted, the
+exits 2 and names its flag or variable without repeating the value. So
+does a model that names an endpoint left out for a mistake, or one its
+endpoint does not list. Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
 current directory with the three file tools, the shell tool and Core's
@@ -1381,22 +1518,35 @@ choice from the `model` setting and the environment.
   uses the [Responses provider](#responses-provider) with the key from
   `OPENAI_API_KEY`. Both names are working names. No
   registry exists yet, so a model id is only checked for its form: 1 to
-  256 visible ASCII characters. `AXIO_OPENAI_ENDPOINT`, also a working
-  name, names a compatible server instead of the official endpoint,
-  under the provider's rule: HTTPS, or plain HTTP only to a loopback
-  address. Requests of one run send the session id as their prompt
-  cache key. Reasoning summaries are not requested, because nothing
-  records yet which models support them. The shell tool keeps the key
-  out of every command's environment.
+  256 visible ASCII characters. Requests of one run send the session id
+  as their prompt cache key. Reasoning summaries are not requested,
+  because nothing records yet which models support them. The shell tool
+  keeps the key out of every command's environment.
 - **Messages.** A model id that starts with `anthropic:` runs the rest
   of the id on the [Messages provider](#messages-provider) with the key
-  from `ANTHROPIC_API_KEY`, and `AXIO_ANTHROPIC_ENDPOINT`, a working
-  name, names a compatible server under the same rule. `openai:` names
-  the Responses provider explicitly; an id with no prefix keeps it. The
-  prefix is the smallest rule that selects a provider without a
-  registry, and the colon keeps ids that gateways write with a slash,
-  such as `anthropic/…`, on the Responses provider as before. The
-  result names the provider and the id without its prefix.
+  from `ANTHROPIC_API_KEY`. `openai:` names the Responses provider
+  explicitly; an id with no prefix keeps it. The prefix is the smallest
+  rule that selects a provider without a registry, and the colon keeps
+  ids that gateways write with a slash, such as `anthropic/…`, on the
+  Responses provider as before. The result names the provider and the
+  id without its prefix.
+- **Endpoints.** An id `NAME:ID` whose `NAME` is an
+  [endpoint](#settings-and-trust) in the user's settings runs `ID` on
+  the [Chat Completions provider](#chat-completions-provider) at that
+  endpoint, with the key from its `key_variable` or none. `ID` must be
+  one of the endpoint's models. The result names the endpoint as the
+  provider. `openai:` and `anthropic:` are checked first, and an id
+  whose prefix names no endpoint stays on the Responses provider.
+- **Development endpoints.** For tests and local development,
+  `AXIO_DEV_OPENAI_ENDPOINT` and `AXIO_DEV_ANTHROPIC_ENDPOINT` name a
+  compatible server instead of the official Responses or Messages
+  endpoint, under the providers' rule: HTTPS, or plain HTTP only to
+  loopback. With either set, its provider's key comes only from
+  `AXIO_DEV_KEY`, never from `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, so
+  a cloud key goes only to its official endpoint
+  ([decision 19](decisions.md#19--local-model-servers)). The endpoint is
+  checked before the key is read. The three names are working names,
+  and commands never inherit `AXIO_DEV_KEY`.
 
 **Approvals.** Every call is checked against approval rules before it
 runs ([decision 6](decisions.md#6--default-approval-mode)).
@@ -1528,7 +1678,7 @@ completes.
 | `tool_calls` | Each call's `call_id`, `name`, `status` and, when not run, `reason` |
 | `refusals` | Each refusal's `call_id`, `tool`, `decision` and `reason` |
 | `session` | The session id |
-| `provider` | `openai` or `script` |
+| `provider` | `openai`, `anthropic`, the name of an endpoint in the user's settings, or `script` |
 | `model` | The model id, or null for the script |
 | `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` and `reasoning_tokens`, summed over the replies that reported usage. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
 

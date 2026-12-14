@@ -1,12 +1,13 @@
-//! Providers for [`axio_core::Turn::run_steps`]: OpenAI Responses here and
-//! [Anthropic Messages](anthropic).
+//! Providers for [`axio_core::Turn::run_steps`]: OpenAI Responses here,
+//! [Anthropic Messages](anthropic) and [Chat Completions](chat).
 //!
 //! [`Responses::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
 //! Core items as the body arrives. Core's stop token cancels the request in
 //! every phase. The key travels only in the authorization header of this
 //! provider's own requests, and nothing it reports holds a key or a
-//! response body.
+//! response body. Plain HTTP reaches only loopback: the transport checks
+//! the address it connects to, not just the name.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -18,10 +19,15 @@ use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, U
 use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
 
 pub mod anthropic;
+pub mod chat;
 
 /// The environment variable that holds the API key. Only this provider
 /// reads it, and child processes never inherit it.
 pub const KEY_VARIABLE: &str = "OPENAI_API_KEY";
+
+/// The variables that hold the cloud providers' keys. A local server never
+/// receives them, whatever its configuration.
+pub const CLOUD_KEYS: [&str; 2] = [KEY_VARIABLE, anthropic::KEY_VARIABLE];
 
 /// The official endpoint, used unless another is configured.
 pub const ENDPOINT: &str = "https://api.openai.com/v1/responses";
@@ -82,6 +88,9 @@ pub enum Failure {
     /// whose host is not a loopback address. URLs with credentials are
     /// refused too.
     Endpoint,
+    /// An endpoint limited to loopback resolved to another address, so
+    /// nothing was sent.
+    NotLoopback,
     /// The model, settings or transcript cannot be encoded, or the request
     /// would pass its size limit.
     Request,
@@ -141,6 +150,9 @@ impl fmt::Display for Failure {
             Failure::Endpoint => {
                 f.write_str("the endpoint must be an https URL, or http only to a loopback address")
             }
+            Failure::NotLoopback => f.write_str(
+                "the endpoint resolved to an address that is not loopback, so nothing was sent",
+            ),
             Failure::Request => f.write_str("the request could not be encoded within its limits"),
             Failure::Transport { kind, phase } => {
                 write!(f, "the request failed ({kind:?}")?;
@@ -177,6 +189,8 @@ impl std::error::Error for Failure {}
 #[derive(Debug)]
 pub struct Responses {
     endpoint: String,
+    /// Whether every connection must reach a loopback address.
+    loopback: bool,
     key: Key,
     model: String,
     cache_key: Option<String>,
@@ -199,6 +213,7 @@ impl Responses {
     pub fn new(model: impl Into<String>, key: Key) -> Responses {
         Responses {
             endpoint: ENDPOINT.into(),
+            loopback: false,
             key,
             model: model.into(),
             cache_key: None,
@@ -212,7 +227,7 @@ impl Responses {
 
     /// Sends requests to a compatible server instead.
     pub fn endpoint(mut self, url: &str) -> Result<Responses, Failure> {
-        self.endpoint = checked_endpoint(url)?;
+        (self.endpoint, self.loopback) = checked_endpoint(url)?;
         Ok(self)
     }
 
@@ -260,15 +275,8 @@ impl Responses {
             self.replay.clear();
             self.usage.clear();
         }
-        self.failure = None;
-        match self.exchange(runtime, request, stream) {
-            Ok(()) => Ok(()),
-            Err(Outcome::Stopped(stop)) => Err(stop),
-            Err(Outcome::Failed(failure)) => {
-                self.failure = Some(failure);
-                Err(Stop::Provider)
-            }
-        }
+        let outcome = self.exchange(runtime, request, stream);
+        settle(outcome, &mut self.failure)
     }
 
     fn exchange(
@@ -278,11 +286,7 @@ impl Responses {
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
         let body = self.body(request).map_err(Outcome::Failed)?;
-        let http = Request::new("POST", &self.endpoint)
-            .and_then(|http| http.header("content-type", "application/json"))
-            .and_then(|http| http.header("accept", "text/event-stream"))
-            .and_then(|http| http.header("user-agent", USER_AGENT))
-            .map_err(|_| Outcome::Failed(Failure::Endpoint))?
+        let http = post(&self.endpoint, self.loopback)?
             .header("authorization", &format!("Bearer {}", self.key.0))
             .map_err(|_| Outcome::Failed(Failure::Key))?
             .body(body);
@@ -312,28 +316,8 @@ impl Responses {
     /// is the n-th this provider decoded in it; it is sent back only while
     /// its text is unchanged and it carries encrypted content.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
-        let tools: Vec<Function<'_>> = request
-            .tools
-            .iter()
-            .map(|tool| Function {
-                name: tool.name(),
-                description: tool.description(),
-                parameters: tool.parameters(),
-            })
-            .collect();
-        let mut input = Vec::with_capacity(request.history.len() + request.items.len() + 1);
-        for entry in request.history {
-            match entry {
-                Entry::Prompt(text) | Entry::Summary(text) => input.push(Input::User(text)),
-                Entry::Item(item) => push(&mut input, item, None),
-                _ => {}
-            }
-        }
-        input.push(Input::User(request.prompt));
-        let mut replay = self.replay.iter();
-        for item in request.items {
-            push(&mut input, item, Some(&mut replay));
-        }
+        let tools = functions(request);
+        let input = transcript(request, Some(&self.replay));
         let options = Options {
             model: &self.model,
             cache_key: self.cache_key.as_deref(),
@@ -343,6 +327,43 @@ impl Responses {
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
     }
+}
+
+/// The tool declarations as the OpenAI codecs take them.
+fn functions<'a>(request: &'a axio_core::Request<'_>) -> Vec<Function<'a>> {
+    request
+        .tools
+        .iter()
+        .map(|tool| Function {
+            name: tool.name(),
+            description: tool.description(),
+            parameters: tool.parameters(),
+        })
+        .collect()
+}
+
+/// The conversation before the turn, the prompt and the turn's items, as
+/// the OpenAI codecs take them. Prompts and summaries go as user messages.
+/// Reasoning is sent back only from `replay`, the reasoning decoded in
+/// this turn, and never from earlier turns.
+fn transcript<'a>(
+    request: &'a axio_core::Request<'_>,
+    replay: Option<&'a [Reasoning]>,
+) -> Vec<Input<'a>> {
+    let mut input = Vec::with_capacity(request.history.len() + request.items.len() + 1);
+    for entry in request.history {
+        match entry {
+            Entry::Prompt(text) | Entry::Summary(text) => input.push(Input::User(text)),
+            Entry::Item(item) => push(&mut input, item, None),
+            _ => {}
+        }
+    }
+    input.push(Input::User(request.prompt));
+    let mut replay = replay.map(<[Reasoning]>::iter);
+    for item in request.items {
+        push(&mut input, item, replay.as_mut());
+    }
+    input
 }
 
 /// Adds one finished item to the input. Reasoning is sent back only from
@@ -413,13 +434,48 @@ fn open(
     Ok((bridge, response))
 }
 
+/// Checks an endpoint as [`Responses::endpoint`] and
+/// [`Messages::endpoint`](anthropic::Messages::endpoint) do, before a key
+/// is read for it.
+pub fn check_endpoint(url: &str) -> Result<(), Failure> {
+    checked_endpoint(url).map(|_| ())
+}
+
 /// An endpoint must use HTTPS, or plain HTTP only to a loopback address.
-fn checked_endpoint(url: &str) -> Result<String, Failure> {
+/// It returns the URL and whether requests are limited to loopback, which
+/// a plain HTTP endpoint always is: the transport then checks the address
+/// it connects to as well as the name.
+fn checked_endpoint(url: &str) -> Result<(String, bool), Failure> {
     let request = Request::new("POST", url).map_err(|_| Failure::Endpoint)?;
     if !request.https && !loopback(&request.host) {
         return Err(Failure::Endpoint);
     }
-    Ok(url.into())
+    Ok((url.into(), !request.https))
+}
+
+/// A streaming JSON request to `url`, limited to loopback addresses when
+/// `loopback` is set. The caller adds its own headers and body.
+fn post(url: &str, loopback: bool) -> Result<Request, Outcome> {
+    let http = Request::new("POST", url)
+        .and_then(|http| http.header("content-type", "application/json"))
+        .and_then(|http| http.header("accept", "text/event-stream"))
+        .and_then(|http| http.header("user-agent", USER_AGENT))
+        .map_err(|_| Outcome::Failed(Failure::Endpoint))?;
+    Ok(if loopback { http.loopback() } else { http })
+}
+
+/// Settles a step: a failure is kept for the provider's `failure` and ends
+/// the turn with [`Stop::Provider`].
+fn settle(outcome: Result<(), Outcome>, failure: &mut Option<Failure>) -> Result<(), Stop> {
+    *failure = None;
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(Outcome::Stopped(stop)) => Err(stop),
+        Err(Outcome::Failed(failed)) => {
+            *failure = Some(failed);
+            Err(Stop::Provider)
+        }
+    }
 }
 
 /// Carries a stop of the turn to the request's [`Cancel`].
@@ -457,13 +513,14 @@ impl Bridge {
     }
 
     fn transport(&self, stream: &Stream<'_>, error: Error) -> Outcome {
-        self.fail(
-            stream,
-            Failure::Transport {
-                kind: error.kind(),
+        let failure = match error.kind() {
+            Kind::NotLoopback => Failure::NotLoopback,
+            kind => Failure::Transport {
+                kind,
                 phase: error.phase(),
             },
-        )
+        };
+        self.fail(stream, failure)
     }
 }
 
@@ -503,7 +560,8 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
     }
     #[derive(serde::Deserialize)]
     struct Detail {
-        code: Option<String>,
+        // Some compatible servers send the status as a numeric code.
+        code: Option<serde_json::Value>,
         #[serde(rename = "type")]
         kind: Option<String>,
     }
@@ -518,7 +576,8 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
     let error = serde_json::from_slice::<Body>(&body).ok()?.error;
-    error.code.or(error.kind)
+    let code = error.code.as_ref().and_then(serde_json::Value::as_str);
+    code.map(str::to_owned).or(error.kind)
 }
 
 fn classify(status: u16, code: Option<&str>) -> Class {

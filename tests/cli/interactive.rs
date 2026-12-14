@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ,
-    SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE,
+    MODEL, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -187,7 +187,7 @@ impl Session {
         let url = server.url();
         let vars = [
             (MODEL, "fixture-model"),
-            (KEY_VARIABLE, KEY),
+            (DEV_KEY, KEY),
             (ENDPOINT, url.as_str()),
         ];
         Session::launch(workspace, None, args, &vars)
@@ -216,6 +216,7 @@ impl Session {
             .env_remove(KEY_VARIABLE)
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
+            .env_remove(DEV_KEY)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -469,6 +470,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(KEY_VARIABLE)
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
+                .env_remove(DEV_KEY)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)
@@ -760,7 +762,7 @@ fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
     let url = server.url().replace("/v1/responses", "/v1/messages");
     let vars = [
         (MODEL, "anthropic:fixture-model"),
-        (ANTHROPIC_KEY_VARIABLE, KEY),
+        (DEV_KEY, KEY),
         (ANTHROPIC_ENDPOINT, url.as_str()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
@@ -808,13 +810,15 @@ fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);
     session.shows("No model is configured");
-    // It names how to choose a model and both providers' keys. Rows wrap
+    // It names how to choose a model, both providers' keys and user
+    // endpoints. Rows wrap
     // anywhere, so whitespace is left out of the comparison.
     let squeeze = |text: &str| text.split_whitespace().collect::<String>();
     let notice = squeeze(&session.contents());
     for part in [
         "Set AXIO_MODEL or the model setting",
         "anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY",
+        "NAME:ID on the endpoint NAME in your user settings",
         "on OpenAI with the key in OPENAI_API_KEY",
     ] {
         assert!(notice.contains(&squeeze(part)), "{part}: {notice}");

@@ -68,9 +68,10 @@ use worker::{Answer, Approval, Job, Running, Tools, Uncompacted, Update, Worker}
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
 const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting to a model \
-                        id: anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY, and \
-                        any other id on OpenAI with the key in OPENAI_API_KEY. Then start Axio \
-                        again. Ctrl+D exits.";
+                        id: anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY, \
+                        NAME:ID on the endpoint NAME in your user settings, and any other id on \
+                        OpenAI with the key in OPENAI_API_KEY. Then start Axio again. Ctrl+D \
+                        exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 const COMPACT: &str = "/compact";
@@ -111,6 +112,8 @@ struct Model {
     /// The approval rules and instruction limits the settings set.
     rules: Rules,
     limits: Limits,
+    /// The environment for commands, without any key's variable.
+    environment: Environment,
     log: Log,
 }
 
@@ -294,7 +297,7 @@ fn setup(
     prompts: &mut Vec<String>,
     session_id: &mut Option<String>,
 ) -> Result<Backend, (u8, String)> {
-    let provider = match provider::choose(settings.model()) {
+    let provider = match provider::choose(settings) {
         Ok(provider) => provider,
         Err(message) if message == provider::NO_MODEL => return Ok(Backend::None),
         Err(message) => return Err((2, message)),
@@ -367,6 +370,7 @@ fn model(
         files,
         rules: Rules::new(settings.rules()),
         limits,
+        environment: provider::environment(settings),
         log,
     }
 }
@@ -795,9 +799,10 @@ impl Session {
         self.settings = settings.clone();
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         self.backend = match backend {
-            Backend::Ready(mut model) => match provider::choose(settings.model()) {
+            Backend::Ready(mut model) => match provider::choose(settings) {
                 Ok(provider) => {
                     model.provider = provider;
+                    model.environment = provider::environment(settings);
                     model.rules = Rules::new(settings.rules());
                     model.limits = settings.limits();
                     model.found =
@@ -1026,7 +1031,7 @@ impl Session {
         let opened = Store::locate()
             .map_err(|error| format!("Could not use a folder for sessions: {error}."))
             .and_then(|store| {
-                let provider = provider::choose(self.settings.model())?;
+                let provider = provider::choose(&self.settings)?;
                 let files = Files::new(&self.start.workspace)
                     .map_err(|_| "Could not open the working directory.".to_owned())?;
                 let opened = session::open(&store, id)?;
@@ -1091,6 +1096,7 @@ impl Session {
             mut files,
             found,
             rules,
+            environment,
             log,
             ..
         } = model;
@@ -1131,7 +1137,7 @@ impl Session {
             runtime,
             tools: Tools {
                 rules,
-                shell: Shell::new(files.root(), Environment::inherit(&[])),
+                shell: Shell::new(files.root(), environment),
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),

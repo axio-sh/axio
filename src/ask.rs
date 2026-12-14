@@ -14,7 +14,7 @@ use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
-use axio_runtime::shell::{self, Environment, Shell};
+use axio_runtime::shell::{self, Shell};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
@@ -169,7 +169,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         stdio::diagnostic(notice);
     }
     let applied = loaded.settings(trusted);
-    let provider = match provider::choose(applied.model()) {
+    let provider = match provider::choose(&applied) {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
@@ -272,7 +272,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     };
     let run = Run {
         rules: Rules::new(applied.rules()),
-        shell: Shell::new(files.root(), Environment::inherit(&[])),
+        shell: Shell::new(files.root(), provider::environment(&applied)),
         files,
         runtime,
         provider: provider.session(session.id()),

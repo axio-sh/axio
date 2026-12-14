@@ -18,6 +18,7 @@ use crate::Config;
 use crate::files::Files;
 
 mod anthropic;
+mod chat;
 mod server;
 
 use server::{BOUND, Event, Reply, Server};
@@ -520,6 +521,29 @@ fn refuses_plain_http_beyond_loopback() {
         );
     }
     assert_eq!(Responses::new("model", key()).endpoint, ENDPOINT);
+}
+
+#[test]
+fn a_plain_http_endpoint_must_connect_to_loopback() {
+    // The name passes the endpoint check, and the address it resolves to
+    // is checked again before connecting.
+    let server = Server::start(Vec::new());
+    let port = server.addr.port();
+    let resolve: crate::lookup::Resolve =
+        Arc::new(move |_, _| Ok(vec![([192, 0, 2, 1], port).into()]));
+    let runtime = Runtime::start(Config {
+        resolve,
+        ..Config::default()
+    })
+    .unwrap();
+    let mut provider = Responses::new("fixture-model", Key::new(KEY).unwrap())
+        .endpoint(&format!("http://localhost:{port}/v1/responses"))
+        .unwrap();
+    let ended = ask(&runtime, &mut provider);
+    assert_eq!(ended.outcome, Err(Stop::Provider));
+    assert_eq!(provider.failure(), Some(Failure::NotLoopback));
+    assert!(server.finish().is_empty(), "a refused request connected");
+    released(runtime);
 }
 
 #[test]

@@ -122,10 +122,11 @@ impl Headless {
             .env("LOCALAPPDATA", root.join("local"));
         for variable in [
             "AXIO_MODEL",
-            "AXIO_OPENAI_ENDPOINT",
+            "AXIO_DEV_OPENAI_ENDPOINT",
             "OPENAI_API_KEY",
-            "AXIO_ANTHROPIC_ENDPOINT",
+            "AXIO_DEV_ANTHROPIC_ENDPOINT",
             "ANTHROPIC_API_KEY",
+            "AXIO_DEV_KEY",
         ] {
             command.env_remove(variable);
         }
