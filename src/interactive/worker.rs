@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use axio_core::permission::{Decision, Rules};
+use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
     Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
@@ -22,6 +22,7 @@ use axio_runtime::usage::{self, Totals};
 use axio_runtime::{Cancel, Runtime};
 
 use super::Message;
+use super::permissions::Approved;
 use super::wording::{self, Call, Shade};
 use crate::compaction::{self, Automatic, Progress, Uncompacted};
 use crate::provider::Provider;
@@ -93,6 +94,9 @@ pub(super) enum Update {
 pub(super) struct Approval {
     pub(super) title: String,
     pub(super) rows: Vec<(String, Shade)>,
+    /// The exact rules that would let the call run without asking, which
+    /// `s` approves for the session, when any could.
+    pub(super) session: Option<Vec<Rule>>,
     pub(super) reply: Sender<Answer>,
 }
 
@@ -165,7 +169,10 @@ pub(super) struct Worker {
 /// later changes with earlier reads. A branch restores the ledger as the
 /// log holds it at the branch's start.
 pub(super) struct Tools {
+    /// The settings' rules.
     pub(super) rules: Rules,
+    /// The commands approved for the session, which judge calls too.
+    pub(super) approved: Arc<Approved>,
     pub(super) files: Files,
     pub(super) shell: Shell,
     pub(super) running: Arc<Running>,
@@ -490,7 +497,8 @@ impl Tools {
             let call = Call::new(call.call_id, call.name, call.arguments);
             self.next += 1;
             let key = self.next;
-            let verdict = match ask::gate(&self.rules, &self.files, &call.name, &call.arguments) {
+            let rules = self.approved.with(&self.rules);
+            let verdict = match ask::gate(&rules, &self.files, &call.name, &call.arguments) {
                 Ok(verdict) => verdict,
                 // The path is unusable; the tool would fail the same way.
                 Err(failure) => {
@@ -518,7 +526,8 @@ impl Tools {
                 }
             };
             if verdict.decision == Decision::Ask {
-                match self.ask(&batch.stop_token(), &call, preview.as_ref())? {
+                let session = ask::exact_rules(&rules, &self.files, &call.name, &call.arguments);
+                match self.ask(&batch.stop_token(), &call, preview.as_ref(), session)? {
                     Answer::Yes => {}
                     Answer::No => {
                         let title = format!("Declined: {}", wording::action(&call));
@@ -554,13 +563,14 @@ impl Tools {
         Ok(())
     }
 
-    /// Shows the call and waits for the user's answer, or for the turn to
-    /// stop.
+    /// Shows the call, and what `session` would approve for the session,
+    /// and waits for the user's answer, or for the turn to stop.
     fn ask(
         &self,
         token: &StopToken,
         call: &Call,
         preview: Option<&Preview>,
+        session: Option<Vec<Rule>>,
     ) -> Result<Answer, Stop> {
         let (reply, answers) = mpsc::channel();
         let wake = reply.clone();
@@ -578,9 +588,20 @@ impl Tools {
             rows.push((format!("in {dir}"), Shade::Path));
             rows.push(("no sandbox".into(), Shade::Note));
         }
+        if let Some(rules) = &session {
+            rows.push((
+                "s allows these for the rest of this session, exactly as written:".into(),
+                Shade::Note,
+            ));
+            for rule in rules {
+                let text = rule.pattern().unwrap_or_default();
+                rows.push((format!("  {text}"), Shade::Context));
+            }
+        }
         let approval = Approval {
             title: wording::proposal(call, preview),
             rows,
+            session,
             reply,
         };
         if self

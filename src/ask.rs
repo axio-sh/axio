@@ -8,7 +8,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 
-use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
+use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
@@ -595,12 +595,13 @@ pub(crate) fn gate(
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
     let verdict = match name {
         shell::NAME => match text("command") {
-            Some(line) => rules.check(
+            Some(line) => rules.check_with(
                 name,
                 Action::Command {
                     line,
                     syntax: SYNTAX,
                 },
+                &|folder| inside(files.root(), folder),
             ),
             None => rules.check(name, Action::Other),
         },
@@ -624,6 +625,42 @@ pub(crate) fn gate(
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
+}
+
+/// The exact rules that would let a shell call run without asking, as
+/// [`Rules::exact_rules`] finds them, or `None` for any other call.
+pub(crate) fn exact_rules(
+    rules: &Rules,
+    files: &Files,
+    name: &str,
+    arguments: &str,
+) -> Option<Vec<Rule>> {
+    if name != shell::NAME {
+        return None;
+    }
+    let arguments: Value = serde_json::from_str(arguments).ok()?;
+    let line = arguments.get("command")?.as_str()?;
+    let action = Action::Command {
+        line,
+        syntax: SYNTAX,
+    };
+    rules.exact_rules(name, action, &|folder| inside(files.root(), folder))
+}
+
+/// Whether a `cd` to `folder` at the start of a command line stays inside
+/// `root`, the canonical workspace where every command starts: the folder
+/// exists and, through any links, is `root` or inside it. A relative
+/// folder that the shell would look for in `CDPATH` first, which commands
+/// inherit, does not count. The answer can go stale if the file system
+/// changes before the command runs.
+fn inside(root: &Path, folder: &str) -> bool {
+    let searched = !Path::new(folder).is_absolute()
+        && folder != "."
+        && !folder.starts_with("./")
+        && std::env::var_os("CDPATH").is_some_and(|path| !path.is_empty());
+    !searched
+        && std::fs::canonicalize(root.join(folder))
+            .is_ok_and(|resolved| resolved.is_dir() && resolved.starts_with(root))
 }
 
 /// A path as rules see it: `/` between folders and no Windows verbatim

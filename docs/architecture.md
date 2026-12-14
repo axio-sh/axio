@@ -1618,9 +1618,36 @@ the preview and runs the call only if it is unchanged; otherwise the
 row says the file changed since the edit was proposed and nothing is
 written. A decline is recorded as a refused call whose output starts
 with `Declined`. A diff that does not fit beside the editor goes to the
-transcript whole before the approval opens. Session and project
-approval scopes, typed reasons for a decline and the full-screen review
-are not built.
+transcript whole before the approval opens. The project approval
+scope, typed reasons for a decline and the full-screen review are not
+built.
+
+**Session rules.** A command's approval also offers `Yes for this
+session`, by `s` or the arrows, when exact rules could let its line run:
+Core's `Rules::exact_rules` gives one exact allow rule for each simple
+command that no rule decides, its words joined by single spaces, and
+none when the line cannot be checked or a rule asks about or denies one
+of its commands. The approval lists those commands, under `s allows
+these for the rest of this session, exactly as written:`, before any
+choice. An exact rule matches only its text, so `cargo test` covers
+`cargo test 2>&1` and `cd sub && cargo test`, but not `cargo test --all`.
+Choosing it adds the rules to a store the interface and the worker
+share, then runs the call once; every later call is judged by the
+settings' rules and the store's together, so a deny or ask rule still
+wins. The store is only in memory. `/resume` and every launch,
+`--continue` included, start with an empty one, and nothing writes it
+to a file. An edit offers no session choice: its approval binds to the
+diff shown, so each change is approved on its own.
+
+**Listing rules.** `/permissions`, sent as a prompt or while a turn
+runs, is handled by the interface and never sent to the model. It
+lists every rule that applies, deny first, each with its source: a
+flag, the user's settings file, a trusted project's settings file or
+this session. Then it names, under each project settings file, the
+rules that do not apply and why: allow rules, which only the user's
+settings may set, and every rule while the folder is not trusted. A
+last line says that reads inside the workspace run and the rest asks
+when no rule matches.
 
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
@@ -1703,7 +1730,14 @@ pseudo-terminal, with scripted replies, a private workspace and
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
-and Ctrl+C twice. Against the loopback Messages server, Ctrl+C during a
+and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
+approve a command for the session and check that it runs again in that
+turn and the next without asking, that a chain with a denied command is
+still refused and other arguments ask, that `y` keeps no rule, that an
+edit offers no session choice, and that a resumed and a new session ask
+again. They list `/permissions` before and after a session rule, with
+the folder declined and then trusted, and check that the log holds no
+`/permissions` prompt. Against the loopback Messages server, Ctrl+C during a
 streamed reply stops the turn, closes the connection and records the
 stop, and the next prompt runs. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
@@ -1854,7 +1888,16 @@ headless run cannot ask, so it refuses those calls.
   subshells, groups, compound commands, expansions in a command name,
   here-documents and redirections other than to `/dev/null` or between
   descriptors cannot be checked, so they ask even under `--allow shell`.
-  Deny rules still judge such a line as written. The Windows command
+  Duplicating or closing a descriptor, such as `2>&1`, is not a
+  redirection to a file. Deny rules still judge such a line as written.
+  A line that starts with `cd` and one folder, then `&&`, needs no rule
+  for the `cd` when the CLI finds the folder inside the workspace, where
+  every command starts: it must exist and, through any links, be the
+  workspace or inside it. Core offers the CLI only a folder without
+  expansions or `..` that does not start with `-` or `~`, and the CLI
+  refuses a relative one while `CDPATH` is set, since the shell would
+  search it first. Rules still judge the `cd`, and the commands after
+  it are judged as usual. The Windows command
   interpreter's syntax is not parsed yet, so there a line containing
   any of `& | < > ^ % ( ) " !` or a line break asks.
 - **Refusal.** A refused call is answered as `not_run` with the reason
