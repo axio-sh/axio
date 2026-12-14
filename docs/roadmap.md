@@ -213,8 +213,10 @@ they start.
     [interactive session](../tests/cli/interactive/scenario.rs) runs it
     on Linux and macOS with key approvals, Ctrl+C and `axio --continue`.
     Both use the loopback Responses server.
-  - **Acceptance, pending.** Maintainers record two weeks of use, with
-    an issue filed for each defect. A live run within the
+  - **Acceptance, pending.** Maintainers record two weeks of use of an
+    [evaluation build](../README.md#try-it-on-real-work), with an issue
+    filed for each defect and each point of friction, naming the commit
+    that `axio --version` shows. A live run within the
     [spending cap](decisions.md#18--live-check-budget) supports it but
     does not replace it.
 
@@ -274,8 +276,10 @@ provider, layered settings with project trust and the first usable
 scenario as a fixture, and retired the temporary `demo` command.
 
 - **Live run.** The live run in number 7 has a
-  [cap](decisions.md#18--live-check-budget) and waits for a check that
-  can estimate and record its cost (number 23).
+  [cap](decisions.md#18--live-check-budget). Number 23's
+  [`just live`](../CONTRIBUTING.md#live-checks) estimates, limits and
+  records what each run spends, so it waits only for the owner's first
+  run.
 - **Acceptance.** Stage 07's acceptance still needs the two weeks of use.
 
 | # | Merged as | Outcome |

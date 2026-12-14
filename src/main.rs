@@ -53,7 +53,7 @@ SESSION chooses the session to record into, for axio and axio ask:
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE
   -h, --help       Show this help
-  -V, --version    Print the installed version
+  -V, --version    Print the version, and the commit of a stamped build
 
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
@@ -100,7 +100,7 @@ fn main() -> ExitCode {
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,
         (Some(flag), None) if flag == "--version" || flag == "-V" => {
-            concat!("axio ", env!("CARGO_PKG_VERSION"))
+            return print(&version(option_env!("AXIO_REVISION"))).into();
         }
         _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
     };
@@ -109,6 +109,16 @@ fn main() -> ExitCode {
 
 fn usage() -> u8 {
     print(HELP)
+}
+
+/// The version line, naming the commit when the build was stamped with
+/// one, as `just build` does, so a report can say exactly what ran.
+fn version(revision: Option<&str>) -> String {
+    let plain = concat!("axio ", env!("CARGO_PKG_VERSION"));
+    match revision.filter(|revision| !revision.is_empty()) {
+        Some(revision) => format!("{plain} ({revision})"),
+        None => plain.to_owned(),
+    }
 }
 
 fn print(text: &str) -> u8 {
