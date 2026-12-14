@@ -11,9 +11,9 @@
 | 03.2 · Dependencies | The [hosted comparison](https://github.com/axio-sh/axio/actions/runs/49039728787) measures two HTTPS candidates. Transport selection remains open. |
 | 03.3 · Wire codec | The [private adapter](architecture.md#offline-responses-codec) encodes and replays one bounded text response offline. |
 
-The current implementation ends at the offline turn. Retire the temporary
-`demo` command when the real turn is available, before a public release.
-Keep its deterministic provider as a regression fixture.
+Retire the temporary `demo` command before a public release
+([number 16](#next-pull-requests)). Keep its deterministic provider as a
+regression fixture.
 
 ## Plan
 
@@ -257,22 +257,33 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-Proposed in order. Numbers 1, 2, 3, 5 and 8 are merged, with the
-size ledger and allocation counters. Number 4 is in progress, and
-number 9 can start now. These ten reach the start of
-Stage 05. Stage 07 then needs session resume, instructions, basic
-compaction, a second provider, the scenario fixture and removal of
-`demo`.
+The first ten pull requests are merged. They brought the engine, tools,
+transport, session log, headless `axio ask`, the Responses provider and
+the interactive session. The live run in number 7 waits for the
+spending cap ([decision 2](decisions.md#2--first-provider-and-live-testing)).
+
+| # | Merged as | Outcome |
+| ---: | --- | --- |
+| 1 | [#12](https://github.com/axio-sh/axio/pull/12) | Product vision, capability specification and roadmap |
+| 2 | [#15](https://github.com/axio-sh/axio/pull/15), [#17](https://github.com/axio-sh/axio/pull/17) | Core items, events and the turn step machine |
+| 3 | [#19](https://github.com/axio-sh/axio/pull/19) | File reads and exact edits with stale-read guards |
+| 4 | [#22](https://github.com/axio-sh/axio/pull/22) | Shell commands with timeouts and process-group cleanup |
+| 5 | [#18](https://github.com/axio-sh/axio/pull/18) | HTTPS streaming with bounded cancellation |
+| 6 | [#27](https://github.com/axio-sh/axio/pull/27) | Headless `axio ask` with approvals and JSON events |
+| 7 | [#26](https://github.com/axio-sh/axio/pull/26), [#30](https://github.com/axio-sh/axio/pull/30) | Responses provider, verified on loopback fixtures |
+| 8 | [#20](https://github.com/axio-sh/axio/pull/20) | Checksummed append-only session logs |
+| 9 | [#25](https://github.com/axio-sh/axio/pull/25) | Inline transcript renderer |
+| 10 | [#28](https://github.com/axio-sh/axio/pull/28), [#31](https://github.com/axio-sh/axio/pull/31) | Prompt editor and the interactive session |
+
+The next pull requests complete Stages 06 and 07. Numbers 11 to 13 run
+in parallel. Every provider test uses fixtures until a live run is
+authorised.
 
 | # | Title | Outcome | Depends on | Notes |
 | ---: | --- | --- | --- | --- |
-| 1 | `docs: add product vision, capability specification and roadmap` | Shared plan and specification | — | Documentation only |
-| 2 | `feat(core): model turns as items and events` | Core reports typed items and supports tool calls. The demo provider becomes a scripted provider | 1 | No new dependencies |
-| 3 | `feat(tools): read files and apply exact edits with stale-read guards` | Scripted tasks read and edit files safely | 2 | Change ledger v1 |
-| 4 | `feat(tools): run shell commands with timeouts and process-group cleanup` | Commands run, time out and are reaped on every platform | 2 | Process door; parallel with 3 |
-| 5 | `feat(net): stream an https response with bounded cancellation` | The transport cancels at every phase | 1 | Size ledger entry |
-| 6 | `feat(cli): run headless tasks with approvals and json events` | `axio ask` runs scripted multi-step tasks | 3, 4 | Exit codes unchanged |
-| 7 | `feat(providers): stream responses from the first approved provider` | First live answer | 5, 6, spending cap | Links the codec into the CLI |
-| 8 | `feat(session): record sessions as checksummed append-only logs` | Headless runs can be resumed | 2 | Fault injection |
-| 9 | `feat(term): render an inline transcript with replayable fixtures` | Renderer verified on recorded streams | 1 | Development dependency for a terminal emulator in tests ([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator)) |
-| 10 | `feat(term): add an interactive prompt with interrupts and diff approval` | `axio` opens an interactive session | 6, 9 | Starts Stage 05 |
+| 11 | `feat(session): resume and fork sessions` | `axio --continue`, opening a session by id or path, and branching from an earlier prompt ([SES-012](capabilities/sessions.md#ses-012--continue-the-latest-session), SES-014, SES-019) | 8, 10 | Resume of 1,000 turns within 50 ms |
+| 12 | `feat(context): load agents.md instructions and compact long sessions` | Instruction files and basic compaction that keeps the full log ([CTX-005](capabilities/context.md#ctx-005--agentsmd-instruction-files), SES-032 to SES-035) | 6, 8 | Summary calls use the scripted provider in tests |
+| 13 | `feat(providers): stream anthropic messages turns` | The second wire format ([PRV-016](capabilities/providers.md#prv-016--anthropic-messages)) | 7 | Fixtures only |
+| 14 | `feat(config): layer settings with project trust` | Layered settings, and a cloned repository cannot run code or widen authority ([CFG-001](capabilities/configuration.md#cfg-001--layered-settings-with-clear-precedence), CFG-002, [SEC-016](capabilities/security.md#sec-016--workspace-trust-for-repository-supplied-configuration)) | 11 to 13 | Project settings never set provider endpoints or credentials |
+| 15 | `test(cli): run the first usable scenario as a fixture` | The Stage 07 task from start to finish, including an interruption and a resume, in CI on three platforms | 11 to 14 | Deterministic scripted provider |
+| 16 | `refactor(cli): remove the demo command` | The temporary `demo` command is gone and its provider remains a regression fixture | 15 | Before a public release |
