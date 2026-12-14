@@ -1,6 +1,6 @@
 ## What changed and why?
 
-<!-- Explain the problem, the change and its effect. Link the issue if relevant. -->
+<!-- Explain the problem, the change and its effect. Link the issue if relevant. Add a CHANGELOG.md entry if users can notice the change. -->
 
 ## How to verify
 
