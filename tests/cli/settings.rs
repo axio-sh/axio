@@ -536,7 +536,7 @@ fn without_a_home_folder_no_trust_is_honoured() {
 
 /// Runs Git in the workspace's folder with a synthetic identity and none
 /// of the machine's configuration.
-fn git(workspace: &Workspace, args: &[&str]) -> String {
+pub(super) fn git(workspace: &Workspace, args: &[&str]) -> String {
     let empty = workspace.0.join("empty.gitconfig");
     if !empty.exists() {
         fs::write(&empty, "").unwrap();

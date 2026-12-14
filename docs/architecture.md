@@ -640,7 +640,7 @@ this order:
 
 | Kind | Body |
 | --- | --- |
-| `session` | Only at `seq` 0: `format` (an integer), `id`, `created` (milliseconds since the Unix epoch) and `workspace` |
+| `session` | Only at `seq` 0: `format` (an integer), `id`, `created` (milliseconds since the Unix epoch), `workspace` and, for a session that recorded one, `environment`: the [environment section](#instructions-and-compaction) its requests send |
 | `prompt` | `text`: the user's prompt for a turn |
 | `instructions` | `files`: each instruction file the session found, in prompt order, then those left out, with `path` (its name as shown to the user), `source` (`personal` or `project`), `state` (`loaded`, `truncated`, or why it was left out: `link`, `total`, `text` or `unreadable`), `bytes` sent to the model and, for a file that was read, its `size` |
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
@@ -695,7 +695,10 @@ such record as a placeholder, which changes nothing in the conversation
 it rebuilds, and an earlier writer that continues the log records no
 usage for its own replies, so the session total leaves them out. A
 malformed `usage` body is damage, like any other record a reader of
-this version cannot decode.
+this version cannot decode. The header's `environment` was added within
+format 1 as well. An earlier reader ignores it and continues the session
+without the section, and a log written without it is continued without
+one, so its later requests keep the bytes of its earlier ones.
 
 ### Writing and opening
 
@@ -1187,7 +1190,62 @@ otherwise reads only the working directory.
   verification, then an `Instructions` section with each file under its
   name: the personal file, then project files from the root down, so
   closer files come later and win. A cut file ends with a line saying
-  so. The same text goes with every request of the session.
+  so. The `Environment` section, described next, comes last. The same
+  text goes with every request of the session.
+
+**Environment.** When a new session is created,
+[the runtime](../crates/axio-runtime/src/environment/mod.rs) gathers
+where it works and [the CLI](../src/context.rs) writes the section: the
+working directory, operating system and architecture, the shell's name,
+the local date, the model and its provider, what runs without approval
+in that host, and a Git summary. `axio ask` says that calls needing
+approval are refused, and the interactive session that the user is
+asked. No environment variable's value is in it, and no folder is
+listed.
+
+- **Git without running it.** The repository is the nearest folder, from
+  the working directory up, with a `.git` entry. The branch, or the
+  first 12 hexadecimal digits of a detached commit, comes from reading
+  at most 4 KiB of `HEAD` in the Git directory. A `.git` file's
+  `gitdir:` line, as linked worktrees and submodules use, names that
+  directory. A `HEAD` that is not a regular file, a branch name Git
+  would not accept, or anything else unexpected shows as not read.
+- **Working tree.** Git can run programs that a repository's
+  configuration names, such as an fsmonitor hook or a clean filter, so
+  Axio runs it only in a project whose settings the user
+  [trusted](#settings-and-trust). Elsewhere the section says the working
+  tree was not read because the project is not trusted. Axio takes Git
+  from an absolute `PATH` entry outside the repository and runs it in
+  the repository root through the [process door](#process-door-and-shell-tool),
+  with only `PATH`, the home and system folder variables and
+  `GIT_NO_LAZY_FETCH=1`, so no other `GIT_` variable can point it
+  elsewhere. Two runs share one 500 ms deadline. `git config --null
+  --name-only --get-regexp ^filter\.` lists the configured filter
+  drivers. Then `git status --porcelain -z --no-renames
+  --untracked-files=normal --ignore-submodules=all` runs with
+  `--no-optional-locks`, `core.fsmonitor` and `protocol.allow=never`
+  overridden, and each driver's `clean`, `smudge` and `process` emptied
+  and `required` off. `--no-optional-locks` leaves the index unwritten,
+  so no hook runs either. A driver name Git would split differently,
+  the deadline, or any other failure leaves the working tree unread, and
+  the section says why. On timeout the process group is killed.
+- **Bounds.** Each value is cut at 256 bytes, and the shell's name at
+  64, ending with `…`, and control characters are escaped. The Git
+  lines stay within 1 KiB: counts of staged, modified, untracked and
+  conflicted entries, then entries in Git's short form, up to ten while
+  they fit, then how many more. When Git's output passes 4 MiB, the
+  counts say `at least`. The whole section stays within 2.5 KiB.
+- **Recorded once.** The section is written when the session is created
+  and kept in its header's `environment`. Every request of the session,
+  including those after it is resumed, sends those bytes. A later
+  change of branch, date or model is not reflected. Update notes for
+  such changes are later work
+  ([CTX-014](capabilities/context.md#ctx-014--context-changes-appended-as-notes)).
+  The section ends the instructions rather than starting the
+  conversation. Every wire format then sends it where the instructions
+  go, and compaction never replaces it. The built-in prompt and
+  instruction files before it keep their bytes from one session to the
+  next.
 
 **Compaction.** [Core's planner](../crates/axio-core/src/context.rs)
 works on the conversation as a `History` of prompts, items and
@@ -1226,6 +1284,19 @@ budget, cuts inside one long turn, calls and results kept together,
 nothing to drop, nothing older than the entries kept and replaying a
 boundary. Loader tests use synthetic
 repositories with a private home and data folder.
+[Environment tests](../crates/axio-runtime/src/environment/tests.rs)
+read `HEAD` in a repository, a linked worktree, a submodule-style
+`gitdir:` file, both object formats and a folder outside Git, and check
+that an untrusted project runs no Git. On Unix, a synthetic repository
+whose configuration names an fsmonitor hook, a clean filter and a
+required process filter shows that none of them runs, a `git` inside
+the repository is never used, and a slow `git` is stopped at its
+deadline. [Section tests](../src/context.rs) cover its wording, its
+budget with every value at its limit and a repository with 10,000
+untracked files. [CLI tests](../tests/cli/environment.rs) in both hosts
+check that the section reaches the loopback provider with every field
+and no variable's value, and that its bytes stay the same across steps
+and after resume.
 
 ## Settings and trust
 

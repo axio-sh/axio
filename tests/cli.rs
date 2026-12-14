@@ -10,6 +10,8 @@ use serde_json::Value;
 
 #[path = "cli/endpoints.rs"]
 mod endpoints;
+#[path = "cli/environment.rs"]
+mod environment;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;

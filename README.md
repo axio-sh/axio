@@ -128,7 +128,11 @@ apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model
 and add ask and deny rules, never allow rules or endpoints. `AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
-files, from the repository root to the working directory.
+files, from the repository root to the working directory, and a short
+note of where the session started: the folder, operating system,
+shell, date, model, what runs without approval and the Git branch. In a
+trusted project, Axio also runs Git, with the project's hooks and
+filters switched off, to summarise the working tree.
 
 Run `axio --help` for the full usage.
 

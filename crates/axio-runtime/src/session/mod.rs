@@ -60,6 +60,11 @@ pub struct Header {
     pub created: u64,
     /// The workspace the session was created in.
     pub workspace: String,
+    /// What the model is told about where the session works, gathered
+    /// when it was created and sent unchanged with each of its requests.
+    /// `None` for a session recorded without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 /// One record after the header.
@@ -407,18 +412,34 @@ impl Store {
     /// Starts a new session and returns its writer once the header is
     /// durable.
     pub fn create(&self, workspace: &str) -> Result<Writer, Error> {
-        self.create_with(&storage::new_id(), workspace, |file| self.output(file))
+        self.create_with(&storage::new_id(), workspace, None, |file| {
+            self.output(file)
+        })
     }
 
     /// Starts a new session with a chosen id, which must be unused.
     pub fn create_named(&self, id: &str, workspace: &str) -> Result<Writer, Error> {
-        self.create_with(id, workspace, |file| self.output(file))
+        self.create_with(id, workspace, None, |file| self.output(file))
+    }
+
+    /// Starts a new session, with the chosen id when one is given, whose
+    /// header records `environment`, the text that tells the model where
+    /// the session works.
+    pub fn create_with_environment(
+        &self,
+        id: Option<&str>,
+        workspace: &str,
+        environment: &str,
+    ) -> Result<Writer, Error> {
+        let id = id.map_or_else(storage::new_id, str::to_owned);
+        self.create_with(&id, workspace, Some(environment), |file| self.output(file))
     }
 
     fn create_with(
         &self,
         id: &str,
         workspace: &str,
+        environment: Option<&str>,
         out: impl FnOnce(File) -> Out,
     ) -> Result<Writer, Error> {
         let path = self.path(id, "jsonl")?;
@@ -435,6 +456,7 @@ impl Store {
             id: id.into(),
             created: storage::now_millis(),
             workspace: workspace.into(),
+            environment: environment.map(str::to_owned),
         };
         let mut writer = Writer {
             id: id.into(),
@@ -698,7 +720,7 @@ impl Store {
         fault: fault::Fault,
         journal: fault::Journal,
     ) -> Result<Writer, Error> {
-        self.create_with(id, "/w", |file| {
+        self.create_with(id, "/w", None, |file| {
             Out::Fault(fault::Faulty::new(file, fault, journal))
         })
     }

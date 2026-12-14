@@ -166,6 +166,35 @@ fn records_of_every_kind_survive_a_reopen() {
 }
 
 #[test]
+fn the_header_keeps_the_environment_the_session_started_with() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let environment = "# Environment\n- Date: 2026-12-15\n- Git: \"main\"\n";
+    let mut writer = store
+        .create_with_environment(Some("with-env"), "/w", environment)
+        .unwrap();
+    assert_eq!(writer.id(), "with-env");
+    writer.prompt("hello").unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let log = store.read("with-env").unwrap();
+    assert_eq!(log.header.environment.as_deref(), Some(environment));
+    let (opened, _writer) = store.open("with-env").unwrap();
+    assert_eq!(opened.header.environment.as_deref(), Some(environment));
+    let generated = store.create_with_environment(None, "/w", "").unwrap();
+    assert!(!generated.id().is_empty());
+
+    // A header without one, as earlier versions write, reads as none, and
+    // a session created without one writes none.
+    let id = "earlier";
+    fs::write(log_path(&store, id), header(FORMAT, id)).unwrap();
+    assert_eq!(store.read(id).unwrap().header.environment, None);
+    let writer = store.create_named("plain", "/w").unwrap();
+    let text = fs::read_to_string(log_path(&store, writer.id())).unwrap();
+    assert!(!text.contains("environment"), "{text}");
+}
+
+#[test]
 fn every_line_is_json_with_a_checksum_a_reader_can_verify() {
     let scratch = Scratch::new();
     let store = scratch.store();

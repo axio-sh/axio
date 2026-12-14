@@ -211,14 +211,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let (mut session, branch, spent) = match found {
+    let runtime = match Runtime::start(Config::default()) {
+        Ok(runtime) => runtime,
+        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
+    };
+    let shell = Shell::new(files.root(), provider::environment(&applied));
+    let (mut session, branch, spent, environment) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
                 branch,
                 spent,
+                environment,
                 ..
-            }) => (writer, branch, spent),
+            }) => (writer, branch, spent, environment),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -226,12 +232,22 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             Err(message) => return abandon(turn, 1, &message),
         },
         Found::New(id) => {
-            let created = match id {
-                Some(id) => store.create_named(&id, &workspace),
-                None => store.create(&workspace),
-            };
-            match created {
-                Ok(session) => (session, Default::default(), Totals::default()),
+            // Gathered once, as the session starts, and recorded with it.
+            let environment = context::environment(
+                files.root(),
+                trusted,
+                true,
+                &runtime,
+                &provider,
+                shell.interpreter(),
+            );
+            match store.create_with_environment(id.as_deref(), &workspace, &environment) {
+                Ok(session) => (
+                    session,
+                    Default::default(),
+                    Totals::default(),
+                    Some(environment),
+                ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -268,19 +284,15 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     if let Err(error) = session.prompt(&prompt) {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    let runtime = match Runtime::start(Config::default()) {
-        Ok(runtime) => runtime,
-        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
-    };
     let run = Run {
         rules: Rules::new(applied.rules()),
-        shell: Shell::new(files.root(), provider::environment(&applied)),
+        shell,
         files,
         runtime,
         provider: provider.session(session.id()),
         history: branch.history,
     };
-    let instructions = context::instructions(&found);
+    let instructions = context::instructions(&found, environment.as_deref());
     let output = Output {
         json: options.json,
         listed,
