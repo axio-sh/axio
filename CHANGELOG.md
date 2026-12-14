@@ -48,7 +48,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   `find_files:PATTERN` rules match the folder it searches. It never
   names or counts a path that a `read_file` or `find_files` deny rule
   matches, and skips a folder such a rule covers whole
-  ([#60](https://github.com/axio-sh/axio/pull/60)).
+  ([#63](https://github.com/axio-sh/axio/pull/63)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),
