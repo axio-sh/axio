@@ -1029,7 +1029,7 @@ fn the_instruction_files_are_listed_in_the_session() {
     let id = writer.id().to_owned();
     let listed = vec![
         Listed {
-            path: "/home/user/.config/axio/AGENTS.md".into(),
+            path: "~/.config/axio/AGENTS.md".into(),
             source: "personal".into(),
             state: "loaded".into(),
             bytes: 120,
