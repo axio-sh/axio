@@ -234,6 +234,23 @@ fn the_home_folder_is_never_a_project() {
 }
 
 #[test]
+fn an_untrusted_project_cannot_write_control_characters_to_the_terminal() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"\u001b]0;title\u0007\u001b[2JTrusted": 1}"#,
+    );
+    let output = ask(&workspace, Some(&fixture("answer.json")), &["Say hello"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let error = text(&output.stderr);
+    assert!(
+        !error.chars().any(|c| c.is_control() && c != '\n'),
+        "{error:?}"
+    );
+    assert!(error.contains(r"\u{1b}[2JTrusted"), "{error:?}");
+}
+
+#[test]
 fn instruction_limits_come_from_settings() {
     let workspace = Workspace::new();
     workspace.put("work/AGENTS.md", "Indent with tabs, always.\n");

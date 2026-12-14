@@ -9,11 +9,13 @@
 //! [`Found::find`] reads the user's file from the configuration folder and
 //! the project's files from `.axio/` in the project folder, which is never
 //! the home folder. The schema says which settings exist and which a
-//! project may set: none that could widen what Axio may do. A project's
+//! project may set: none that could widen what Axio may do or change the
+//! user's own instructions. A project's
 //! files apply only once the user trusts its folder, and [`Trust`] keeps
 //! those decisions in the data folder, outside every repository. The file
 //! names are working names.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path};
@@ -23,6 +25,7 @@ use serde_json::Value;
 
 use crate::instructions::Limits;
 use crate::places::Places;
+use crate::session::storage::{self, Access};
 use crate::{files, shell};
 
 #[cfg(test)]
@@ -48,6 +51,12 @@ const FILE_LIMIT: u64 = 256 * 1024;
 const BYTES_LIMIT: u64 = 1024 * 1024;
 /// The longest model id, without its provider prefix.
 pub const MODEL_LIMIT: usize = 256;
+/// The most characters of a name from a file that a notice shows.
+const NAME_LIMIT: usize = 64;
+/// The most mistakes listed for one file.
+const PROBLEM_LIMIT: usize = 20;
+/// The largest edit distance at which an unknown key names a setting.
+const CLOSE: usize = 3;
 /// The tools a rule may name.
 pub const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
 
@@ -73,7 +82,8 @@ struct Key {
     name: &'static str,
     kind: Kind,
     /// Whether a project may set it. Settings that could widen what Axio
-    /// may do are the user's alone.
+    /// may do, or change what the user's own files say, are the user's
+    /// alone.
     shared: bool,
 }
 
@@ -82,7 +92,9 @@ const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
 
 /// Every setting there is. Approval rules that allow are the user's
-/// alone; those that ask or deny only narrow what Axio may do.
+/// alone; those that ask or deny only narrow what Axio may do. Instruction
+/// limits are the user's too, since they also cut the personal
+/// instruction file and set what every request costs.
 const SCHEMA: [Key; 6] = [
     Key {
         name: MODEL,
@@ -107,12 +119,12 @@ const SCHEMA: [Key; 6] = [
     Key {
         name: FILE_BYTES,
         kind: Kind::Bytes,
-        shared: true,
+        shared: false,
     },
     Key {
         name: TOTAL_BYTES,
         kind: Kind::Bytes,
-        shared: true,
+        shared: false,
     },
 ];
 
@@ -230,7 +242,8 @@ impl File {
                 return file;
             }
         };
-        let lines = lines(text);
+        // A repeated key's last line, as the parser keeps its last value.
+        let lines: HashMap<String, usize> = lines(text).into_iter().collect();
         let mut problems = Vec::new();
         for (key, value) in top {
             match value {
@@ -243,7 +256,13 @@ impl File {
             }
         }
         problems.sort_by_key(|(line, _)| *line);
+        let more = problems.len().saturating_sub(PROBLEM_LIMIT);
+        problems.truncate(PROBLEM_LIMIT);
         file.problems = problems.into_iter().map(|(_, problem)| problem).collect();
+        if more > 0 {
+            file.problems
+                .push(format!("Ignored {more} more mistakes in {name}."));
+        }
         file
     }
 
@@ -251,28 +270,25 @@ impl File {
         &mut self,
         name: String,
         value: Value,
-        lines: &[(String, usize)],
+        lines: &HashMap<String, usize>,
         problems: &mut Vec<(usize, String)>,
     ) {
-        let line = lines
-            .iter()
-            .rev()
-            .find(|(key, _)| *key == name)
-            .map_or(0, |(_, line)| *line);
+        let line = lines.get(&name).copied().unwrap_or(0);
+        let shown = shown(&name);
         let place = match line {
             0 => self.name.clone(),
             line => format!("{}, line {line}", self.name),
         };
         let mut problem = |why: String| problems.push((line, format!("Ignored {why}.")));
         let Some(key) = schema(&name) else {
-            match group(&name) {
-                Some(first) => problem(format!(
-                    "{name} in {place}: it is an object of settings, such as {first}"
+            match (group(&name), closest(&name)) {
+                (Some(first), _) => problem(format!(
+                    "{shown} in {place}: it is an object of settings, such as {first}"
                 )),
-                None => problem(format!(
-                    "{name} in {place}: there is no such setting; the closest is {}",
-                    closest(&name)
+                (None, Some(closest)) => problem(format!(
+                    "{shown} in {place}: there is no such setting; the closest is {closest}"
                 )),
+                (None, None) => problem(format!("{shown} in {place}: there is no such setting")),
             }
             return;
         };
@@ -327,18 +343,40 @@ impl File {
 }
 
 /// The setting or group whose name is closest to `name`, by edit
-/// distance over the whole name or its last part.
-fn closest(name: &str) -> &'static str {
+/// distance over the whole name or its last part, when one is close.
+fn closest(name: &str) -> Option<&'static str> {
     let last = |name: &str| name.rsplit('.').next().unwrap_or("").to_owned();
     let groups = SCHEMA
         .iter()
         .filter_map(|key| key.name.split_once('.').map(|(group, _)| group));
     let candidates = SCHEMA.iter().map(|key| key.name).chain(groups);
     candidates
-        .min_by_key(|candidate| {
-            distance(name, candidate).min(distance(&last(name), &last(candidate)))
+        .map(|candidate| {
+            let apart = distance(name, candidate).min(distance(&last(name), &last(candidate)));
+            (apart, candidate)
         })
-        .unwrap_or(MODEL)
+        .min_by_key(|(apart, _)| *apart)
+        .filter(|(apart, _)| *apart <= CLOSE)
+        .map(|(_, candidate)| candidate)
+}
+
+/// A name from a file as a notice shows it: control characters escaped,
+/// so a file cannot drive the terminal, and at most [`NAME_LIMIT`]
+/// characters.
+fn shown(name: &str) -> String {
+    let mut shown = String::new();
+    for (count, c) in name.chars().enumerate() {
+        if count == NAME_LIMIT {
+            shown.push('…');
+            break;
+        }
+        if c.is_control() {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 /// The Levenshtein distance between two names.
@@ -427,8 +465,13 @@ fn read(path: &Path, name: String, layer: Layer) -> Option<File> {
         Ok(metadata) if metadata.len() > FILE_LIMIT => Err("it is larger than 256 KiB"),
         Ok(_) => {
             let mut text = String::new();
-            fs::File::open(path)
-                .and_then(|file| file.take(FILE_LIMIT).read_to_string(&mut text))
+            // A project's file could become a link after the check above.
+            let file = if layer >= Layer::Project {
+                storage::open(path, Access::Read)
+            } else {
+                fs::File::open(path)
+            };
+            file.and_then(|file| file.take(FILE_LIMIT).read_to_string(&mut text))
                 .map(|_| text)
                 .map_err(|_| "it could not be read as UTF-8 text")
         }
@@ -557,8 +600,7 @@ impl Found {
                 rest => (format!("{} and {last}", rest.join(", ")), "these"),
             };
             notices.push(format!(
-                "Ignored {named}: only your user settings may set {these}, so a project cannot \
-                 widen what Axio may do."
+                "Ignored {named}: only your user settings may set {these}."
             ));
         }
         notices

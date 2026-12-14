@@ -60,6 +60,6 @@ names, such as `AXIO_DIR`, may change before the first release.
   A mistake is reported with its file, line and the closest setting
   ([#39](https://github.com/axio-sh/axio/pull/39)).
 - A project's settings apply only after you trust its folder, which
-  `axio` asks about once, and they can add ask and deny rules but never
-  allow rules. `axio ask` never asks, and reports the settings it left
+  `axio` asks about once. They can choose the model and add ask and deny
+  rules, but never allow rules or instruction limits. `axio ask` never asks, and reports the settings it left
   off ([#39](https://github.com/axio-sh/axio/pull/39)).

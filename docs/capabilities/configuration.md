@@ -87,13 +87,14 @@ live is part of the open data-location decision under
 - **Verification.** Unit test; PTY script
 - **Stage.** 07 · **Status.** Partially implemented: statements 2 and 3
   hold, and statement 1 holds for approval rules that widen. A project's
-  `permissions.allow` is ignored with one notice naming each file that
-  sets it; its ask and deny rules only narrow, so they apply once the
-  folder is trusted. The permission mode and proxies are not settings
+  `permissions.allow` and the instruction limits are ignored with one
+  notice naming each file that sets them; its ask and deny rules only
+  narrow, so they apply once the folder is trusted. The permission mode and proxies are not settings
   yet, so a project file that names them gets the unknown-key notice
   and they have no effect. Endpoints and keys stay in the environment.
   Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `a_project_cannot_set_user_only_keys_and_one_notice_names_them`,
+  `a_project_cannot_set_instruction_limits`,
   `before_trust_project_settings_are_listed_but_not_applied` and
   `project_rules_can_narrow_permissions_but_never_widen_them`;
   `tests/cli/settings.rs`
@@ -194,15 +195,21 @@ live is part of the open data-location decision under
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
   hold for the user file, the project file and its local overrides. One
   schema checks every file, variable and flag. An unknown key names its
-  file, line and closest setting; an invalid value or rule is reported
-  without repeating it, and the layer below applies. No key has been
+  file, line and closest setting when one is close, shown with control
+  characters escaped; an invalid value or rule is reported without
+  repeating it, and the layer below applies. At most 20 mistakes are
+  listed for each file. No key has been
   retired and no format has changed, so statements 3 and 4 are later
   work. Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `unknown_keys_name_the_closest_setting_with_their_file_and_line`,
+  `an_unknown_key_names_the_closest_setting_only_when_one_is_close`,
+  `names_from_a_file_are_shown_without_control_characters`,
+  `a_file_of_many_mistakes_lists_a_bounded_number_of_them`,
   `invalid_values_are_reported_and_the_layer_below_applies` and
   `rules_and_models_are_checked_the_same_way_everywhere`;
   `tests/cli/settings.rs`
-  `a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on` ·
+  `a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on` and
+  `an_untrusted_project_cannot_write_control_characters_to_the_terminal` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-007 · Published settings schema

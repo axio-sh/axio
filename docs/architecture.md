@@ -961,8 +961,8 @@ came from.
 | `permissions.allow` | Rules, written as `--allow` takes them | No | `--allow` |
 | `permissions.ask` | Rules | Yes | `--ask` |
 | `permissions.deny` | Rules | Yes | `--deny` |
-| `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | Yes | — |
-| `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | Yes | — |
+| `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | No | — |
+| `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
 
 ```json
 {
@@ -975,8 +975,11 @@ came from.
 }
 ```
 
-An unknown key is reported with its file, its line and the closest
-valid name, and has no effect. An invalid value or rule is reported
+An unknown key is reported with its file, its line and, when one is
+within three edits, the closest valid name, and has no effect. A notice
+shows at most 64 characters of a name from a file, with control
+characters escaped, so a file cannot drive the terminal, and lists at
+most 20 mistakes for each file. An invalid value or rule is reported
 without repeating it, and the layer below applies. A model or rule from
 a flag or variable is checked as before and stops the run with exit
 code 2. Endpoints, keys, proxies, a permission mode and trust defaults
@@ -984,11 +987,16 @@ are not settings: endpoints and keys stay in the environment, so a
 project can never send a key elsewhere.
 
 **Safe keys.** `permissions.allow` would widen what Axio may do, so only
-the user's file may set it. A project file that sets it has it ignored,
+the user's file may set it. The instruction limits are the user's too:
+they apply to the personal instruction file as well and set what every
+request costs. A project file that sets any of these has them ignored,
 with one notice naming every such key and file. Ask and deny rules only
 narrow, because deny wins over ask and ask over allow: adding them
-never lets a call run that the user's settings would not. The model is
-shared, and runs with the user's own keys and endpoints.
+never lets a call run that the user's settings would not. A trusted
+project may choose the model, which also chooses the provider and so
+which of the user's keys is sent and where the code goes. The trust
+question says so, and the model runs with the user's own keys and
+endpoints.
 
 **Trust.** A project's files apply only once the user trusts its folder.
 Until then they are listed and not applied. Decisions are kept in

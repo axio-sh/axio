@@ -188,8 +188,9 @@ and the session records behind the model input are in
   by default. A cut file is marked for the model and reported on stderr
   or as a notice, and files left out at the total are listed. The caps
   are the settings `instructions.max_file_bytes` and
-  `instructions.max_total_bytes`, read when a session or run starts;
-  there is no flag for them. Skills and tool declarations have no caps
+  `instructions.max_total_bytes`, read from the user's settings when a
+  session or run starts; a project cannot set them, and there is no flag
+  for them. Skills and tool declarations have no caps
   yet. Evidence:
   `crates/axio-runtime/src/instructions/tests.rs`
   `a_file_over_its_limit_is_cut_and_marked` and

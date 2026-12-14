@@ -655,7 +655,9 @@ impl Session {
             }
         }
         rows.push((
-            "They can only narrow what Axio may do. The answer is kept for this folder.".into(),
+            "A project can choose the model, and with it the provider and API key, and add \
+             ask and deny rules. The answer is kept for this folder."
+                .into(),
             Shade::Note,
         ));
         self.open(

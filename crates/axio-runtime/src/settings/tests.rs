@@ -175,8 +175,7 @@ fn objects_merge_key_by_key_and_rule_lists_combine_with_their_layer() {
     );
     scratch.put(
         "home/work/.axio/project-settings.json",
-        r#"{"instructions": {"max_total_bytes": 5000},
-            "permissions": {"deny": ["edit_file:secrets/**"], "ask": ["shell:git push *"]}}"#,
+        r#"{"permissions": {"deny": ["edit_file:secrets/**"], "ask": ["shell:git push *"]}}"#,
     );
     scratch.put(
         "home/work/.axio/local-settings.json",
@@ -187,7 +186,7 @@ fn objects_merge_key_by_key_and_rule_lists_combine_with_their_layer() {
         settings.limits(),
         Limits {
             file: 1000,
-            total: 5000
+            total: Limits::default().total
         }
     );
     assert_eq!(
@@ -196,7 +195,7 @@ fn objects_merge_key_by_key_and_rule_lists_combine_with_their_layer() {
     );
     assert_eq!(
         settings.get("instructions.max_total_bytes").unwrap().layer,
-        Layer::Project
+        Layer::Default
     );
     assert_eq!(
         rules(&settings),
@@ -470,6 +469,84 @@ fn rules_and_models_are_checked_the_same_way_everywhere() {
     }
     assert!(super::valid_model(&"m".repeat(256)));
     assert!(!super::valid_model(&"m".repeat(257)));
+}
+
+#[test]
+fn names_from_a_file_are_shown_without_control_characters() {
+    let long = "k".repeat(500);
+    let text = format!(
+        r#"{{"\u001b]0;title\u0007\u001b[2Jfake": 1,
+            "permissions": {{"\u001b[31mred": 1}},
+            "{long}": 1}}"#
+    );
+    let file = File::parse(&text, ".axio/project-settings.json", Layer::Project);
+    assert_eq!(file.problems.len(), 3, "{:?}", file.problems);
+    for problem in &file.problems {
+        assert!(!problem.chars().any(char::is_control), "{problem:?}");
+        assert!(problem.chars().count() < 200, "{problem}");
+    }
+    let shown = |name: &str| file.problems.iter().any(|problem| problem.contains(name));
+    assert!(
+        shown(r"\u{1b}]0;title\u{7}\u{1b}[2Jfake"),
+        "{:?}",
+        file.problems
+    );
+    assert!(shown(r"permissions.\u{1b}[31mred"), "{:?}", file.problems);
+    assert!(
+        shown(&format!("{}…", "k".repeat(64))),
+        "{:?}",
+        file.problems
+    );
+}
+
+#[test]
+fn a_file_of_many_mistakes_lists_a_bounded_number_of_them() {
+    let keys: Vec<String> = (0..5000).map(|n| format!("\"k{n}\": 1")).collect();
+    let text = format!("{{\n{}\n}}", keys.join(",\n"));
+    let file = File::parse(&text, "user-settings.json", Layer::User);
+    assert_eq!(file.problems.len(), 21, "{:?}", &file.problems[..3]);
+    assert!(file.problems[0].contains("k0 in user-settings.json, line 2"));
+    assert_eq!(
+        file.problems[20],
+        "Ignored 4980 more mistakes in user-settings.json."
+    );
+}
+
+#[test]
+fn an_unknown_key_names_the_closest_setting_only_when_one_is_close() {
+    let file = File::parse(
+        r#"{"hooks": {}, "modl": "x"}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert_eq!(
+        file.problems,
+        [
+            "Ignored hooks in user-settings.json, line 1: there is no such setting.",
+            "Ignored modl in user-settings.json, line 1: there is no such setting; the closest is model."
+        ]
+    );
+}
+
+#[test]
+fn a_project_cannot_set_instruction_limits() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "project-model",
+            "instructions": {"max_file_bytes": 1, "max_total_bytes": 1048576}}"#,
+    );
+    let found = scratch.find();
+    let waiting: Vec<&str> = found.waiting().map(|entry| entry.key).collect();
+    assert_eq!(waiting, ["model"]);
+    let notices = found.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("instructions.max_file_bytes")
+            && notices[0].contains("instructions.max_total_bytes"),
+        "{notices:?}"
+    );
+    assert_eq!(found.settings(true, Vec::new()).limits(), Limits::default());
 }
 
 #[test]
