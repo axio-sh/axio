@@ -58,28 +58,6 @@ jobs:
           # Depth 2 keeps the first parent, which the size ledger builds as the base.
           fetch-depth: ${{ env.GATE_ONLY == 'true' && '1' || (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
 
-      # Offline baselines time fresh builds, so they restore no cache.
-      - name: Name the dependency cache
-        id: cache-name
-        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
-        shell: bash
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          echo "prefix=cargo-$ImageOS-$RUNNER_ARCH-rust-$channel-" >> "$GITHUB_OUTPUT"
-
-      - name: Restore dependencies
-        id: cache
-        if: steps.cache-name.outcome == 'success'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/debug/
-          key: ${{ steps.cache-name.outputs.prefix }}${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: ${{ steps.cache-name.outputs.prefix }}
-
       - name: Check repository privacy
         id: privacy
         if: runner.os == 'Linux' && env.GATE_ONLY != 'true'
@@ -173,40 +151,3 @@ jobs:
           # A rerun of the job replaces its earlier results.
           overwrite: true
           retention-days: 30
-
-      # Only pushes to main save, since pull request caches are scoped to
-      # their merge ref. Workspace crates rebuild on every run.
-      # MEASUREMENT ONLY: dispatches from ci-efficiency also save.
-      - name: Keep only dependencies in the cache
-        id: prune
-        if: >-
-          steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
-          && (github.event_name == 'push' && github.ref == 'refs/heads/main'
-          || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-efficiency')
-        shell: bash
-        run: |
-          packages=$(cargo metadata --locked --no-deps --format-version 1 \
-            | python -c 'import json, sys; print(" ".join("-p " + p["name"] for p in json.load(sys.stdin)["packages"]))')
-          cargo clean $packages
-          du -sh ~/.cargo/registry/index ~/.cargo/registry/cache target/debug || true
-
-      - name: Save dependencies
-        if: steps.prune.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/debug/
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-
-  # MEASUREMENT ONLY: shows the check name a skipped matrix job reports.
-  probe:
-    if: github.event_name == 'pull_request'
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - run: echo unreachable
