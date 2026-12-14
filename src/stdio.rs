@@ -65,12 +65,29 @@ fn operation<T>(call: impl FnOnce(&Arc<Operation>) -> io::Result<T>) -> io::Resu
     call(&op)
 }
 
+/// The error a transfer returns when the turn has already stopped, so
+/// nothing was admitted.
+#[derive(Debug)]
+pub(crate) struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("turn stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+pub(crate) fn stopped(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Stopped>())
+}
+
 fn transfer(token: &StopToken, call: impl FnOnce() -> io::Result<usize>) -> io::Result<usize> {
     operation(|op| {
         let wake = op.clone();
         let _registration = token
             .register(move || wake.interrupt())
-            .map_err(|_| io::Error::other("turn stopped"))?;
+            .map_err(|_| io::Error::other(Stopped))?;
         call()
     })
 }
@@ -114,6 +131,8 @@ impl Read for Input<'_> {
 enum Destination<'a> {
     Output(&'a StopToken),
     Diagnostic(Instant),
+    /// Standard output after the turn, bounded like a diagnostic.
+    Final(Instant),
 }
 
 impl Destination<'_> {
@@ -124,8 +143,10 @@ impl Destination<'_> {
                 crate::interrupt::enter(crate::interrupt::Phase::Output);
                 call()
             }),
-            Self::Diagnostic(deadline) if Instant::now() < *deadline => call(),
-            Self::Diagnostic(_) => Err(io::ErrorKind::TimedOut.into()),
+            Self::Diagnostic(deadline) | Self::Final(deadline) if Instant::now() < *deadline => {
+                call()
+            }
+            Self::Diagnostic(_) | Self::Final(_) => Err(io::ErrorKind::TimedOut.into()),
         }
     }
 
@@ -138,8 +159,21 @@ impl Destination<'_> {
 // A console error can follow an accepted UTF-16 prefix. Only expose the
 // fragment's outcome. Native transfers are unbuffered, so this includes flush.
 pub(crate) fn output(token: &StopToken, text: &str) -> io::Result<()> {
+    output_counted(token, text.as_bytes()).map_err(|(error, _)| error)
+}
+
+/// Like [`output`], but a failure also says how many leading bytes were
+/// accepted, so a caller can finish the fragment later instead of
+/// repeating it.
+pub(crate) fn output_counted(token: &StopToken, bytes: &[u8]) -> Result<(), (io::Error, usize)> {
     let output = Destination::Output(token);
-    send_all(text.as_bytes(), |bytes| output.write(bytes))
+    let mut accepted = 0;
+    send_all(bytes, |pending| {
+        let n = output.write(pending)?;
+        accepted += n;
+        Ok(n)
+    })
+    .map_err(|error| (error, accepted))
 }
 
 pub(super) fn send_all<T>(
@@ -158,12 +192,30 @@ pub(super) fn send_all<T>(
 }
 
 pub(crate) fn diagnostic(message: &str) {
+    let _ = bounded(
+        Destination::Diagnostic,
+        &format!("{message}\n"),
+        DIAGNOSTIC_LIMIT,
+    );
+}
+
+/// Writes to standard output after the turn has ended, when the turn's
+/// stop token admits nothing more, within `limit`.
+pub(crate) fn finish(bytes: &[u8], limit: Duration) -> io::Result<()> {
+    bounded(Destination::Final, bytes, limit)
+}
+
+fn bounded(
+    destination: fn(Instant) -> Destination<'static>,
+    line: &(impl AsRef<[u8]> + ?Sized),
+    limit: Duration,
+) -> io::Result<()> {
     // The turn may already be terminal. Bound reporting independently of
     // Ctrl+C, including failure to register the handler in the first place.
-    let deadline = Instant::now() + DIAGNOSTIC_LIMIT;
-    let line = format!("{message}\n");
+    let deadline = Instant::now() + limit;
+    let line = line.as_ref();
     thread::scope(|scope| {
-        let _ = operation(|op| {
+        operation(|op| {
             let timer = op.clone();
             thread::Builder::new().spawn_scoped(scope, move || {
                 let active = timer.active.lock().unwrap();
@@ -177,12 +229,14 @@ pub(crate) fn diagnostic(message: &str) {
                     timer.interrupt();
                 }
             })?;
+            let output = destination(deadline);
             #[cfg(test)]
-            crate::interrupt::enter(crate::interrupt::Phase::Error);
-            let output = Destination::Diagnostic(deadline);
-            send_all(line.as_bytes(), |bytes| output.write(bytes))
-        });
-    });
+            if matches!(output, Destination::Diagnostic(_)) {
+                crate::interrupt::enter(crate::interrupt::Phase::Error);
+            }
+            send_all(line, |bytes| output.write(bytes))
+        })
+    })
 }
 
 #[cfg(test)]

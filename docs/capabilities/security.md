@@ -13,8 +13,8 @@ in the target architecture. The user-facing behaviour is in
 | SEC-001 | Approval prompts before sensitive actions | ✓ | 05 | Planned |
 | SEC-002 | Named permission modes | ✓ | 05 | Planned |
 | SEC-003 | Read-only mode |  | 05 | Planned |
-| SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Planned |
-| SEC-005 | Chaining-aware command rules | ✓ | 04 | Planned |
+| SEC-004 | Persistent allow, deny and ask rules | ✓ | 04 | Partially implemented |
+| SEC-005 | Chaining-aware command rules | ✓ | 04 | Partially implemented |
 | SEC-006 | Remembered approvals with explicit scope | ✓ | 05 | Planned |
 | SEC-007 | Exact host allowlist for web fetch |  | 09 | Planned |
 | SEC-008 | Protected path write refusal |  | 04 | Partially implemented |
@@ -136,7 +136,17 @@ in the target architecture. The user-facing behaviour is in
   4. A rule that does not parse is reported with its file and line, and
      the other rules still load.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+- **Stage.** 04 · **Status.** Partially implemented: statement 1 holds.
+  Core's pure evaluator, `crates/axio-core/src/permission.rs`, decides
+  allow, ask and deny rules by tool and argument pattern, and `axio ask`
+  takes rules from `--allow`, `--ask` and `--deny` for one run. A flag
+  whose rule does not parse stops the run with exit code 2. Settings
+  files, project narrowing (statement 2), `/permissions` (3) and file
+  and line reporting (4) are later work. Evidence:
+  `crates/axio-core/src/tests/permission.rs`
+  `deny_wins_over_ask_and_ask_over_allow_in_any_order` and `tests/cli.rs`
+  `deny_rules_win_and_a_chain_needs_every_command_allowed` · **Docs.**
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## SEC-005 · Chaining-aware command rules
 
@@ -157,7 +167,21 @@ in the target architecture. The user-facing behaviour is in
      shell's on generated inputs and finds no command the parser missed.
   4. An unparseable command line is asked about, never allowed.
 - **Verification.** Unit test; randomised test against a real shell
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 4
+  hold for POSIX command lines. A line is allowed only when each command
+  in its chain matches an allow rule, and substitutions, subshells,
+  groups, compound commands and redirections to files always ask. Deny
+  rules judge each command of a chain and the whole of a line that
+  cannot be checked, but do not yet look inside `sh -c` or a
+  substitution (statement 2). The randomised comparison with a real
+  shell (3) and a parser for the Windows command interpreter, where any
+  special character asks, are later work. Evidence:
+  `crates/axio-core/src/tests/permission.rs`
+  `an_allow_rule_covers_a_chain_only_when_every_command_matches`,
+  `syntax_the_rules_cannot_check_is_never_allowed` and
+  `the_windows_command_interpreter_allows_only_plain_command_lines`, and
+  `tests/cli.rs` `deny_rules_win_and_a_chain_needs_every_command_allowed`
+  · **Docs.** [Headless tasks](../architecture.md#headless-tasks)
 
 ## SEC-006 · Remembered approvals with explicit scope
 
@@ -219,11 +243,16 @@ in the target architecture. The user-facing behaviour is in
   any symbolic link or a folder link that resolves into them. Axio's own
   configuration and credential folders and common secret files wait for
   their names to be settled ([decision
-  8](../decisions.md#8--data-location-and-earlier-data)). Evidence:
+  8](../decisions.md#8--data-location-and-earlier-data)). Under `axio
+  ask`, an allow rule never widens these refusals, and approval checks
+  judge a link by its target. Evidence:
   `crates/axio-runtime/src/files/tests.rs`
   `version_control_internals_are_protected`,
-  `a_symbolic_link_into_version_control_internals_is_refused` and
-  `symbolic_and_hard_links_are_refused_for_changes` · **Docs.**
+  `a_symbolic_link_into_version_control_internals_is_refused`,
+  `symbolic_and_hard_links_are_refused_for_changes` and
+  `locate_names_the_file_a_call_would_reach`, and `tests/cli.rs`
+  `reads_outside_ask_and_version_control_internals_stay_protected` ·
+  **Docs.**
   [Permissions and
   containment](../target-architecture.md#permissions-and-containment)
 

@@ -1,6 +1,12 @@
+use std::fs;
 use std::io::{Write, pipe};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
 
 /// A new child holds copies of this process's descriptors until it runs
 /// its program. Tests start children while holding this lock, so a test
@@ -44,9 +50,13 @@ fn no_arguments_and_help_show_the_same_usage() {
     let help = axio(&["--help"]);
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("--version"));
+    let usage = String::from_utf8_lossy(&help.stdout);
+    assert!(usage.contains("--version"));
+    assert!(usage.contains("0 success, 1 failure, 2 usage or input error, 130 interrupted"));
     assert_eq!(axio(&[]), help);
     assert_eq!(axio(&["-h"]), help);
+    assert_eq!(axio(&["ask", "--help"]), help);
+    assert_eq!(axio(&["ask", "-h", "--json"]), help);
 }
 
 #[test]
@@ -112,4 +122,659 @@ fn demo_counts_utf8_bytes_and_words_at_eof() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"bytes=8 words=2\n");
     assert!(output.stderr.is_empty());
+}
+
+/// A private folder per test, removed on drop: `work` is the workspace
+/// and `data` holds Axio's data, so nothing reaches real user folders.
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new() -> Workspace {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "axio-cli-{}-{}-{nanos}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("work")).unwrap();
+        Workspace(root)
+    }
+
+    fn work(&self) -> PathBuf {
+        self.0.join("work")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.join("data")
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn get(&self, name: &str) -> String {
+        fs::read_to_string(self.0.join(name)).unwrap()
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ask")
+        .join(name)
+}
+
+const SCRIPT: &str = "AXIO_DEV_SCRIPT";
+
+/// `axio ask` in the workspace with the scripted provider, if any.
+fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
+    command
+        .arg("ask")
+        .args(args)
+        .current_dir(workspace.work())
+        .env("AXIO_DIR", workspace.data())
+        .env_remove(SCRIPT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(script) = script {
+        command.env(SCRIPT, script);
+    }
+    command
+}
+
+fn ask(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Output {
+    let child = start(&mut ask_command(workspace, script, args));
+    child.wait_with_output().expect("wait for axio")
+}
+
+fn ask_with_input(workspace: &Workspace, script: &Path, input: &[u8]) -> Output {
+    let mut child = start(ask_command(workspace, Some(script), &[]).stdin(Stdio::piped()));
+    let sent = child.stdin.take().unwrap().write_all(input);
+    let output = child.wait_with_output().expect("wait for axio");
+    sent.expect("send prompt");
+    output
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// Every stdout line as JSON, checking that each one is an object.
+fn events(output: &Output) -> Vec<Value> {
+    let stdout = text(&output.stdout);
+    assert!(stdout.ends_with('\n'), "{stdout}");
+    stdout
+        .lines()
+        .map(|line| {
+            let value: Value = serde_json::from_str(line).expect(line);
+            assert!(value.is_object(), "{line}");
+            value
+        })
+        .collect()
+}
+
+fn result(events: &[Value]) -> &Value {
+    let last = events.last().expect("a result");
+    assert_eq!(last["type"], "result", "{last}");
+    last
+}
+
+#[test]
+fn ask_without_a_model_prints_one_line_and_exits_2() {
+    let workspace = Workspace::new();
+    for args in [&["sample-prompt"][..], &["--json", "sample-prompt"], &[]] {
+        let output = ask(&workspace, None, args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(error.contains("model"), "{error}");
+        assert!(!error.contains("sample-prompt"));
+    }
+    assert!(!workspace.data().exists());
+}
+
+#[test]
+fn ask_answers_a_prompt_from_the_argument_or_stdin() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    for output in [
+        ask(&workspace, Some(&script), &["sample-prompt"]),
+        ask(&workspace, Some(&script), &["--", "--sample-prompt"]),
+        ask_with_input(&workspace, &script, b"sample-prompt\r\nignored\n"),
+    ] {
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(text(&output.stdout), "Hello from the script.\n");
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    }
+}
+
+#[test]
+fn ask_refuses_unusable_prompts_without_echoing_them() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    // Over the limit in UTF-8 bytes, within Windows' command-line limit.
+    let long = "€".repeat(21_846);
+    let outputs = [
+        ask(&workspace, Some(&script), &[""]),
+        ask(&workspace, Some(&script), &[" \t"]),
+        ask(&workspace, Some(&script), &[&long]),
+        ask(&workspace, Some(&script), &[]),
+        ask_with_input(&workspace, &script, b"sample-prompt\xe2\x82"),
+    ];
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(!error.contains("sample-prompt") && !error.contains("€€"));
+    }
+    assert!(!workspace.data().exists());
+}
+
+#[test]
+fn ask_rejects_unsupported_options_without_echoing_them() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    for args in [
+        &["--sample-prompt"][..],
+        &["sample-prompt", "second"],
+        &["--allow"],
+        &["--allow", "sample-prompt"],
+        &["--deny", "shell:"],
+        &["--json=yes", "sample-prompt"],
+    ] {
+        let output = ask(&workspace, Some(&script), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(!error.contains("sample-prompt"), "{error}");
+    }
+}
+
+#[test]
+fn ask_runs_a_task_that_its_rules_allow() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &[
+            "--allow",
+            "edit_file",
+            "--allow=shell:echo *",
+            "Finish the notes",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+    assert_eq!(text(&output.stdout), "Reading notes.txt.\nDone.\n");
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+}
+
+#[test]
+fn ask_refuses_actions_outside_the_rules_and_says_why() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &["Finish the notes"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    assert_eq!(text(&output.stdout), "Reading notes.txt.\nDone.\n");
+    let error = text(&output.stderr);
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines.len(), 2, "{error}");
+    assert!(
+        lines[0].starts_with("Refused edit_file (edit-1): "),
+        "{error}"
+    );
+    assert!(
+        lines[0].contains("changing files needs approval"),
+        "{error}"
+    );
+    assert!(lines[1].starts_with("Refused shell (shell-1): "), "{error}");
+    assert!(lines[1].contains("cannot ask"), "{error}");
+
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &["--json", "Finish the notes"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    let events = events(&output);
+    let result = result(&events);
+    let refusals = result["refusals"].as_array().unwrap();
+    assert_eq!(refusals.len(), 2, "{result}");
+    assert_eq!(refusals[0]["call_id"], "edit-1");
+    assert_eq!(refusals[0]["tool"], "edit_file");
+    assert_eq!(refusals[0]["decision"], "ask");
+    assert!(refusals[0]["reason"].as_str().unwrap().contains("approval"));
+    let refused = events
+        .iter()
+        .filter(|event| event["type"] == "tool.refused");
+    assert_eq!(refused.count(), 2);
+    // The model is told why, in the call's result.
+    let answer = events
+        .iter()
+        .find(|event| {
+            event["type"] == "item.completed"
+                && event["item"]["call_id"] == "edit-1"
+                && event["item"]["type"] == "tool_result"
+        })
+        .unwrap();
+    assert_eq!(answer["item"]["status"], "not_run");
+    assert_eq!(answer["item"]["reason"], "refused");
+    assert!(
+        answer["item"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("approval")
+    );
+}
+
+#[test]
+fn deny_rules_win_and_a_chain_needs_every_command_allowed() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "keep\n");
+    for rules in [
+        &["--allow", "shell:echo *"][..],
+        &["--allow", "shell", "--deny", "shell:*rm *"],
+    ] {
+        let mut args = rules.to_vec();
+        args.extend(["--json", "Check"]);
+        let output = ask(&workspace, Some(&fixture("chain.json")), &args);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(workspace.get("work/notes.txt"), "keep\n");
+        let events = events(&output);
+        let result = result(&events);
+        let refusals = result["refusals"].as_array().unwrap();
+        assert_eq!(refusals.len(), 1, "{result}");
+        assert_eq!(refusals[0]["call_id"], "chained");
+        let calls = result["tool_calls"].as_array().unwrap();
+        assert_eq!(calls[1]["call_id"], "plain");
+        assert_eq!(calls[1]["status"], "done");
+    }
+    let output = ask(
+        &workspace,
+        Some(&fixture("chain.json")),
+        &[
+            "--allow",
+            "shell",
+            "--deny",
+            "shell:*rm *",
+            "--json",
+            "Check",
+        ],
+    );
+    let events = events(&output);
+    let reason = result(&events)["refusals"][0]["reason"].as_str().unwrap();
+    assert_eq!(reason, "the rule deny shell:*rm * forbids it");
+}
+
+#[test]
+fn reads_outside_ask_and_version_control_internals_stay_protected() {
+    let workspace = Workspace::new();
+    workspace.put("secret.txt", "secret\n");
+    workspace.put("work/.git/config", "original\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("reach.json")),
+        &[
+            "--allow",
+            "read_file",
+            "--allow",
+            "write_file",
+            "--json",
+            "Look",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(workspace.get("work/.git/config"), "original\n");
+    let events = events(&output);
+    let result = result(&events);
+    assert_eq!(result["refusals"].as_array().unwrap().len(), 1);
+    assert_eq!(result["refusals"][0]["call_id"], "outside");
+    assert!(
+        result["refusals"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("outside the workspace")
+    );
+    assert!(!text(&output.stdout).contains("secret\\n"));
+    let calls = result["tool_calls"].as_array().unwrap();
+    assert_eq!(calls[1]["call_id"], "internals");
+    assert_eq!(calls[1]["status"], "failed");
+}
+
+#[test]
+fn json_events_are_keyed_by_item_and_end_with_a_result() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &[
+            "--json",
+            "--allow",
+            "edit_file",
+            "--allow",
+            "shell:echo *",
+            "Go",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(events[0]["type"], "turn.started");
+    assert_eq!(events[0]["version"], 1);
+    assert_eq!(events[0]["experimental"], true);
+
+    // Each item starts once, then has deltas, then completes once.
+    let mut items: Vec<(u64, Vec<String>)> = Vec::new();
+    for event in &events {
+        let kind = event["type"].as_str().unwrap();
+        if let Some(id) = event["id"].as_u64() {
+            match items.iter_mut().find(|(known, _)| *known == id) {
+                Some((_, seen)) => seen.push(kind.into()),
+                None => items.push((id, vec![kind.into()])),
+            }
+        }
+    }
+    assert_eq!(items.len(), 9, "{items:?}");
+    for (id, seen) in &items {
+        assert_eq!(
+            seen.first().map(String::as_str),
+            Some("item.started"),
+            "{id}"
+        );
+        assert_eq!(
+            seen.last().map(String::as_str),
+            Some("item.completed"),
+            "{id}"
+        );
+        let middle = &seen[1..seen.len() - 1];
+        assert!(
+            middle.iter().all(|kind| kind == "item.delta"),
+            "{id} {seen:?}"
+        );
+    }
+    let steps = events
+        .iter()
+        .filter(|event| event["type"] == "step.started");
+    assert_eq!(steps.count(), 4);
+
+    let result = result(&events);
+    assert_eq!(result["version"], 1);
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["stop"], Value::Null);
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["text"], "Done.\n");
+    assert_eq!(result["steps"], 4);
+    assert_eq!(result["provider"], "script");
+    assert_eq!(result["model"], Value::Null);
+    assert_eq!(result["usage"], Value::Null);
+    assert!(result["session"].is_string());
+    assert_eq!(result["refusals"], Value::Array(Vec::new()));
+    let calls: Vec<(&str, &str, &str)> = result["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            (
+                call["call_id"].as_str().unwrap(),
+                call["name"].as_str().unwrap(),
+                call["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("read-1", "read_file", "done"),
+            ("edit-1", "edit_file", "done"),
+            ("shell-1", "shell", "done"),
+        ]
+    );
+    let ended = &events[events.len() - 2];
+    assert_eq!(ended["type"], "turn.ended");
+    assert_eq!(ended["outcome"], "completed");
+}
+
+#[test]
+fn the_run_is_recorded_as_a_session_in_the_data_folder() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &["--json", "Finish the notes"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let events = events(&output);
+    let id = result(&events)["session"].as_str().unwrap().to_owned();
+    let log = workspace.get(&format!("data/sessions/{id}.jsonl"));
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["kind"], "session");
+    assert_eq!(records[1]["kind"], "prompt");
+    assert_eq!(records[1]["body"]["text"], "Finish the notes");
+    let refused: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["body"]["reason"] == "refused")
+        .collect();
+    assert_eq!(refused.len(), 2);
+    assert_eq!(records.last().unwrap()["kind"], "commit");
+}
+
+#[test]
+fn reaching_the_step_limit_is_reported_and_fails() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let call = r#"[{"tool_call": {"id": "again", "name": "read_file", "arguments": {"path": "notes.txt"}}}]"#;
+    let replies = vec![call; 60].join(",");
+    workspace.put("loop.json", &format!(r#"{{"replies": [{replies}]}}"#));
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("loop.json")),
+        &["--json", "Loop"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let events = events(&output);
+    let result = result(&events);
+    assert_eq!(result["outcome"], "failed");
+    assert_eq!(result["stop"], "step_limit");
+    assert_eq!(result["steps"], 50);
+    assert_eq!(result["exit_code"], 1);
+    assert!(text(&output.stderr).contains("step limit"));
+}
+
+#[test]
+fn invalid_settings_from_the_environment_exit_2_and_name_the_variable() {
+    let workspace = Workspace::new();
+    workspace.put("broken.json", "{\"replies\": [[{\"unknown\": 1}]]}");
+    for (script, variable) in [
+        (workspace.0.join("missing.json"), SCRIPT),
+        (workspace.0.join("broken.json"), SCRIPT),
+    ] {
+        let output = ask(&workspace, Some(&script), &["sample-prompt"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(text(&output.stderr).contains(variable));
+    }
+    let output = start(
+        ask_command(
+            &workspace,
+            Some(&fixture("answer.json")),
+            &["sample-prompt"],
+        )
+        .env("AXIO_DIR", "relative/data"),
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = text(&output.stderr);
+    assert!(
+        error.contains("AXIO_DIR") && error.contains("absolute"),
+        "{error}"
+    );
+    assert!(!workspace.work().join("relative").exists());
+}
+
+#[test]
+fn ask_stops_quietly_on_a_closed_pipe() {
+    let workspace = Workspace::new();
+    for args in [&["sample-prompt"][..], &["--json", "sample-prompt"]] {
+        let writer = {
+            let _spawning = spawning();
+            let (reader, writer) = pipe().unwrap();
+            drop(reader);
+            writer
+        };
+        let output =
+            start(ask_command(&workspace, Some(&fixture("answer.json")), args).stdout(writer))
+                .wait_with_output()
+                .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    }
+}
+
+/// Interrupts a run left behind by a failed assertion, so Axio stops the
+/// commands it started, and reaps it.
+#[cfg(unix)]
+struct Interrupt(Option<Child>);
+
+#[cfg(unix)]
+impl Interrupt {
+    fn signal(&self) {
+        let child = self.0.as_ref().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        assert!(pid > 0);
+        // The unreaped child owns this positive PID.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            self.signal();
+            let _ = self.0.take().unwrap().wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/tree.sh",
+        "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nwait\n",
+    );
+    let mut child = Interrupt(Some(start(&mut ask_command(
+        &workspace,
+        Some(&fixture("interrupt.json")),
+        &["--json", "--allow", "shell:sh tree.sh", "Wait"],
+    ))));
+    let pid_file = workspace.work().join("child.pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() {
+        assert!(Instant::now() < deadline, "the command did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sleeper: libc::pid_t = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    child.signal();
+    let output = child.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(text(&output.stderr), "Interrupted.\n");
+    let lines: Vec<String> = BufReader::new(&output.stdout[..])
+        .lines()
+        .map(Result::unwrap)
+        .collect();
+    let events: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = result(&events);
+    assert_eq!(result["outcome"], "interrupted");
+    assert_eq!(result["stop"], "cancelled");
+    assert_eq!(result["exit_code"], 130);
+    assert_eq!(result["tool_calls"][0]["status"], "interrupted");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(sleeper, 0) } == 0 {
+        assert!(Instant::now() < deadline, "the command's child survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ask_never_reads_a_terminal() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
+
+    let (mut controller, mut terminal) = (-1, -1);
+    let opened = unsafe {
+        libc::openpty(
+            &mut controller,
+            &mut terminal,
+            std::ptr::null_mut(),
+            // Linux takes these as const pointers and macOS as mutable ones.
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    // openpty returned two new descriptors that nothing else owns.
+    let controller = unsafe { OwnedFd::from_raw_fd(controller) };
+    let terminal = unsafe { OwnedFd::from_raw_fd(terminal) };
+    let workspace = Workspace::new();
+    let mut command = ask_command(&workspace, Some(&fixture("answer.json")), &[]);
+    let mut child = start(command.stdin(terminal));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("axio ask waited for the terminal");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(controller);
+    assert_eq!(status.code(), Some(2));
+    let output = child.wait_with_output().unwrap();
+    assert!(output.stdout.is_empty());
+    assert!(text(&output.stderr).contains("prompt"));
+    assert!(!workspace.data().exists());
 }

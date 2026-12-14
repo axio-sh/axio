@@ -11,7 +11,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Map, Value, json};
@@ -200,6 +200,23 @@ impl Files {
     /// Every change applied so far, in order.
     pub fn changes(&self) -> &[Change] {
         self.ledger.changes()
+    }
+
+    /// The working directory, resolved.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The file a call's `path` argument reaches: resolved as the tools
+    /// resolve it, then through a final symbolic link, so an approval check
+    /// judges a link by its target. The answer can go stale if the file
+    /// system changes before the call runs.
+    pub fn locate(&self, argument: &str) -> Result<PathBuf, Failure> {
+        let path = ledger::resolve(&self.root, argument)?;
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+            return Ok(fs::canonicalize(&path).unwrap_or(path));
+        }
+        Ok(path)
     }
 
     /// Runs one call. `None` when `name` is not a file tool.

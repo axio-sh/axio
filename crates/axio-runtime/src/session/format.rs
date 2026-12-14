@@ -145,6 +145,7 @@ fn status_names(status: Status) -> Option<StatusNames> {
             Reason::Truncated => ("not_run", Some("truncated"), None),
             Reason::Unknown => ("not_run", Some("unknown"), None),
             Reason::Invalid => ("not_run", Some("invalid"), None),
+            Reason::Refused => ("not_run", Some("refused"), None),
             Reason::Stopped(stop) => ("not_run", Some("stopped"), Some(stop_name(stop))),
             _ => return None,
         },
@@ -161,6 +162,7 @@ fn status_named(status: &str, reason: Option<&str>, stop: Option<&str>) -> Optio
         ("not_run", Some("truncated")) => Status::NotRun(Reason::Truncated),
         ("not_run", Some("unknown")) => Status::NotRun(Reason::Unknown),
         ("not_run", Some("invalid")) => Status::NotRun(Reason::Invalid),
+        ("not_run", Some("refused")) => Status::NotRun(Reason::Refused),
         ("not_run", Some("stopped")) => Status::NotRun(Reason::Stopped(stop_named(stop?)?)),
         _ => return None,
     })

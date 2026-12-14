@@ -386,8 +386,9 @@ the target architecture.
   holds without the handle. The tool in `crates/axio-runtime/src/shell`
   runs through `Turn::run_steps` and returns the exit code, signal,
   timeout or cancellation, the elapsed time and the output's head and
-  tail with a hint on what was cut. Its full output is not kept, and the
-  CLI does not offer the tool yet. Evidence:
+  tail with a hint on what was cut. Its full output is not kept.
+  `axio ask` offers the tool behind its approval rules (`tests/cli.rs`
+  `ask_runs_a_task_that_its_rules_allow`). Evidence:
   `crates/axio-runtime/tests/children/shell.rs`
   `a_turn_sees_the_exit_status_duration_and_output`,
   `commands_start_in_the_session_directory`,

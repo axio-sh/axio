@@ -96,7 +96,9 @@ Compaction content and the model's view of history are shared with
   `records_of_every_kind_survive_a_reopen`,
   `damage_before_the_tail_is_reported_and_changes_nothing`,
   `each_step_is_committed_before_the_next_starts_and_before_tools_run`).
-  No host records sessions yet, and resume is a later pull request.
+  `axio ask` records every run (`tests/cli.rs`
+  `the_run_is_recorded_as_a_session_in_the_data_folder`). Statement 1
+  waits for resume, a later pull request.
   · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-002 · Crash-safe session opening

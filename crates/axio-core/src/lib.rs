@@ -3,6 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 
 mod item;
+pub mod permission;
 pub mod script;
 mod step;
 mod tool;

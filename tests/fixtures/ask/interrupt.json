@@ -1,0 +1,8 @@
+{
+  "replies": [
+    [
+      { "tool_call": { "id": "tree", "name": "shell", "arguments": { "command": "sh tree.sh" } } }
+    ],
+    [{ "text": "Not reached.\n" }]
+  ]
+}

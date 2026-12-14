@@ -13,7 +13,7 @@ live is part of the open data-location decision under
 | CFG-002 | Project settings limited to safe keys | ✓ | 07 | Planned |
 | CFG-003 | Relocatable user directory |  | 06 | Planned |
 | CFG-004 | Platform-conventional data locations |  | 06 | Planned |
-| CFG-005 | Environment variable overrides | ✓ | 04 | Planned |
+| CFG-005 | Environment variable overrides | ✓ | 04 | Partially implemented |
 | CFG-006 | Settings validation with suggestions | ✓ | 04 | Planned |
 | CFG-007 | Published settings schema |  | 12 | Planned |
 | CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
@@ -125,7 +125,14 @@ live is part of the open data-location decision under
      expected form.
   3. Every variable appears in the reference generated from the schema.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 04 · **Status.** Partially implemented: statement 2 holds
+  for the two variables `axio ask` reads. A relative `AXIO_DIR`, or an
+  `AXIO_DEV_SCRIPT` that does not name a readable script, stops the run
+  with exit code 2 and a message naming the variable and the expected
+  form. The settings schema and its reference (statements 1 and 3) are
+  later work. Evidence: `tests/cli.rs`
+  `invalid_settings_from_the_environment_exit_2_and_name_the_variable` ·
+  **Docs.** [Headless tasks](../architecture.md#headless-tasks)
 
 ## CFG-006 · Settings validation with suggestions
 

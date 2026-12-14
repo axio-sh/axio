@@ -19,8 +19,10 @@ name = "axio"
 version = "0.0.1"
 dependencies = [
  "axio-core",
+ "axio-runtime",
  "ctrlc",
  "libc",
+ "serde_json",
  "windows-sys",
 ]
 
