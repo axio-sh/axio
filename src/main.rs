@@ -28,9 +28,10 @@ the repository root to the working directory.
 
 Settings are JSON files: user-settings.json in that same folder, then
 the project's .axio/project-settings.json and .axio/local-settings.json
-once you trust its folder, which axio asks about once. AXIO_MODEL and
-flags override them. A project's settings can choose the model and add
-ask and deny rules, but never allow rules.
+once you trust its folder. axio asks once, and again when what those
+files would apply changes. AXIO_MODEL and flags override them. A
+project's settings can choose the model and add ask and deny rules, but
+never allow rules.
 
 SESSION chooses the session to record into, for axio and axio ask:
   --continue       Continue the latest session in this folder

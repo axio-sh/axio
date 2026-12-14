@@ -332,8 +332,19 @@ impl Store {
     }
 
     /// The store at the default location for this platform and environment.
+    /// It is refused when others could change the data folder or the
+    /// store's folder in it.
     pub fn locate() -> io::Result<Self> {
-        storage::locate(&|name| std::env::var_os(name)).map(Self::new)
+        Self::located(&|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn located(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
+        let dir = storage::locate(var)?;
+        if let Some(data) = dir.parent() {
+            storage::private_if_present(data)?;
+        }
+        storage::private_if_present(&dir)?;
+        Ok(Self::new(dir))
     }
 
     pub fn dir(&self) -> &Path {

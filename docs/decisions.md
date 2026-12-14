@@ -14,7 +14,7 @@ evidence behind them.
 | # | Decision | Status | Unblocks |
 | ---: | --- | --- | --- |
 | 1 | [Foundation dependencies and size budget](#1--foundation-dependencies-and-size-budget) | Decided | Transport, pull request 5 |
-| 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. The owner sets the cap amount before the first live run | Pull request 7 |
+| 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. The cap is set in [decision 18](#18--live-check-budget) | Pull request 7 |
 | 3 | [Reuse from the earlier codebase](#3--reuse-from-the-earlier-codebase) | Decided | Stages 04–06 |
 | 4 | [Verification weight](#4--verification-weight) | Decided | Every pull request |
 | 5 | [Performance targets](#5--performance-targets) | Decided | Every stage |
@@ -30,6 +30,10 @@ evidence behind them.
 | 15 | [Earlier executables](#15--earlier-executables) | Decided | Development now, Stage 12 |
 | 16 | [Agent Client Protocol version](#16--agent-client-protocol-version) | Decided | Stage 10 |
 | 17 | [Terminal text tables and test emulator](#17--terminal-text-tables-and-test-emulator) | Decided | Pull requests 9 and 10 |
+| 18 | [Live check budget](#18--live-check-budget) | Decided | Live runs, Stage 07 acceptance |
+| 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
+| 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
+| 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -262,3 +266,59 @@ recorded in the size ledger when it is added.
 
 **Still open.** Disputed emoji widths
 ([interaction open question 7](interaction.md#open-questions)).
+
+## 18 · Live check budget
+
+Recorded 14 December 2026.
+
+**Decision.**
+
+- **Cap.** Live checks against paid providers share one cap of US$10 a month, across all providers.
+- **How they run.**
+  - A maintainer starts each check by hand, with synthetic data only.
+  - Each check records what it spent.
+  - The cumulative total for the month is tracked.
+  - A check stops before it could take the total past the cap.
+- **CI.** Routine CI never calls a paid provider.
+
+**Changes.** This sets the amount that [decision 2](#2--first-provider-and-live-testing) left to the owner. Live runs, including the Stage 07 live run, can start once a check can estimate and record its cost.
+
+**Still open.** Where the spending record lives, and whether a manually dispatched workflow or only local runs may spend it.
+
+## 19 · Local model servers
+
+Recorded 14 December 2026.
+
+**Decision.**
+
+- **Plain HTTP only for local servers.** Plain HTTP is allowed only for a local model server that the user configured explicitly, and only when the connection is verified to be on a loopback address. The address actually connected must be loopback; a name that only claims to be local does not count.
+- **HTTPS everywhere else.** Every other endpoint requires HTTPS.
+- **No cloud keys.** A cloud provider's credential is never sent to a local server, whatever its configuration.
+
+**Changes.** [SEC-022](capabilities/security.md#sec-022--credential-transport-safety) and the local server capabilities ([PRV-018](capabilities/providers.md#prv-018--chat-completions-compatible-endpoints), [PRV-032](capabilities/providers.md#prv-032--local-llamacpp-servers)) are held to this rule. Stage 08 local servers can start.
+
+## 20 · Implementation and acceptance
+
+Recorded 14 December 2026.
+
+**Decision.** A stage records two completions.
+
+- **Implementation completion.** The planned pull requests are merged, with their fixtures passing.
+- **Acceptance.** Real use meets the stage's objective.
+
+Stage 07 keeps its requirement of two weeks of maintainer use with an issue filed for each defect. Implementation completion never stands in for it.
+
+**Changes.** The [roadmap](roadmap.md) reports both for each stage.
+
+## 21 · Project settings trust
+
+Recorded 14 December 2026.
+
+**Decision.**
+
+- **Both project files.** A folder's trust decision covers what both `.axio/project-settings.json` and `.axio/local-settings.json` would apply, whether or not version control tracks them. A file inside a repository cannot be assumed to be the user's own.
+- **Asked again only for real changes.** Axio asks again only when what those files would apply changes. Layout, key order and keys a project may not set do not count.
+- **Headless runs fail closed.** `axio ask` never asks. It leaves a project's settings off until the user decides in an interactive session.
+- **Windows parity outstanding.** Windows access control checks on the trust record, data folders and settings files are an outstanding parity item. Unix permission checks already cover them.
+
+**Changes.** [SEC-016](capabilities/security.md#sec-016--workspace-trust-for-repository-supplied-configuration) and [CFG-010](capabilities/configuration.md#cfg-010--settings-file-permission-hardening) record this behaviour, and Stage 09 in the [roadmap](roadmap.md) lists the Windows item.
