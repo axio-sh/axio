@@ -446,14 +446,15 @@ log as locked.
 ## Inline renderer
 
 [axio-term](../crates/axio-term/src/lib.rs) draws a transcript inline,
-in the terminal's normal screen. It depends on `unicode-width` and
-`unicode-segmentation`
-([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator))
-and on no other Axio package, and nothing links it yet. A host
-translates its events into a `Transcript`: the user's prompt, assistant
-text as it streams, activity rows, tool results and notices. Text is
-made terminal-safe as it arrives, so the transcript holds nothing
-untrusted.
+in the terminal's normal screen, and reads keys into a prompt editor
+drawn below it. It depends on `unicode-width` and `unicode-segmentation`
+([decision 17](decisions.md#17--terminal-text-tables-and-test-emulator)),
+on `libc` for terminal settings and signals on Unix and on `windows-sys`
+for console modes on Windows, and on no other Axio package. Nothing
+links it yet. A host translates its events into a `Transcript`: the
+user's prompt, assistant text as it streams, activity rows, tool results
+and notices. Text is made terminal-safe as it arrives, so the transcript
+holds nothing untrusted.
 
 **Scrollback first.** `Inline::draw` writes finished lines once, in
 transcript order, as logical lines with autowrap on, so the terminal
@@ -473,8 +474,12 @@ terminal shows and writes only the cells that changed, using relative
 cursor movement, with autowrap off while it draws. A frame with no
 change writes nothing. When the host reports that the terminal supports
 it, each frame is enclosed in synchronized output (mode 2026). Between
-frames the cursor rests at the start of the live region. The renderer
-writes text, carriage returns, line feeds, SGR, cursor up, down and to a
+frames the cursor rests at the start of the live region, or at a point
+the host sets in its footer rows, such as the editor's insertion point,
+so input methods open their windows there. Each frame first moves back
+to the start of the region. `leave` erases the live region before the
+host exits, suspends or lets another program write. The renderer writes
+text, carriage returns, line feeds, SGR, cursor up, down and to a
 column, erase to the end of the line, erase below, and modes 7 and 2026,
 and nothing else. It never erases the screen or scrollback, so it cannot
 touch a committed row or the shell's earlier output. It assumes the
@@ -482,9 +487,13 @@ cursor starts at the beginning of an empty line.
 
 **Resize.** After `resize`, the next frame erases below the cursor and
 redraws the live region at the new size. Committed rows are left to the
-terminal's own reflow. Because the cursor rests at the top of the live
+terminal's own reflow. When the cursor rests at the top of the live
 region, the redraw starts on the right row whether or not the terminal
-rewrapped the rows below it.
+rewrapped the rows below it. When it rests in the footer, the frame
+first moves up by the rows the region had. That is exact unless the
+terminal rewrapped rows above the cursor that were wider than the new
+window; the region then redraws a little lower, leaving the start of
+those rows behind, and never reaches a committed row.
 
 **Slow terminals.** The host passes a nonblocking writer. `draw` sends
 what the writer accepts and keeps the rest of the frame. Until that is
@@ -522,14 +531,78 @@ line feed, with no escape sequence. Later changes to a running row's
 sentence, such as elapsed time, are not printed. Plain mode relies on
 the terminal driver to turn a line feed into a new line.
 
-**Not built here.** Key input, raw mode, the prompt editor, signals,
-terminal queries for synchronized output and colours, mode 2027 and
-restoring the terminal belong to the interactive prompt. Markdown,
-diffs, folding finished output and paced reveal are later work.
+**Terminal modes.** `Terminal::enter` saves the terminal's settings and
+switches standard input to raw mode without flushing it, so keys typed
+during startup stay queued; output processing stays on. It turns on
+bracketed paste and asks for the kitty keyboard flags, followed by a
+primary device attributes request that every terminal answers. Only a
+flags reply before the attributes reply enables the protocol, with the
+flag that disambiguates escape codes. The enter sequence first resets
+synchronized output, autowrap, styles and, once the protocol is
+confirmed, keyboard flags that a killed run left behind, since SIGKILL
+allows no cleanup. One restore sequence, prepared before raw mode and
+starting with CAN to end any sequence a signal cut short, is written in
+a single write when the `Terminal` drops, on panic and on SIGTERM,
+SIGHUP, SIGINT and SIGQUIT, and the saved settings and descriptor flags
+go back. After a signal, its default action then runs. Handlers are
+installed only for signals left at their default, and use only
+async-signal-safe calls on state prepared in advance. Ctrl+Z restores
+the terminal and stops the process; after `fg`, raw mode and the modes
+return, and the host, told by `resumed`, redraws from the cursor. On
+Windows the console gets virtual terminal input and output and UTF-8
+code pages, restored on exit and by a console control handler; there is
+no suspend.
+
+**Keys.** `Decoder` turns bytes into key, paste, resize and reply
+events. It is a byte state machine, so a sequence split across reads
+decodes as if it arrived whole. It reads the legacy encodings, the kitty
+keyboard protocol, xterm's modifyOtherKeys and bracketed paste. Key
+releases, lone modifier keys, mouse and focus reports, OSC, DCS, APC, PM
+and SOS strings, unknown sequences, sequences over 32 bytes and invalid
+UTF-8 are dropped, so stray input never becomes a key press. `CSI R` is
+not read as F3, since it is also a cursor position report. A control
+byte inside a sequence ends it and counts as itself. Without the kitty
+protocol, a lone ESC becomes Esc when the host's 50 ms timer
+(`ESCAPE_TIMEOUT`) calls `timeout`. Pasted text is literal: carriage
+returns become line feeds and the sanitizer removes escape sequences and
+other controls.
+
+**Prompt editor.** `Editor` holds the draft as text, moving and deleting
+by grapheme cluster, word or line, with a kill ring that merges
+consecutive kills, yank and yank-pop, and undo that groups typing into
+words and keeps at most 1 MiB of history. A paste over 1,000 characters
+or 20 lines becomes a placeholder such as `[Pasted text 1 · 312 lines]`
+that moves and deletes as one unit and expands when the draft is taken.
+`view` lays the draft out for the footer: words wrap at the window width
+with the renderer's cluster widths, the view scrolls to keep the
+cursor's row within the rows the host allows, and it returns the cursor
+for `set_cursor`. Text is sanitized on the way in, as in the transcript.
+
+**Control.** `Control` owns the editor and turns each event into
+commands for the host, given whether it is idle, the model is responding
+or a tool is running, and whether a picker or prompt is open: Enter
+submits, steers or does nothing, Alt+Enter queues, Esc and Ctrl+C back
+out or stop as the [control table](interaction.md#control) sets out, and
+Ctrl+D and a second Ctrl+C within 2 s exit. It is pure, taking the time
+with each event, and the host decides what a stop does. Keys typed while
+busy stay in the draft in order. A paste always goes to the draft, and
+so does every key in the 300 ms after a prompt opens, when Enter does
+nothing; `guarded` reports keys typed just before or after, so the
+prompt can say where they went.
+
+**Not built here.** Wiring the editor into interactive `axio`, history,
+pickers, requesting modifyOtherKeys and detecting tmux, terminal queries
+for synchronized output and colours, mode 2027, title and progress
+reports, and a pseudo-console test on Windows. Markdown, diffs, folding
+finished output and paced reveal are later work.
 
 **Verification.** Unit tests cover the [sanitizer](../crates/axio-term/src/sanitize.rs),
-[width and layout](../crates/axio-term/src/text.rs) and the
-[renderer](../crates/axio-term/src/inline/tests.rs). The
+[width and layout](../crates/axio-term/src/text.rs), the
+[renderer](../crates/axio-term/src/inline/tests.rs), the
+[decoder](../crates/axio-term/src/input/tests.rs), the
+[editor](../crates/axio-term/src/editor/tests.rs), the
+[control state machine](../crates/axio-term/src/control/tests.rs) and the
+[terminal sequences](../crates/axio-term/src/terminal/tests.rs). The
 [replay test](../crates/axio-term/tests/replay.rs) plays recorded
 streams from [fixtures](../crates/axio-term/tests/fixtures/README.md)
 through the renderer and the `vt100` emulator, a development-only
@@ -542,7 +615,18 @@ before launch is unchanged. Golden files change only by an explicit
 step that refuses to run in CI. The emulator truncates rows when the
 window narrows and measures each code point on its own, so real reflow
 and ZWJ widths in the live region still need pseudo-terminal scripts on
-hosted runners. The [allocation workloads](../crates/axio-term/tests/allocations.rs)
+hosted runners. The [key tapes](../crates/axio-term/tests/keys.rs)
+replay synthetic terminal input whole, split at every byte and one byte
+at a time. The [pseudo-terminal tests](../crates/axio-term/tests/pty.rs)
+run on Unix: each runs the [example host](../crates/axio-term/examples/prompt.rs)
+in a child process on a new pseudo-terminal, answers its queries as a
+terminal with or without the kitty protocol, types and pastes, then ends
+it with Ctrl+D, Ctrl+C twice, SIGTERM, SIGHUP, SIGINT, a panic, Ctrl+Z
+and `fg`, or SIGKILL and a relaunch, and checks that every mode and
+setting is back. Tests never put the developer's terminal into raw mode:
+the child reads and writes only the pseudo-terminal, in its own process
+group. Windows console modes are not yet covered by a test. The
+[allocation workloads](../crates/axio-term/tests/allocations.rs)
 `inline-render-60` and `inline-render-1000` join CI's counters.
 
 ## Interruption

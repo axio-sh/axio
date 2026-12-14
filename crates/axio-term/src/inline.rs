@@ -6,7 +6,9 @@
 //! most half the window, drawn with autowrap off and redrawn by
 //! changed cells only. Between frames the cursor rests at the start of
 //! the live region, so a resize, which may rewrap rows, never leaves the
-//! renderer unsure where its own rows begin.
+//! renderer unsure where its own rows begin. When the host sets a cursor,
+//! such as the prompt editor's edit point, it rests there instead, and
+//! each frame first moves back to the start of the region.
 //!
 //! The renderer only ever writes text, carriage returns, line feeds,
 //! SGR, cursor up, cursor down, cursor to a column, erase to the end of
@@ -19,7 +21,7 @@ use std::io::{self, Write};
 
 use crate::sanitize::sanitize;
 use crate::style::{Capabilities, Style, sgr, theme};
-use crate::text::{Row, Span, clusters, truncate, wrap};
+use crate::text::{Row, Span, clusters, push_grouped, truncate, wrap};
 use crate::transcript::{Block, Kind, Notice, Outcome, Transcript};
 
 #[cfg(test)]
@@ -42,6 +44,14 @@ const OUTPUT_TAIL: usize = 5;
 /// Unchanged cells shorter than this between two changes are rewritten
 /// rather than skipped with a cursor movement.
 const GAP: usize = 4;
+
+/// Where the host wants the terminal's cursor after each frame: a row of
+/// the footer and a column, in cells.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cursor {
+    pub row: usize,
+    pub column: usize,
+}
 
 /// What [`Inline::draw`] did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +76,11 @@ pub struct Inline {
     shown: Vec<Row>,
     next: Vec<Row>,
     footer: Vec<Vec<(String, Style)>>,
+    /// Where the host wants the cursor, in the footer.
+    cursor: Option<Cursor>,
+    /// The row and column of the live region where the cursor rests once
+    /// the pending frame is sent.
+    rest: (usize, usize),
     /// Draw the live region from scratch, after a resize.
     redraw: bool,
     /// The frame being sent and how much of it the writer accepted.
@@ -84,6 +99,8 @@ impl Inline {
             shown: Vec::new(),
             next: Vec::new(),
             footer: Vec::new(),
+            cursor: None,
+            rest: (0, 0),
             redraw: false,
             pending: Vec::new(),
             sent: 0,
@@ -130,6 +147,41 @@ impl Inline {
                     .collect()
             })
             .collect();
+    }
+
+    /// Places the terminal's cursor in the footer after each frame, at a
+    /// row of [`set_footer`](Self::set_footer) and a column in cells, so
+    /// input methods open their windows at the edit point. With None, or
+    /// when that row is folded away, it rests at the start of the live
+    /// region. Plain mode ignores it.
+    ///
+    /// After a resize the next frame moves up from the cursor by the rows
+    /// the region had, which is exact unless the terminal rewrapped rows
+    /// above the cursor that were wider than the new window. The region
+    /// then redraws a little lower, leaving the start of those rows behind,
+    /// rather than ever reaching a committed row.
+    pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        self.cursor = cursor;
+    }
+
+    /// Erases the live region and leaves the cursor at its start, so the
+    /// host can exit, suspend or let another program write below the
+    /// transcript. The host sends it with [`flush`](Self::flush). The next
+    /// draw starts the live region again at the cursor, which must then be
+    /// at the start of an empty line. Plain mode has nothing to erase.
+    pub fn leave(&mut self) {
+        if self.caps.plain {
+            return;
+        }
+        if !self.is_pending() {
+            self.pending.clear();
+            self.sent = 0;
+        }
+        travel(&mut self.pending, self.rest, (0, 0));
+        self.pending.extend_from_slice(b"\r\x1b[J");
+        self.shown.clear();
+        self.rest = (0, 0);
+        self.redraw = true;
     }
 
     /// Whether part of a frame is still unsent.
@@ -184,16 +236,19 @@ impl Inline {
         }
         let start = out.len();
 
+        // Back to the start of the live region.
+        travel(out, self.rest, (0, 0));
+        let back = out.len();
         out.extend_from_slice(b"\r\x1b[J");
         let committed = commit(transcript, out, |out, spans| line(out, spans, caps));
         if committed || self.redraw {
             self.shown.clear();
             self.redraw = false;
         } else {
-            out.truncate(start);
+            out.truncate(back);
         }
 
-        layout(transcript, &self.footer, self.size, &mut self.next);
+        let footer_row = layout(transcript, &self.footer, self.size, &mut self.next);
         let before = out.len();
         out.extend_from_slice(b"\x1b[?7l");
         if paint(out, &self.shown, &self.next, self.size, caps) {
@@ -202,6 +257,26 @@ impl Inline {
             out.truncate(before);
         }
         std::mem::swap(&mut self.shown, &mut self.next);
+
+        // Then to where the cursor rests.
+        let rest = match self.cursor {
+            Some(cursor) if cursor.row >= footer_row.1 && cursor.row < self.footer.len() => {
+                let row = footer_row.0 + cursor.row - footer_row.1;
+                let column = cursor
+                    .column
+                    .min(usize::from(self.size.cols).saturating_sub(1));
+                (row, column)
+            }
+            _ => (0, 0),
+        };
+        if out.len() == back {
+            // Nothing else changed: move straight there.
+            out.truncate(start);
+            travel(out, self.rest, rest);
+        } else {
+            travel(out, (0, 0), rest);
+        }
+        self.rest = rest;
 
         if out.len() == start {
             out.clear();
@@ -354,13 +429,14 @@ fn commit(
 }
 
 /// Lays out the live region: what is not yet committed, then the
-/// footer, folded to half the window.
+/// footer, folded to half the window. Returns the row where the footer
+/// starts and the index of the first footer row shown there.
 fn layout(
     transcript: &Transcript,
     footer: &[Vec<(String, Style)>],
     size: Size,
     rows: &mut Vec<Row>,
-) {
+) -> (usize, usize) {
     rows.clear();
     let width = usize::from(size.cols);
     let max = (usize::from(size.rows) / 2).max(1);
@@ -401,6 +477,7 @@ fn layout(
             rows.insert(0, truncate(&[Span::new(&text, theme::FOLD)], width));
         }
     }
+    let footer_row = rows.len();
     for spans in &footer[footer_start..] {
         let spans: Vec<Span> = spans
             .iter()
@@ -408,6 +485,7 @@ fn layout(
             .collect();
         rows.push(truncate(&spans, width));
     }
+    (footer_row, footer_start)
 }
 
 /// The last `count` lines of a body, skipping an empty piece after a
@@ -433,14 +511,8 @@ fn tail(text: &str, count: usize) -> (usize, std::str::Split<'_, char>) {
 
 /// `… 1 more line`, `… 1,240 more lines`.
 fn fold(count: usize) -> String {
-    let digits = count.to_string();
     let mut text = String::from("… ");
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
+    push_grouped(&mut text, count);
     text.push_str(if count == 1 {
         " more line"
     } else {
@@ -595,6 +667,23 @@ impl Pen<'_> {
     fn erase(&mut self, sequence: &[u8]) {
         self.set_style(Style::PLAIN);
         self.out.extend_from_slice(sequence);
+    }
+}
+
+/// Moves the cursor between two cells of the live region, both on rows
+/// the terminal shows.
+fn travel(out: &mut Vec<u8>, from: (usize, usize), to: (usize, usize)) {
+    if to.0 < from.0 {
+        csi(out, from.0 - to.0, b'A');
+    } else if to.0 > from.0 {
+        csi(out, to.0 - from.0, b'B');
+    }
+    if to.1 != from.1 {
+        if to.1 == 0 {
+            out.push(b'\r');
+        } else {
+            csi(out, to.1 + 1, b'G');
+        }
     }
 }
 

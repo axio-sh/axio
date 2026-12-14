@@ -23,9 +23,30 @@ pub fn cluster_width(cluster: &str) -> usize {
     cluster.width().min(2)
 }
 
+/// The cells a cluster takes up as the renderer draws it: an overlong
+/// cluster shows as one U+FFFD.
+pub(crate) fn cell_width(cluster: &str) -> usize {
+    if cluster.len() > MAX_CLUSTER {
+        1
+    } else {
+        cluster_width(cluster)
+    }
+}
+
 /// The cells a line of text takes up, without tabs or controls.
 pub fn width(text: &str) -> usize {
     text.graphemes(true).map(cluster_width).sum()
+}
+
+/// Appends a count with thousands separated by commas, such as `1,240`.
+pub(crate) fn push_grouped(text: &mut String, count: usize) {
+    let digits = count.to_string();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
 }
 
 /// Styled text: one piece of a line.

@@ -62,3 +62,27 @@ git diff crates/axio-term/tests/fixtures
 
 A missing golden file fails the test. The update refuses to run when the
 `CI` variable is set, so CI only ever compares.
+
+## Key tapes
+
+Each `keys/*.tape` file is a synthetic recording of the bytes a terminal
+sends as keys, pastes and replies. [`keys.rs`](../keys.rs) decodes each
+tape whole, split in two at every byte and one byte at a time, and every
+way must give the same events. A tape needs a test of the same name.
+
+`#` starts a comment. `input "BYTES"` adds bytes; strings take `\e`,
+`\a`, `\r`, `\n`, `\t`, `\\`, `\"` and `\xNN` for any byte. Each indented
+line after it is one expected event:
+
+| Line | Event |
+| --- | --- |
+| `a`, `Ctrl+Shift+Enter`, `Space`, `F5` | A key press, as `Key` displays it |
+| `paste "TEXT"` | A bracketed paste, with Rust string escapes |
+| `keyboard FLAGS` | The terminal's keyboard protocol flags |
+| `attributes` | The primary device attributes reply |
+| `mode MODE STATE` | A mode report |
+| `resize COLSxROWS` | An in-band resize report |
+
+A `timeout` line ends the bytes so far: they must leave the decoder
+waiting, and the indented lines after it are what the escape timeout
+produces.

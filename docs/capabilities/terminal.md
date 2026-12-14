@@ -19,17 +19,17 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-008 | Paced streaming reveal |  | 05 | Planned |
 | TUI-009 | Resize without touching scrollback | ✓ | 05 | Partially implemented |
 | TUI-010 | Redraw and clear recovery |  | 13 | Research required |
-| TUI-011 | Terminal restoration on every exit path | ✓ | 05 | Planned |
+| TUI-011 | Terminal restoration on every exit path | ✓ | 05 | Partially implemented |
 | TUI-012 | Unicode width handling | ✓ | 05 | Partially implemented |
-| TUI-013 | Enhanced keyboard protocols | ✓ | 05 | Planned |
-| TUI-014 | Input method support |  | 05 | Planned |
-| TUI-015 | Suspend and resume |  | 05 | Planned |
-| TUI-016 | Layered Ctrl+C, Esc and Ctrl+D | ✓ | 05 | Planned |
-| TUI-017 | Type-ahead is never lost | ✓ | 05 | Planned |
-| TUI-018 | Multiline prompt editor | ✓ | 05 | Planned |
-| TUI-019 | Kill ring and undo |  | 05 | Planned |
+| TUI-013 | Enhanced keyboard protocols | ✓ | 05 | Partially implemented |
+| TUI-014 | Input method support |  | 05 | Partially implemented |
+| TUI-015 | Suspend and resume |  | 05 | Partially implemented |
+| TUI-016 | Layered Ctrl+C, Esc and Ctrl+D | ✓ | 05 | Partially implemented |
+| TUI-017 | Type-ahead is never lost | ✓ | 05 | Partially implemented |
+| TUI-018 | Multiline prompt editor | ✓ | 05 | Partially implemented |
+| TUI-019 | Kill ring and undo |  | 05 | Partially implemented |
 | TUI-020 | Prompt history and search | ✓ | 05 | Planned |
-| TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Planned |
+| TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Partially implemented |
 | TUI-022 | Compose in an external editor |  | 07 | Planned |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
 | TUI-024 | Command list | ✓ | 05 | Planned |
@@ -69,7 +69,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-058 | Colour capability handling | ✓ | 05 | Partially implemented |
 | TUI-059 | Inline images in the transcript |  | 13 | Planned |
 | TUI-060 | Terminal setup guidance |  | 12 | Planned |
-| TUI-061 | Stray input never answers a prompt | ✓ | 05 | Planned |
+| TUI-061 | Stray input never answers a prompt | ✓ | 05 | Partially implemented |
 | TUI-062 | Plain mode for screen readers and logs |  | 05 | Partially implemented |
 | TUI-063 | Activity rows for auxiliary model calls |  | 08 | Planned |
 
@@ -270,8 +270,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   The emulator truncates rows instead of reflowing them, so reflow on
   real terminals still needs a pseudo-terminal script. Resize events,
   settling and the smallest layout of the editor come with the
-  interactive prompt. Evidence: `crates/axio-term/tests/replay.rs` (`resize`) and
-  `crates/axio-term/src/inline/tests.rs` (`resizing_redraws_only_the_live_region`).
+  interactive prompt. With the editor's cursor in the footer, the redraw
+  after a resize never starts above the live region, but on a terminal
+  that reflows, the start of rows wider than the new window can be left
+  behind. Evidence: `crates/axio-term/tests/replay.rs` (`resize`) and
+  `crates/axio-term/src/inline/tests.rs` (`resizing_redraws_only_the_live_region`,
+  `a_resize_with_the_cursor_in_the_footer_never_moves_above_the_region`).
   · **Docs.** [Resize](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-010 · Redraw and clear recovery
@@ -314,7 +318,25 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      values after every exit path.
 - **Verification.** Replay and PTY script (interaction scenario 20) on
   Linux, macOS and Windows.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: on Unix, statements 1 and 2
+  hold for `axio-term` in pseudo-terminal tests, for the modes Axio sets
+  so far (bracketed paste, the kitty keyboard flags, synchronized output,
+  autowrap and SGR) and the terminal settings. A terminal model in the
+  test tracks every mode written, in place of DECRQM queries. SIGINT
+  restores too. SIGQUIT does, but is not tested, to avoid core dumps. Axio
+  sets no title, progress or colours yet, and full-screen views do not
+  exist. Windows console modes and code pages are saved and restored, but
+  no Windows pseudo console test exists, so statement 3 is untested.
+  Nothing links the package yet. Evidence: `crates/axio-term/tests/pty.rs`
+  (`ctrl_d_and_ctrl_c_twice_exit_and_restore`,
+  `termination_signals_restore_the_terminal_and_end_the_process`,
+  `a_panic_restores_the_terminal`,
+  `ctrl_z_suspends_with_the_terminal_restored_and_fg_resumes_the_draft`,
+  `after_sigkill_the_next_launch_resets_the_modes_left_behind`) and
+  `crates/axio-term/src/terminal/tests.rs`
+  (`the_restore_sequence_resets_every_mode_axio_sets`,
+  `raw_mode_turns_off_echo_line_editing_and_key_signals_but_not_output`).
+  · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-012 · Unicode width handling
 
@@ -365,7 +387,24 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      insert a new line and a lone Esc is recognised after the timeout.
 - **Verification.** Unit test of the decoder; replay of recorded key
   bytes.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 3 hold
+  for `axio-term`. Axio asks for the kitty keyboard flags and enables
+  the protocol only when the terminal confirms it. It decodes
+  modifyOtherKeys but does not request it yet, and does not detect tmux,
+  so statement 2 is open. The Esc timeout is a fixed 50 ms, not yet
+  configurable. Evidence: `crates/axio-term/tests/pty.rs`
+  (`a_terminal_with_the_keyboard_protocol_gets_it_and_shift_enter_is_a_new_line`,
+  `a_terminal_without_the_keyboard_protocol_is_never_sent_it`),
+  `crates/axio-term/tests/keys.rs` (`kitty`, `legacy`,
+  `modify_other_keys`, `stray`, synthetic key tapes replayed at every
+  split point), `crates/axio-term/src/input/tests.rs`
+  (`kitty_keys_are_unambiguous`,
+  `escape_then_a_key_is_alt_and_a_lone_escape_waits_for_the_timeout`),
+  `crates/axio-term/src/terminal/tests.rs`
+  (`the_keyboard_protocol_is_enabled_only_when_the_terminal_confirms_it`)
+  and `crates/axio-term/src/control/tests.rs`
+  (`enter_sends_when_idle_and_new_line_keys_insert_a_line_break`).
+  · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-014 · Input method support
 
@@ -382,7 +421,19 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Composing text through an input method inserts it at that point.
 - **Verification.** Replay; manual check with a CJK input method on each
   platform.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: statement 1 holds for the
+  renderer and editor. When the host sets a cursor, each frame leaves it
+  at that point in the footer, including after wide characters, and a
+  resize never moves it above the live region. Statement 2 needs the
+  manual input method check, which has not been done. Evidence:
+  `crates/axio-term/src/inline/tests.rs`
+  (`the_cursor_rests_at_the_edit_point_between_frames`,
+  `a_cursor_in_a_folded_footer_row_rests_at_the_region_start`,
+  `a_resize_with_the_cursor_in_the_footer_never_moves_above_the_region`)
+  and `crates/axio-term/src/editor/tests.rs`
+  (`the_view_wraps_words_and_places_the_cursor`,
+  `up_and_down_move_between_rows_and_keep_the_column`).
+  · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-015 · Suspend and resume
 
@@ -397,7 +448,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      (interaction scenario 20).
   2. After `fg`, the editor accepts input and the draft is unchanged.
 - **Verification.** PTY script (interaction scenario 20).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 2 hold
+  for `axio-term` in a pseudo-terminal test, where Ctrl+Z restores the
+  terminal before stopping, and `fg` enters raw mode again and redraws
+  the draft. SIGTSTP from another process takes the same path, through
+  the same handler. Running work belongs to
+  the host, and nothing links the package yet. Evidence:
+  `crates/axio-term/tests/pty.rs`
+  (`ctrl_z_suspends_with_the_terminal_restored_and_fg_resumes_the_draft`).
+  · **Docs.** [Restoration](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-016 · Layered Ctrl+C, Esc and Ctrl+D
 
@@ -418,7 +477,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A single Ctrl+C on an empty idle draft does not exit.
 - **Verification.** Unit test of the control state machine; PTY script
   (interaction scenarios 4 and 5).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+- **Stage.** 05 · **Status.** Partially implemented: the control state machine
+  in `axio-term` gives each key its meaning in every state, and
+  statement 3 holds for it. Statements 1 and 2 need the host to act on
+  its stop commands; the second Esc stops the turn within 1 s. Evidence:
+  `crates/axio-term/src/control/tests.rs`
+  (`ctrl_c_stops_work_clears_the_draft_and_exits_on_a_second_press`,
+  `escape_backs_out_one_layer`, `ctrl_d_exits_only_with_an_empty_draft`,
+  `escape_and_ctrl_c_decline_a_prompt`, `a_picker_takes_keys_until_it_closes`)
+  and `crates/axio-term/tests/pty.rs` (`ctrl_d_and_ctrl_c_twice_exit_and_restore`).
+  · **Docs.** [Control](../interaction.md#control)
 
 ## TUI-017 · Type-ahead is never lost
 
@@ -436,7 +504,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      50 ms on Windows.
   3. No socket is opened before the prompt is sent.
 - **Verification.** PTY script (interaction scenario 1).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 05 · **Status.** Partially implemented: raw mode starts without
+  flushing input, and keys typed while Axio works stay in the draft in
+  order. The statements need the interactive CLI, which does not use the
+  package yet. Evidence: `crates/axio-term/src/control/tests.rs`
+  (`keys_typed_while_busy_stay_in_order_and_steer_or_queue`).
+  · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## TUI-018 · Multiline prompt editor
 
@@ -457,7 +530,24 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      Linux and macOS.
 - **Verification.** Unit test of the editor state machine; PTY script;
   hosted benchmark.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: the `axio-term` editor
+  edits multiline drafts by grapheme cluster, word and line, wraps words
+  at the window width and shows the placeholder. Of statement 1, Enter,
+  Alt+Enter, the new line keys, Up and Down between lines and Ctrl+D
+  work; history, pickers, Ctrl+O, Ctrl+T and the external editor do not
+  exist yet. Statement 2 holds for pickers, prompts and interrupts in the
+  control state machine. Statements 3 and 4 are open. Evidence:
+  `crates/axio-term/src/editor/tests.rs`
+  (`typing_inserts_at_the_cursor_and_moves_by_grapheme_cluster`,
+  `words_and_lines_have_their_own_motions`,
+  `up_and_down_move_between_rows_and_keep_the_column`,
+  `the_view_wraps_words_and_places_the_cursor`,
+  `the_view_scrolls_to_keep_the_cursor_visible`,
+  `placeholders_and_the_hint_are_dim`), `crates/axio-term/src/control/tests.rs`
+  (`enter_sends_when_idle_and_new_line_keys_insert_a_line_break`,
+  `a_picker_takes_keys_until_it_closes`, `escape_and_ctrl_c_decline_a_prompt`)
+  and `crates/axio-term/tests/pty.rs` (`typing_editing_and_sending_a_prompt`).
+  · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-019 · Kill ring and undo
 
@@ -470,7 +560,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   1. Killed text can be yanked back in the order it was killed.
   2. Undo reverts each edit in turn back to an empty draft.
 - **Verification.** Unit test.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 2 hold
+  for the `axio-term` editor, which nothing links yet. Evidence:
+  `crates/axio-term/src/editor/tests.rs`
+  (`kills_are_yanked_back_in_the_order_they_were_killed`,
+  `undo_reverts_each_edit_back_to_an_empty_draft`).
+  · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-020 · Prompt history and search
 
@@ -505,7 +600,17 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A 312-line paste shows one placeholder, deletes as one unit and is
      sent in full.
 - **Verification.** Unit test of the paste decoder; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Paste](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3 hold
+  for `axio-term`. Pastes also go to the draft while a prompt is open.
+  Nothing links the package yet. Evidence:
+  `crates/axio-term/src/editor/tests.rs`
+  (`a_pasted_newline_is_a_line_break`,
+  `a_large_paste_is_one_placeholder_that_expands_on_take`),
+  `crates/axio-term/src/input/tests.rs` (`bracketed_paste_is_literal_text`),
+  `crates/axio-term/tests/keys.rs` (`legacy`) and
+  `crates/axio-term/tests/pty.rs`
+  (`pastes_never_send_and_large_pastes_are_placeholders`).
+  · **Docs.** [Paste](../interaction.md#the-prompt-editor)
 
 ## TUI-022 · Compose in an external editor
 
@@ -1181,7 +1286,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. Nothing runs in either case.
 - **Verification.** Unit test; replay and PTY script (interaction
   scenario 9).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [No accidental answers](../interaction.md#review-and-permission)
+- **Stage.** 05 · **Status.** Partially implemented: statements 1 and 2 hold
+  for the control state machine, which also reports keys typed in the
+  300 ms before a prompt opened so the prompt can say so. Statement 3,
+  the prompt itself and its replay and pseudo-terminal scripts need the
+  host. Evidence: `crates/axio-term/src/control/tests.rs`
+  (`stray_input_never_answers_a_prompt`).
+  · **Docs.** [No accidental answers](../interaction.md#review-and-permission)
 
 ## TUI-062 · Plain mode for screen readers and logs
 
