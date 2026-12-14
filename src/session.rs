@@ -6,6 +6,7 @@ use std::path::Path;
 
 use axio_core::Item;
 use axio_runtime::session::{Branch, Error, Store, Writer};
+use axio_runtime::usage::Totals;
 
 /// The session flags given, at most one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -155,6 +156,8 @@ pub(crate) struct Opened {
     pub(crate) branch: Branch,
     /// The writer, or why the session opens read-only.
     pub(crate) writer: Result<Writer, String>,
+    /// Usage and cost over every reply the session has recorded.
+    pub(crate) spent: Totals,
 }
 
 /// Opens a found session to continue it. Opening repairs a torn final
@@ -171,6 +174,7 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
                 id: id.to_owned(),
                 branch,
                 writer: Ok(writer),
+                spent: log.spent(),
             });
         }
         Err(Error::ReadOnly { format }) => format!(
@@ -189,6 +193,7 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
         id: id.to_owned(),
         branch: log.branch(),
         writer: Err(read_only),
+        spent: log.spent(),
     })
 }
 

@@ -46,7 +46,8 @@ impl From<Error> for Stop {
     }
 }
 
-/// Token counts of one reply. Cached tokens are a subset of the input.
+/// Token counts of one reply. Cached and written tokens are subsets of
+/// the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
     /// Every input token: uncached, written to the cache and read from it.
@@ -55,6 +56,8 @@ pub struct Usage {
     pub total: u64,
     /// Input tokens read from the cache, when the reply reported them.
     pub cached: Option<u64>,
+    /// Input tokens written to the cache, when the reply reported them.
+    pub cache_write: Option<u64>,
 }
 
 /// One thinking block of a reply, kept opaque so it can be sent back

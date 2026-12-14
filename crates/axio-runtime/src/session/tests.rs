@@ -11,6 +11,7 @@ use axio_core::{Effect, Entry, History, Item, Prompt, Reason, Status, Stop, Tool
 use super::fault::{Fault, Journal, Op};
 use super::format::crc32c;
 use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer, storage};
+use crate::usage::{self, Spent, Usage};
 
 mod history;
 mod listing;
@@ -1093,4 +1094,242 @@ fn the_instruction_files_are_listed_in_the_session() {
     assert_eq!(record["kind"], "instructions");
     assert_eq!(record["body"]["files"][1]["state"], "link");
     assert!(record["body"]["files"][1].get("size").is_none());
+}
+
+fn spent(purpose: &str, input: u64, cost: Option<u64>) -> Spent {
+    Spent {
+        purpose: purpose.into(),
+        provider: "openai".into(),
+        model: "test-model".into(),
+        usage: Some(Usage {
+            input,
+            output: 10,
+            total: input + 10,
+            cache_read: Some(input / 2),
+            cache_write: None,
+            reasoning: Some(4),
+        }),
+        cost,
+    }
+}
+
+#[test]
+fn each_reply_records_its_usage_after_its_items_and_every_branch_counts() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    let replies = [
+        spent(usage::TURN, 100, Some(1_500_000)),
+        spent(usage::TURN, 300, Some(2_500_000)),
+    ];
+    writer.prompt("Read a.txt").unwrap();
+    let tools = [read_tool()];
+    let (turn, _cancel) = axio_core::turn();
+    let recorder = std::cell::RefCell::new(&mut writer);
+    let ended = turn.run_steps(
+        Prompt {
+            instructions: "",
+            history: &[],
+            text: "Read a.txt",
+        },
+        &tools,
+        4,
+        |request, stream| {
+            let steps = match request.step {
+                1 => vec![
+                    Step::Text("Reading.".into()),
+                    Step::ToolCall {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    },
+                ],
+                _ => vec![Step::Text("It says hello.".into())],
+            };
+            script::play(&steps, stream)?;
+            recorder
+                .borrow_mut()
+                .usage(&replies[request.step as usize - 1]);
+            Ok(())
+        },
+        |batch| batch.report(0, Ok("hello".into())),
+        |event| recorder.borrow_mut().record(event).map_err(io::Error::from),
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    writer.commit().unwrap();
+
+    let log = store.read(&id).unwrap();
+    let kinds: Vec<&str> = log
+        .records
+        .iter()
+        .map(|record| match &record.body {
+            Body::Prompt { .. } => "prompt",
+            Body::Item(..) => "item",
+            Body::Usage(_) => "usage",
+            Body::Commit => "commit",
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "prompt", "commit", "item", "item", "usage", "commit", "item", "commit", "item",
+            "usage", "commit"
+        ]
+    );
+    let recorded: Vec<&Spent> = log
+        .records
+        .iter()
+        .filter_map(|record| match &record.body {
+            Body::Usage(spent) => Some(spent),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, replies.iter().collect::<Vec<_>>());
+    let branch = log.branch();
+    assert_eq!(branch.unknown, 0);
+    assert_eq!(branch.history.entries().len(), 5);
+    assert_eq!(branch.ending, super::Ending::Finished);
+    let totals = log.spent();
+    assert_eq!(totals.replies, 2);
+    assert_eq!(totals.usage.unwrap().input, 400);
+    assert_eq!(totals.cost(), Some(4_000_000));
+
+    let bytes = fs::read_to_string(log_path(&store, &id)).unwrap();
+    let line = bytes
+        .lines()
+        .find(|line| line.contains(r#""kind":"usage""#))
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        record["body"],
+        serde_json::json!({
+            "purpose": "turn",
+            "provider": "openai",
+            "model": "test-model",
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "total_tokens": 110,
+                "cached_tokens": 50,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 4,
+            },
+            "cost": {"usd": 0.0000015, "source": "estimate"},
+        })
+    );
+
+    // Spending on a branch the session left still counts, and a reply
+    // without usage or a price records its cost as unknown.
+    drop(writer);
+    let (_, mut writer) = store.open(&id).unwrap();
+    writer.branch(0).unwrap();
+    writer.prompt("Start again").unwrap();
+    let silent = Spent {
+        usage: None,
+        cost: None,
+        ..spent(usage::TURN, 0, None)
+    };
+    writer.usage(&silent);
+    writer.commit().unwrap();
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.branch().prompts.len(), 1);
+    assert_eq!(log.spent().replies, 3);
+    assert_eq!(log.spent().usage.unwrap().input, 400);
+    assert_eq!(log.spent().cost(), None);
+    let bytes = fs::read_to_string(log_path(&store, &id)).unwrap();
+    let last: serde_json::Value =
+        serde_json::from_str(bytes.lines().rev().nth(1).unwrap()).unwrap();
+    assert_eq!(last["kind"], "usage");
+    assert_eq!(last["body"]["usage"], serde_json::Value::Null);
+    assert_eq!(last["body"]["cost"], serde_json::Value::Null);
+    drop(writer);
+    let (reopened, _) = store.open(&id).unwrap();
+    assert_eq!(reopened, log);
+}
+
+#[test]
+fn a_compaction_records_its_usage_and_keeps_the_session_total() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    let mut history = History::new();
+    read_turn(&mut writer, &mut history, "Read a.txt", &"a".repeat(400));
+    writer.usage(&spent(usage::TURN, 100, Some(7)));
+    writer.commit().unwrap();
+    let cut = history.plan(20).unwrap();
+    writer.usage(&spent(usage::COMPACTION, 200, Some(5)));
+    let seq = writer.next_seq();
+    let checkpoint = Checkpoint {
+        boundary: history.marks()[cut],
+        before: history.tokens(),
+        after: 0,
+        summary: summary::summary("## Progress\nRead a.txt.", None),
+    };
+    assert_eq!(writer.compaction(&checkpoint).unwrap(), seq);
+    writer.commit().unwrap();
+    // A compaction that is not kept still records what it cost.
+    writer.usage(&spent(usage::COMPACTION, 50, Some(1)));
+    writer.commit().unwrap();
+
+    let log = store.read(&id).unwrap();
+    let purposes: Vec<&str> = log
+        .records
+        .iter()
+        .filter_map(|record| match &record.body {
+            Body::Usage(spent) => Some(spent.purpose.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(purposes, ["turn", "compaction", "compaction"]);
+    let branch = log.branch();
+    assert!(
+        branch
+            .history
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Summary(_)))
+    );
+    assert_eq!(branch.unknown, 0);
+    assert_eq!(log.spent().replies, 3);
+    assert_eq!(log.spent().cost(), Some(13));
+}
+
+#[test]
+fn usage_records_from_a_newer_axio_still_count_and_malformed_ones_are_damage() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    fs::create_dir(store.dir()).unwrap();
+    let mut bytes = header(FORMAT, "usage").into_bytes();
+    let body = r#"{"purpose":"title","provider":"openai","model":"m","usage":{"input_tokens":3,
+        "output_tokens":2,"total_tokens":5,"cached_tokens":null,"reasoning_tokens":null,
+        "audio_tokens":1},"cost":{"usd":0.25,"source":"provider"},"region":"eu"}"#
+        .replace(['\n', ' '], "");
+    bytes.extend(line(1, Some(0), "usage", &body).bytes());
+    fs::write(log_path(&store, "usage"), &bytes).unwrap();
+    let log = store.read("usage").unwrap();
+    let Body::Usage(spent) = &log.records[0].body else {
+        panic!("{:?}", log.records[0].body);
+    };
+    assert_eq!(spent.purpose, "title");
+    assert_eq!(spent.usage.unwrap().cache_write, None);
+    assert_eq!(spent.cost, Some(250_000_000_000));
+
+    for body in [
+        r#"{"purpose":"turn"}"#,
+        r#"{"purpose":"turn","provider":"p","model":"m","usage":null,"cost":{"usd":-1}}"#,
+        r#"{"purpose":"turn","provider":"p","model":"m","usage":{"input_tokens":"3"},"cost":null}"#,
+    ] {
+        let mut bytes = header(FORMAT, "bad").into_bytes();
+        bytes.extend(line(1, Some(0), "usage", body).bytes());
+        fs::write(log_path(&store, "bad"), &bytes).unwrap();
+        let damage = store.read("bad").unwrap().damage;
+        assert_eq!(
+            damage.map(|d| d.problem),
+            Some("the record body is malformed"),
+            "{body}"
+        );
+    }
 }

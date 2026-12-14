@@ -124,6 +124,7 @@ impl Tokens {
             output,
             total,
             cached: self.cache_read_input_tokens,
+            cache_write: self.cache_creation_input_tokens,
         }))
     }
 }

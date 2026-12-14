@@ -72,6 +72,19 @@ and ask over allow. `--json` writes events as JSON Lines (experimental).
 Exit codes are 0 for success, 1 for a failure, 2 for a usage or input
 error and 130 when interrupted.
 
+## Usage and cost
+
+After each turn, Axio shows the tokens it used and an estimated cost,
+such as `1,250 tokens in (730 cached) · 101 out · ~$0.0037`. Once a
+session has earlier turns, each line adds its cost so far, and an
+interactive session shows its total on exit. `axio ask` writes the line
+to stderr, and its `--json` events carry the same counts and costs.
+Estimates use prices bundled with Axio for the OpenAI and Anthropic
+models it knows, each recorded with its source page and the date it was
+checked; your provider's bill is authoritative. A model without bundled
+prices, such as one at your own endpoint, shows `cost unknown`, never
+`$0`.
+
 ## Sessions
 
 Every run is recorded as a session in Axio's data folder. `--continue`

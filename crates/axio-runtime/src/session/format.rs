@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{Body, Checkpoint, Damage, Error, Header, Listed, Record, Seen};
 use crate::files::Digest;
+use crate::usage::{Spent, Usage};
 
 /// `,"crc":"` + eight hex digits + `"}`.
 const SUFFIX: usize = 18;
@@ -50,6 +51,7 @@ pub(super) enum Entry<'a> {
     Interrupted(Stop),
     Instructions(&'a [Listed]),
     Compaction(&'a Checkpoint),
+    Usage(&'a Spent),
     Commit,
 }
 
@@ -70,6 +72,63 @@ struct Stopped {
 
 #[derive(Serialize)]
 struct Empty {}
+
+/// One reply's usage. The cost is in US dollars, from picodollars, and
+/// marked as Axio's estimate.
+#[derive(Serialize)]
+struct SpentOut<'a> {
+    purpose: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    usage: Option<&'a Usage>,
+    cost: Option<CostOut>,
+}
+
+#[derive(Serialize)]
+struct CostOut {
+    usd: f64,
+    source: &'static str,
+}
+
+#[derive(Deserialize)]
+struct SpentIn {
+    purpose: String,
+    provider: String,
+    model: String,
+    #[serde(default)]
+    usage: Option<Usage>,
+    #[serde(default)]
+    cost: Option<CostIn>,
+}
+
+/// A newer Axio may record another `source`; the amount counts the same.
+#[derive(Deserialize)]
+struct CostIn {
+    usd: f64,
+}
+
+const PICODOLLARS: f64 = 1e12;
+
+fn spent_in(body: Value) -> Option<Spent> {
+    let spent: SpentIn = serde_json::from_value(body).ok()?;
+    let cost = match spent.cost {
+        Some(CostIn { usd }) => {
+            let picodollars = (usd * PICODOLLARS).round();
+            if !(0.0..=u64::MAX as f64).contains(&picodollars) {
+                return None;
+            }
+            Some(picodollars as u64)
+        }
+        None => None,
+    };
+    Some(Spent {
+        purpose: spent.purpose,
+        provider: spent.provider,
+        model: spent.model,
+        usage: spent.usage,
+        cost,
+    })
+}
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -261,6 +320,7 @@ pub(super) fn encode(
         Entry::Interrupted(_) => "interrupted",
         Entry::Instructions(_) => "instructions",
         Entry::Compaction(_) => "compaction",
+        Entry::Usage(_) => "usage",
         Entry::Commit => "commit",
     };
     let parent = match parent {
@@ -286,6 +346,19 @@ pub(super) fn encode(
         ),
         Entry::Instructions(files) => serde_json::to_writer(&mut *line, &Files { files }),
         Entry::Compaction(checkpoint) => serde_json::to_writer(&mut *line, checkpoint),
+        Entry::Usage(spent) => serde_json::to_writer(
+            &mut *line,
+            &SpentOut {
+                purpose: &spent.purpose,
+                provider: &spent.provider,
+                model: &spent.model,
+                usage: spent.usage.as_ref(),
+                cost: spent.cost.map(|picodollars| CostOut {
+                    usd: picodollars as f64 / PICODOLLARS,
+                    source: "estimate",
+                }),
+            },
+        ),
         Entry::Commit => serde_json::to_writer(&mut *line, &Empty {}),
     }
     .map_err(std::io::Error::from)?;
@@ -375,6 +448,7 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
         "compaction" => {
             Body::Compaction(serde_json::from_value(envelope.body).map_err(|_| malformed)?)
         }
+        "usage" => Body::Usage(spent_in(envelope.body).ok_or(malformed)?),
         "commit" => Body::Commit,
         _ => Body::Unknown {
             kind: envelope.kind,

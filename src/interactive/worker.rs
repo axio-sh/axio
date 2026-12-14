@@ -19,6 +19,7 @@ use axio_core::{
 use axio_runtime::files::{Files, Preview};
 use axio_runtime::session::{Branch, Checkpoint, Point, Store, Writer};
 use axio_runtime::shell::Shell;
+use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Runtime};
 
 use super::Message;
@@ -67,17 +68,21 @@ pub(super) enum Update {
     Approval(Approval),
     /// A compaction ended: the done row's title, or why it did not happen.
     Compacted(Result<String, Uncompacted>),
-    /// The turn ended. `failure` says why, when it failed.
+    /// The turn ended. `failure` says why, when it failed, and `usage`
+    /// what its replies used and cost.
     Ended {
         outcome: Result<(), Stop>,
         failure: Option<String>,
+        usage: Option<String>,
     },
     /// Something failed outside a turn.
     Failure(String),
     /// The worker stopped, after its commands and the session closed.
+    /// `spent` is what the whole session used and cost.
     Closed {
         lingering: bool,
         failure: Option<String>,
+        spent: Option<String>,
     },
 }
 
@@ -153,6 +158,8 @@ pub(super) struct Worker {
     pub(super) tools: Tools,
     /// The built-in prompt and instruction files, sent with every turn.
     pub(super) instructions: String,
+    /// What every reply of the session used and cost, earlier runs too.
+    pub(super) spent: Totals,
 }
 
 /// The executor's state, kept across turns so the file ledger guards
@@ -174,9 +181,12 @@ impl Worker {
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
         let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
         for job in jobs {
-            let (outcome, failure) = match job {
+            let (outcome, failure, usage) = match job {
                 Job::Prompt { prompt, turn } => self.turn(prompt, turn, &declared),
-                Job::Compact { note, turn } => self.compact(&note, turn),
+                Job::Compact { note, turn } => {
+                    let (outcome, failure) = self.compact(&note, turn);
+                    (outcome, failure, None)
+                }
                 Job::Branch(index) => {
                     if let Err(error) = self.branch(index) {
                         let failure = format!("Could not record the session: {error}.");
@@ -185,7 +195,11 @@ impl Worker {
                     continue;
                 }
             };
-            self.tools.send(Update::Ended { outcome, failure });
+            self.tools.send(Update::Ended {
+                outcome,
+                failure,
+                usage,
+            });
         }
         let failure = self
             .session
@@ -193,15 +207,21 @@ impl Worker {
             .err()
             .map(|error| format!("Could not record the session: {error}."));
         let lingering = self.runtime.shutdown(ask::SHUTDOWN_GRACE).is_err();
-        self.tools.send(Update::Closed { lingering, failure });
+        self.tools.send(Update::Closed {
+            lingering,
+            failure,
+            spent: crate::usage::total(&self.spent),
+        });
     }
 
+    /// Runs one prompt and returns how it ended, why it failed and what
+    /// its replies used and cost.
     fn turn(
         &mut self,
         prompt: String,
         turn: Turn,
         declared: &[Tool],
-    ) -> (Result<(), Stop>, Option<String>) {
+    ) -> (Result<(), Stop>, Option<String>, Option<String>) {
         let parent = self.session.head();
         let seq = match self.session.prompt(&prompt) {
             Ok(seq) => seq,
@@ -210,6 +230,7 @@ impl Worker {
                 return (
                     Err(stop),
                     Some(format!("Could not record the session: {error}.")),
+                    None,
                 );
             }
         };
@@ -220,8 +241,10 @@ impl Worker {
             runtime,
             tools,
             instructions,
+            spent,
             ..
         } = self;
+        let mut replies = Totals::default();
         let out = tools.out.clone();
         let runtime = &*runtime;
         let mut problem = None;
@@ -237,7 +260,14 @@ impl Worker {
             },
             declared,
             STEP_LIMIT,
-            |request, stream| provider.step(runtime, request, stream),
+            |request, stream| {
+                provider.step(runtime, request, stream)?;
+                if let Some(reply) = provider.spent(usage::TURN) {
+                    recorder.borrow_mut().usage(&reply);
+                    replies.add(&reply);
+                }
+                Ok(())
+            },
             |batch| tools.answer(batch, runtime, &recorder),
             |event| {
                 if let Err(error) = recorder.borrow_mut().record(event) {
@@ -275,7 +305,8 @@ impl Worker {
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
-        (result.outcome, failure)
+        spent.merge(&replies);
+        (result.outcome, failure, crate::usage::line(&replies, spent))
     }
 
     /// Goes back to just before the prompt at `index` of the active branch.
@@ -313,6 +344,7 @@ impl Worker {
         let request = summary::request(entries, note);
         let provider = &mut self.provider;
         let runtime = &self.runtime;
+        let mut used: Option<Spent> = None;
         let result = turn.run_steps(
             Prompt {
                 instructions: summary::INSTRUCTIONS,
@@ -321,10 +353,19 @@ impl Worker {
             },
             &[],
             1,
-            |request, stream| provider.step(runtime, request, stream),
+            |request, stream| {
+                provider.step(runtime, request, stream)?;
+                used = provider.spent(usage::COMPACTION);
+                Ok(())
+            },
             |_| Err(Stop::Tool),
             |_| Ok(()),
         );
+        // A summary request costs the same whether or not it is kept.
+        if let Some(used) = &used {
+            self.session.usage(used);
+            self.spent.add(used);
+        }
         let reply = result.items.iter().rev().find_map(|item| match item {
             Item::Message { text } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
@@ -344,6 +385,8 @@ impl Worker {
                     ),
                     Err(stop) => Some(ask::stopped(stop, &self.provider)),
                 };
+                let recorded = self.record_usage();
+                let failure = failure.or(recorded);
                 return (outcome.and(Err(Stop::Provider)), failure);
             }
         };
@@ -362,7 +405,10 @@ impl Worker {
         // every later request.
         if after.tokens() >= before {
             self.tools.send(Update::Compacted(Err(Uncompacted::Larger)));
-            return (Ok(()), None);
+            return match self.record_usage() {
+                Some(failure) => (Err(Stop::Output), Some(failure)),
+                None => (Ok(()), None),
+            };
         }
         let checkpoint = Checkpoint {
             boundary,
@@ -396,15 +442,31 @@ impl Worker {
             checkpoint.before,
             checkpoint.after,
             started.elapsed(),
-            self.provider.usage().map(|usage| usage.total),
+            used.as_ref(),
         );
         self.tools.send(Update::Compacted(Ok(title)));
         (Ok(()), None)
     }
+
+    /// Commits a compaction's usage when no checkpoint does, and returns
+    /// the failure if it cannot be recorded.
+    fn record_usage(&mut self) -> Option<String> {
+        self.session
+            .commit()
+            .err()
+            .map(|error| format!("Could not record the session: {error}."))
+    }
 }
 
-/// The done row of a compaction.
-fn done(dropped: usize, before: u64, after: u64, elapsed: Duration, used: Option<u64>) -> String {
+/// The done row of a compaction, with what its summary request used and
+/// cost.
+fn done(
+    dropped: usize,
+    before: u64,
+    after: u64,
+    elapsed: Duration,
+    reply: Option<&Spent>,
+) -> String {
     let items = if dropped == 1 { "item" } else { "items" };
     let mut title = format!(
         "Compacted {dropped} {items} · ~{} → ~{} tokens · {:.1} s",
@@ -412,8 +474,14 @@ fn done(dropped: usize, before: u64, after: u64, elapsed: Duration, used: Option
         context::grouped(after),
         elapsed.as_secs_f64()
     );
-    if let Some(used) = used {
-        title.push_str(&format!(" · used {} tokens", context::grouped(used)));
+    if let Some(reply) = reply
+        && let Some(usage) = reply.usage
+    {
+        title.push_str(&format!(
+            " · used {} tokens · {}",
+            context::grouped(usage.total),
+            crate::usage::cost(reply.cost)
+        ));
     }
     title
 }

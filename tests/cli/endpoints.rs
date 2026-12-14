@@ -113,9 +113,13 @@ fn a_keyless_local_endpoint_edits_a_file_without_any_key() {
             "output_tokens": 101,
             "total_tokens": 1351,
             "cached_tokens": 730,
+            "cache_write_tokens": null,
             "reasoning_tokens": 0,
         })
     );
+    // An endpoint may serve any model, so what it costs is unknown.
+    assert_eq!(result["cost"], Value::Null);
+    assert_eq!(result["session_cost"], Value::Null);
     for step in 0..3 {
         let request = server.request();
         server.closed();
@@ -274,7 +278,7 @@ fn a_trusted_project_chooses_among_the_user_endpoints_but_cannot_add_one() {
     assert_eq!(
         error,
         "Ignored endpoints in .axio/project-settings.json: only your user settings may set \
-         this.\n"
+         this.\n12 tokens in · 6 out · cost unknown\n"
     );
     let (head, _) = request_parts(&server.request());
     assert!(head.starts_with("post /v1/chat/completions"), "{head}");

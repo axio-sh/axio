@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::server::{Reply, Server};
 use super::{
     ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE,
-    MODEL, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
+    MODEL, MODELS, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -182,13 +182,15 @@ impl Session {
     }
 
     /// A session whose model is served by the loopback server, with a
-    /// synthetic key, and these arguments.
+    /// synthetic key, the test catalogue's prices and these arguments.
     fn responses(workspace: &Workspace, server: &Server, args: &[&str]) -> Session {
         let url = server.url();
+        let models = super::usage::catalogue();
         let vars = [
             (MODEL, "fixture-model"),
             (DEV_KEY, KEY),
             (ENDPOINT, url.as_str()),
+            (MODELS, models.to_str().unwrap()),
         ];
         Session::launch(workspace, None, args, &vars)
     }
@@ -217,6 +219,7 @@ impl Session {
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
             .env_remove(DEV_KEY)
+            .env_remove(MODELS)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -471,6 +474,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
                 .env_remove(DEV_KEY)
+                .env_remove(MODELS)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)
@@ -852,17 +856,25 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
     let mut session = Session::responses(&workspace, &server, &[]);
     session.shows("Following the instructions in AGENTS.md");
     session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    // The turn's two replies at the test prices, per million tokens:
+    // 310 × 2 + 40 × 8 = 940, then, over the tier, 100 × 4 + 420 × 0.40
+    // + 9 × 12 = 676.
+    session.shows("830 tokens in (420 cached) · 49 out · ~$0.0016");
     session.idle();
     session.type_until(b"/compact keep the file names\r", "Compacted 3 items");
-    // The done row has the estimates before and after and the tokens the
-    // summary request used.
+    // The done row has the estimates before and after, and the tokens the
+    // summary request used and what they cost: 12 × 2 + 6 × 8 = 72.
     session.shows(" tokens · ");
-    session.shows("used 18 tokens");
+    session.shows("used 18 tokens · ~$0.0001");
     session.idle();
     session.type_until(b"Say hello\r", "Hello, world.");
+    // The session's total counts the compaction too.
+    session.shows("12 tokens in · 6 out · ~$0.0001 · session ~$0.0018");
     session.idle();
     session.send(b"\x04");
     assert!(session.exit().success());
+    session.shows("This session used 854 tokens in (420 cached) · 61 out · ~$0.0018");
+    session.shows("Resume this session with: axio --session ");
 
     let mut requests = Vec::new();
     for _ in 0..4 {
@@ -925,6 +937,12 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
         1
     );
     assert_eq!(kinds.iter().filter(|kind| **kind == "prompt").count(), 2);
+    let purposes: Vec<&str> = records
+        .iter()
+        .filter(|record| record["kind"] == "usage")
+        .map(|record| record["body"]["purpose"].as_str().unwrap())
+        .collect();
+    assert_eq!(purposes, ["turn", "turn", "compaction", "turn"]);
     let checkpoint = records
         .iter()
         .find(|record| record["kind"] == "compaction")

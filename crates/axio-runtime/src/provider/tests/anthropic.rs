@@ -36,12 +36,13 @@ fn ask(runtime: &Runtime, provider: &mut Messages) -> Ended {
     )
 }
 
-fn usage(input: u64, output: u64, cached: u64) -> Option<Usage> {
+fn usage(input: u64, output: u64, cached: u64, written: u64) -> Option<Usage> {
     Some(Usage {
         input,
         output,
         total: input + output,
         cached: Some(cached),
+        cache_write: Some(written),
     })
 }
 
@@ -112,7 +113,11 @@ fn runs_a_file_task_across_three_requests() {
     );
     assert_eq!(
         provider.usage(),
-        [usage(310, 40, 0), usage(420, 52, 310), usage(520, 9, 420)]
+        [
+            usage(310, 40, 0, 300),
+            usage(420, 52, 310, 100),
+            usage(520, 9, 420, 90)
+        ]
     );
 
     let mut requests = Vec::new();

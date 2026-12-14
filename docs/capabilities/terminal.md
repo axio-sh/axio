@@ -71,7 +71,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-060 | Terminal setup guidance |  | 12 | Planned |
 | TUI-061 | Stray input never answers a prompt | ✓ | 05 | Partially implemented |
 | TUI-062 | Plain mode for screen readers and logs |  | 05 | Partially implemented |
-| TUI-063 | Activity rows for auxiliary model calls |  | 08 | Planned |
+| TUI-063 | Activity rows for auxiliary model calls |  | 08 | Partially implemented |
 
 ## TUI-001 · Inline, scrollback-first interface
 
@@ -1132,7 +1132,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   resumes the same session, which shows its last prompt and answer but
   not the earlier turns (`tests/cli/interactive/resume.rs`
   `the_exit_line_resumes_the_session_without_reprinting_it`). The
-  summary of what changed since you left is partial (SES-048). · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+  summary of what changed since you left is partial (SES-048). Before
+  it, a session whose replies reported usage prints its total, such as
+  `This session used 854 tokens in (420 cached) · 61 out · ~$0.0018`
+  (`tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`). · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## TUI-050 · Terminal title
 
@@ -1391,4 +1395,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      row for each, with tokens and cost.
   2. The status line cost equals the sum of all rows.
 - **Verification.** Scripted provider fixture; replay.
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline)
+- **Stage.** 08 · **Status.** Partially implemented: compaction, the
+  only auxiliary request so far, ends in a row with its time, tokens and
+  estimated cost, such as `Compacted 3 items · ~4,210 → ~1,050 tokens ·
+  2.1 s · used 3,900 tokens · ~$0.0083`, and the session total counts
+  it. The row does not name the model. Titles do not exist yet, and the
+  status line (TUI-045) is not built, so the session total shows in a
+  turn's usage line and on exit instead. Evidence: `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline),
+  [Interactive session](../architecture.md#interactive-session)

@@ -85,6 +85,17 @@ names, such as `AXIO_DIR`, may change before the first release.
   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another endpoint's key. A
   project's settings can choose among these models but never define an
   endpoint ([#46](https://github.com/axio-sh/axio/pull/46)).
+- Token usage and an estimated cost for each turn: a line after the
+  turn in the interactive session and on `axio ask`'s stderr, and the
+  interactive session's total on exit. JSON events gain `step.usage`
+  for each reply and `cost`, `session_usage` and `session_cost` in the
+  result, and `usage` gains `cache_write_tokens`. Estimates use a
+  catalogue of OpenAI and Anthropic models bundled with Axio, with each
+  model's context window, limits and prices and the official page and
+  date each was checked. A cost Axio cannot estimate, such as for an endpoint's
+  model, is unknown rather than zero. Session logs record each reply's
+  usage, so totals survive resume and compaction
+  ([#49](https://github.com/axio-sh/axio/pull/49)).
 
 ### Removed
 

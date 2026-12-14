@@ -10,6 +10,7 @@ mod provider;
 mod session;
 mod settings;
 mod stdio;
+mod usage;
 
 const HELP: &str = "Axio
 

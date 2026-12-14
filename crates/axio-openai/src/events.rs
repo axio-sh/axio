@@ -97,6 +97,8 @@ struct Tokens {
 #[derive(Deserialize)]
 struct InputDetails {
     cached_tokens: Option<u64>,
+    #[serde(default)]
+    cache_write_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -110,11 +112,22 @@ impl Tokens {
             input: self.input_tokens,
             output: self.output_tokens,
             total: self.total_tokens,
-            cached: self.input_tokens_details.and_then(|d| d.cached_tokens),
+            cached: self
+                .input_tokens_details
+                .as_ref()
+                .and_then(|d| d.cached_tokens),
+            cache_write: self
+                .input_tokens_details
+                .as_ref()
+                .and_then(|d| d.cache_write_tokens),
             reasoning: self.output_tokens_details.and_then(|d| d.reasoning_tokens),
         };
+        let cache = usage
+            .cached
+            .unwrap_or(0)
+            .checked_add(usage.cache_write.unwrap_or(0));
         if usage.input.checked_add(usage.output) != Some(usage.total)
-            || usage.cached.is_some_and(|n| n > usage.input)
+            || cache.is_none_or(|n| n > usage.input)
             || usage.reasoning.is_some_and(|n| n > usage.output)
         {
             return Err(Error::Protocol);

@@ -11,6 +11,7 @@ use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
 use super::{Body, Log, Record};
 use crate::files::{self, Digest, Seen};
+use crate::usage::Totals;
 
 /// What the model is told about a call whose result the log lacks.
 pub const SETTLED: &str = "Axio stopped while this call was running, so its outcome is unknown \
@@ -79,6 +80,18 @@ impl Branch {
 }
 
 impl Log {
+    /// Usage and cost summed over every reply the log records, on every
+    /// branch: spending is not undone by going back.
+    pub fn spent(&self) -> Totals {
+        let mut totals = Totals::default();
+        for record in &self.records {
+            if let Body::Usage(spent) = &record.body {
+                totals.add(spent);
+            }
+        }
+        totals
+    }
+
     /// The active branch: the chain of parents from the last record.
     pub fn branch(&self) -> Branch {
         self.branch_from(self.records.len() as u64)
@@ -133,7 +146,7 @@ fn project(chain: &[&Record]) -> Branch {
                     .history
                     .compact(cut, record.seq, checkpoint.summary.clone());
             }
-            Body::Instructions(_) | Body::Commit => {}
+            Body::Instructions(_) | Body::Usage(_) | Body::Commit => {}
         }
     }
     branch.missing = close(&mut branch.history);

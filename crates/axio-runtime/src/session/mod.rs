@@ -40,6 +40,7 @@ pub(crate) mod storage;
 mod tests;
 
 use crate::files::Seen;
+use crate::usage::Spent;
 use format::Entry;
 pub use history::{Branch, Ending, Point, SETTLED};
 use storage::Access;
@@ -86,6 +87,10 @@ pub enum Body {
     Instructions(Vec<Listed>),
     /// Earlier prompts and items were compacted into a summary.
     Compaction(Checkpoint),
+    /// One reply of a model: its purpose, usage and estimated cost. It
+    /// belongs to the session, not the conversation: no branch rebuilds
+    /// it, and the session's totals count it on every branch.
+    Usage(Spent),
     /// Every earlier record was synced before anything after this one was
     /// written.
     Commit,
@@ -316,6 +321,8 @@ pub struct Writer {
     /// What file calls left the model knowing, by call id, to record with
     /// their `done` results.
     seen: Vec<(String, Seen)>,
+    /// Replies' usage, written after the items of their step.
+    spent: Vec<Spent>,
     /// The sequence numbers of the items written since the last prompt.
     items: Vec<u64>,
     line: Vec<u8>,
@@ -439,6 +446,7 @@ impl Store {
             failed: false,
             done: Vec::new(),
             seen: Vec::new(),
+            spent: Vec::new(),
             items: Vec::new(),
             line: Vec::new(),
         };
@@ -486,6 +494,7 @@ impl Store {
             failed: false,
             done: Vec::new(),
             seen: Vec::new(),
+            spent: Vec::new(),
             items: Vec::new(),
             line: Vec::new(),
         };
@@ -774,6 +783,13 @@ impl Writer {
         self.seen.push((call_id.to_owned(), seen.clone()));
     }
 
+    /// Notes one reply's usage, written after the items of its step at
+    /// the next durable point, or by [`Writer::commit`] for a reply
+    /// outside a turn, such as a compaction's.
+    pub fn usage(&mut self, spent: &Spent) {
+        self.spent.push(spent.clone());
+    }
+
     /// Appends a finished item and returns its sequence number. A `done`
     /// result records what [`Writer::seen`] noted for its call.
     pub fn item(&mut self, item: &Item) -> Result<u64, Error> {
@@ -823,6 +839,7 @@ impl Writer {
         if self.failed {
             return Err(Error::Failed);
         }
+        self.write_usage()?;
         if !self.pending {
             return Ok(());
         }
@@ -873,9 +890,17 @@ impl Writer {
         for (_, item) in std::mem::take(&mut self.done) {
             self.item(&item)?;
         }
+        self.write_usage()?;
         // A host notes a call before reporting its result, so any note
         // left belongs to a result that was not done.
         self.seen.clear();
+        Ok(())
+    }
+
+    fn write_usage(&mut self) -> Result<(), Error> {
+        for spent in std::mem::take(&mut self.spent) {
+            self.append(&Entry::Usage(&spent))?;
+        }
         Ok(())
     }
 }

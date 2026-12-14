@@ -90,6 +90,7 @@ fn usage(input: u64, output: u64, cached: u64, reasoning: u64) -> Usage {
         output,
         total: input + output,
         cached: Some(cached),
+        cache_write: None,
         reasoning: Some(reasoning),
     }
 }
