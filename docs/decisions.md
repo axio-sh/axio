@@ -26,7 +26,7 @@ evidence behind them.
 | 11 | [Extension tiers](#11--extension-tiers) | Decided | Stage 10 |
 | 12 | [Platform tiers](#12--platform-tiers) | Decided | Stages 05 and 07 |
 | 13 | [Linux TLS backend](#13--linux-tls-backend) | Chosen by measurement | Stage 03 on Linux |
-| 14 | [Repository visibility](#14--repository-visibility) | Decided | Stage 07 |
+| 14 | [Repository visibility](#14--repository-visibility) | Decided. Public since 14 December 2026 | Enforced merge conditions |
 | 15 | [Earlier executables](#15--earlier-executables) | Decided | Development now, Stage 12 |
 | 16 | [Agent Client Protocol version](#16--agent-client-protocol-version) | Decided | Stage 10 |
 | 17 | [Terminal text tables and test emulator](#17--terminal-text-tables-and-test-emulator) | Decided | Pull requests 9 and 10 |
@@ -223,9 +223,18 @@ Until then, the transport keeps the backend behind one module.
 
 ## 14 · Repository visibility
 
-**Decision.** The repository becomes public when Stage 07 is complete.
-Until then, maintainers check the merge conditions in
-[CONTRIBUTING](../CONTRIBUTING.md#merging) by hand.
+**Decision.** The repository is public. The owner made it public on
+14 December 2026 instead of waiting for Stage 07, so that hosted CI runs
+on every platform at no cost and `main` can enforce the merge conditions
+in [CONTRIBUTING](../CONTRIBUTING.md#merging).
+
+- **Ruleset on `main`:** changes arrive through a pull request with all
+  three platform checks passing, and merge by squash. Force-pushes and
+  deletion are refused, and nobody bypasses the ruleset.
+- **Outside contributors:** workflow runs for their pull requests wait
+  for a maintainer's approval.
+- **Security:** private vulnerability reporting is on, and so is secret
+  scanning with push protection.
 
 ## 15 · Earlier executables
 

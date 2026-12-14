@@ -1,8 +1,8 @@
 # Contributing to Axio
 
-We welcome contributions. While the repository is private, you need an
-invitation. Once it is public, outside contributors can use a fork and
-the same review process.
+We welcome contributions. Outside contributors work from a fork and
+follow the same review process. A maintainer approves the workflow runs
+for their pull requests before CI starts.
 
 ## Choosing a change
 
@@ -172,6 +172,8 @@ to authentication, data access, workflow permissions or publishing.
 3. Squash with the reviewed PR title. Check the resulting commit on
    `main` and its hosted results before removing the temporary branch.
 
-Maintainers verify these conditions manually while the private repository
-lacks enforced branch protection. Dependency updates follow the same
-process. Merging does not publish a release.
+A ruleset on `main` enforces part of this: every change arrives through
+a pull request, needs successful Linux, macOS and Windows checks and
+merges by squash, and force-pushes and deletion are refused. Maintainers
+check the rest by hand. Dependency updates follow the same process.
+Merging does not publish a release.

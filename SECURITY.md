@@ -1,10 +1,9 @@
 # Reporting a security or privacy problem
 
-Please contact an Axio maintainer privately before posting details. If
-GitHub offers **Report a vulnerability** under the repository's **Security**
-tab, use it. Otherwise use an existing private channel with the maintainer
-who invited you. If you need a contact, ask for one without describing
-the problem publicly.
+Please report it privately before posting details, with **Report a
+vulnerability** under the repository's **Security** tab. If you cannot
+use it, ask a maintainer for a private contact without describing the
+problem publicly.
 
 Include the affected commit or version, platform, expected behaviour and
 impact. Use a minimal example with invented data. Keep credentials, real

@@ -47,7 +47,7 @@ using Rust 1.98.1 (48a229cea), release builds and locked inputs. Both jobs
 queued for 2 s on attempt 1. Windows ran for 165 s, macOS for 22 s.
 Ordinary checks were skipped on this manual dispatch. No sample was rejected
 and the fixture temporary directories were empty. The experimental code
-stays off main. To reproduce on the private repository's hosted runners,
+stays off main. To reproduce on the repository's hosted runners,
 verify the branch still names this commit before dispatch.
 
 ```sh
