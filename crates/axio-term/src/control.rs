@@ -116,7 +116,7 @@ pub struct Control {
     warned: Option<Instant>,
     /// When Esc last stopped a tool.
     escaped: Option<Instant>,
-    /// When a key last went to the draft.
+    /// When a key last went to a draft that is still in the editor.
     typed: Option<Instant>,
     /// Whether keys typed around the open prompt went to the draft.
     guarded: bool,
@@ -260,6 +260,8 @@ impl Control {
                 return;
             }
             let draft = self.editor.take();
+            // Keys that went out with the draft are not stray.
+            self.typed = None;
             out.push(match (busy, key == ALT_ENTER) {
                 (false, _) => Command::Submit(draft),
                 (true, false) => Command::Steer(draft),
