@@ -235,12 +235,35 @@ documentation, each `check (…)` job runs on Linux under its usual name.
 It checks privacy, runs the CI scripts' tests and lists in its job
 summary the files and every step it skipped, with the reason. Anything
 else, including an empty diff or any doubt or error, runs full CI.
-Pushes to `main` always run full CI, which catches a change classified
-wrongly once it merges. A test in
+`main` checks a documentation-only change in full once it merges, on
+the push or in the nightly run, which catches a change classified
+wrongly. A test in
 [test_changes.py](.github/ci/test_changes.py) fails if a Rust or Python
 source starts reading Markdown. An approval label on a
 documentation-only PR repeats these checks, since nothing was measured
 for it to approve.
+
+A push to `main` reuses full platform evidence instead of rebuilding
+when Git and the Actions API show that its tree already passed full CI
+([decision 24](docs/decisions.md#24--equivalent-runs-on-main)). The
+`classify` job looks for the last full run of the pull request that
+merged as the commit, or of an earlier commit on `main` with a
+byte-identical tree. A push whose every change since the nearest earlier
+commit with such a run is documentation, by the rules above, reuses that
+commit's run instead. Its summary says so and never calls it evidence
+for the push's own tree, and a later push compares with that commit, not
+with the push. Only a run of this repository's `ci.yml` whose three
+`check (…)` jobs ran in full on their own hosted runners and passed
+every step counts. Documentation-only checks, approval-label
+rejudgements and runs that reused evidence never do, and a push that
+changes anything under `.github/` never reuses. Each `check (…)` job
+still starts on its own platform and skips the build and tests only if
+its runner image is the one the evidence recorded. Linux still checks
+privacy and the CI scripts. Any doubt or error runs full CI, and each
+run's summary says which case applied and why. A nightly run verifies
+`main`'s head in full unless the head has a full run of its own.
+[evidence.py](.github/ci/evidence.py) holds the rules, and its tests
+cover them.
 
 Live provider runs are [live checks](#live-checks): a maintainer starts
 them by hand from their own terminal, within the owner's monthly

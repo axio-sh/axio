@@ -5,8 +5,9 @@ merge commit with its first parent, the base, in Git. When every added,
 modified or deleted file is documentation, each `check (…)` job runs on
 Linux, checks privacy and runs these scripts' tests, and `report` says in
 its job summary what it skipped and why. Anything else, including any
-doubt or error, runs full CI. Pushes to main always run full CI, which
-also catches a change this classified wrongly once it merges.
+doubt or error, runs full CI. Main checks the change in full once it
+merges, on the push or in the nightly run, which catches a change this
+classified wrongly.
 
 Documentation is a regular Markdown file that nothing built, tested or
 run in CI reads. `markdown_reads` finds a Rust or Python source that
@@ -61,14 +62,16 @@ SKIPPED = {
     "Upload results for approval labels":
         "No `gate-{os}` artifact is saved. An approval label repeats these checks instead.",
     "Measure offline baselines": "Runs only on a manual run given a baseline commit.",
+    "Compare with platform evidence": "Runs only on a push to `main`.",
 }
 # Lists longer than this end with a count, to keep the summary small.
 LISTED = 300
 
 MARKDOWN = re.compile(r"\.md\b", re.IGNORECASE)
 INCLUDE = re.compile(r"\b(include(?:_str|_bytes)?)\s*!\s*[(\[{]")
-# The classifier and its tests name Markdown files without reading them.
-CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py"}
+# The classifier and the tests that give it file names name Markdown files
+# without reading them.
+CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py", ".github/ci/test_evidence.py"}
 
 
 def parse(raw):
@@ -228,7 +231,8 @@ def render(env, base, changes):
         f"### Documentation-only change · check ({matrix_os})", "",
         f"Every changed file is documentation, so this job ran {where} and built, linted "
         f"and tested nothing. It checked repository privacy and ran the CI scripts' tests: "
-        f"{outcome}. Pushes to `main` still run full CI on every platform.", "",
+        f"{outcome}. `main` still checks it in full on every platform, on the push or in "
+        "the nightly run.", "",
     ]
     if env.get("GATE_ONLY") == "true":
         event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
