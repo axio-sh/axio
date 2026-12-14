@@ -69,3 +69,15 @@ names, such as `AXIO_DIR`, may change before the first release.
 - The temporary `axio demo` command, which counted the bytes and words
   of one line of stdin offline. `axio ask` reads a prompt from stdin
   with the same limits and refusals ([#41](https://github.com/axio-sh/axio/pull/41)).
+
+### Fixed
+
+- A trusted folder's decision now covers the shared
+  `.axio/project-settings.json` it was made for. When that file changes
+  what it would apply, `axio` asks again and `axio ask` leaves the
+  settings off until you do. A decision recorded before this change is
+  asked about once more. No trust is used, with a notice saying why,
+  from a trust record that cannot be read, or on Unix from a record or
+  data folder that other users can change, or when `HOME` is unset.
+  Sessions are refused from such a data folder too
+  ([#43](https://github.com/axio-sh/axio/pull/43)).

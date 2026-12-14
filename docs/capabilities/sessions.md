@@ -177,8 +177,12 @@ Compaction content and the model's view of history are shared with
 - **Stage.** 06 · **Status.** Partially implemented: statements 1 and 2
   hold on Unix. On Windows, symbolic links and other reparse points are
   refused, and files inherit the owner-only access of the local
-  application data directory; statement 3 is not yet tested. Evidence:
-  `crates/axio-runtime/src/session/tests.rs` (`storage_is_private_and_refuses_symbolic_links`).
+  application data directory; statement 3 is not yet tested. On Unix,
+  the default store is also refused when its data folder or sessions
+  folder belongs to another user or is writable by group or others.
+  Evidence: `crates/axio-runtime/src/session/tests.rs`
+  (`storage_is_private_and_refuses_symbolic_links`,
+  `the_store_is_refused_in_a_data_folder_that_others_can_write`).
   · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-005 · Large bodies stored as blobs

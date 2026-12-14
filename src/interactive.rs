@@ -52,7 +52,7 @@ use axio_term::{
 
 use crate::provider::{self, Provider};
 use crate::session::{self, Choice, Found, Opened};
-use crate::settings::Loaded;
+use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod wording;
@@ -279,7 +279,7 @@ fn setup(
             return Err((2, format!("{error}.")));
         }
         Err(error) => {
-            return Err((1, format!("Could not find a folder for sessions: {error}.")));
+            return Err((1, format!("Could not use a folder for sessions: {error}.")));
         }
     };
     let files = Files::new(&start.workspace)
@@ -643,6 +643,15 @@ impl Session {
         if let Some(folder) = &loaded.found.folder {
             rows.push((folder.display().to_string(), Shade::Path));
         }
+        let again = match loaded.standing {
+            Standing::Changed => Some("These settings changed since you last answered."),
+            Standing::Unknown => Some(
+                "Your earlier answer did not record which settings it covered, so Axio asks \
+                 once more.",
+            ),
+            _ => None,
+        };
+        rows.extend(again.map(|line| (line.to_owned(), Shade::Note)));
         for file in loaded
             .found
             .project
@@ -656,7 +665,8 @@ impl Session {
         }
         rows.push((
             "A project can choose the model, and with it the provider and API key, and add \
-             ask and deny rules. The answer is kept for this folder."
+             ask and deny rules. The answer is kept for this folder until its shared settings \
+             change."
                 .into(),
             Shade::Note,
         ));
@@ -686,12 +696,14 @@ impl Session {
         };
         let trusted = answer == Answer::Yes;
         let saved = match (&loaded.trust, &loaded.found.folder) {
-            (Some(trust), Some(folder)) => trust.set(folder, trusted).map_err(|error| {
-                format!(
-                    "Could not save the answer in {}: {error}",
-                    trust.path().display()
-                )
-            }),
+            (Some(trust), Some(folder)) => {
+                trust.set(folder, trusted, &loaded.digest).map_err(|error| {
+                    format!(
+                        "Could not save the answer in {}: {error}",
+                        trust.path().display()
+                    )
+                })
+            }
             _ => Err("Could not save the answer: there is no data folder".into()),
         };
         if let Err(problem) = &saved {

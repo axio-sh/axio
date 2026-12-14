@@ -12,7 +12,8 @@
 //! project may set: none that could widen what Axio may do or change the
 //! user's own instructions. A project's
 //! files apply only once the user trusts its folder, and [`Trust`] keeps
-//! those decisions in the data folder, outside every repository. The file
+//! those decisions in the data folder, outside every repository, each with
+//! the [`Found::digest`] of the shared file it was made for. The file
 //! names are working names.
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use std::path::{Component, Path};
 
 use axio_core::permission::{Decision, Rule};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 use crate::instructions::Limits;
 use crate::places::Places;
@@ -32,7 +34,7 @@ use crate::{files, shell};
 mod tests;
 mod trust;
 
-pub use trust::{TRUST_FILE, Trust};
+pub use trust::{Recorded, TRUST_FILE, Trust};
 
 /// The user's settings, in the configuration folder.
 pub const USER_FILE: &str = "user-settings.json";
@@ -567,6 +569,31 @@ impl Found {
                 .flat_map(|file| file.entries.iter().cloned())
                 .chain(more),
         )
+    }
+
+    /// The digest of what the project's shared file would apply: each
+    /// value it sets that a project may set, in order. A trust decision
+    /// records it and holds only while it is unchanged. The local file is
+    /// the user's own and is left out; ignored keys, layout and order of
+    /// keys within the file do not count, and no shared file counts as an
+    /// empty one.
+    pub fn digest(&self) -> String {
+        let shared: Vec<(&str, &Value)> = self
+            .project
+            .iter()
+            .filter(|file| file.layer == Layer::Project)
+            .flat_map(|file| &file.entries)
+            .map(|entry| (entry.key, &entry.value))
+            .collect();
+        let text = serde_json::to_vec(&shared).expect("settings serialize");
+        let mut hash = Sha256::new();
+        hash.update(b"axio project settings 1\n");
+        hash.update(&text);
+        let mut digest = String::from("sha256:");
+        for byte in hash.finalize() {
+            digest.push_str(&format!("{byte:02x}"));
+        }
+        digest
     }
 
     /// What trusting the folder would apply: every value its files set

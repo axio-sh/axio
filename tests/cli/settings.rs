@@ -5,6 +5,8 @@
 use std::fs;
 use std::process::Output;
 
+use axio_runtime::places::Places;
+use axio_runtime::settings::{Found, Trust};
 use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
@@ -13,9 +15,24 @@ use super::{
     responses_command, result, start, text,
 };
 
-/// Records a decision for the workspace's folder, as the interactive
-/// session does when the user answers.
+/// Records a decision for the workspace's folder and its current shared
+/// settings, as the interactive session does when the user answers.
 fn decide(workspace: &Workspace, trusted: bool) {
+    let folder = fs::canonicalize(workspace.work()).unwrap();
+    let places = Places {
+        home: Some(workspace.0.clone()),
+        config: Some(workspace.data()),
+        data: Some(workspace.data()),
+    };
+    let digest = Found::find(&folder, &places).digest();
+    Trust::new(&workspace.data())
+        .set(&folder, trusted, &digest)
+        .unwrap();
+}
+
+/// Records a decision as an earlier version did, without the settings it
+/// covered.
+fn decide_without_digest(workspace: &Workspace, trusted: bool) {
     let folder = fs::canonicalize(workspace.work()).unwrap();
     let record = json!({
         "format": 1,
@@ -313,4 +330,200 @@ fn a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on() {
     assert_eq!(settings["notices"], json!(lines));
     assert_eq!(settings["trusted"], Value::Null);
     assert_eq!(settings["not_applied"], json!([]));
+}
+
+/// A task in the workspace whose edit and command a project's rules can
+/// deny, and how each was decided.
+fn denied(workspace: &Workspace, command: &mut std::process::Command) -> (Output, Vec<String>) {
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = run(command);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let decisions = result(&events(&output))["refusals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|refusal| format!("{} {}", refusal["tool"], refusal["decision"]))
+        .collect();
+    (output, decisions)
+}
+
+fn task(workspace: &Workspace) -> std::process::Command {
+    ask_command(
+        workspace,
+        Some(&fixture("task.json")),
+        &["--json", "Finish the notes"],
+    )
+}
+
+const ASKED: [&str; 2] = [r#""edit_file" "ask""#, r#""shell" "ask""#];
+const DENIED: [&str; 2] = [r#""edit_file" "deny""#, r#""shell" "ask""#];
+
+/// The notices of a run on stderr, without its refusals.
+fn notices(output: &Output) -> Vec<String> {
+    text(&output.stderr)
+        .lines()
+        .filter(|line| !line.starts_with("Refused"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn changed_shared_settings_are_left_off_until_the_folder_is_trusted_again() {
+    let workspace = Workspace::new();
+    let shared = "work/.axio/project-settings.json";
+    workspace.put(shared, r#"{"permissions": {"deny": ["edit_file"]}}"#);
+    decide(&workspace, true);
+    let (output, decisions) = denied(&workspace, &mut task(&workspace));
+    assert_eq!(decisions, DENIED);
+    assert!(notices(&output).is_empty(), "{:?}", notices(&output));
+    let record = workspace.get("data/trusted-folders.json");
+
+    // A pull changes what the shared file would apply.
+    workspace.put(shared, r#"{"permissions": {"deny": ["shell"]}}"#);
+    let (output, decisions) = denied(&workspace, &mut task(&workspace));
+    assert_eq!(decisions, ASKED);
+    let notices = notices(&output);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("permissions.deny from .axio/project-settings.json")
+            && notices[0].contains("changed since")
+            && notices[0].contains("Run axio here to review them"),
+        "{notices:?}"
+    );
+    let listed = events(&output);
+    let event = settings_event(&listed);
+    assert_eq!(event["trusted"], false);
+    assert_eq!(event["not_applied"][0]["value"], "shell");
+    // A headless run changes no decision.
+    assert_eq!(workspace.get("data/trusted-folders.json"), record);
+
+    // Trusted again for the new content, it applies.
+    decide(&workspace, true);
+    let (_, decisions) = denied(&workspace, &mut task(&workspace));
+    assert_eq!(decisions, [r#""edit_file" "ask""#, r#""shell" "deny""#]);
+    // Local overrides are the user's own, so changing them asks nothing.
+    workspace.put(
+        "work/.axio/local-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    let (output, decisions) = denied(&workspace, &mut task(&workspace));
+    assert_eq!(decisions, [r#""edit_file" "deny""#, r#""shell" "deny""#]);
+    assert_eq!(settings_event(&events(&output))["trusted"], true);
+}
+
+#[test]
+fn a_decision_recorded_without_its_settings_is_not_honoured() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    for trusted in [true, false] {
+        decide_without_digest(&workspace, trusted);
+        let record = workspace.get("data/trusted-folders.json");
+        let (output, decisions) = denied(&workspace, &mut task(&workspace));
+        assert_eq!(decisions, ASKED);
+        let notices = notices(&output);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("permissions.deny from .axio/project-settings.json")
+                && notices[0].contains("Run axio here to review them"),
+            "{notices:?}"
+        );
+        assert_eq!(workspace.get("data/trusted-folders.json"), record);
+    }
+}
+
+#[test]
+fn an_unusable_trust_record_leaves_the_folder_untrusted_with_a_notice() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    for record in ["{\"folders\": ", "[]", "{\"folders\": 1}"] {
+        workspace.put("data/trusted-folders.json", record);
+        let (output, decisions) = denied(&workspace, &mut task(&workspace));
+        assert_eq!(decisions, ASKED, "{record}");
+        let notices = notices(&output);
+        assert_eq!(notices.len(), 2, "{record}: {notices:?}");
+        assert!(
+            notices[0].contains("Could not use the trust decisions:")
+                && notices[0].contains("trusted-folders.json")
+                && notices[0].contains("counts as untrusted"),
+            "{record}: {notices:?}"
+        );
+        assert!(notices[1].contains("permissions.deny"), "{notices:?}");
+        // The record is reported, never replaced.
+        assert_eq!(workspace.get("data/trusted-folders.json"), record);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trust_record_others_can_write_is_not_honoured() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    decide(&workspace, true);
+    let record = workspace.data().join("trusted-folders.json");
+    let chmod = |path: &std::path::Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    chmod(&record, 0o666);
+    let (output, decisions) = denied(&workspace, &mut task(&workspace));
+    assert_eq!(decisions, ASKED);
+    let notices = notices(&output);
+    assert!(
+        notices[0].contains("writable by other users") && notices[0].contains("chmod"),
+        "{notices:?}"
+    );
+    chmod(&record, 0o600);
+
+    // A data folder others can write holds neither trust nor sessions.
+    chmod(&workspace.data(), 0o777);
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = run(&mut task(&workspace));
+    chmod(&workspace.data(), 0o700);
+    assert_eq!(output.status.code(), Some(1));
+    let error = text(&output.stderr);
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines.len(), 3, "{error}");
+    assert!(lines[0].contains("writable by other users"), "{error}");
+    assert!(
+        lines[2].contains("sessions") && lines[2].contains("writable by other users"),
+        "{error}"
+    );
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+}
+
+#[test]
+fn without_a_home_folder_no_trust_is_honoured() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"permissions": {"deny": ["edit_file"]}}"#,
+    );
+    decide(&workspace, true);
+    for empty in [false, true] {
+        let mut command = task(&workspace);
+        for name in ["HOME", "USERPROFILE"] {
+            match empty {
+                true => command.env(name, ""),
+                false => command.env_remove(name),
+            };
+        }
+        let (output, decisions) = denied(&workspace, &mut command);
+        assert_eq!(decisions, ASKED);
+        let notices = notices(&output);
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(
+            notices[0].contains("is not set") && notices[0].contains("home folder"),
+            "{notices:?}"
+        );
+        assert!(notices[1].contains("permissions.deny"), "{notices:?}");
+    }
 }

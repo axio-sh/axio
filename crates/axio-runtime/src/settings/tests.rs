@@ -1,11 +1,12 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axio_core::permission::{Action, Decision, Rules, Syntax, Target};
 use serde_json::json;
 
-use super::{Entry, File, Found, Layer, Settings, Trust, rule};
+use super::trust::{Interrupt, Stop};
+use super::{Entry, File, Found, Layer, Recorded, Settings, Trust, rule};
 use crate::instructions::Limits;
 use crate::places::Places;
 
@@ -631,6 +632,26 @@ fn files_are_named_as_people_read_them() {
 
 // ---- Trust ----------------------------------------------------------------
 
+const OLD: &str = "sha256:old";
+const NEW: &str = "sha256:new";
+
+fn recorded(trusted: bool, digest: &str) -> Option<Recorded> {
+    Some(Recorded {
+        trusted,
+        digest: Some(digest.into()),
+    })
+}
+
+/// The names in `dir`, sorted.
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn trust_is_recorded_per_folder_in_the_data_folder() {
     let scratch = Scratch::new();
@@ -639,35 +660,183 @@ fn trust_is_recorded_per_folder_in_the_data_folder() {
     let (one, two) = (scratch.work(), scratch.path("home"));
     assert_eq!(trust.get(&one).unwrap(), None);
     assert!(!scratch.path("data").exists(), "reading creates nothing");
-    trust.set(&one, true).unwrap();
-    trust.set(&two, false).unwrap();
-    assert_eq!(trust.get(&one).unwrap(), Some(true));
-    assert_eq!(trust.get(&two).unwrap(), Some(false));
+    trust.set(&one, true, OLD).unwrap();
+    trust.set(&two, false, NEW).unwrap();
+    assert_eq!(trust.get(&one).unwrap(), recorded(true, OLD));
+    assert_eq!(trust.get(&two).unwrap(), recorded(false, NEW));
     // A decision applies to its own folder only.
     assert_eq!(trust.get(&one.join("src")).unwrap(), None);
-    trust.set(&one, false).unwrap();
-    assert_eq!(trust.get(&one).unwrap(), Some(false));
+    trust.set(&one, false, NEW).unwrap();
+    assert_eq!(trust.get(&one).unwrap(), recorded(false, NEW));
     let record: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(trust.path()).unwrap()).unwrap();
     assert_eq!(record["format"], 1);
-    assert_eq!(record["folders"][one.to_str().unwrap()]["trusted"], false);
+    assert_eq!(
+        record["folders"][one.to_str().unwrap()],
+        json!({ "trusted": false, "digest": NEW })
+    );
     // Nothing is left beside the record but its lock.
-    let mut names: Vec<String> = fs::read_dir(scratch.path("data"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["trusted-folders.json", "trusted-folders.lock"]);
+    assert_eq!(
+        names(&scratch.path("data")),
+        ["trusted-folders.json", "trusted-folders.lock"]
+    );
+}
+
+#[test]
+fn a_decision_recorded_without_a_digest_is_read_as_one() {
+    let scratch = Scratch::new();
+    let folder = scratch.work();
+    let record = json!({
+        "format": 1,
+        "folders": { folder.to_str().unwrap(): { "trusted": true } },
+    });
+    scratch.put("data/trusted-folders.json", &record.to_string());
+    let trust = Trust::new(&scratch.path("data"));
+    assert_eq!(
+        trust.get(&folder).unwrap(),
+        Some(Recorded {
+            trusted: true,
+            digest: None
+        })
+    );
+}
+
+#[test]
+fn the_digest_covers_what_the_shared_file_would_apply() {
+    let scratch = Scratch::new();
+    let digest = |scratch: &Scratch| scratch.find().digest();
+    let shared = "home/work/.axio/project-settings.json";
+    scratch.put(
+        shared,
+        r#"{"model": "one", "permissions": {"deny": ["shell"]}}"#,
+    );
+    let first = digest(&scratch);
+    assert!(first.starts_with("sha256:"), "{first}");
+    assert_eq!(first.len(), "sha256:".len() + 64, "{first}");
+    // The same settings written differently are the same content.
+    scratch.put(
+        shared,
+        "{\n  \"permissions\": { \"deny\": [\"shell\"] },\n  \"model\": \"one\"\n}\n",
+    );
+    assert_eq!(digest(&scratch), first);
+    // A setting only the user may set is ignored, so it changes nothing.
+    scratch.put(
+        shared,
+        r#"{"model": "one", "permissions": {"deny": ["shell"], "allow": ["shell"]}}"#,
+    );
+    assert_eq!(digest(&scratch), first);
+    // Local overrides are the user's own, outside the shared file.
+    scratch.put("home/work/.axio/local-settings.json", r#"{"model": "two"}"#);
+    assert_eq!(digest(&scratch), first);
+    // Any change to what would apply is a new digest.
+    let mut seen = vec![first];
+    for text in [
+        r#"{"model": "two", "permissions": {"deny": ["shell"]}}"#,
+        r#"{"model": "one"}"#,
+        r#"{"model": "one", "permissions": {"ask": ["shell"]}}"#,
+        r#"{"model": "one", "permissions": {"deny": ["shell", "edit_file"]}}"#,
+        "{}",
+    ] {
+        scratch.put(shared, text);
+        let next = digest(&scratch);
+        assert!(!seen.contains(&next), "{text}");
+        seen.push(next);
+    }
+    // No shared file is the same as an empty one.
+    fs::remove_file(scratch.path(shared)).unwrap();
+    assert_eq!(&digest(&scratch), seen.last().unwrap());
 }
 
 #[test]
 fn a_trust_record_that_does_not_parse_is_refused_and_left_alone() {
+    let malformed: [&[u8]; 7] = [
+        b"{\"folders\": ",
+        b"",
+        b"[]",
+        b"{\"folders\": []}",
+        b"{\"folders\": {\"/w\": {\"trusted\": true}}, \"format\": ",
+        b"\xff\xfe not text",
+        b"null",
+    ];
+    for bytes in malformed {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("data")).unwrap();
+        fs::write(scratch.path("data/trusted-folders.json"), bytes).unwrap();
+        let trust = Trust::new(&scratch.path("data"));
+        let shown = String::from_utf8_lossy(bytes);
+        let error = trust.get(&scratch.work()).unwrap_err();
+        assert!(
+            error.to_string().contains("trusted-folders.json"),
+            "{shown}: {error}"
+        );
+        assert!(trust.set(&scratch.work(), true, NEW).is_err(), "{shown}");
+        assert_eq!(fs::read(trust.path()).unwrap(), bytes, "{shown}");
+        assert_eq!(
+            names(&scratch.path("data")),
+            ["trusted-folders.json", "trusted-folders.lock"],
+            "{shown}"
+        );
+    }
+    // A folder in the record's place is refused too.
     let scratch = Scratch::new();
-    scratch.put("data/trusted-folders.json", "{\"folders\": ");
+    fs::create_dir_all(scratch.path("data/trusted-folders.json")).unwrap();
     let trust = Trust::new(&scratch.path("data"));
     assert!(trust.get(&scratch.work()).is_err());
-    assert!(trust.set(&scratch.work(), true).is_err());
-    assert_eq!(fs::read_to_string(trust.path()).unwrap(), "{\"folders\": ");
+    assert!(trust.set(&scratch.work(), true, NEW).is_err());
+    assert!(scratch.path("data/trusted-folders.json").is_dir());
+}
+
+#[test]
+fn an_interrupted_write_leaves_the_old_or_the_new_record_and_no_temporary_file() {
+    let (one, two, three) = (
+        Path::new("/w/one"),
+        Path::new("/w/two"),
+        Path::new("/w/three"),
+    );
+    for stop in [Stop::Partial, Stop::Written, Stop::Renamed] {
+        for crash in [false, true] {
+            let scratch = Scratch::new();
+            let data = scratch.path("data");
+            let trust = Trust::new(&data);
+            trust.set(one, true, OLD).unwrap();
+            let old = fs::read(trust.path()).unwrap();
+            let interrupt = if crash {
+                Interrupt::Crash(stop)
+            } else {
+                Interrupt::Fail(stop)
+            };
+            let case = format!("{interrupt:?}");
+            assert!(
+                Trust::interrupted(&data, interrupt)
+                    .set(two, false, NEW)
+                    .is_err(),
+                "{case}"
+            );
+            // The old record, or the new one, whole.
+            assert_eq!(trust.get(one).unwrap(), recorded(true, OLD), "{case}");
+            match stop {
+                Stop::Partial | Stop::Written => {
+                    assert_eq!(fs::read(trust.path()).unwrap(), old, "{case}");
+                    assert_eq!(trust.get(two).unwrap(), None, "{case}");
+                }
+                Stop::Renamed => {
+                    assert_eq!(trust.get(two).unwrap(), recorded(false, NEW), "{case}")
+                }
+            }
+            let tidy = ["trusted-folders.json", "trusted-folders.lock"];
+            // A failed write removes its temporary file at once. A crash
+            // cannot, so the next writer does.
+            if !crash || matches!(stop, Stop::Renamed) {
+                assert_eq!(names(&data), tidy, "{case}");
+            } else {
+                assert_eq!(names(&data).len(), 3, "{case}");
+            }
+            trust.set(three, true, NEW).unwrap();
+            assert_eq!(names(&data), tidy, "{case}");
+            assert_eq!(trust.get(one).unwrap(), recorded(true, OLD), "{case}");
+            assert_eq!(trust.get(three).unwrap(), recorded(true, NEW), "{case}");
+        }
+    }
 }
 
 #[test]
@@ -679,12 +848,16 @@ fn concurrent_trust_decisions_all_persist() {
     std::thread::scope(|scope| {
         for folder in &folders {
             let data = scratch.path("data");
-            scope.spawn(move || Trust::new(&data).set(folder, true).unwrap());
+            scope.spawn(move || Trust::new(&data).set(folder, true, NEW).unwrap());
         }
     });
     let trust = Trust::new(&scratch.path("data"));
     for folder in &folders {
-        assert_eq!(trust.get(folder).unwrap(), Some(true), "{folder:?}");
+        assert_eq!(
+            trust.get(folder).unwrap(),
+            recorded(true, NEW),
+            "{folder:?}"
+        );
     }
 }
 
@@ -694,8 +867,57 @@ fn the_trust_record_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new();
     let trust = Trust::new(&scratch.path("data/nested"));
-    trust.set(&scratch.work(), true).unwrap();
+    trust.set(&scratch.work(), true, NEW).unwrap();
     let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&scratch.path("data/nested")), 0o700);
     assert_eq!(mode(trust.path()), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_is_refused_from_a_record_or_folder_that_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    let trust = Trust::new(&data);
+    trust.set(&scratch.work(), true, OLD).unwrap();
+    let chmod = |path: &std::path::Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for (path, mode) in [
+        (data.as_path(), 0o770),
+        (data.as_path(), 0o702),
+        (trust.path(), 0o620),
+        (trust.path(), 0o602),
+    ] {
+        chmod(path, mode);
+        let error = trust.get(&scratch.work()).unwrap_err();
+        let shown = error.to_string();
+        assert!(
+            shown.contains(&path.display().to_string()) && shown.contains("other users"),
+            "{mode:o}: {shown}"
+        );
+        let before = fs::read(trust.path()).unwrap();
+        assert!(trust.set(&scratch.work(), false, NEW).is_err(), "{mode:o}");
+        assert_eq!(fs::read(trust.path()).unwrap(), before, "{mode:o}");
+        chmod(&data, 0o700);
+        chmod(trust.path(), 0o600);
+    }
+    assert_eq!(trust.get(&scratch.work()).unwrap(), recorded(true, OLD));
+    // Read access for others does not let them change a decision.
+    chmod(&data, 0o755);
+    chmod(trust.path(), 0o644);
+    assert_eq!(trust.get(&scratch.work()).unwrap(), recorded(true, OLD));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_or_folder_of_another_user_is_refused() {
+    use crate::session::storage::exposed;
+    assert_eq!(exposed(0o700, 501, 501), None);
+    assert_eq!(exposed(0o644, 501, 501), None);
+    assert!(exposed(0o700, 0, 501).unwrap().contains("another user"));
+    assert!(exposed(0o600, 502, 501).unwrap().contains("another user"));
+    assert!(exposed(0o620, 501, 501).unwrap().contains("other users"));
+    assert!(exposed(0o702, 501, 501).unwrap().contains("other users"));
 }

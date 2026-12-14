@@ -1,7 +1,7 @@
 //! The settings a command runs with, and the trust a project folder needs
 //! before its settings apply. `axio ask` never asks: it lists a project's
 //! settings as not applied until the folder is trusted. The interactive
-//! session asks once per folder.
+//! session asks once per folder, and again when the shared settings change.
 
 use std::path::Path;
 
@@ -10,14 +10,30 @@ use axio_runtime::settings::{Entry, Found, Layer, Settings, Trust};
 
 use crate::provider::MODEL_VARIABLE;
 
+/// Where the project folder stands, read only when it has settings that
+/// wait for trust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Standing {
+    /// No decision is recorded.
+    Undecided,
+    /// The decision was made for other shared settings.
+    Changed,
+    /// The decision was recorded without the settings it covered.
+    Unknown,
+    Trusted,
+    Declined,
+    /// No decision can be used; a notice says why.
+    Unusable,
+}
+
 /// The settings files for the working directory, and its folder's trust.
 pub(crate) struct Loaded {
     pub(crate) found: Found,
     /// Where decisions are kept, when there is a data folder.
     pub(crate) trust: Option<Trust>,
-    /// The decision recorded for the project folder, read only when the
-    /// folder has settings that wait for it.
-    pub(crate) decision: Option<bool>,
+    pub(crate) standing: Standing,
+    /// The digest of the shared settings, which a decision records.
+    pub(crate) digest: String,
     /// One line for each problem with the files or the trust record.
     pub(crate) notices: Vec<String>,
     /// Values from the environment and flags.
@@ -30,18 +46,40 @@ pub(crate) fn load(workspace: &Path, places: &Places, flags: Vec<Entry>) -> Load
     let found = Found::find(workspace, places);
     let mut notices = found.notices();
     let trust = places.data.as_deref().map(Trust::new);
-    let mut decision = None;
-    if let (Some(trust), Some(folder)) = (&trust, &found.folder)
+    let digest = found.digest();
+    let mut standing = Standing::Undecided;
+    if let Some(folder) = &found.folder
         && found.waiting().next().is_some()
     {
-        match trust.get(folder) {
-            Ok(recorded) => decision = recorded,
-            Err(error) => notices.push(format!(
-                "Could not read the trust decisions in {}: {error}. This folder counts as \
-                 untrusted.",
-                trust.path().display()
-            )),
-        }
+        standing = match &trust {
+            // Without a home folder, the home folder could pass for a
+            // project, so no decision is used.
+            _ if places.home.is_none() => {
+                let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+                notices.push(format!(
+                    "{home} is not set, so Axio cannot tell a project from your home folder. No \
+                     folder's settings are trusted until it is set."
+                ));
+                Standing::Unusable
+            }
+            None => Standing::Undecided,
+            Some(trust) => match trust.get(folder) {
+                Ok(None) => Standing::Undecided,
+                Ok(Some(recorded)) => match recorded.digest {
+                    None => Standing::Unknown,
+                    Some(made) if made != digest => Standing::Changed,
+                    Some(_) if recorded.trusted => Standing::Trusted,
+                    Some(_) => Standing::Declined,
+                },
+                Err(error) => {
+                    notices.push(format!(
+                        "Could not use the trust decisions: {error}. This folder counts as \
+                         untrusted."
+                    ));
+                    Standing::Unusable
+                }
+            },
+        };
     }
     // The model variable is the environment's only setting so far.
     let mut more: Vec<Entry> = std::env::var_os(MODEL_VARIABLE)
@@ -53,7 +91,8 @@ pub(crate) fn load(workspace: &Path, places: &Places, flags: Vec<Entry>) -> Load
     Loaded {
         found,
         trust,
-        decision,
+        standing,
+        digest,
         notices,
         more,
     }
@@ -61,7 +100,7 @@ pub(crate) fn load(workspace: &Path, places: &Places, flags: Vec<Entry>) -> Load
 
 impl Loaded {
     pub(crate) fn trusted(&self) -> bool {
-        self.decision == Some(true)
+        self.standing == Standing::Trusted
     }
 
     /// The settings that apply, with the project's only when `trusted`.
@@ -69,9 +108,13 @@ impl Loaded {
         self.found.settings(trusted, self.more.iter().cloned())
     }
 
-    /// Whether the folder has settings that wait for a first answer.
+    /// Whether the folder has settings that wait for an answer: a first
+    /// one, or one for settings that changed.
     pub(crate) fn undecided(&self) -> bool {
-        self.decision.is_none() && self.found.waiting().next().is_some()
+        matches!(
+            self.standing,
+            Standing::Undecided | Standing::Changed | Standing::Unknown
+        ) && self.found.waiting().next().is_some()
     }
 
     /// One line naming the project settings that are not applied and why,
@@ -96,9 +139,18 @@ impl Loaded {
             .iter()
             .map(|(file, keys)| format!("{} from {file}", keys.join(", ")))
             .collect();
-        let why = match self.decision {
-            Some(false) => "you chose not to trust this folder",
-            _ => "this folder is not trusted yet. Run axio here to review them and decide",
+        const REVIEW: &str = "Run axio here to review them and decide";
+        let why = match self.standing {
+            Standing::Declined => "you chose not to trust this folder".into(),
+            Standing::Changed => format!("they changed since you last decided. {REVIEW}"),
+            Standing::Unknown => format!(
+                "your decision for this folder did not record which settings it covered. \
+                 {REVIEW}"
+            ),
+            Standing::Unusable => "no trust decision can be used here".into(),
+            Standing::Undecided | Standing::Trusted => {
+                format!("this folder is not trusted yet. {REVIEW}")
+            }
         };
         Some(format!(
             "Not applied: {}, because {why}.",

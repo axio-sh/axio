@@ -759,6 +759,42 @@ fn locate(pairs: &[(&str, &str)]) -> io::Result<PathBuf> {
     })
 }
 
+/// The store `AXIO_DIR` names, with the checks the CLI's store gets.
+#[cfg(unix)]
+fn located(dir: &Path) -> io::Result<Store> {
+    let dir = OsString::from(dir);
+    Store::located(&|name| (name == "AXIO_DIR").then(|| dir.clone()))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_store_is_refused_in_a_data_folder_that_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let data = scratch.0.join("data");
+    let chmod = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    // Nothing exists yet, so nothing is refused or created.
+    let store = located(&data).unwrap();
+    assert_eq!(store.dir(), data.join("sessions"));
+    assert!(!data.exists());
+    store.create("/w").unwrap();
+    assert!(located(&data).is_ok());
+    for path in [data.clone(), data.join("sessions")] {
+        chmod(&path, 0o770);
+        let error = located(&data).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            error.to_string().contains(&path.display().to_string())
+                && error.to_string().contains("other users"),
+            "{error}"
+        );
+        chmod(&path, 0o700);
+    }
+    assert!(located(&data).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn the_location_follows_the_override_then_the_platform_data_directory() {

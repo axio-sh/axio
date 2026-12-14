@@ -17,8 +17,8 @@ live is part of the open data-location decision under
 | CFG-006 | Settings validation with suggestions | ✓ | 04 | Partially implemented |
 | CFG-007 | Published settings schema |  | 12 | Planned |
 | CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
-| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Partially implemented |
-| CFG-010 | Settings file permission hardening |  | 09 | Planned |
+| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Implemented |
+| CFG-010 | Settings file permission hardening |  | 09 | Partially implemented |
 | CFG-011 | Experimental feature switches |  | 13 | Deferred |
 | CFG-012 | Settings stored per session |  | 06 | Planned |
 | CFG-013 | Additional workspace directories |  | 09 | Planned |
@@ -263,17 +263,23 @@ live is part of the open data-location decision under
   3. New files are 0600 in a 0700 directory on Unix.
   4. A file that does not parse is left untouched and reported.
 - **Verification.** Unit test
-- **Stage.** 07 · **Status.** Partially implemented: statements 1, 3 and
-  4 hold for the trust record, the only file Axio writes so far. Eight
-  writers, each with its own lock handle, record different folders at
-  once and every decision persists. The record is 0600 in a 0700
-  folder on Unix, and one that does not parse is left untouched and
-  reported. Writes go through a synced temporary file and a rename, but
-  no test interrupts one yet (statement 2). Settings and credential
-  writes are later work. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+- **Stage.** 07 · **Status.** Implemented for the trust record, the only
+  file Axio writes so far; settings and credential writes must meet the
+  same statements when they arrive. Eight writers, each with its own
+  lock handle, record different folders at once and every decision
+  persists. A write stopped after half the temporary file, after the
+  synced temporary file and after the rename leaves the old record or
+  the new one, whole. A failed write removes its temporary file, and the
+  next writer removes one a crash left. The record is 0600 in a 0700
+  folder on Unix, and one that does not parse, in seven malformed forms
+  and as a folder, is left untouched and reported, and the folder
+  counts as untrusted. Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `concurrent_trust_decisions_all_persist`,
+  `an_interrupted_write_leaves_the_old_or_the_new_record_and_no_temporary_file`,
   `the_trust_record_is_private` and
-  `a_trust_record_that_does_not_parse_is_refused_and_left_alone` ·
+  `a_trust_record_that_does_not_parse_is_refused_and_left_alone`;
+  `tests/cli/settings.rs`
+  `an_unusable_trust_record_leaves_the_folder_untrusted_with_a_notice` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-010 · Settings file permission hardening
@@ -291,7 +297,22 @@ live is part of the open data-location decision under
   2. A file Axio cannot correct has its permission and trust keys
      ignored, with a warning.
 - **Verification.** Unit test; manual check
-- **Stage.** 09 · **Status.** Planned · **Docs.** [Permissions and containment](../target-architecture.md#permissions-and-containment)
+- **Stage.** 09 · **Status.** Partially implemented: statement 2 holds
+  for trust decisions. On Unix, a trust record or data folder that
+  belongs to another user or is writable by group or others is not used:
+  the folder counts as untrusted, with a notice naming the path and the
+  `chmod` that fixes it, and the session store refuses the same data
+  folder. Axio does not yet correct the access itself (statement 1) or
+  check `user-settings.json`. Windows access control lists are not
+  checked. Evidence: `crates/axio-runtime/src/settings/tests.rs`
+  `trust_is_refused_from_a_record_or_folder_that_others_can_write` and
+  `a_file_or_folder_of_another_user_is_refused`;
+  `crates/axio-runtime/src/session/tests.rs`
+  `the_store_is_refused_in_a_data_folder_that_others_can_write`;
+  `tests/cli/settings.rs`
+  `a_trust_record_others_can_write_is_not_honoured` ·
+  **Docs.** [Settings and trust](../architecture.md#settings-and-trust),
+  [Permissions and containment](../target-architecture.md#permissions-and-containment)
 
 ## CFG-011 · Experimental feature switches
 
