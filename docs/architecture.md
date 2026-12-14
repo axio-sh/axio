@@ -1295,7 +1295,8 @@ compare the request's context use with the model's threshold, and
   on its own again. `axio ask` writes the same lines to stderr, or with
   `--json` the `compaction.started` and `compaction.completed` events
   ([below](#event-stream)). The summary request's usage counts toward
-  the turn and the session in both.
+  the turn and the session in both, and toward a
+  [live check](#live-checks)'s allowance and record.
 
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
@@ -2116,9 +2117,12 @@ bound, and the check refuses it. The check reads each `step.usage` event
 as it arrives and stops Axio once the replies' estimated costs reach the
 run's allowance A. Axio writes a reply's `step.usage` before it sends
 the next request, so when the check stops it, at most one more request
-is on its way. A run therefore costs less than A + 2W, for what it spent
-before the reply that reached A, that reply and the request after it,
-however many requests the turn sends. This holds while the check handles
+is on its way. That includes an
+[automatic compaction](#instructions-and-compaction)'s summary request,
+whose `step.usage`, with purpose `compaction`, comes before the request
+it shortens and counts like any reply. A run therefore costs less than
+A + 2W, for what it spent before the reply that reached A, that reply
+and the request after it, however many requests the turn sends. This holds while the check handles
 an event faster than a model can reply, which takes at least a network
 round trip. With the defaults, A is US$0.05 and the larger W, for
 `claude-haiku-5-5`, is about US$0.71, most of it the input bound of a
@@ -2130,7 +2134,10 @@ sum of its runs' worst cases is more than the month has left.
 run that may have been cut off mid-reply counts one more W, since a
 cut-off reply reports no usage: one the check stopped, one that ended
 without a `result` event, and one whose result stopped for a provider
-failure or an interruption. A run that never started its turn sent no
+failure or an interruption. A compaction whose summary request failed
+also counts W, toward the allowance as well: that request reports no
+usage, and the turn goes on without it, so nothing else would count it.
+An interrupted one ends the turn, which counts it as cut off. A run that never started its turn sent no
 request and costs nothing. Besides the allowance, the check stops a run
 after ten minutes and on Ctrl+C.
 
@@ -2164,7 +2171,13 @@ built `axio` then runs the task against loopback servers that replay the
 [Responses](#offline-responses-codec) and
 [Messages](#offline-messages-codec) fixtures as development endpoints,
 once to completion at the costs worked out by hand and once stopped at
-its allowance. CI runs them on all three platforms after the workspace
+its allowance. With a task file long enough to pass the compaction
+threshold of the test catalogue's model, it compacts before its second
+request and the record counts the summary request; a failed summary
+request counts at W while the task goes on; and a summary that reaches
+the allowance stops the run. The fake `axio` also checks that a
+summary's usage counts once and that an interrupted compaction counts
+once. CI runs them on all three platforms after the workspace
 tests; the test killed by a signal runs on Unix only.
 
 ## Verification
