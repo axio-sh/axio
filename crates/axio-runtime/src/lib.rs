@@ -46,6 +46,7 @@ pub mod files;
 pub mod instructions;
 mod lookup;
 mod mailbox;
+pub mod models;
 pub mod places;
 pub mod process;
 pub mod provider;
@@ -53,6 +54,7 @@ pub mod session;
 pub mod settings;
 pub mod shell;
 mod tls;
+pub mod usage;
 
 pub use cancel::Cancel;
 pub use error::{Error, Kind, Phase};

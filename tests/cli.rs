@@ -19,6 +19,8 @@ mod resume;
 mod scenario;
 #[path = "cli/settings.rs"]
 mod settings;
+#[path = "cli/usage.rs"]
+mod usage;
 
 /// A new child holds copies of this process's descriptors until it runs
 /// its program. Tests start children while holding this lock, so a test
@@ -187,6 +189,8 @@ const ANTHROPIC_ENDPOINT: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 /// The key a development endpoint receives.
 const DEV_KEY: &str = "AXIO_DEV_KEY";
+/// Development only: a model catalogue that replaces the bundled one.
+const MODELS: &str = "AXIO_DEV_MODELS";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
@@ -215,6 +219,7 @@ fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
         .env_remove(DEV_KEY)
+        .env_remove(MODELS)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -964,7 +969,11 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
         text(&output.stdout),
         "Editing notes.txt.\nnotes.txt now says two."
     );
-    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    // The bundled catalogue has no price for the fixture's model.
+    assert_eq!(
+        text(&output.stderr),
+        "1,250 tokens in (730 cached) · 101 out · cost unknown\n"
+    );
     for step in 0..3 {
         let (head, body) = request_parts(&server.request());
         server.closed();
@@ -1002,11 +1011,13 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(workspace.get("work/notes.txt"), "one\n");
     let error = text(&output.stderr);
-    assert_eq!(error.lines().count(), 1, "{error}");
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines.len(), 2, "{error}");
     assert!(
-        error.starts_with("Refused edit_file (call_edit): "),
+        lines[0].starts_with("Refused edit_file (call_edit): "),
         "{error}"
     );
+    assert!(lines[1].ends_with(" · cost unknown"), "{error}");
 }
 
 #[test]
@@ -1050,6 +1061,7 @@ fn the_json_result_names_the_model_and_sums_its_usage() {
             "output_tokens": 101,
             "total_tokens": 1351,
             "cached_tokens": 730,
+            "cache_write_tokens": null,
             "reasoning_tokens": 38,
         })
     );
@@ -1518,7 +1530,7 @@ fn an_anthropic_model_edits_a_file_through_the_messages_provider() {
     assert_eq!(result["model"], "fixture-model");
     assert_eq!(result["steps"], 3);
     assert_eq!(result["text"], "notes.txt now says two.");
-    // Input counts cache reads and writes; reads are also cached tokens.
+    // Input counts cache reads and writes; reads are cached tokens.
     assert_eq!(
         result["usage"],
         serde_json::json!({
@@ -1526,6 +1538,7 @@ fn an_anthropic_model_edits_a_file_through_the_messages_provider() {
             "output_tokens": 101,
             "total_tokens": 1351,
             "cached_tokens": 730,
+            "cache_write_tokens": 490,
             "reasoning_tokens": null,
         })
     );

@@ -12,14 +12,24 @@
 //! development endpoints that replace them, for tests and local
 //! development, take their key from [`DEV_KEY_VARIABLE`] alone, so no
 //! cloud key reaches a test server.
+//!
+//! A built-in provider's model is looked up in the model registry when it
+//! is chosen, so its prices are at hand for every reply. An endpoint from
+//! the user's settings has no registry entry: what its model costs is
+//! unknown, as it may be any model.
+
+use std::fs::File;
+use std::io::Read;
 
 use axio_core::{Request, Stop, Stream};
 use axio_runtime::Runtime;
+use axio_runtime::models::{self, Catalogue, Model};
 use axio_runtime::provider::anthropic::{self, Messages};
 use axio_runtime::provider::chat::Chat;
 use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses, check_endpoint};
 use axio_runtime::settings::{self, Endpoint, Layer, MODEL_LIMIT, Settings};
 use axio_runtime::shell::Environment;
+use axio_runtime::usage::{Spent, Usage};
 
 mod script;
 
@@ -35,6 +45,9 @@ const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 /// Holds the key for a development endpoint, which never receives a cloud
 /// provider's key. A working name.
 const DEV_KEY_VARIABLE: &str = "AXIO_DEV_KEY";
+/// Names a model catalogue that replaces the bundled one, for tests and
+/// development. A working name.
+const MODELS_VARIABLE: &str = "AXIO_DEV_MODELS";
 
 /// The model id prefix that selects Anthropic Messages.
 const ANTHROPIC: &str = "anthropic:";
@@ -59,11 +72,14 @@ pub(crate) enum Provider {
         model: String,
         /// The variable the key came from.
         variable: &'static str,
+        /// The model's registry entry, if it has one.
+        known: Option<Model>,
     },
     Messages {
         provider: Messages,
         model: String,
         variable: &'static str,
+        known: Option<Model>,
     },
     Chat {
         provider: Chat,
@@ -73,17 +89,6 @@ pub(crate) enum Provider {
         /// The variable the key came from, if the endpoint has one.
         variable: Option<String>,
     },
-}
-
-/// Token counts summed over the replies of the latest turn that reported
-/// usage. Cached and reasoning tokens are subsets of input and output.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Usage {
-    pub(crate) input: u64,
-    pub(crate) output: u64,
-    pub(crate) total: u64,
-    pub(crate) cached: Option<u64>,
-    pub(crate) reasoning: Option<u64>,
 }
 
 /// The provider for a turn, for the model setting that applies, from the
@@ -126,6 +131,7 @@ pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
                 .map_err(|failure| format!("Invalid {ANTHROPIC_ENDPOINT_VARIABLE}: {failure}."))?;
         }
         return Ok(Provider::Messages {
+            known: lookup(PROVIDER_ANTHROPIC, &model)?,
             provider,
             model,
             variable,
@@ -146,11 +152,40 @@ pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
             .map_err(|failure| format!("Invalid {ENDPOINT_VARIABLE}: {failure}."))?;
     }
     Ok(Provider::Responses {
+        known: lookup(PROVIDER_OPENAI, &model)?,
         provider,
         model,
         variable,
     })
 }
+
+/// The registry entry for `id` of a built-in provider. The registry is
+/// the bundled catalogue unless [`MODELS_VARIABLE`] names another, which
+/// must be one this version can read.
+fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
+    let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
+        let catalogue = models::bundled()
+            .map_err(|error| format!("The bundled model catalogue is invalid: {error}."))?;
+        return Ok(catalogue.find(provider, id).cloned());
+    };
+    let invalid =
+        |problem: String| format!("{MODELS_VARIABLE} must name a model catalogue, but {problem}.");
+    let file =
+        File::open(&path).map_err(|error| invalid(format!("it could not be opened ({error})")))?;
+    let mut text = String::new();
+    file.take(CATALOGUE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| invalid(format!("it could not be read ({error})")))?;
+    if text.len() as u64 > CATALOGUE_LIMIT {
+        return Err(invalid("it is over 1 MiB".into()));
+    }
+    let catalogue = Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))?;
+    Ok(catalogue.find(provider, id).cloned())
+}
+
+const CATALOGUE_LIMIT: u64 = 1 << 20;
+const PROVIDER_OPENAI: &str = "openai";
+const PROVIDER_ANTHROPIC: &str = "anthropic";
 
 /// The key for a built-in provider, the variable it came from and the
 /// development endpoint, if one is set. With a development endpoint, which
@@ -231,10 +266,12 @@ impl Provider {
                 provider,
                 model,
                 variable,
+                known,
             } => Provider::Responses {
                 provider: provider.cache_key(id),
                 model,
                 variable,
+                known,
             },
             // The Messages and Chat Completions APIs have no cache key;
             // a cache follows the request prefix alone.
@@ -275,8 +312,8 @@ impl Provider {
     pub(crate) fn name(&self) -> &str {
         match self {
             Provider::Script { .. } => "script",
-            Provider::Responses { .. } => "openai",
-            Provider::Messages { .. } => "anthropic",
+            Provider::Responses { .. } => PROVIDER_OPENAI,
+            Provider::Messages { .. } => PROVIDER_ANTHROPIC,
             Provider::Chat { endpoint, .. } => endpoint,
         }
     }
@@ -290,38 +327,41 @@ impl Provider {
         }
     }
 
-    /// Usage of the latest turn, or `None` when no reply reported any.
-    pub(crate) fn usage(&self) -> Option<Usage> {
+    /// The model's registry entry: its limits, input kinds and prices.
+    /// `None` for the script, an endpoint's model and a model the registry
+    /// does not know.
+    pub(crate) fn known(&self) -> Option<&Model> {
         match self {
-            Provider::Script { .. } => None,
+            Provider::Responses { known, .. } | Provider::Messages { known, .. } => known.as_ref(),
+            Provider::Script { .. } | Provider::Chat { .. } => None,
+        }
+    }
+
+    /// The latest reply, for `purpose`: the usage it reported and its
+    /// estimated cost. Call it after a step that returned `Ok`. `None` for
+    /// the script, which has no model.
+    pub(crate) fn spent(&self, purpose: &str) -> Option<Spent> {
+        let usage = match self {
+            Provider::Script { .. } => return None,
             Provider::Responses { provider, .. } => {
-                sum(provider.usage().iter().flatten().map(|reply| Usage {
-                    input: reply.input,
-                    output: reply.output,
-                    total: reply.total,
-                    cached: reply.cached,
-                    reasoning: reply.reasoning,
-                }))
+                provider.usage().last().copied().flatten().map(Usage::from)
             }
             Provider::Messages { provider, .. } => {
-                sum(provider.usage().iter().flatten().map(|reply| Usage {
-                    input: reply.input,
-                    output: reply.output,
-                    total: reply.total,
-                    cached: reply.cached,
-                    reasoning: None,
-                }))
+                provider.usage().last().copied().flatten().map(Usage::from)
             }
             Provider::Chat { provider, .. } => {
-                sum(provider.usage().iter().flatten().map(|reply| Usage {
-                    input: reply.input,
-                    output: reply.output,
-                    total: reply.total,
-                    cached: reply.cached,
-                    reasoning: reply.reasoning,
-                }))
+                provider.usage().last().copied().flatten().map(Usage::from)
             }
-        }
+        };
+        Some(Spent {
+            purpose: purpose.into(),
+            provider: self.name().into(),
+            model: self.model()?.into(),
+            cost: usage
+                .zip(self.known())
+                .and_then(|(usage, known)| known.cost(&usage)),
+            usage,
+        })
     }
 
     /// Why the latest step ended the turn with `Stop::Provider`, as one
@@ -342,23 +382,6 @@ impl Provider {
             } => provider.failure().map(|f| explain(f, variable.as_deref())),
         }
     }
-}
-
-fn sum(replies: impl Iterator<Item = Usage>) -> Option<Usage> {
-    let add = |sum: Option<u64>, part: Option<u64>| match (sum, part) {
-        (Some(sum), Some(part)) => Some(sum.saturating_add(part)),
-        (sum, part) => sum.or(part),
-    };
-    replies.fold(None, |sum: Option<Usage>, reply| {
-        let sum = sum.unwrap_or_default();
-        Some(Usage {
-            input: sum.input.saturating_add(reply.input),
-            output: sum.output.saturating_add(reply.output),
-            total: sum.total.saturating_add(reply.total),
-            cached: add(sum.cached, reply.cached),
-            reasoning: add(sum.reasoning, reply.reasoning),
-        })
-    })
 }
 
 /// One line for a failure. `variable` holds the provider's key, if any.

@@ -126,8 +126,10 @@ are already available the same way.
   finished, with at least one message or call and meaningful text in
   each message. Do not read ahead for connection close. The reply
   carries optional usage and the reasoning to replay, in start order.
-  Usage is provisional until Core accepts the turn. Cached and
-  reasoning tokens are subsets. Refusal, incomplete output, provider
+  Usage is provisional until Core accepts the turn. Cached tokens and
+  cache writes, reported as `cache_write_tokens` by models that charge
+  for them, together are a subset of the input, and reasoning tokens a
+  subset of the output. Refusal, incomplete output, provider
   failure, invalid data, limits and early EOF are distinct errors. They
   contain no raw payloads. Already delivered text cannot be withdrawn,
   and an item still open after an error is Core's to complete. Core
@@ -208,7 +210,8 @@ event, and returns the reply at `message_stop` without reading further.
   replies, `refusal` a refusal and an `error` event a failure. The reply
   carries usage and each thinking block, signed or redacted, in start
   order, to send back unchanged to the same model. Usage counts cache
-  writes and reads in the input, and cache reads as cached tokens; a
+  writes and reads in the input, cache reads as cached tokens and
+  cache writes as written tokens; a
   `message_delta` count replaces the one from `message_start`. Errors
   hold no raw payloads, and an item still open after an error is Core's
   to complete.
@@ -261,6 +264,7 @@ further.
   failure, and `[DONE]` before a finish reason a body that ended early.
   After the finish a chunk may carry only usage, and the latest usage
   wins. Cached and reasoning tokens must be subsets of input and output.
+  The API reports no cache writes, so their count is unknown.
 - Text, reasoning and arguments share the 256 KiB output limit; the
   framer's limits are as for Responses.
 
@@ -317,8 +321,10 @@ POST with `Runtime::fetch`
 and feeds each body chunk to a decoder, so items reach Core as they
 arrive. It returns at the terminal event and drops the response, which
 closes the connection. Usage per reply is kept on the provider, since
-Core has no place for it yet. `axio ask` runs it when a model is
-configured, as [Headless tasks](#headless-tasks) describes.
+Core has no place for it, and the host records it after each step as
+[usage and cost](#model-registry-and-usage) describe. `axio ask` runs it
+when a model is configured, as [Headless tasks](#headless-tasks)
+describes.
 
 - **Cancellation.** Core's stop token is bridged to the request's
   `Cancel`. The provider registers the wake before fetching and before
@@ -448,6 +454,76 @@ failure class; a redirect with and without a key; a name that resolves
 to loopback and one that resolves beyond it; the endpoint rules; and
 cancellation while waiting for the head.
 
+## Model registry and usage
+
+The runtime's [model registry](../crates/axio-runtime/src/models/mod.rs)
+answers what a known model accepts and what it costs, and
+[usage](../crates/axio-runtime/src/usage.rs) records what each reply
+spent.
+
+**Catalogue.** A [catalogue](../crates/axio-runtime/src/models/catalogue.json)
+is bundled into the executable. It is parsed once, on the first lookup,
+and lookups never use the network. Its `format` is 1; a catalogue in a
+later format is refused as one this version cannot read. Each model
+has its `provider` (`openai` or `anthropic`), `id` and any `aliases`,
+such as dated snapshots, and, where the provider publishes them, its
+`context_window`, `max_input`, `max_output` and `input` kinds (`text`,
+`image`, `audio`, `video` or `pdf`), with the `source` page and the date
+it was `checked`. `prices` gives US dollars per million tokens for
+`input`, `output`, `cache_read` and `cache_write`, `tiers` that apply
+above a number of input tokens, the cache lifetime that `cache_write`
+buys in `cache_write_minutes`, and their own `source` and `checked`
+date. Anything left out is unknown, never zero. Parsing refuses
+unknown fields, duplicate ids or aliases within a provider, zero
+limits, unsorted tiers, sources that are not HTTPS, malformed dates and
+prices with more than six decimal places.
+
+The bundled entries come only from the providers' own pricing and model
+pages. Rates are converted to whole picodollars (10⁻¹² US dollars) per
+token, so every published price is exact and sums never round.
+
+**Lookup.** The [provider choice](#headless-tasks) looks a model up only
+when a built-in provider's model is chosen, so help, version and runs
+with the development script never parse the catalogue. A model is found
+by its id or an alias under its provider. An endpoint's model has no
+entry, whatever its id, because the endpoint's own server decides what
+it runs. `Provider::known` gives the entry, for the context window and
+input kinds, or none. For development and tests, `AXIO_DEV_MODELS`
+names a catalogue file, at most 1 MiB, that replaces the bundled one; a
+file that cannot be read or parsed exits 2 and names the variable.
+
+**Cost.** `Model::cost` estimates one reply. The reply's input,
+including its cache reads and writes, picks the highest tier whose
+threshold it passes, and that tier prices every token of the reply.
+Uncached input, cache reads, cache writes and output, with reasoning
+tokens counted as output, are each multiplied by their rate. The
+estimate is unknown when the model has no prices, a count that is not
+zero has no rate, or the reply did not say how many tokens it read from
+or wrote to the cache and those rates differ from the input rate. A
+provider that reports its own cost would replace the estimate; none does
+yet, so every cost is marked as an estimate.
+
+**Accounting.** After each step, the host takes the reply's usage from
+its provider as a `Spent`: its purpose, `turn` or `compaction`, the
+provider, the model, the usage as reported and the estimated cost.
+Unreported counts stay unknown. `Totals` sums them per turn and per
+session: each count is the sum over the replies that reported it, or
+unknown when none did, and the cost is unknown as soon as one reply's
+cost is. The session log records each `Spent` as a
+[`usage` record](#record-format), and `Log::spent` sums every one in a
+log, on every branch, since branching does not refund what was spent. A
+resumed session starts from that total. A reply cut off by an
+interruption or failure reports no usage and is not counted.
+
+The [registry tests](../crates/axio-runtime/src/models/tests.rs) price a
+reply from a synthetic catalogue against costs worked out by hand,
+including cache reads and writes and a reply over a tier, keep unknown
+prices and fields unknown, find models by id and alias, refuse a newer
+format and each kind of malformed catalogue, and check that every
+bundled entry has its limits, text input, prices and an official source
+and date. The [usage tests](../crates/axio-runtime/src/usage/tests.rs)
+sum totals and keep unreported counts and costs unknown.
+
 ## File tools
 
 [`Files`](../crates/axio-runtime/src/files/mod.rs) in the runtime holds a
@@ -570,6 +646,7 @@ this order:
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
 | `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status`, `output` and, for a file call, `seen` |
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
+| `usage` | What one reply spent: `purpose` (`turn` or `compaction`), `provider`, `model`, `usage` with the counts the [result](#event-stream) lists, or null when the reply reported none, and `cost`: `usd` and `source` (`estimate`), or null when unknown. Written after the step's items, or after its `compaction` record, before the next commit |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
 
 A tool result's `status` is `running`, `done`, `failed`, `interrupted`
@@ -613,6 +690,12 @@ ignores it and resumes with an empty ledger, as before, and a ledger
 that knows less only refuses more. An earlier writer that continues a
 log records file results without it, which a later reader
 [treats](#resuming-and-branching) as forgetting what came before.
+`usage` was added within format 1 too. An earlier reader keeps each
+such record as a placeholder, which changes nothing in the conversation
+it rebuilds, and an earlier writer that continues the log records no
+usage for its own replies, so the session total leaves them out. A
+malformed `usage` body is damage, like any other record a reader of
+this version cannot decode.
 
 ### Writing and opening
 
@@ -1337,7 +1420,7 @@ compacts the conversation between turns, as
 [below](#instructions-and-compaction) describes. While it runs, a row
 says `Compacting the conversation` and Esc or Ctrl+C stops it; the row
 then ends as `Compacted 3 items · ~4,210 → ~1,050 tokens · 2.1 s ·
-used 3,900 tokens`, or says why nothing changed: there is nothing older
+used 3,900 tokens · ~$0.0083`, or says why nothing changed: there is nothing older
 than the work kept as it is, without asking the model, or the summary
 would not be smaller than what it replaces, and then nothing is
 recorded. Sent while a turn runs, the command stays in the draft with a
@@ -1391,6 +1474,19 @@ the editor with the reason. On exit, once the session has a log, Axio
 prints `Resume this session with: axio --session <id>` after restoring
 the terminal.
 
+**Usage.** When a turn ends, a notice sums what its replies
+[spent](#model-registry-and-usage), such as `830 tokens in (420 cached)
+· 49 out · ~$0.0016`, and adds the session's cost, such as `· session
+~$0.0018`, once earlier replies count. Cache reads and writes are shown
+when a reply reported any. A compaction's row adds its tokens and cost,
+and the session total counts it. A cost Axio cannot estimate reads
+`cost unknown`, never `$0`. Under a dollar, costs show four decimal
+places, or `<$0.0001`. Before the resume line, the exit prints the
+session's total, such as `This session used 854 tokens in (420 cached)
+· 61 out · ~$0.0018`, counting replies from before a resume. A turn in
+which no reply reported usage, as with the development script, shows
+no line.
+
 **Branching.** `/branch` sent as a prompt opens a picker of the active
 branch's prompts, newest first. Arrows choose, Enter branches and Esc
 closes. Choosing a prompt goes back to just before it: the worker
@@ -1440,7 +1536,10 @@ stop, and the next prompt runs. Against the loopback Responses server they check
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
-and that the log gains one checkpoint. They also check that a summary
+and that the log gains one checkpoint. With the test catalogue, they
+check each turn's usage line, the compaction row's tokens and cost, the
+session total in a later turn's line and on exit, and the purposes of
+the log's `usage` records. They also check that a summary
 no smaller than what it replaces is refused, records nothing and leaves
 the next request unchanged. With scripted replies, they check that the
 script's summary is recorded in its sections with its ledger, and that
@@ -1516,9 +1615,10 @@ choice from the `model` setting and the environment.
 - **Responses.** Otherwise the `model` setting names a model, from
   `--model`, then `AXIO_MODEL`, then the settings files, and the run
   uses the [Responses provider](#responses-provider) with the key from
-  `OPENAI_API_KEY`. Both names are working names. No
-  registry exists yet, so a model id is only checked for its form: 1 to
-  256 visible ASCII characters. Requests of one run send the session id
+  `OPENAI_API_KEY`. Both names are working names. A model id is only
+  checked for its form: 1 to 256 visible ASCII characters. One the
+  [registry](#model-registry-and-usage) does not know still runs, with
+  its cost unknown. Requests of one run send the session id
   as their prompt cache key. Reasoning summaries are not requested,
   because nothing records yet which models support them. The shell tool
   keeps the key out of every command's environment.
@@ -1595,7 +1695,12 @@ arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
 are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
-stdout ends the run quietly with exit code 1.
+stdout ends the run quietly with exit code 1. Without `--json`, once
+the turn ends, one stderr line before any failure sums the turn's
+[usage and cost](#model-registry-and-usage), as the interactive
+session shows them, such as `1,250 tokens in (730 cached, 490 written) ·
+101 out · ~$0.0037`, with the session's cost when a continued session
+has earlier replies. No line is written when no reply reported usage.
 
 **Interruption and exit codes.** Ctrl+C cancels the turn. A request
 in flight is cancelled in any phase, including a streaming reply, whose
@@ -1652,6 +1757,7 @@ or input error or while setting up, writes only its stderr line.
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
+| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. Not written for the script |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
 | `result` | As below |
 
@@ -1680,7 +1786,10 @@ completes.
 | `session` | The session id |
 | `provider` | `openai`, `anthropic`, the name of an endpoint in the user's settings, or `script` |
 | `model` | The model id, or null for the script |
-| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` and `reasoning_tokens`, summed over the replies that reported usage. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` (read from the cache), `cache_write_tokens` and `reasoning_tokens`, summed over this turn's replies that reported usage. Input includes the cache reads and writes, and output the reasoning. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
+| `cost` | This turn's [estimated cost](#model-registry-and-usage): `usd`, a number of US dollars, and `source`, `estimate`. Null for the script and when any reply's cost is unknown: the reply reported no usage or left out a count its price needs, or the model has no prices in the registry, as for an endpoint's model |
+| `session_usage` | As `usage`, over every reply the session has recorded, this turn's included |
+| `session_cost` | As `cost`, over the same replies |
 
 Events are written as they happen. Once the turn has stopped, its last
 events and the result are written together within one second, and a
@@ -1724,10 +1833,20 @@ the authorization header. The Messages provider's command tests replay
 its [fixtures](../crates/axio-anthropic/tests/fixtures) the same way:
 the edit with a model chosen by flag and by variable, summed usage, a
 key from the other provider that is never sent, missing keys, invalid
-models and endpoints, and replies with status 401, 429 and 529. Every
-command test removes both providers' keys, `AXIO_MODEL` and both
-endpoint variables from the child's environment, so a developer's own
-key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
+models and endpoints, and replies with status 401, 429 and 529. The
+[usage tests](../tests/cli/usage.rs) price the Responses edit task and
+an Anthropic edit with cache writes from a
+[test catalogue](../tests/fixtures/models.json), with one reply over a
+tier, and compare each `step.usage`, the result, the session's `usage`
+records and the stderr line with costs worked out by hand, then
+continue the session and check its total. They check that a model
+without prices and one the catalogue does not know report their usage
+with a null cost, and that help, version and a scripted run succeed
+with a missing or newer-format catalogue named, while a model run
+refuses it before sending anything. Every
+command test removes both providers' keys, `AXIO_MODEL`, both
+endpoint variables and `AXIO_DEV_MODELS` from the child's environment,
+so a developer's own key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
 cover rule precedence, defaults, path patterns, chains and syntax that
 rules cannot check.
 

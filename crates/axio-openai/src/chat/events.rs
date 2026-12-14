@@ -100,6 +100,7 @@ impl Tokens {
             output,
             total: self.total_tokens.unwrap_or(sum),
             cached: self.prompt_tokens_details.and_then(|d| d.cached_tokens),
+            cache_write: None,
             reasoning: self
                 .completion_tokens_details
                 .and_then(|d| d.reasoning_tokens),

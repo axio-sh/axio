@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "models": [
+    {
+      "provider": "openai", "id": "fixture-model",
+      "context_window": 2000, "max_output": 500, "input": ["text"],
+      "limits": {"source": "https://example.com/limits", "checked": "2026-01-01"},
+      "prices": {
+        "input": 2, "output": 8, "cache_read": 0.2,
+        "tiers": [{"above": 500, "input": 4, "output": 12, "cache_read": 0.4}],
+        "source": "https://example.com/prices", "checked": "2026-01-01"
+      }
+    },
+    {
+      "provider": "anthropic", "id": "fixture-model",
+      "prices": {
+        "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75, "cache_write_minutes": 5,
+        "source": "https://example.com/prices", "checked": "2026-01-01"
+      }
+    },
+    {"provider": "openai", "id": "unpriced-model"}
+  ]
+}

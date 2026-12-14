@@ -8,7 +8,7 @@ router is set out in
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| PRV-001 | Model registry with capability data | ✓ | 04 | Planned |
+| PRV-001 | Model registry with capability data | ✓ | 04 | Partially implemented |
 | PRV-002 | Registry updates from a remote catalogue |  | 08 | Research required |
 | PRV-003 | Live model lists from provider endpoints |  | 08 | Planned |
 | PRV-004 | Interactive model picker | ✓ | 07 | Planned |
@@ -96,7 +96,25 @@ router is set out in
   4. Every built-in provider's default model has a complete entry,
      checked by a unit test.
 - **Verification.** Unit test
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 04 · **Status.** Partially implemented: a bundled catalogue
+  in format 1 records, for verified OpenAI and Anthropic models, the
+  context window, input and output limits, input kinds, prices per
+  million tokens for input, output, cache reads and cache writes with
+  tiered rates, and the cache lifetime a write buys, each with its
+  official source page and the date it was checked. Statements 1 and 3
+  hold. Statement 2 holds for input kinds and the context window, which
+  `Provider::known` answers or leaves unknown; reasoning levels and
+  compatibility flags are not recorded yet. Axio has no default model
+  (PRV-006), so for statement 4 a unit test checks that every bundled
+  entry is complete, with its sources. Overrides wait for PRV-031.
+  Evidence: `crates/axio-runtime/src/models/tests.rs`
+  `unknown_fields_and_prices_stay_unknown` (statement 2),
+  `a_newer_catalogue_format_is_refused` and
+  `malformed_catalogues_are_refused` (3) and
+  `every_bundled_entry_is_complete_with_its_sources` (4), and
+  `tests/cli/usage.rs` `local_commands_never_load_the_model_catalogue`
+  (1 and 3) · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
+  [Model registry and usage](../architecture.md#model-registry-and-usage)
 
 ## PRV-002 · Registry updates from a remote catalogue
 
@@ -176,8 +194,9 @@ router is set out in
   id to the Responses provider, and `AXIO_MODEL` (a working name) does
   the same without the flag. A provider and id are written
   `anthropic:ID` for the Messages provider or `openai:ID`, the default.
-  No registry exists, so partial matches, other providers and
-  reasoning suffixes (statements 2 and 3) wait for PRV-001. Evidence:
+  Model choice does not consult the registry (PRV-001), which records
+  no reasoning levels yet, so partial matches, other providers and
+  reasoning suffixes (statements 2 and 3) are not built. Evidence:
   `tests/cli.rs` `the_json_result_names_the_model_and_sums_its_usage`,
   `invalid_provider_settings_exit_2_and_name_the_setting`,
   `an_anthropic_model_edits_a_file_through_the_messages_provider` and

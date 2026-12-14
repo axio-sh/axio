@@ -39,12 +39,13 @@ fn signed(text: &str, signature: &str) -> Thinking {
     }
 }
 
-fn usage(input: u64, output: u64, cached: u64) -> Usage {
+fn usage(input: u64, output: u64, cached: u64, written: u64) -> Usage {
     Usage {
         input,
         output,
         total: input + output,
         cached: Some(cached),
+        cache_write: Some(written),
     }
 }
 
@@ -116,7 +117,7 @@ fn fixtures() -> [Case; 6] {
             TEXT,
             vec![message("Hello, world. 雪🌱")],
             vec![],
-            usage(12, 6, 0),
+            usage(12, 6, 0, 0),
         ),
         (
             THINKING,
@@ -131,7 +132,7 @@ fn fixtures() -> [Case; 6] {
                     data: "synthetic-redacted-thinking".into(),
                 },
             ],
-            usage(30, 25, 0),
+            usage(30, 25, 0, 0),
         ),
         (
             READ,
@@ -143,7 +144,7 @@ fn fixtures() -> [Case; 6] {
                 "Reading the file first.",
                 "synthetic-signature-read",
             )],
-            usage(310, 40, 0),
+            usage(310, 40, 0, 300),
         ),
         (
             EDIT,
@@ -157,13 +158,13 @@ fn fixtures() -> [Case; 6] {
                 ),
             ],
             vec![signed("Changing one to two.", "synthetic-signature-edit")],
-            usage(420, 52, 310),
+            usage(420, 52, 310, 100),
         ),
         (
             ANSWER,
             vec![message("notes.txt now says two.")],
             vec![],
-            usage(520, 9, 420),
+            usage(520, 9, 420, 90),
         ),
         (
             CALLS,
@@ -173,7 +174,7 @@ fn fixtures() -> [Case; 6] {
                 call("toolu_b", "read_file", r#"{"path": "b.txt"}"#),
             ],
             vec![],
-            usage(40, 30, 0),
+            usage(40, 30, 0, 0),
         ),
     ]
 }
@@ -316,7 +317,7 @@ fn ignores_pings_and_unknown_events() {
     );
     events.insert(7, json!({"type":"ping"}));
     let (result, items) = decoded(&wire(&events));
-    assert_eq!(result.unwrap().usage, Some(usage(40, 30, 0)));
+    assert_eq!(result.unwrap().usage, Some(usage(40, 30, 0, 0)));
     assert_eq!(items, fixtures()[5].1);
 }
 
@@ -345,7 +346,8 @@ fn usage_adds_cache_reads_and_writes_to_the_input() {
             input: 3,
             output: 6,
             total: 9,
-            cached: None
+            cached: None,
+            cache_write: None,
         }
     );
     events[0]["message"]

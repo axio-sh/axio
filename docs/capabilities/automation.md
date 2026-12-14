@@ -236,10 +236,14 @@ permission modes keep working names until the first terminal release.
   replies' token counts; with the Messages provider it is `anthropic`,
   and with an endpoint from the user's settings the endpoint's name.
   With the development script, `provider` is `script` and `model` and
-  `usage` are null. Evidence: `tests/cli.rs`
+  `usage` are null. The result also has the turn's estimated `cost` and
+  the session's `session_usage` and `session_cost` (RUN-040, RUN-041); a
+  cost the registry cannot estimate is null. Evidence: `tests/cli.rs`
   `json_events_are_keyed_by_item_and_end_with_a_result` and
-  `the_json_result_names_the_model_and_sums_its_usage`, and
-  `tests/cli/endpoints.rs`
+  `the_json_result_names_the_model_and_sums_its_usage`,
+  `tests/cli/usage.rs`
+  `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`,
+  and `tests/cli/endpoints.rs`
   `a_keyless_local_endpoint_edits_a_file_without_any_key` (statement 1),
   `interrupting_a_command_stops_its_process_tree_and_still_reports` and
   `interrupting_a_streaming_reply_exits_130_with_a_result` on Linux and
@@ -269,12 +273,14 @@ permission modes keep working names until the first terminal release.
   4. The stream's version appears in its first event.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1, 2 and
-  4 hold for turn, step, item, tool result, refusal and result events,
-  documented and marked experimental. Statement 3 waits for a decoder
-  of the stream, and queue, compaction and retry events for the features
-  that emit them. Evidence: `tests/cli.rs`
+  4 hold for turn, step, item, tool result, refusal, reply usage and
+  result events, documented and marked experimental. Statement 3 waits
+  for a decoder of the stream, and queue, compaction and retry events
+  for the features that emit them. Evidence: `tests/cli.rs`
   `json_events_are_keyed_by_item_and_end_with_a_result`, whose events
-  helper parses every line in each JSON test · **Docs.**
+  helper parses every line in each JSON test, and `tests/cli/usage.rs`
+  `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
+  for `step.usage` · **Docs.**
   [Event stream](../architecture.md#event-stream)
 
 ## AUT-009 · Machine-readable output for every command

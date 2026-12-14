@@ -5,10 +5,10 @@
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
 use axio_runtime::instructions::Instructions;
 use axio_runtime::settings::Entry;
+use axio_runtime::usage::{Spent, Usage};
 use serde_json::{Value, json};
 
 use crate::context;
-use crate::provider::Usage;
 
 /// The stream's version, in its first event and in the result.
 pub(super) const VERSION: u32 = 1;
@@ -93,14 +93,31 @@ pub(super) fn instructions(found: &Instructions) -> Value {
     json!({"type": "instructions", "files": files, "skipped": skipped})
 }
 
-/// Token counts as the result reports them.
-pub(super) fn usage(usage: Usage) -> Value {
+/// Token counts, or null when no reply reported any. A count no reply
+/// reported is null.
+pub(super) fn usage(usage: Option<Usage>) -> Value {
+    serde_json::to_value(usage).unwrap_or(Value::Null)
+}
+
+/// An estimated cost in US dollars, or null when it is unknown.
+pub(super) fn cost(picodollars: Option<u64>) -> Value {
+    match picodollars {
+        Some(picodollars) => json!({
+            "usd": picodollars as f64 / 1e12,
+            "source": "estimate",
+        }),
+        None => Value::Null,
+    }
+}
+
+/// One reply's usage and cost, after the items of its step.
+pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
     json!({
-        "input_tokens": usage.input,
-        "output_tokens": usage.output,
-        "total_tokens": usage.total,
-        "cached_tokens": usage.cached,
-        "reasoning_tokens": usage.reasoning,
+        "type": "step.usage",
+        "step": step,
+        "purpose": spent.purpose,
+        "usage": usage(spent.usage),
+        "cost": cost(spent.cost),
     })
 }
 

@@ -46,6 +46,7 @@ use axio_runtime::places::Places;
 use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
 use axio_runtime::settings::Settings;
 use axio_runtime::shell::{Environment, Shell};
+use axio_runtime::usage::Totals;
 use axio_runtime::{Config, Runtime};
 use axio_term::{
     BlockId, Capabilities, Colour, Command, Control, Cursor, Decoder, Drawn, Event, Inline,
@@ -129,11 +130,13 @@ struct Start {
 enum Log {
     /// Create one at the first prompt, with this id if one was chosen.
     New(Option<String>),
-    /// Continue an opened session, whose log is in `store`.
+    /// Continue an opened session, whose log is in `store`, with what its
+    /// replies used and cost so far.
     Continue {
         store: Store,
         writer: Writer,
         branch: Box<Branch>,
+        spent: Box<Totals>,
     },
 }
 
@@ -270,13 +273,18 @@ pub(crate) fn main(choice: Choice) -> u8 {
     if let Err(error) = result.and(restored) {
         code = report(1, &format!("The terminal failed: {error}."));
     }
-    if let Some((lingering, failure)) = closed {
+    let mut spent = None;
+    if let Some((lingering, failure, total)) = closed {
         if lingering {
             stdio::diagnostic("Some commands were still stopping when Axio exited.");
         }
         if let Some(failure) = failure {
             code = report(1, &failure);
         }
+        spent = total;
+    }
+    if let Some(spent) = spent {
+        let _ = writeln!(io::stdout().lock(), "{spent}");
     }
     if let Some(id) = session_id {
         let _ = writeln!(
@@ -337,6 +345,7 @@ fn setup(
                         store,
                         writer,
                         branch: Box::new(opened.branch),
+                        spent: Box::new(opened.spent),
                     }
                 })
             }
@@ -485,8 +494,9 @@ struct Session {
     /// When Ctrl+C last warned that a second press exits.
     warned: Option<Instant>,
     closing: bool,
-    /// What the worker reported when it stopped.
-    closed: Option<(bool, Option<String>)>,
+    /// What the worker reported when it stopped: whether commands were
+    /// still stopping, a failure and what the session used and cost.
+    closed: Option<(bool, Option<String>, Option<String>)>,
     /// The prompts of the session's active branch, oldest first.
     prompts: Vec<String>,
     picker: Option<Picker>,
@@ -1044,7 +1054,12 @@ impl Session {
                 return;
             }
         };
-        let Opened { id, branch, writer } = opened;
+        let Opened {
+            id,
+            branch,
+            writer,
+            spent,
+        } = opened;
         // A log the listing could read may since be in use or read-only.
         let writer = match writer {
             Ok(writer) => writer,
@@ -1060,6 +1075,7 @@ impl Session {
             store: store.clone(),
             writer,
             branch: Box::new(branch),
+            spent: Box::new(spent),
         };
         let next = Box::new(model(
             &self.start,
@@ -1101,12 +1117,13 @@ impl Session {
             ..
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let (store, mut session, branch) = match log {
+        let (store, mut session, branch, spent) = match log {
             Log::Continue {
                 store,
                 writer,
                 branch,
-            } => (store, writer, *branch),
+                spent,
+            } => (store, writer, *branch, *spent),
             Log::New(id) => {
                 let created = match id {
                     Some(id) => store.create_named(&id, &workspace),
@@ -1114,7 +1131,7 @@ impl Session {
                 };
                 let writer =
                     created.map_err(|error| format!("Could not start a session: {error}."))?;
-                (store, writer, Branch::default())
+                (store, writer, Branch::default(), Totals::default())
             }
         };
         files.restore(&branch.seen);
@@ -1144,6 +1161,7 @@ impl Session {
                 next: 0,
             },
             instructions: context::instructions(&found),
+            spent,
         };
         let thread = thread::Builder::new()
             .name("axio-turns".into())
@@ -1223,8 +1241,16 @@ impl Session {
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
             }
-            Update::Ended { outcome, failure } => self.ended(outcome, failure),
-            Update::Closed { lingering, failure } => {
+            Update::Ended {
+                outcome,
+                failure,
+                usage,
+            } => self.ended(outcome, failure, usage),
+            Update::Closed {
+                lingering,
+                failure,
+                spent,
+            } => {
                 let closed = Backend::Broken("The session has closed.".into());
                 match std::mem::replace(&mut self.backend, closed) {
                     // The session left with /resume has closed.
@@ -1247,12 +1273,12 @@ impl Session {
                         for job in waiting {
                             if !self.send(job) {
                                 // The worker could not start, and has said why.
-                                self.ended(Ok(()), None);
+                                self.ended(Ok(()), None, None);
                                 break;
                             }
                         }
                     }
-                    _ => self.closed = Some((lingering, failure)),
+                    _ => self.closed = Some((lingering, failure, spent)),
                 }
             }
         }
@@ -1279,7 +1305,9 @@ impl Session {
         self.control.open_prompt(Instant::now());
     }
 
-    fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>) {
+    /// Ends the turn's rows and shows what its replies used and cost, and
+    /// how it stopped.
+    fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
         if let Some(id) = self.text.take() {
             self.transcript.finish(id, Outcome::Done);
         }
@@ -1294,6 +1322,9 @@ impl Session {
         }
         self.turn = None;
         self.control.set_work(Work::Idle);
+        if let Some(usage) = &usage {
+            self.transcript.notice(Notice::Info, usage);
+        }
         if outcome == Err(Stop::Cancelled) {
             self.transcript.notice(Notice::Info, "Stopped.");
         }

@@ -48,8 +48,8 @@ I/O thread carries it out. See the
 | RUN-037 | Continue after an output-limit cut |  | 08 | Planned |
 | RUN-038 | Recover from context overflow | ✓ | 07 | Planned |
 | RUN-039 | Automatic compaction threshold | ✓ | 07 | Planned |
-| RUN-040 | Token usage accounting | ✓ | 04 | Planned |
-| RUN-041 | Spend estimates from model prices | ✓ | 08 | Planned |
+| RUN-040 | Token usage accounting | ✓ | 04 | Implemented |
+| RUN-041 | Spend estimates from model prices | ✓ | 08 | Partially implemented |
 | RUN-042 | Turn timing and throughput |  | 04 | Planned |
 | RUN-043 | Pause at a safe point |  | 14 | Deferred |
 | RUN-044 | Exactly resumable runs |  | 14 | Deferred |
@@ -979,7 +979,26 @@ I/O thread carries it out. See the
   2. Totals per turn and per session survive resume and compaction.
   3. Side requests are counted and labelled by purpose.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 04 · **Status.** Implemented. Each reply's input, output,
+  cache read, cache write and reasoning tokens are recorded as its
+  provider reported them, in a `usage` record of the session log, and
+  summed per turn and per session. A count no reply reported stays null.
+  Compaction is the only side request so far and is labelled
+  `compaction`; titles and retries do not exist yet. A reply cut off by
+  an interruption or a failure reports no usage, so it is not counted.
+  Evidence: `crates/axio-runtime/src/usage/tests.rs`
+  `totals_sum_each_count_and_keep_unreported_ones_unknown` and
+  `codec_usage_keeps_what_each_provider_reported` (statement 1);
+  `crates/axio-runtime/src/session/tests.rs`
+  `each_reply_records_its_usage_after_its_items_and_every_branch_counts`,
+  `a_compaction_records_its_usage_and_keeps_the_session_total` and
+  `usage_records_from_a_newer_axio_still_count_and_malformed_ones_are_damage`,
+  `tests/cli/usage.rs`
+  `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
+  and `tests/cli/interactive.rs`
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
+  (2 and 3) · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence),
+  [Model registry and usage](../architecture.md#model-registry-and-usage)
 
 ## RUN-041 · Spend estimates from model prices
 
@@ -998,7 +1017,25 @@ I/O thread carries it out. See the
      shown.
   3. An unknown price is shown as unknown, never as zero.
 - **Verification.** Unit test
-- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+- **Stage.** 08 · **Status.** Partially implemented: each reply's cost
+  is estimated from the registry's prices (PRV-001), including cache
+  reads and writes and tiered rates, and shown per turn and per session
+  in the interactive session, on `axio ask`'s stderr and in its JSON
+  events, always marked as an estimate. Statements 1 and 3 hold. No
+  provider reports a cost yet, so statement 2 is unproven. Plan usage
+  for subscriptions, notices for cache misses and extra charges, and
+  spend per agent are not built. Evidence:
+  `crates/axio-runtime/src/models/tests.rs`
+  `a_reply_costs_its_uncached_cached_written_and_output_tokens` and
+  `a_reply_over_a_tier_pays_that_tier_for_every_token`, and
+  `tests/cli/usage.rs`
+  `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
+  and `cache_writes_are_priced_and_shown_for_an_anthropic_model`
+  (statement 1); `unknown_fields_and_prices_stay_unknown`,
+  `a_model_without_prices_reports_usage_with_an_unknown_cost` and
+  `src/usage.rs` `costs_read_as_estimates_and_unknown_is_never_zero` (3) ·
+  **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context),
+  [Model registry and usage](../architecture.md#model-registry-and-usage)
 
 ## RUN-042 · Turn timing and throughput
 

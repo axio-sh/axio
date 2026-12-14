@@ -15,6 +15,7 @@ use axio_runtime::places::Places;
 use axio_runtime::session::{Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
+use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
@@ -210,13 +211,14 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let (mut session, branch) = match found {
+    let (mut session, branch, spent) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
                 branch,
+                spent,
                 ..
-            }) => (writer, branch),
+            }) => (writer, branch, spent),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -229,7 +231,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 None => store.create(&workspace),
             };
             match created {
-                Ok(session) => (session, Default::default()),
+                Ok(session) => (session, Default::default(), Totals::default()),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -282,6 +284,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let output = Output {
         json: options.json,
         listed,
+        spent,
     };
     run.execute(turn, &token, &prompt, &instructions, output, session)
 }
@@ -298,10 +301,11 @@ struct Run {
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
-/// after `turn.started`.
+/// after `turn.started`. `spent` is what the session spent before.
 struct Output {
     json: bool,
     listed: Vec<Value>,
+    spent: Totals,
 }
 
 /// A call the rules did not let run.
@@ -333,6 +337,11 @@ struct Host<'t> {
     text: String,
     calls: Vec<Called>,
     refusals: Vec<Refusal>,
+    /// What the turn's replies used and cost, and the session's with them.
+    turn: Totals,
+    spent: Totals,
+    /// `step.usage` events, written once the reply's items are.
+    replies: Vec<Value>,
 }
 
 impl Run {
@@ -362,6 +371,9 @@ impl Run {
             text: String::new(),
             calls: Vec::new(),
             refusals: Vec::new(),
+            turn: Totals::default(),
+            spent: output.spent,
+            replies: Vec::new(),
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
@@ -374,7 +386,13 @@ impl Run {
             prompt,
             &tools,
             STEP_LIMIT,
-            |request, stream| self.provider.step(&self.runtime, request, stream),
+            |request, stream| {
+                self.provider.step(&self.runtime, request, stream)?;
+                if let Some(spent) = self.provider.spent(usage::TURN) {
+                    host.borrow_mut().spent(request.step, &spent);
+                }
+                Ok(())
+            },
             |batch| {
                 answer(
                     batch,
@@ -419,6 +437,9 @@ impl Run {
         }
         if lingering {
             stdio::diagnostic("Some commands were still stopping when Axio exited.");
+        }
+        if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent) {
+            stdio::diagnostic(&line);
         }
         if let Some(message) = &message {
             stdio::diagnostic(message);
@@ -581,6 +602,26 @@ fn slashes(path: &Path) -> String {
 }
 
 impl Host<'_> {
+    /// Records one reply's usage and cost, and holds its `step.usage`
+    /// event until the reply's items are written.
+    fn spent(&mut self, step: u32, spent: &Spent) {
+        self.session.usage(spent);
+        self.turn.add(spent);
+        self.spent.add(spent);
+        if self.json {
+            self.replies.push(json::step_usage(step, spent));
+        }
+    }
+
+    /// Writes the held `step.usage` events.
+    fn replied(&mut self) -> io::Result<()> {
+        let mut shown = Ok(());
+        for reply in std::mem::take(&mut self.replies) {
+            shown = shown.and(self.out.line(&reply));
+        }
+        shown
+    }
+
     fn record(&mut self, event: Event<'_>) {
         if let Err(error) = self.session.record(event) {
             self.session_error.get_or_insert_with(|| error.to_string());
@@ -616,10 +657,15 @@ impl Host<'_> {
             _ => {}
         }
         let shown = if self.json {
-            let mut shown = match json::event(event, self.session.id()) {
-                Some(value) => self.out.line(&value),
-                None => Ok(()),
+            // Core completes what a reply left open after it returns; the
+            // next event follows the reply.
+            let mut shown = match event {
+                Event::ItemCompleted { .. } => Ok(()),
+                _ => self.replied(),
             };
+            if let Some(value) = json::event(event, self.session.id()) {
+                shown = shown.and(self.out.line(&value));
+            }
             if matches!(event, Event::TurnStarted) {
                 for listed in std::mem::take(&mut self.listed) {
                     shown = shown.and_then(|()| self.out.line(&listed));
@@ -652,6 +698,7 @@ impl Host<'_> {
         let reason = &verdict.reason;
         let (user, model) = refusal(&call_id, &tool, &verdict);
         if self.json {
+            let _ = self.replied();
             let _ = self.out.line(&json!({
                 "type": "tool.refused",
                 "call_id": call_id,
@@ -726,7 +773,10 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
-            "usage": provider.usage().map(json::usage),
+            "usage": json::usage(self.turn.usage),
+            "cost": json::cost(self.turn.cost()),
+            "session_usage": json::usage(self.spent.usage),
+            "session_cost": json::cost(self.spent.cost()),
         })
     }
 }

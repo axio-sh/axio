@@ -95,10 +95,17 @@ fn split_unicode_deltas_and_optional_usage() {
                 output: 3,
                 total: 8,
                 cached: Some(2),
+                cache_write: None,
                 reasoning: Some(1),
             }))
         );
     }
+    // Tokens written to the cache are reported beside those read from it.
+    events[8]["response"]["usage"]["input_tokens_details"]["cache_write_tokens"] = json!(3);
+    let usage = play([wire(&events).as_slice()]).0.unwrap().unwrap();
+    assert_eq!(usage.cache_write, Some(3));
+    events[8]["response"]["usage"]["input_tokens_details"]["cache_write_tokens"] = json!(6);
+    assert_eq!(play([wire(&events).as_slice()]).0, Err(Error::Protocol));
     events[8]["response"]["usage"] = Value::Null;
     assert_eq!(play([wire(&events).as_slice()]).0, Ok(None));
 }

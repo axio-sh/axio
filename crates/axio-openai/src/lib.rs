@@ -50,12 +50,18 @@ impl From<Error> for Stop {
     }
 }
 
+/// Token counts of one reply. Cached and written tokens are subsets of
+/// the input, and reasoning tokens of the output. A count the reply did
+/// not report is `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,
     pub total: u64,
+    /// Input tokens read from the cache.
     pub cached: Option<u64>,
+    /// Input tokens written to the cache.
+    pub cache_write: Option<u64>,
     pub reasoning: Option<u64>,
 }
 
