@@ -155,8 +155,11 @@ def busy(github, run, job):
     if run["status"] == "completed":
         return False
     jobs = github.get(f"actions/runs/{run['id']}/jobs", per_page=100)["jobs"]
-    # A queued run may not have created its jobs yet.
-    return not jobs or any(j["name"] == job and j["status"] != "completed" for j in jobs)
+    # A queued run may not have created its jobs yet, and a run creates its
+    # check jobs only once the classify job finishes.
+    return not jobs or any(
+        j["name"] in (job, "classify") and j["status"] != "completed" for j in jobs
+    )
 
 
 def settled_runs(github, head, own, job, sleep, clock):

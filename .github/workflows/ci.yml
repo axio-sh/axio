@@ -29,19 +29,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    # Other labels skip the job. A skipped matrix job reports one check
-    # named `check`, which never stands in for a required `check (…)`.
+  # Decides from Git whether a pull request changes only documentation.
+  # Pushes to main and manual runs always run full CI, so it skips them.
+  classify:
     if: >-
-      ${{ !(github.event.action == 'labeled' || github.event.action == 'unlabeled')
-      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name) }}
+      ${{ github.event_name == 'pull_request'
+      && (!(github.event.action == 'labeled' || github.event.action == 'unlabeled')
+      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs: ${{ steps.classify.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Depth 2 keeps both parents of the pull request's merge commit.
+          fetch-depth: 2
+
+      # Never fails. On any doubt or error it answers full CI.
+      - name: Classify changed files
+        id: classify
+        run: python3 -B .github/ci/changes.py classify
+
+  check:
+    needs: classify
+    # Runs whether classification ran, was skipped or failed. Only a
+    # confirmed documentation-only change takes the short path. Other
+    # labels skip the job. A skipped matrix job reports one check named
+    # `check`, which never stands in for a required `check (…)`.
+    if: >-
+      ${{ !cancelled() && (!(github.event.action == 'labeled' || github.event.action == 'unlabeled')
+      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name)) }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # An approval label only judges saved measurements, on Linux for every
-    # platform's check.
-    runs-on: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'ubuntu-latest' || matrix.os }}
+    # An approval label only judges saved measurements, and a
+    # documentation-only change only checks privacy and the CI scripts,
+    # both on Linux for every platform's check.
+    runs-on: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled' || needs.classify.outputs.docs == 'true') && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -51,34 +80,45 @@ jobs:
       actions: read
     env:
       GATE_ONLY: ${{ github.event.action == 'labeled' || github.event.action == 'unlabeled' }}
+      DOCS_ONLY: ${{ needs.classify.outputs.docs == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # Depth 2 keeps the first parent, which the size ledger builds as the base.
-          fetch-depth: ${{ env.GATE_ONLY == 'true' && '1' || (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
+          # A documentation-only check reads the whole history for privacy.
+          fetch-depth: ${{ env.DOCS_ONLY == 'true' && '0' || env.GATE_ONLY == 'true' && '1' || (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
 
       - name: Check repository privacy
         id: privacy
-        if: runner.os == 'Linux' && env.GATE_ONLY != 'true'
+        if: runner.os == 'Linux' && (env.GATE_ONLY != 'true' || env.DOCS_ONLY == 'true')
         shell: bash
         run: |
           python3 -B -m unittest discover -s .github/ci
           python3 -B .github/ci/privacy.py
 
+      # Lists the files and every skipped step in the job summary. Fails
+      # unless Git confirms the change and the step above passed.
+      - name: Report a documentation-only change
+        if: ${{ !cancelled() && env.DOCS_ONLY == 'true' }}
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          PRIVACY: ${{ steps.privacy.outcome }}
+        run: python3 -B .github/ci/changes.py report
+
       - name: Check formatting
         id: formatting
-        if: runner.os == 'Linux' && env.GATE_ONLY != 'true' && !inputs.baseline_sha
+        if: runner.os == 'Linux' && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha
         run: cargo fmt --all -- --check
 
       - name: Lint
         id: lint
-        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
+        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test and check for leftover temporary files
         id: tests
-        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
+        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha
         shell: python
         run: |
           import os
@@ -105,7 +145,7 @@ jobs:
       # The measuring steps save their results. The judging step reads them.
       - name: Record executable sizes
         id: size
-        if: env.GATE_ONLY != 'true' && !inputs.baseline_sha
+        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha
         run: python -B .github/ci/size.py
 
       # Runs even when the size ledger fails, so each gate reports on its own.
@@ -117,7 +157,7 @@ jobs:
       # On an approval label this judges the latest full run's measurements
       # for the same head instead, after waiting for a run still measuring.
       - name: Judge size and allocations
-        if: ${{ !cancelled() && !inputs.baseline_sha }}
+        if: ${{ !cancelled() && env.DOCS_ONLY != 'true' && !inputs.baseline_sha }}
         env:
           GH_TOKEN: ${{ github.token }}
           MATRIX_OS: ${{ matrix.os }}
@@ -143,14 +183,14 @@ jobs:
 
       # Saved whatever failed, so an approval label can tell what passed.
       - name: Record results for approval labels
-        if: ${{ always() && env.GATE_ONLY != 'true' && !inputs.baseline_sha }}
+        if: ${{ always() && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha }}
         env:
           STEPS: ${{ toJSON(steps) }}
           MATRIX_OS: ${{ matrix.os }}
         run: python -B .github/ci/gate.py record
 
       - name: Upload results for approval labels
-        if: ${{ always() && env.GATE_ONLY != 'true' && !inputs.baseline_sha }}
+        if: ${{ always() && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-${{ matrix.os }}
