@@ -309,10 +309,10 @@ work does not overlap.
 
 | # | Pull request | Outcome | After |
 | ---: | --- | --- | --- |
-| 17 | `fix(session): keep read state across a resume` | A continued or forked session can edit an unchanged file the model read before the interruption, and an edit to a file changed since still fails as stale | — |
-| 18 | `fix(config): ask again when trusted project settings change` | Trust covers the settings that were trusted; a trust record or data folder others can write is refused; a damaged record or interrupted write leaves the folder untrusted, never trusted by mistake | — |
-| 19 | `feat(interactive): choose a session to resume` | The interactive session lists this folder's sessions to continue; the no-model notice names every supported provider's key; Ctrl+C stops a streaming Messages reply cleanly | — |
-| 20 | `fix(process): end a killed run's commands` | On Unix, no command Axio started keeps running after Axio itself is killed, matching the job objects on Windows | 17 |
+| 17 | `fix(session): keep read state across a resume`, merged as [#45](https://github.com/axio-sh/axio/pull/45) | A continued or forked session can edit an unchanged file the model read before the interruption, and an edit to a file changed since still fails as stale | — |
+| 18 | `fix(config): ask again when trusted project settings change`, merged as [#43](https://github.com/axio-sh/axio/pull/43) | Trust covers the settings that were trusted; a trust record or data folder others can write is refused; a damaged record or interrupted write leaves the folder untrusted, never trusted by mistake | — |
+| 19 | `feat(interactive): choose a session to resume`, merged as [#44](https://github.com/axio-sh/axio/pull/44) | The interactive session lists this folder's sessions to continue; the no-model notice names every supported provider's key; Ctrl+C stops a streaming Messages reply cleanly | — |
+| 20 | `fix(process): end a killed run's commands`, merged as [#47](https://github.com/axio-sh/axio/pull/47) | On Unix, no command Axio started keeps running after Axio itself is killed, matching the job objects on Windows | 17 |
 
 ### Stage 08 · Providers and context
 
@@ -323,7 +323,7 @@ prompt templates, images, the context view and Gemini.
 
 | # | Pull request | Outcome | After |
 | ---: | --- | --- | --- |
-| 21 | `feat(provider): stream from Chat Completions endpoints` | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
-| 22 | `feat(provider): show usage and cost from a model registry` | Context windows and prices for known models. Usage and cost per turn and per session, in the terminal and in JSON events | 21 |
+| 21 | `feat(provider): stream from Chat Completions endpoints`, merged as [#46](https://github.com/axio-sh/axio/pull/46) | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
+| 22 | `feat(provider): show usage and cost from a model registry`, merged as [#49](https://github.com/axio-sh/axio/pull/49) | Context windows and prices for known models. Usage and cost per turn and per session, in the terminal and in JSON events | 21 |
 | 23 | `test(live): check real providers within the spending cap` | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
 | 24 | `feat(context): compact automatically near the context limit` | Compaction starts before a request would exceed the model's context window | 22 |

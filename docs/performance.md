@@ -129,11 +129,24 @@ guards only the offline core. Values are starting / stretch.
   nothing and saves no artifact, so an approval label on it repeats the
   documentation-only checks instead
   ([Verification](../CONTRIBUTING.md#verification)).
+- **Resume timing.** The [Resume timing](../.github/workflows/resume.yml)
+  workflow builds `resuming_a_thousand_turns` in release on each
+  platform and reports the median of 20 resumes of a 1,000-turn log in
+  the job summary. It fails past the 50 ms target. It runs nightly
+  against `main`, when started by hand, and after a push to `main` that
+  [can change resume time](../.github/ci/resume.py). That means a change
+  to `axio-runtime` or a crate it links, any Cargo manifest, the
+  lockfile, the toolchain, Cargo configuration or the timing itself. Any
+  doubt about a push times it too. A push that changes none of these
+  says so in its summary and a notice, and lists its files. Pull
+  requests never time a resume. Its jobs, `decide` and `resume (…)`, are
+  separate from CI's required checks and cannot stand in for them.
 
 | Tier | When | Added time | Workloads |
 | --- | --- | ---: | --- |
 | Every pull request except documentation-only | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
 | When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
+| Resume timing | Nightly, after a merge to `main` that can change resume time, or by hand, on three platforms | None in CI | The median of 20 resumes of a 1,000-turn log, failing past 50 ms |
 | Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
 | Release | All of the above | Manual | The full record for release notes and budget changes |
 
@@ -167,6 +180,7 @@ new runs.
 | 13 December 2026 | Offline Responses codec | `ab1dd22` | [49050517395](https://github.com/axio-sh/axio/actions/runs/49050517395) | [Stage 03.3](#stage-033--offline-responses-codec) |
 | 13 December 2026 | Size ledger, `ship` profile | `5401e10` | [49156290718](https://github.com/axio-sh/axio/actions/runs/49156290718/attempts/1) | Stripped `axio`: Linux X64 381,360, macOS ARM64 337,120, Windows X64 182,784 bytes |
 | 14 December 2026 | Inline renderer, `axio-term` | `8847ffd` | None; local macOS ARM64, Rust 1.98.1 | The CLI does not link the renderer, so `axio` is unchanged. Its `inline` example, built with the `ship` profile, is 352,496 bytes stripped, 66,256 more than a standard-library program that prints similar lines, built the same way. Adds `unicode-width` 0.2.3 and `unicode-segmentation` 1.14.0, and, for tests only, `vt100` 0.18.1 with `vte`, `arrayvec` and `itoa` |
+| 14 December 2026 | `axio ask` replaces `demo` as the launch workload | `aade16d` | [49290001442](https://github.com/axio-sh/axio/actions/runs/49290001442/attempts/1) | Median (p95). Warm help launch: Linux X64 1.53 (1.66) ms, macOS ARM64 5.33 (8.86) ms, Windows X64 5.07 (5.39) ms. `axio ask` first output byte: 3.57, 12.3 and 8.81 ms. Peak memory: 6.9, 7.5 and 6.2 MB. Idle CPU 0 on all three; growth across 100 turns 0 on Linux and Windows, 80–115 KB on macOS |
 | 14 December 2026 | Dependency cache trial | `fd296b9` | [49299107754](https://github.com/axio-sh/axio/actions/runs/49299107754) cold, [49301851214](https://github.com/axio-sh/axio/actions/runs/49301851214) warm | A Cargo registry and dependency-output cache of 55 to 76 MiB per platform. Warm runs compiled no dependency for lint and tests, and Cargo's build time for both fell by 16 s on Linux, 19 s on Windows and about 12 to 22 s on macOS, where runner speed varied twice as much. That is about 10% of a macOS job, which first queued for 600 s in both runs, so routine CI does not cache |
 
 ## Earlier targets

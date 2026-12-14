@@ -35,6 +35,7 @@ evidence behind them.
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
 | 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided | Documentation pull requests |
+| 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -340,3 +341,15 @@ shorter, conservative check.
 - **Nothing else changes.** Other pull requests, pushes to `main` and manual runs keep full CI. Every correctness gate and the owner-only approval labels stay. Dependency caching stays off, and CI uses only standard GitHub-hosted runners.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) describes the path, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records it.
+
+## 23 · Resume timing schedule
+
+Recorded 14 December 2026.
+
+**Decision.** The 1,000-turn resume timing moves out of CI's `check` job into its own workflow. It runs nightly against `main`, after a merge to `main` that can change resume time, and when started by hand.
+
+- **Relevant changes, conservatively.** A push times the resume when it changes `axio-runtime` or a crate it links, any Cargo manifest, the lockfile, the toolchain, Cargo configuration or the timing itself. Any doubt or error times it too. A push that changes none of these says why in its summary.
+- **Separate from required checks.** The timing's jobs are not named `check`, so a scheduled or manual timing cannot stand in for CI's required checks or hide a failure in them. Pull requests never time a resume.
+- **Same target.** The timing still fails past 50 ms. Caching stays off, and it uses only standard GitHub-hosted runners.
+
+**Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the schedule, and [SES-012](capabilities/sessions.md#ses-012--continue-the-latest-session) records it.
