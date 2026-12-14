@@ -213,8 +213,10 @@ they start.
     [interactive session](../tests/cli/interactive/scenario.rs) runs it
     on Linux and macOS with key approvals, Ctrl+C and `axio --continue`.
     Both use the loopback Responses server.
-  - **Acceptance, pending.** Maintainers record two weeks of use, with
-    an issue filed for each defect. A live run within the
+  - **Acceptance, pending.** Maintainers record two weeks of use of an
+    [evaluation build](../README.md#try-it-on-real-work), with an issue
+    filed for each defect and each point of friction, naming the commit
+    that `axio --version` shows. A live run within the
     [spending cap](decisions.md#18--live-check-budget) supports it but
     does not replace it.
 
