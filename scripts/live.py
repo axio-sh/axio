@@ -14,8 +14,9 @@ in a spending record outside the repository: at its worst case before
 Axio starts, then at the cost Axio estimated for each reply. A request
 cut off mid-reply reports no usage, so it counts at its worst case.
 
-`python3 scripts/live.py --help` lists the options. See CONTRIBUTING.md
-for how to run it and docs/architecture.md for how the bound works.
+`python3 scripts/live.py --help` lists the options. The contributing
+guide says how to run it, and the architecture document how the bound
+works.
 """
 
 import argparse
