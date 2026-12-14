@@ -44,11 +44,9 @@ BUNDLED = ROOT / "crates" / "axio-runtime" / "src" / "models" / "catalogue.json"
 DOLLAR = 10**12
 CAP = 10 * DOLLAR
 ALLOWANCE = DOLLAR // 20
-# Axio's own limits, which bound every run: at most STEP_LIMIT requests a
-# turn (axio_core::STEP_LIMIT), each asking for at most OUTPUT_LIMIT output
+# Axio's own limit, which bounds every request: at most OUTPUT_LIMIT output
 # tokens (MAX_OUTPUT_TOKENS for Responses, MAX_TOKENS for Messages). The
-# tests check that they still match the Rust sources.
-STEP_LIMIT = 50
+# tests check that it still matches the Rust sources.
 OUTPUT_LIMIT = 32_768
 TIMEOUT = 600.0
 DRAIN = 10.0
@@ -203,9 +201,9 @@ def run_worst_case(allowance, request):
     """The most a run can cost. The check stops Axio once its replies cost
     the allowance, so it spends less than the allowance before the reply
     that reaches it, that reply, and the request Axio may already have sent
-    when it stops: the allowance and two requests. Axio's step limit caps
-    it too."""
-    return min(allowance + 2 * request, STEP_LIMIT * request)
+    when it stops: the allowance and two requests. This holds however many
+    requests a turn sends, compaction summaries included."""
+    return allowance + 2 * request
 
 
 @dataclass

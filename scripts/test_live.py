@@ -217,9 +217,11 @@ class Pricing(unittest.TestCase):
         with self.assertRaisesRegex(live.Unknown, "input or output price"):
             live.request_worst_case(tierless)
 
-    def test_a_run_costs_at_most_its_allowance_and_two_requests_or_the_step_limit(self):
+    def test_a_run_costs_at_most_its_allowance_and_two_requests(self):
         self.assertEqual(live.run_worst_case(pico(0.05), OPENAI_REQUEST), pico(0.078))
-        self.assertEqual(live.run_worst_case(pico(10), OPENAI_REQUEST), 50 * OPENAI_REQUEST)
+        # However many requests a turn sends, compaction summaries included.
+        self.assertEqual(live.run_worst_case(pico(10), OPENAI_REQUEST),
+                         pico(10) + 2 * OPENAI_REQUEST)
 
     def test_the_default_models_have_a_bound_in_the_bundled_catalogue(self):
         models = live.load_catalogue(live.ROOT / "crates/axio-runtime/src/models/catalogue.json")
@@ -237,13 +239,10 @@ class Pricing(unittest.TestCase):
             self.assertIsNotNone(found, f"{name} in {path}")
             return int(found.group(1).replace("_", ""))
 
-        self.assertEqual(constant("crates/axio-core/src/step.rs", "STEP_LIMIT"), live.STEP_LIMIT)
         self.assertEqual(constant("crates/axio-runtime/src/provider/mod.rs", "MAX_OUTPUT_TOKENS"),
                          live.OUTPUT_LIMIT)
         self.assertEqual(constant("crates/axio-runtime/src/provider/anthropic.rs", "MAX_TOKENS"),
                          live.OUTPUT_LIMIT)
-        ask = (live.ROOT / "src/ask.rs").read_text(encoding="utf-8")
-        self.assertIn("STEP_LIMIT,", ask)
 
     def test_money_is_rounded_the_safe_way(self):
         self.assertEqual(live.dollars(1), "$0.0001")

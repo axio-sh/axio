@@ -1992,27 +1992,26 @@ provider's own, or `AXIO_DEV_KEY` alone for a development endpoint.
 
 **The bound.** Axio has no cost budget of its own yet
 ([RUN-049](capabilities/runtime.md#run-049--run-budgets-for-tokens-cost-and-time)),
-so the check enforces one from outside. Axio sends at most 50 requests a turn,
-each asking for at most 32,768 output tokens, and a model accepts no more
-input than its catalogue entry's `max_input`, or else its
-`context_window`. One request therefore costs at most W: that input at
-the dearest input, cache read or cache write rate of any price tier, plus
-the output limit, or the model's `max_output` if smaller, at the dearest
-output rate. A model whose entry lacks input and output prices or a
-context window has no bound, and the check refuses it. The check reads
-each `step.usage` event as it arrives and stops Axio once the replies'
-estimated costs reach the run's allowance A. Axio writes a reply's
-`step.usage` before it sends the next request, so when the check stops
-it, at most one more request is on its way. A run therefore costs less
-than A + 2W, for what it spent before the reply that reached A, that
-reply and the request after it, and never more than 50W. This holds
-while the check handles an event faster than a model can reply, which
-takes at least a network round trip. With the defaults, A is US$0.05 and
-the larger W, for `claude-haiku-5-5`, is about US$0.71, most of it the
-input bound of a million tokens, far more than the task sends. The
-record keeps each run's estimated cost, not its bound. The check refuses
-to start when the sum of its runs' worst cases is more than the month
-has left.
+so the check enforces one from outside. Each request Axio sends asks for
+at most 32,768 output tokens, and a model accepts no more input than its
+catalogue entry's `max_input`, or else its `context_window`. One request
+therefore costs at most W: that input at the dearest input, cache read
+or cache write rate of any price tier, plus the output limit, or the
+model's `max_output` if smaller, at the dearest output rate. A model
+whose entry lacks input and output prices or a context window has no
+bound, and the check refuses it. The check reads each `step.usage` event
+as it arrives and stops Axio once the replies' estimated costs reach the
+run's allowance A. Axio writes a reply's `step.usage` before it sends
+the next request, so when the check stops it, at most one more request
+is on its way. A run therefore costs less than A + 2W, for what it spent
+before the reply that reached A, that reply and the request after it,
+however many requests the turn sends. This holds while the check handles
+an event faster than a model can reply, which takes at least a network
+round trip. With the defaults, A is US$0.05 and the larger W, for
+`claude-haiku-5-5`, is about US$0.71, most of it the input bound of a
+million tokens, far more than the task sends. The record keeps each
+run's estimated cost, not its bound. The check refuses to start when the
+sum of its runs' worst cases is more than the month has left.
 
 **Settling.** A reply whose cost Axio could not estimate counts as W. A
 run that may have been cut off mid-reply counts one more W, since a
