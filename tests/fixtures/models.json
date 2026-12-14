@@ -18,6 +18,15 @@
         "source": "https://example.com/prices", "checked": "2026-01-01"
       }
     },
+    {
+      "provider": "openai", "id": "small-window-model",
+      "context_window": 8000, "max_output": 1000, "input": ["text"],
+      "limits": {"source": "https://example.com/limits", "checked": "2026-01-01"},
+      "prices": {
+        "input": 2, "output": 8, "cache_read": 0.2,
+        "source": "https://example.com/prices", "checked": "2026-01-01"
+      }
+    },
     {"provider": "openai", "id": "unpriced-model"}
   ]
 }
