@@ -53,3 +53,13 @@ names, such as `AXIO_DIR`, may change before the first release.
 - `/compact` replaces older turns with a structured summary, while the
   session log keeps everything
   ([#36](https://github.com/axio-sh/axio/pull/36)).
+- Settings files set the model, approval rules and instruction size
+  limits: `user-settings.json` beside the personal instruction file,
+  then a project's `.axio/project-settings.json` and
+  `.axio/local-settings.json`, with `AXIO_MODEL` and flags above them.
+  A mistake is reported with its file, line and the closest setting
+  ([#39](https://github.com/axio-sh/axio/pull/39)).
+- A project's settings apply only after you trust its folder, which
+  `axio` asks about once, and they can add ask and deny rules but never
+  allow rules. `axio ask` never asks, and reports the settings it left
+  off ([#39](https://github.com/axio-sh/axio/pull/39)).
