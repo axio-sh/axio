@@ -68,7 +68,8 @@ You need Git. The [GitHub CLI](https://cli.github.com), signed in with
 [just](https://just.systems) is optional. The [Justfile](Justfile) holds
 shortcuts, tested with just 1.59. Each recipe prints the `git`, `gh` or
 [script](scripts) command it runs, so you can run that directly. Only
-`check` builds; the others only read.
+`check` and `live` build, and only `live` calls paid providers; the
+others only read.
 `doctor` hides account details. `review` masks standard Git email fields.
 Check commit subjects and trailers for personal details before sharing.
 
@@ -82,6 +83,7 @@ Check commit subjects and trailers for personal details before sharing.
 | `just check` | Formatting, lint and tests for the whole workspace, stopping at the first failure | The failing command's |
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
+| `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap; `--dry-run` spends nothing | 0 when every run passed |
 
 Run the CLI with `cargo run` or from `target/`. Do not run
 `cargo install --path .`, which would replace an `axio` or `ax` installed
@@ -222,14 +224,60 @@ source starts reading Markdown. An approval label on a
 documentation-only PR repeats these checks, since nothing was measured
 for it to approve.
 
-Live provider runs are manual and stay within the owner's monthly
-spending cap. Run them locally, or start a manually dispatched workflow
-that uses a repository secret. Routine CI never calls a live provider.
+Live provider runs are [live checks](#live-checks): a maintainer starts
+them by hand from their own terminal, within the owner's monthly
+spending cap. Routine CI never calls a paid provider.
 
 Tests own their temporary files, listeners and child processes. Clean
 them up on success, failure and early return. Use a private temporary
 directory per fixture and wait for child processes to exit. CI also
 checks that the test run leaves its temporary directory empty.
+
+## Live checks
+
+A live check runs Axio against the paid providers, OpenAI and
+Anthropic, on a small synthetic task. Every check shares one cap of
+US$10 a calendar month (UTC) across all providers
+([decision 18](docs/decisions.md#18--live-check-budget)). Only a
+maintainer starts one, by hand, from their own terminal, with keys from
+their own environment. No workflow runs it, GitHub holds no provider
+key, and routine CI never calls a paid provider.
+
+```sh
+just live --dry-run   # the worst case and the month's budget; spends nothing
+just live             # every provider
+just live --provider openai --openai-model gpt-5.4-mini
+```
+
+`just live` builds `axio` from the checkout with `cargo build --locked`,
+then runs [`scripts/live.py`](scripts/live.py), which needs only
+Python 3. Each run takes its key from its own provider's variable,
+`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, and receives no other key. The
+default models are the cheapest suitable ones in the catalogue,
+`gpt-5.4-nano` and `claude-haiku-5-5`. A model whose catalogue entry
+lacks prices or a context window is refused, since its cost is unknown.
+
+Before anything starts, the check prints the most each run could cost,
+what the month has spent and what is left. It refuses to start when the
+worst case is more than what is left. A run stops once its replies cost
+its allowance, US$0.05 unless `--allowance` sets another.
+[Live checks](docs/architecture.md#live-checks) explains the bound.
+
+The spending record is `live-spending.json` in Axio's data folder:
+`$XDG_DATA_HOME/axio`, or `~/.local/share/axio`, on Linux and macOS, and
+`%LOCALAPPDATA%\axio` on Windows. `AXIO_LIVE_RECORD` names another
+file. Totals are per machine. Each run is recorded at its worst case
+before it starts and settled at its estimated cost when it ends, so a
+check that crashes leaves its run counted at the worst case. When a
+stage completes, summarise its live runs in the docs. The check refuses
+a record in `~/.axio` or `~/.config/axio`, which an earlier, separate
+Axio install uses, and points Axio's own folders at a temporary folder
+for each run, so neither it nor its tests touch anything there.
+
+The check's own tests run offline in CI with
+`python -B -m unittest discover -s scripts`. They drive a fake `axio`,
+and the built one against loopback servers, with synthetic keys and a
+temporary record.
 
 ## Merging
 
