@@ -124,11 +124,19 @@ jobs:
           import os
           import pathlib
           import subprocess
+          import sys
           import tempfile
 
           with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
               env = dict(os.environ, TMPDIR=root, TEMP=root, TMP=root)
               result = subprocess.run(["cargo", "test", "--locked", "--workspace"], env=env)
+              if result.returncode == 0:
+                  # The live check's offline tests, with the axio the tests built.
+                  axio = "target/debug/axio" + (".exe" if os.name == "nt" else "")
+                  result = subprocess.run(
+                      [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts"],
+                      env=dict(env, AXIO_LIVE_TEST_BINARY=axio),
+                  )
               leftovers = sum(1 for _ in pathlib.Path(root).iterdir())
               if leftovers:
                   raise SystemExit(f"Test run left {leftovers} temporary entries behind.")
@@ -154,17 +162,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MATRIX_OS: ${{ matrix.os }}
         run: python -B .github/ci/gate.py judge
-
-      # Wall time on shared runners is too noisy to gate pull requests, so
-      # this runs after each merge and on manual runs. It fails only past
-      # the 50 ms target.
-      - name: Time a 1,000-turn resume
-        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.tests.outcome == 'success' }}
-        shell: bash
-        run: |
-          out="$RUNNER_TEMP/resume.txt"
-          cargo test --release --locked -p axio-runtime --lib session::tests::resuming_a_thousand_turns -- --ignored --exact --nocapture | tee "$out"
-          { echo "### Resume · $RUNNER_OS $RUNNER_ARCH"; echo; grep '^Resumed' "$out"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Measure offline baselines
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha

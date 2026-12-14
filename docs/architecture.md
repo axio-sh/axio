@@ -837,11 +837,12 @@ result came after its turn stopped records nothing. Resuming a
 1,000-turn log (opening it for
 writing, which verifies every record, and rebuilding its branch) took a
 median of 36 ms in a local debug build and 5.2 ms in a local release
-build with `resuming_a_thousand_turns`, against the 50 ms target. CI
-runs it in a release build on each platform after every merge to main,
-reports the median in the job summary and fails past 50 ms. Pull
-requests skip it, since wall time on shared runners is too noisy to
-gate them.
+build with `resuming_a_thousand_turns`, against the 50 ms target. The
+Resume timing workflow runs it in a release build on each platform
+nightly, after each merge to main that can change resume time and when
+started by hand. It reports the median in the job summary and fails
+past 50 ms. Pull requests skip it, since wall time on shared runners is
+too noisy to gate them.
 
 ## Process door and shell tool
 
@@ -2080,6 +2081,91 @@ kernel completion can add time. Uninterruptible devices, drivers and
 filesystem stalls have no hard exit guarantee. No I/O worker is detached.
 Transport cancellation before headers and during partial frames remains
 future work.
+
+## Live checks
+
+[`scripts/live.py`](../scripts/live.py), which `just live` runs, checks
+Axio against the paid providers within the monthly cap of
+[decision 18](decisions.md#18--live-check-budget). It is a maintainer
+tool outside the shipped executable, written in Python with only the
+standard library, and it drives the built `axio ask --json` as any other
+caller would. [CONTRIBUTING](../CONTRIBUTING.md#live-checks) says how to
+run it.
+
+**The task.** Each provider's run starts `axio ask` in a new temporary
+folder holding `notes.txt`, which says `one`. The prompt asks the model
+to read it with `read_file` and change it to `two` with `edit_file`, and
+`--allow edit_file:notes.txt` allows only that edit. The run passes when
+the turn completes, a tool call ran and the file says `two`. Axio's home,
+configuration and data folders, `AXIO_DIR` among them, point inside the
+run's folder, so no settings, instruction files, sessions or trust
+decisions of the user's are read or written, and the folder is removed
+afterwards. Axio inherits only a few system variables and one key: its
+provider's own, or `AXIO_DEV_KEY` alone for a development endpoint.
+
+**The bound.** Axio has no cost budget of its own yet
+([RUN-049](capabilities/runtime.md#run-049--run-budgets-for-tokens-cost-and-time)),
+so the check enforces one from outside. Each request Axio sends asks for
+at most 32,768 output tokens, and a model accepts no more input than its
+catalogue entry's `max_input`, or else its `context_window`. One request
+therefore costs at most W: that input at the dearest input, cache read
+or cache write rate of any price tier, plus the output limit, or the
+model's `max_output` if smaller, at the dearest output rate. A model
+whose entry lacks input and output prices or a context window has no
+bound, and the check refuses it. The check reads each `step.usage` event
+as it arrives and stops Axio once the replies' estimated costs reach the
+run's allowance A. Axio writes a reply's `step.usage` before it sends
+the next request, so when the check stops it, at most one more request
+is on its way. A run therefore costs less than A + 2W, for what it spent
+before the reply that reached A, that reply and the request after it,
+however many requests the turn sends. This holds while the check handles
+an event faster than a model can reply, which takes at least a network
+round trip. With the defaults, A is US$0.05 and the larger W, for
+`claude-haiku-5-5`, is about US$0.71, most of it the input bound of a
+million tokens, far more than the task sends. The record keeps each
+run's estimated cost, not its bound. The check refuses to start when the
+sum of its runs' worst cases is more than the month has left.
+
+**Settling.** A reply whose cost Axio could not estimate counts as W. A
+run that may have been cut off mid-reply counts one more W, since a
+cut-off reply reports no usage: one the check stopped, one that ended
+without a `result` event, and one whose result stopped for a provider
+failure or an interruption. A run that never started its turn sent no
+request and costs nothing. Besides the allowance, the check stops a run
+after ten minutes and on Ctrl+C.
+
+**The record.** A JSON file, `{"format": 1, "runs": [...]}`, private to
+its owner. Each run has its start `time` in UTC, `provider`, `model`,
+`commit`, which is the checkout's, ending `-dirty` when tracked files
+had changed, `outcome`, and `cost_usd` and `worst_case_usd` in US
+dollars, rounded up to six places. A run is appended as `provisional`
+at its worst case before Axio starts, then settled as `passed`,
+`failed`, `stopped` or `interrupted` at its cost, so a crash leaves it
+counted at its worst case. The month's spending is the sum over runs
+that started in the current calendar month (UTC). Each write replaces
+the whole file with a new one, written in the same folder and created
+readable by its owner only, and a lock beside the record keeps a second
+check from spending the same budget; the system releases it when the
+check exits, even by crashing. A record the check cannot read, or one in
+a newer format, stops it, since the month's spending would be unknown.
+
+**Development endpoints.** With `AXIO_DEV_OPENAI_ENDPOINT` or
+`AXIO_DEV_ANTHROPIC_ENDPOINT` set, that provider's run goes to the
+endpoint with `AXIO_DEV_KEY` and no cloud key, priced from the
+catalogue in `AXIO_DEV_MODELS` when it is set. The check then requires
+`AXIO_LIVE_RECORD`, so test runs never enter a maintainer's record.
+
+The [tests](../scripts/test_live.py) run offline. A fake `axio` plays
+scripted events to cover the bound, the refusal over budget, the month's
+rollover, a model without prices, a run stopped at its allowance or time
+limit, the record before Axio starts and after the check is killed, the
+lock, and the keys each run receives and the output never shows. The
+built `axio` then runs the task against loopback servers that replay the
+[Responses](#offline-responses-codec) and
+[Messages](#offline-messages-codec) fixtures as development endpoints,
+once to completion at the costs worked out by hand and once stopped at
+its allowance. CI runs them on all three platforms after the workspace
+tests; the test killed by a signal runs on Unix only.
 
 ## Verification
 

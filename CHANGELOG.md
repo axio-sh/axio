@@ -105,6 +105,11 @@ names, such as `AXIO_DIR`, may change before the first release.
   result. `compaction.thresholds` in `user-settings.json` changes a
   model's threshold, or gives one to an endpoint's model
   ([#54](https://github.com/axio-sh/axio/pull/54)).
+- `just build` makes a release build stamped with its commit, which
+  `axio --version` then shows. The README explains how to keep such an
+  evaluation build apart from development checkouts, with its own
+  `AXIO_DIR`, to use Axio on real work
+  ([#57](https://github.com/axio-sh/axio/pull/57)).
 
 ### Removed
 

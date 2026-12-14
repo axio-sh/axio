@@ -14,7 +14,7 @@ evidence behind them.
 | # | Decision | Status | Unblocks |
 | ---: | --- | --- | --- |
 | 1 | [Foundation dependencies and size budget](#1--foundation-dependencies-and-size-budget) | Decided | Transport, pull request 5 |
-| 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. The cap is set in [decision 18](#18--live-check-budget) | Pull request 7 |
+| 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. [Decision 18](#18--live-check-budget) sets the cap and allows local runs only | Pull request 7 |
 | 3 | [Reuse from the earlier codebase](#3--reuse-from-the-earlier-codebase) | Decided | Stages 04–06 |
 | 4 | [Verification weight](#4--verification-weight) | Decided. [Decision 22](#22--documentation-only-pull-requests) narrows it for documentation-only pull requests | Every pull request |
 | 5 | [Performance targets](#5--performance-targets) | Decided | Every stage |
@@ -35,6 +35,7 @@ evidence behind them.
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
 | 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided | Documentation pull requests |
+| 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -78,9 +79,10 @@ Every addition is recorded in the size ledger.
 - Anthropic Messages is the second wire format, before Stage 07.
 - A local Chat Completions-compatible model server covers protocol tests
   that need no spend.
-- Live runs are manual. A maintainer runs them locally, or starts a
-  manually dispatched workflow that uses a repository secret. Routine CI
-  never calls a live provider.
+- Live runs are manual, and routine CI never calls a live provider.
+  This entry first also allowed a manually dispatched workflow with a
+  repository secret; [decision 18](#18--live-check-budget) replaced it
+  with local runs only.
 - A monthly spending cap applies to all live runs. The owner sets the
   amount before the first one.
 
@@ -277,17 +279,17 @@ Recorded 14 December 2026.
 
 **Decision.**
 
-- **Cap.** Live checks against paid providers share one cap of US$10 a month, across all providers.
+- **Cap.** Live checks against paid providers share one cap of US$10 a calendar month (UTC), across all providers.
 - **How they run.**
   - A maintainer starts each check by hand, with synthetic data only.
   - Each check records what it spent.
   - The cumulative total for the month is tracked.
   - A check stops before it could take the total past the cap.
+- **Local runs only.** A maintainer starts each check from their own terminal, with keys from their own environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). No dispatched workflow may spend, and no API key is stored in GitHub.
+- **Spending record.** A local file outside the repository, in the user's data folder. An environment variable overrides its path. Totals are per machine, and results are summarised in the docs when a stage completes. The live check and its tests never keep the record in `~/.axio` or `~/.config/axio`, which an earlier, separate Axio install uses ([decision 8](#8--data-location-and-earlier-data)), and never read, write or delete anything there.
 - **CI.** Routine CI never calls a paid provider.
 
-**Changes.** This sets the amount that [decision 2](#2--first-provider-and-live-testing) left to the owner. Live runs, including the Stage 07 live run, can start once a check can estimate and record its cost.
-
-**Still open.** Where the spending record lives, and whether a manually dispatched workflow or only local runs may spend it.
+**Changes.** This sets the amount that [decision 2](#2--first-provider-and-live-testing) left to the owner, and replaces the manually dispatched workflow it allowed with local runs. Live runs, including the Stage 07 live run, can start once a check can estimate and record its cost. The owner settled where the record lives and that only local runs may spend on 14 December 2026. [`just live`](../CONTRIBUTING.md#live-checks) is that check: it keeps the record in `live-spending.json` in Axio's data folder, or at `AXIO_LIVE_RECORD`, and [bounds each run](architecture.md#live-checks) before it starts.
 
 ## 19 · Local model servers
 
@@ -339,3 +341,15 @@ shorter, conservative check.
 - **Nothing else changes.** Other pull requests, pushes to `main` and manual runs keep full CI. Every correctness gate and the owner-only approval labels stay. Dependency caching stays off, and CI uses only standard GitHub-hosted runners.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) describes the path, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records it.
+
+## 23 · Resume timing schedule
+
+Recorded 14 December 2026.
+
+**Decision.** The 1,000-turn resume timing moves out of CI's `check` job into its own workflow. It runs nightly against `main`, after a merge to `main` that can change resume time, and when started by hand.
+
+- **Relevant changes, conservatively.** A push times the resume when it changes `axio-runtime` or a crate it links, any Cargo manifest, the lockfile, the toolchain, Cargo configuration or the timing itself. Any doubt or error times it too. A push that changes none of these says why in its summary.
+- **Separate from required checks.** The timing's jobs are not named `check`, so a scheduled or manual timing cannot stand in for CI's required checks or hide a failure in them. Pull requests never time a resume.
+- **Same target.** The timing still fails past 50 ms. Caching stays off, and it uses only standard GitHub-hosted runners.
+
+**Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the schedule, and [SES-012](capabilities/sessions.md#ses-012--continue-the-latest-session) records it.

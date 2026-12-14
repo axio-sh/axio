@@ -1,4 +1,4 @@
-use super::{MAX_PROMPT, read_prompt, stdio::send_all};
+use super::{MAX_PROMPT, read_prompt, stdio::send_all, version};
 use std::io::{self, BufReader, Write};
 
 #[test]
@@ -94,4 +94,19 @@ fn provider_failure_preserves_only_the_flushed_prefix() {
     cancel.request();
     assert_eq!(result, Err(axio_core::Stop::Provider));
     assert_eq!(bytes, b"prefix");
+}
+
+#[test]
+fn the_version_names_the_commit_a_build_was_stamped_with() {
+    let plain = concat!("axio ", env!("CARGO_PKG_VERSION"));
+    assert_eq!(version(None), plain);
+    assert_eq!(version(Some("")), plain);
+    assert_eq!(
+        version(Some("b132953a1c2d")),
+        format!("{plain} (b132953a1c2d)")
+    );
+    assert_eq!(
+        version(Some("b132953a1c2d-modified")),
+        format!("{plain} (b132953a1c2d-modified)")
+    );
 }

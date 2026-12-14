@@ -60,7 +60,6 @@ SKIPPED = {
     "Record results for approval labels": "Nothing was measured or tested to record.",
     "Upload results for approval labels":
         "No `gate-{os}` artifact is saved. An approval label repeats these checks instead.",
-    "Time a 1,000-turn resume": "Runs only after a merge and on manual runs.",
     "Measure offline baselines": "Runs only on a manual run given a baseline commit.",
 }
 # Lists longer than this end with a count, to keep the summary small.
