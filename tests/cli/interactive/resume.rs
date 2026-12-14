@@ -6,7 +6,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use super::super::resume::{line, newer_log, records};
+use super::super::resume::{edit_notes, line, newer_log, recorded_output, records};
 use super::super::server::{Reply, Server};
 use super::super::{
     ANSWER, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
@@ -155,6 +155,49 @@ fn branching_sends_the_earlier_turns_and_the_revised_prompt() {
     resumed.shows("› two again");
     resumed.send(b"\x04");
     assert!(resumed.exit().success());
+}
+
+/// A branch keeps what the model had seen at the prompt it starts
+/// before: a change the abandoned branch made is news to it, so an edit
+/// that assumes that change fails as stale and writes nothing.
+#[test]
+fn a_branch_keeps_what_the_model_saw_at_its_fork_point() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions": {"allow": ["edit_file"]}}"#,
+    );
+    let script = json!({"replies": [
+        [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+        [{"text": "Looked at the notes.\n"}],
+        edit_notes("edit-1", "draft", "final"),
+        [{"text": "Made them final.\n"}],
+        edit_notes("edit-2", "final", "done"),
+        [{"text": "Tried again.\n"}],
+    ]});
+    workspace.put("branch.json", &script.to_string());
+    let script = workspace.0.join("branch.json");
+    let mut session = Session::launch(&workspace, Some(&script), &[], &[]);
+    session.type_until(b"Look\r", "Looked at the notes.");
+    session.idle();
+    session.type_until(b"Finish\r", "Made them final.");
+    session.idle();
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+
+    // Newest first: Enter branches before the second prompt.
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.type_until(b" again", "› Finish again");
+    session.type_until(b"\r", "Tried again.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+    let log = session_log(&workspace);
+    let output = recorded_output(&log, "edit-2");
+    assert!(output.starts_with("stale: "), "{output}");
 }
 
 #[test]

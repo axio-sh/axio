@@ -896,7 +896,7 @@ impl Session {
         let Model {
             provider,
             store,
-            files,
+            mut files,
             found,
             rules,
             log,
@@ -919,6 +919,7 @@ impl Session {
                 (store, writer, Branch::default())
             }
         };
+        files.restore(&branch.seen);
         self.session_id = Some(session.id().to_owned());
         let listing = context::listing(&found);
         if !listing.is_empty() {

@@ -87,8 +87,8 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
         "May have partly run: run {}. It was not run again.",
         repo.test
     ));
-    // The edit made before resuming is refused as unread without asking;
-    // after the model reads the file again, the correction asks.
+    // The resumed session keeps what the model read and changed before,
+    // so the correction asks at once, without reading the file again.
     resumed.send(CONTINUE.as_bytes());
     resumed.type_until(b"\r", &proposal);
     resumed.shows("FAILED 2000");
@@ -103,7 +103,7 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
     assert!(resumed.exit().success());
     assert_eq!(exit_line(&mut resumed), id);
 
-    let after = bodies(&second, 6);
+    let after = bodies(&second, 4);
     assert!(second.finish().is_empty());
     let earlier = before[3]["input"].as_array().unwrap();
     assert_eq!(
@@ -112,9 +112,11 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
     );
     assert_eq!(output(&after[0], "test-1"), STOPPED);
     assert!(output(&after[1], "test-2").contains("FAILED 2000: expected leap, got common"));
-    let passed = output(&after[5], "test-3");
+    let corrected = output(&after[2], "fix-2");
+    assert!(corrected.contains(&format!("\n+{fixed}")), "{corrected}");
+    let passed = output(&after[3], "test-3");
     assert!(passed.contains("ok 2000 is leap") && !passed.contains("FAILED"));
-    assert_eq!(shape(&after[5]), CONVERSATION);
+    assert_eq!(shape(&after[3]), CONVERSATION);
 
     assert_eq!(fs::read_to_string(&code).unwrap(), repo.fixed());
     assert_eq!(workspace.get("work/runs.log").lines().count(), 3);

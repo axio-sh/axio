@@ -89,6 +89,7 @@ fn run(files: &mut Files, name: &str, arguments: Value) -> Result<String, Failur
     files
         .call(name, &arguments.to_string())
         .expect("a file tool")
+        .map(|done| done.output)
 }
 
 fn read(files: &mut Files, path: &str) -> String {
@@ -297,7 +298,7 @@ fn a_preview_shows_the_change_a_call_would_make_and_writes_nothing() {
     assert!(files.changes().is_empty());
 
     // The call then applies the same change.
-    let output = files.call(EDIT, &arguments).unwrap().unwrap();
+    let output = files.call(EDIT, &arguments).unwrap().unwrap().output;
     assert!(output.ends_with(&preview.diff), "{output}");
 
     // A new file is shown whole.
@@ -453,6 +454,83 @@ fn a_second_change_applies_without_another_read() {
     assert_eq!(scratch.get("a.txt"), b"five\n");
     assert_eq!(files.changes().len(), 4);
     assert_eq!(files.changes()[1].before, Some(files.changes()[0].after));
+}
+
+#[test]
+fn each_completed_call_names_the_file_and_the_content_the_model_saw() {
+    let scratch = Scratch::new();
+    scratch.put("a.txt", "one\n");
+    scratch.put("empty.txt", "");
+    let mut files = scratch.files();
+    let root = files.root().to_owned();
+    let mut seen = |name: &str, arguments: Value| {
+        files
+            .call(name, &arguments.to_string())
+            .unwrap()
+            .unwrap()
+            .seen
+    };
+    let a = root.join("a.txt");
+    assert_eq!(
+        seen(READ, json!({ "path": "a.txt", "limit": 1 })),
+        Seen {
+            path: a.clone(),
+            digest: digest(b"one\n")
+        }
+    );
+    assert_eq!(
+        seen(READ, json!({ "path": "empty.txt" })).digest,
+        digest(b"")
+    );
+    let edited = json!({ "path": "a.txt", "old_text": "one", "new_text": "two" });
+    assert_eq!(
+        seen(EDIT, edited),
+        Seen {
+            path: a.clone(),
+            digest: digest(b"two\n")
+        }
+    );
+    let written = json!({ "path": "new/b.txt", "content": "three\n" });
+    assert_eq!(
+        seen(WRITE, written),
+        Seen {
+            path: root.join("new").join("b.txt"),
+            digest: digest(b"three\n")
+        }
+    );
+    // What a call saw is what the ledger holds.
+    assert_eq!(files.changes()[0].after, digest(b"two\n"));
+}
+
+#[test]
+fn a_restored_ledger_guards_changes_as_the_reads_it_holds() {
+    let scratch = Scratch::new();
+    scratch.put("a.txt", "one\n");
+    scratch.put("b.txt", "two\n");
+    scratch.put("c.txt", "three\n");
+    let mut files = scratch.files();
+    let root = files.root().to_owned();
+    read(&mut files, "c.txt");
+    files.restore(&[
+        Seen {
+            path: root.join("a.txt"),
+            digest: digest(b"one\n"),
+        },
+        Seen {
+            path: root.join("b.txt"),
+            digest: digest(b"an older two\n"),
+        },
+    ]);
+    edit(&mut files, "a.txt", "one", "1").unwrap();
+    assert_eq!(class(edit(&mut files, "b.txt", "two", "2")).0, Class::Stale);
+    // Restoring replaces what the ledger held before.
+    assert_eq!(
+        class(edit(&mut files, "c.txt", "three", "3")).0,
+        Class::Unread
+    );
+    assert_eq!(scratch.get("a.txt"), b"1\n");
+    assert_eq!(scratch.get("b.txt"), b"two\n");
+    assert_eq!(scratch.get("c.txt"), b"three\n");
 }
 
 #[test]

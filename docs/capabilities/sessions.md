@@ -223,7 +223,14 @@ Compaction content and the model's view of history are shared with
   (`unknown_records_on_the_branch_are_counted`),
   `tests/cli/interactive/resume.rs` (`a_session_in_a_newer_format_opens_read_only`)
   and `tests/cli/resume.rs`
-  (`a_session_in_a_newer_format_is_not_continued_or_changed`).
+  (`a_session_in_a_newer_format_is_not_continued_or_changed`). The
+  `seen` field a file call's result gained within format 1 is ignored
+  by an earlier reader, which resumes with an empty change ledger as
+  before. A log written without it resumes the same way, and a file
+  result an earlier Axio appends without it makes the ledger forget
+  the reads before it (`crates/axio-runtime/src/session/tests/reads.rs`
+  `an_older_log_resumes_with_nothing_read`,
+  `a_file_call_an_older_axio_recorded_forgets_the_reads_before_it`).
   · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-007 · Session format upgrades
@@ -349,7 +356,20 @@ Compaction content and the model's view of history are shared with
   in the job summary and fails past 50 ms. Time from launch to an
   editable prompt is not measured yet. The launch notice of
   statement 3 is not built, and `axio --continue` takes no first
-  prompt yet. · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
+  prompt yet. A continued session keeps what the model read and wrote:
+  each completed file call records its file's path and content hash,
+  and both commands restore the change ledger from the active branch,
+  so an unchanged file is edited without another read and one changed
+  since is refused as stale (`tests/cli/resume.rs`
+  `a_continued_session_edits_what_the_model_saw_unless_it_changed`,
+  `tests/cli/scenario.rs`
+  `a_bug_is_found_fixed_and_tested_across_an_interruption`,
+  `tests/cli/interactive/scenario.rs`
+  `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue`). A log
+  written before these records existed continues with nothing read
+  (`tests/cli/resume.rs` `an_older_log_continues_with_nothing_read`). ·
+  **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface),
+  [Resuming and branching](../architecture.md#resuming-and-branching)
 
 ## SES-013 · Session picker and resume
 
@@ -479,7 +499,13 @@ Compaction content and the model's view of history are shared with
   same history (`crates/axio-runtime/src/session/tests/history.rs`
   `a_branch_follows_an_earlier_record_and_keeps_the_old_one`), but
   resuming continues the newest branch and choosing the old one waits
-  for SES-021. Restoring files waits for undo. · **Docs.** [Branching](../interaction.md#sessions-in-the-interface)
+  for SES-021. A branch keeps what the model had seen of each file at
+  its fork point, so an edit that assumes a change made on the old
+  branch fails as stale and writes nothing (`tests/cli/interactive/resume.rs`
+  `a_branch_keeps_what_the_model_saw_at_its_fork_point`;
+  `crates/axio-runtime/src/session/tests/reads.rs`
+  `a_branch_holds_what_the_model_saw_at_its_fork_point`). Restoring
+  files waits for undo. · **Docs.** [Branching](../interaction.md#sessions-in-the-interface)
 
 ## SES-020 · Duplicate the current session
 

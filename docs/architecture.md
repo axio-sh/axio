@@ -389,7 +389,13 @@ SHA-256 of the content the model last read or wrote for each resolved
 path, and records each change's hash before and after. A change applies
 only while the file still has that hash. A file that exists but was
 never read is refused, and a missing file can be created without a
-read. The new content goes to a temporary file in the same folder,
+read. Each call that succeeds also returns the path and hash it left in
+the ledger, which the hosts record with the call's result in the
+[session log](#record-format), and `restore` replaces the ledger's
+hashes with those a log's branch recorded. A
+[continued session or a branch](#resuming-and-branching) therefore
+guards changes with the reads made on its branch. The new content goes
+to a temporary file in the same folder,
 which is synced, given the old file's permissions and renamed into
 place. Just before the rename the file is read again, and a change made
 since the first check makes the edit stale. Any failure removes the
@@ -457,7 +463,7 @@ this order:
 | `prompt` | `text`: the user's prompt for a turn |
 | `instructions` | `files`: each instruction file the session found, in prompt order, then those left out, with `path` (its name as shown to the user), `source` (`personal` or `project`), `state` (`loaded`, `truncated`, or why it was left out: `link`, `total`, `text` or `unreadable`), `bytes` sent to the model and, for a file that was read, its `size` |
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
-| `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status` and `output` |
+| `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status`, `output` and, for a file call, `seen` |
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
 
@@ -465,15 +471,26 @@ A tool result's `status` is `running`, `done`, `failed`, `interrupted`
 or `not_run`. Only `done` and `failed` hold the tool's own output. A
 `not_run` result also has a `reason`: `truncated`, `unknown`, `invalid`,
 `refused` or `stopped`, and `stopped` adds a `stop` as above. Items appear in
-transcript order, each tool call before its result. This synthetic turn
-read a file and answered:
+transcript order, each tool call before its result.
+
+A `done` result of `read_file`, `edit_file` or `write_file` also has
+`seen`, written before `output`: the `path` the call resolved and the
+`sha256` of the content it read or left, as 64 lowercase hexadecimal
+digits. It is what the change ledger then holds for that file, so a
+resumed session can restore the ledger; it never holds the file's
+contents. Only a `done` result has it. A call that failed or was
+refused records nothing, and so does one whose result came after its
+turn had stopped, which is recorded as `interrupted` although the tool
+ran. A call whose path is not UTF-8 records nothing either. A reader
+ignores `seen` on any other result, and ignores one that is malformed.
+This synthetic turn read a file and answered:
 
 ```json
 {"seq":0,"parent":null,"kind":"session","body":{"format":1,"id":"019b2a7c4e10-5f3a9c2e7d41b806","created":1765700000000,"workspace":"/work/project"},"crc":"e7c35880"}
 {"seq":1,"parent":0,"kind":"prompt","body":{"text":"Read a.txt"},"crc":"703ec4ab"}
 {"seq":2,"parent":1,"kind":"item","body":{"type":"tool_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"},"crc":"91589b5e"}
 {"seq":3,"parent":2,"kind":"commit","body":{},"crc":"4b6926ea"}
-{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","output":"hello"},"crc":"bb39b674"}
+{"seq":4,"parent":3,"kind":"item","body":{"type":"tool_result","call_id":"c1","status":"done","seen":{"path":"/work/project/a.txt","sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},"output":"hello"},"crc":"66ad597c"}
 {"seq":5,"parent":4,"kind":"item","body":{"type":"message","text":"It says hello."},"crc":"2e6af9d5"}
 {"seq":6,"parent":5,"kind":"commit","body":{},"crc":"9c61fb2a"}
 ```
@@ -486,7 +503,11 @@ a reader of this version could misread the log, so such a log opens
 read-only. Within a format, new kinds, item types, statuses and fields
 may be added. Readers ignore fields they do not know and return a
 placeholder for each record they cannot interpret, so nothing is
-dropped silently.
+dropped silently. `seen` was added within format 1. An earlier reader
+ignores it and resumes with an empty ledger, as before, and a ledger
+that knows less only refuses more. An earlier writer that continues a
+log records file results without it, which a later reader
+[treats](#resuming-and-branching) as forgetting what came before.
 
 ### Writing and opening
 
@@ -555,12 +576,25 @@ whole branch, as compaction left it, and nothing from other branches.
   which of its calls may have partly run. Both come from the latest
   turn's records, so a compaction that replaced those calls does not
   hide them.
+- **Files the model saw.** The branch also rebuilds the change ledger:
+  for each file, the `seen` of the latest `done` result on the branch
+  that records it, sorted by path. The hosts restore their file tools
+  from it, so a continued session edits a file that still has that
+  content without reading it again, and an edit of one changed or
+  removed since fails as stale and writes nothing. Compaction leaves
+  the ledger alone, as it does in a running session. A `done` result of
+  a file call with no `seen`, as an earlier Axio writes them, leaves
+  what the model saw unknown from there, so the ledger forgets
+  everything recorded before it. A log written wholly by an earlier
+  Axio resumes with an empty ledger, as before.
 - **Branches.** `Writer::branch` makes the next record follow an
   earlier one, committing first anything not yet committed so it stays
   on its own branch. A branch before a prompt follows that prompt's
   parent. Earlier records are never changed, so the old branch still
   rebuilds as it was (`Log::branch_from` its last record); choosing it
-  again waits for a tree view.
+  again waits for a tree view. A branch's ledger is the one at its fork
+  point: a change made on the old branch is stale to it, and a file only
+  the old branch read or created is unread.
 - **Compaction on a branch.** A `compaction` record belongs to the
   branch it was written on. A branch that starts before it does not
   contain it, so that branch is rebuilt from the full records it holds,
@@ -580,7 +614,15 @@ once, branch before an earlier prompt and keep the old branch byte for
 byte, apply a checkpoint only on its own branch, report calls that may
 have partly run after a compaction replaced them, find the latest
 session per workspace and sessions by prefix, and refuse a chosen id in
-use. Resuming a 1,000-turn log (opening it for
+use. The [read tests](../crates/axio-runtime/src/session/tests/reads.rs)
+record real file calls and restore the ledger from the log: an
+unchanged file is edited without a read, a changed or removed one is
+stale and left alone, a branch holds the reads of its fork point, an
+older log resumes with nothing read, a file result written without
+`seen` forgets the reads before it, a malformed `seen` or one on a
+result that is not `done` is ignored, and a call that failed or whose
+result came after its turn stopped records nothing. Resuming a
+1,000-turn log (opening it for
 writing, which verifies every record, and rebuilding its branch) took a
 median of 36 ms in a local debug build and 5.2 ms in a local release
 build with `resuming_a_thousand_turns`, against the 50 ms target. CI
@@ -1066,7 +1108,8 @@ and the 500 ms paste pause work the same on every platform. The loop
 also wakes every 250 ms to notice a resize, a resume after a stop and
 the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
-lasts the whole session, the shell tool, the runtime and the session
+lasts the whole session and starts from the log's when it resumes one,
+the shell tool, the runtime and the session
 writer, the standing instructions and the conversation, runs one turn
 or compaction at a time and sends owned updates back: text as it
 streams, call rows, approvals, compactions and the turn's end.
@@ -1156,8 +1199,10 @@ closes. Choosing a prompt goes back to just before it: the worker
 makes the next record follow the prompt's parent and rebuilds the
 conversation from the log up to that parent, so a compaction recorded
 after the prompt no longer applies and what it replaced is sent again.
-The prompt returns to the editor to revise. The old branch stays in the
-log. No file changes.
+The file tools' ledger goes back to what the log holds at that parent,
+so a file the old branch changed or first read must be read again
+before it is changed. The prompt returns to the editor to revise. The
+old branch stays in the log. No file changes.
 
 **Windows.** The session builds and lints for Windows and uses the same
 threads; console modes come from `Terminal`. It has not been run in a
@@ -1185,7 +1230,9 @@ before launch, and they read the session log.
 [Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
 line and `--continue`, check that a resumed session shows only its last
 turn, branch at the second of three prompts against the loopback
-Responses server and check the fourth request, open a newer-format log
+Responses server and check the fourth request, branch before an edit
+and check that the new branch's edit that assumes it fails as stale,
+open a newer-format log
 read-only, and resume a log killed during a command. Against the
 loopback server they also compact, exit and continue with `axio
 --continue` and then `axio ask --continue`, checking that both send the
@@ -1330,7 +1377,8 @@ exit code 1. The session id is in the result. `--continue`, `--session`
 and `--new-session` choose the session as in the
 [interactive session](#interactive-session), and a continued run sends
 the conversation of the session's active branch, as compaction left
-it, with its prompt. The
+it, with its prompt, and starts its file tools from the ledger that
+branch recorded. The
 session is found before the prompt is read, so an unknown or ambiguous
 id, a chosen id in use, or `--continue` in a folder without a session,
 exits 2. It is opened once the prompt is accepted. A session that
@@ -1406,12 +1454,17 @@ sessions by id, prefix and path, refuse an ambiguous prefix and a
 chosen id in use, leave a newer-format log unchanged and, on Unix, kill
 a run with SIGKILL while its command increments a counter, then
 continue it: the counter stays at 1 and the call is recorded as
-interrupted. The [first usable fixture](../tests/cli/scenario.rs) runs
+interrupted. They also continue a session whose file the model read,
+editing it without another read and, once someone else changed it,
+refusing the next edit as stale, and continue a log written before
+files were recorded, whose edit still needs a read. The
+[first usable fixture](../tests/cli/scenario.rs) runs
 a whole task against the loopback Responses server on every platform.
 In a synthetic repository the model searches for a bug, reads the code
 and its tests, explains the bug and edits it; Axio is killed while the
 tests run and continued with `--continue`; the model reads the test
-failure, corrects its fix, sees the tests pass and summarises. The
+failure, corrects its fix without reading the code again, sees the
+tests pass and summarises. The
 fixture checks every request, the events, the files and the session
 log, that each edit lands once and the interrupted run is never run
 again, and that no process, lock or temporary file is left. Other

@@ -8,7 +8,8 @@ use axio_core::{Item, Reason, Status, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Body, Checkpoint, Damage, Error, Header, Listed, Record};
+use super::{Body, Checkpoint, Damage, Error, Header, Listed, Record, Seen};
+use crate::files::Digest;
 
 /// `,"crc":"` + eight hex digits + `"}`.
 const SUFFIX: usize = 18;
@@ -45,7 +46,7 @@ pub(super) fn crc32c(bytes: &[u8]) -> u32 {
 pub(super) enum Entry<'a> {
     Header(&'a Header),
     Prompt(&'a str),
-    Item(&'a Item),
+    Item(&'a Item, Option<&'a Seen>),
     Interrupted(Stop),
     Instructions(&'a [Listed]),
     Compaction(&'a Checkpoint),
@@ -91,8 +92,44 @@ enum ItemOut<'a> {
         reason: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         stop: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seen: Option<SeenOut<'a>>,
         output: &'a str,
     },
+}
+
+/// A file a call left the model knowing: its resolved path and the
+/// SHA-256 of its content as lowercase hexadecimal.
+#[derive(Serialize)]
+struct SeenOut<'a> {
+    path: &'a str,
+    sha256: String,
+}
+
+/// `None` for a path that is not UTF-8, which the log cannot hold as
+/// written.
+fn seen_out(seen: &Seen) -> Option<SeenOut<'_>> {
+    Some(SeenOut {
+        path: seen.path.to_str()?,
+        sha256: seen.digest.to_string(),
+    })
+}
+
+/// A recorded file, or `None` unless it is well formed.
+fn seen_in(value: &Value) -> Option<Seen> {
+    let path = value.get("path")?.as_str()?;
+    let hex = value.get("sha256")?.as_str()?.as_bytes();
+    if hex.len() != 64 || !hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(hex.chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(Seen {
+        path: path.into(),
+        digest: Digest(digest),
+    })
 }
 
 #[derive(Deserialize)]
@@ -116,6 +153,8 @@ enum ItemIn {
         reason: Option<String>,
         #[serde(default)]
         stop: Option<String>,
+        #[serde(default)]
+        seen: Option<Value>,
         output: String,
     },
 }
@@ -175,7 +214,7 @@ fn status_named(status: &str, reason: Option<&str>, stop: Option<&str>) -> Optio
     })
 }
 
-fn item_out(item: &Item) -> Option<ItemOut<'_>> {
+fn item_out<'a>(item: &'a Item, seen: Option<&'a Seen>) -> Option<ItemOut<'a>> {
     Some(match item {
         Item::Message { text } => ItemOut::Message { text },
         Item::Reasoning { text } => ItemOut::Reasoning { text },
@@ -199,6 +238,7 @@ fn item_out(item: &Item) -> Option<ItemOut<'_>> {
                 status,
                 reason,
                 stop,
+                seen: seen.and_then(seen_out),
                 output,
             }
         }
@@ -217,7 +257,7 @@ pub(super) fn encode(
     let kind = match entry {
         Entry::Header(_) => "session",
         Entry::Prompt(_) => "prompt",
-        Entry::Item(_) => "item",
+        Entry::Item(..) => "item",
         Entry::Interrupted(_) => "interrupted",
         Entry::Instructions(_) => "instructions",
         Entry::Compaction(_) => "compaction",
@@ -234,8 +274,8 @@ pub(super) fn encode(
     match entry {
         Entry::Header(header) => serde_json::to_writer(&mut *line, header),
         Entry::Prompt(text) => serde_json::to_writer(&mut *line, &Text { text }),
-        Entry::Item(item) => {
-            let out = item_out(item).ok_or(Error::Unsupported)?;
+        Entry::Item(item, seen) => {
+            let out = item_out(item, *seen).ok_or(Error::Unsupported)?;
             serde_json::to_writer(&mut *line, &out)
         }
         Entry::Interrupted(stop) => serde_json::to_writer(
@@ -348,7 +388,9 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
 }
 
 /// `None` for a malformed body of a known item type. An unknown type or
-/// status, written by a newer Axio, becomes a placeholder.
+/// status, written by a newer Axio, becomes a placeholder. A recorded file
+/// counts only on a `done` result and only when it is well formed;
+/// otherwise the result stands without it.
 fn decode_item(body: Value) -> Option<Body> {
     let known = matches!(
         body.get("type").and_then(Value::as_str),
@@ -360,7 +402,8 @@ fn decode_item(body: Value) -> Option<Body> {
     if !known {
         return Some(unknown);
     }
-    Some(Body::Item(match serde_json::from_value(body).ok()? {
+    let mut seen = None;
+    let item = match serde_json::from_value(body).ok()? {
         ItemIn::Message { text } => Item::Message { text },
         ItemIn::Reasoning { text } => Item::Reasoning { text },
         ItemIn::ToolCall {
@@ -377,16 +420,23 @@ fn decode_item(body: Value) -> Option<Body> {
             status,
             reason,
             stop,
+            seen: file,
             output,
         } => match status_named(&status, reason.as_deref(), stop.as_deref()) {
-            Some(status) => Item::ToolResult {
-                call_id,
-                status,
-                output,
-            },
+            Some(status) => {
+                if status == Status::Done {
+                    seen = file.as_ref().and_then(seen_in);
+                }
+                Item::ToolResult {
+                    call_id,
+                    status,
+                    output,
+                }
+            }
             None => return Some(unknown),
         },
-    }))
+    };
+    Some(Body::Item(item, seen))
 }
 
 /// What a scan of a log's bytes found.

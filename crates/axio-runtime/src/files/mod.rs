@@ -99,6 +99,24 @@ impl std::error::Error for Failure {}
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Digest(pub [u8; 32]);
 
+/// A file the model read or changed, by its resolved path, and the hash
+/// of the content it last saw there. The ledger holds one for each such
+/// file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Seen {
+    pub path: PathBuf,
+    pub digest: Digest,
+}
+
+/// A file call that succeeded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Done {
+    /// What the model is told.
+    pub output: String,
+    /// What the ledger now holds for the file the call read or changed.
+    pub seen: Seen,
+}
+
 /// One applied change. `before` is `None` when the file was created.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Change {
@@ -120,7 +138,8 @@ const QUOTE_BYTES: usize = 4096;
 
 /// The file tools for one working directory, with their change ledger.
 /// The ledger lives as long as this value: a host keeps one per turn or
-/// session so the model's reads guard its later changes.
+/// session so the model's reads guard its later changes, and restores it
+/// from the session log when it continues a session.
 pub struct Files {
     root: PathBuf,
     ledger: Ledger,
@@ -202,6 +221,15 @@ impl Files {
         self.ledger.changes()
     }
 
+    /// Replaces what the ledger holds of the files the model saw with
+    /// `seen`, as a session log recorded it, so a resumed session or a
+    /// branch guards changes with the reads made on it. Each entry still
+    /// lets a change apply only while its file has that content. Changes
+    /// already applied stay listed.
+    pub fn restore(&mut self, seen: &[Seen]) {
+        self.ledger.restore(seen);
+    }
+
     /// The working directory, resolved.
     pub fn root(&self) -> &Path {
         &self.root
@@ -220,7 +248,7 @@ impl Files {
     }
 
     /// Runs one call. `None` when `name` is not a file tool.
-    pub fn call(&mut self, name: &str, arguments: &str) -> Option<Result<String, Failure>> {
+    pub fn call(&mut self, name: &str, arguments: &str) -> Option<Result<Done, Failure>> {
         if ![READ, EDIT, WRITE].contains(&name) {
             return None;
         }
@@ -245,7 +273,9 @@ impl Files {
             batch.check()?;
             let call = batch.calls()[index];
             let result = match self.call(call.name, call.arguments) {
-                Some(result) => result.map_err(|failure| failure.to_string()),
+                Some(result) => result
+                    .map(|done| done.output)
+                    .map_err(|failure| failure.to_string()),
                 None => Err(format!("{} is not a file tool.", call.name)),
             };
             batch.report(index, result)?;
@@ -258,7 +288,7 @@ impl Files {
         shown: &str,
         offset: Option<usize>,
         limit: Option<usize>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Done, Failure> {
         let offset = offset.unwrap_or(1);
         let limit = limit.unwrap_or(READ_LINES).min(READ_LINES);
         if offset == 0 || limit == 0 {
@@ -287,8 +317,10 @@ impl Files {
         })?;
         let total = text::lines(body).count();
         if body.is_empty() {
-            self.ledger.saw(&path, ledger::digest(&bytes));
-            return Ok("[The file is empty.]".into());
+            return Ok(Done {
+                output: "[The file is empty.]".into(),
+                seen: self.ledger.saw(&path, ledger::digest(&bytes)),
+            });
         }
         if offset > total {
             return Err(fail(
@@ -324,14 +356,19 @@ impl Files {
                 "[Lines {offset}-{last} of {total}, the end of the file.]"
             ));
         }
-        self.ledger.saw(&path, ledger::digest(&bytes));
-        Ok(output)
+        Ok(Done {
+            output,
+            seen: self.ledger.saw(&path, ledger::digest(&bytes)),
+        })
     }
 
-    fn edit(&mut self, shown: &str, old: &str, new: &str) -> Result<String, Failure> {
+    fn edit(&mut self, shown: &str, old: &str, new: &str) -> Result<Done, Failure> {
         let plan = self.plan_edit(shown, old, new)?;
-        self.ledger.replace(shown, plan.target, &plan.bytes)?;
-        Ok(summary("Edited", shown, &plan.diff))
+        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        Ok(Done {
+            output: summary("Edited", shown, &plan.diff),
+            seen,
+        })
     }
 
     /// The change an edit would make, checked as the edit checks it.
@@ -405,18 +442,20 @@ impl Files {
         })
     }
 
-    fn write(&mut self, shown: &str, content: &str) -> Result<String, Failure> {
+    fn write(&mut self, shown: &str, content: &str) -> Result<Done, Failure> {
         let plan = self.plan_write(shown, content)?;
         let created = plan.target.current.is_none();
-        self.ledger.replace(shown, plan.target, &plan.bytes)?;
-        if created {
-            return Ok(format!(
-                "Created {shown}: {} lines, {} bytes.",
+        let bytes = plan.bytes.len();
+        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        let output = if created {
+            format!(
+                "Created {shown}: {} lines, {bytes} bytes.",
                 text::lines(content).count(),
-                plan.bytes.len()
-            ));
-        }
-        Ok(summary("Wrote", shown, &plan.diff))
+            )
+        } else {
+            summary("Wrote", shown, &plan.diff)
+        };
+        Ok(Done { output, seen })
     }
 
     /// The change a write would make, checked as the write checks it.

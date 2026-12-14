@@ -64,6 +64,15 @@ names, such as `AXIO_DIR`, may change before the first release.
   rules, but never allow rules or instruction limits. `axio ask` never asks, and reports the settings it left
   off ([#39](https://github.com/axio-sh/axio/pull/39)).
 
+### Fixed
+
+- A continued session keeps what the model read and wrote, so it can
+  edit a file that has not changed since without reading it again; a
+  file changed since is still refused as stale. A branch keeps what the
+  model had seen where it starts. Session logs record each such file's
+  path and content hash, never its contents, and older logs continue as
+  before.
+
 ### Removed
 
 - The temporary `axio demo` command, which counted the bytes and words

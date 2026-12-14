@@ -159,9 +159,8 @@ impl Repo {
 
     /// The model's replies for the whole task, one per request. The first
     /// four end with the test run that is interrupted; the rest continue.
-    /// A continued session has no record of the file versions the model
-    /// read before, so its first edit of the program is refused as unread
-    /// and the model reads it again.
+    /// The continued session keeps what the model read and changed before,
+    /// so its correction applies without reading the program again.
     pub(super) fn replies(&self) -> Vec<Vec<u8>> {
         let shell = |id, command: &str| Part::call(id, "shell", json!({ "command": command }));
         let edit = |id, (old, new): (&str, &str)| {
@@ -204,8 +203,6 @@ impl Repo {
                 ),
                 edit("fix-2", self.second),
             ],
-            vec![read("reread", self.code)],
-            vec![edit("fix-2-again", self.second)],
             vec![shell("test-3", self.test)],
             vec![Part::Text(summary)],
         ]
@@ -373,7 +370,8 @@ pub(super) fn output<'a>(body: &'a Value, call_id: &str) -> &'a str {
 // ---- Checks after the task ------------------------------------------------
 
 /// Each session log record as its kind, or for an item its type with the
-/// call and status it reports.
+/// call and status it reports, and the name of the file a result records
+/// the model saw.
 pub(super) fn log_shape(records: &[Value]) -> Vec<String> {
     records
         .iter()
@@ -383,11 +381,21 @@ pub(super) fn log_shape(records: &[Value]) -> Vec<String> {
             match body["type"].as_str() {
                 None => "prompt".to_owned(),
                 Some("tool_call") => format!("call {}", body["call_id"].as_str().unwrap()),
-                Some("tool_result") => format!(
-                    "{} {}",
-                    body["call_id"].as_str().unwrap(),
-                    body["status"].as_str().unwrap()
-                ),
+                Some("tool_result") => {
+                    let mut shape = format!(
+                        "{} {}",
+                        body["call_id"].as_str().unwrap(),
+                        body["status"].as_str().unwrap()
+                    );
+                    if let Some(seen) = body.get("seen") {
+                        let path = seen["path"].as_str().unwrap();
+                        let name = path.rsplit(['/', '\\']).next().unwrap();
+                        let sha256 = seen["sha256"].as_str().unwrap();
+                        assert_eq!(sha256.len(), 64, "{seen}");
+                        shape.push_str(&format!(" seen {name}"));
+                    }
+                    shape
+                }
                 Some(kind) => kind.to_owned(),
             }
         })
@@ -529,7 +537,7 @@ fn end_group(pid: &str) {
 
 /// The last request of the task: every input item, as [`shape`] gives
 /// it. Each call is followed by its one result.
-pub(super) const CONVERSATION: [&str; 26] = [
+pub(super) const CONVERSATION: [&str; 22] = [
     "user",
     "assistant",
     "function_call find",
@@ -550,10 +558,6 @@ pub(super) const CONVERSATION: [&str; 26] = [
     "assistant",
     "function_call fix-2",
     "function_call_output fix-2",
-    "function_call reread",
-    "function_call_output reread",
-    "function_call fix-2-again",
-    "function_call_output fix-2-again",
     "function_call test-3",
     "function_call_output test-3",
 ];
@@ -659,7 +663,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
     let result = result(&events);
     assert_eq!(result["outcome"], "completed");
     assert_eq!(result["exit_code"], 0);
-    assert_eq!(result["steps"], 6);
+    assert_eq!(result["steps"], 4);
     assert_eq!(result["refusals"], json!([]));
     assert!(
         result["text"]
@@ -680,16 +684,10 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
         .collect();
     assert_eq!(
         calls,
-        [
-            ("test-2", "failed"),
-            ("fix-2", "failed"),
-            ("reread", "done"),
-            ("fix-2-again", "done"),
-            ("test-3", "done"),
-        ]
+        [("test-2", "failed"), ("fix-2", "done"), ("test-3", "done"),]
     );
 
-    let after = bodies(&second, 6);
+    let after = bodies(&second, 4);
     assert!(second.finish().is_empty());
     for body in &after {
         let instructions = body["instructions"].as_str().unwrap();
@@ -703,25 +701,26 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
         earlier[..]
     );
     assert_eq!(output(&after[0], "test-1"), SETTLED);
-    // The model read the failure, corrected the fix and saw the tests pass.
+    // The model read the failure, corrected the fix without reading the
+    // program again, since it is as the model left it, and saw the tests
+    // pass.
     let failed = output(&after[1], "test-2");
     assert!(failed.starts_with("Exit code 1"), "{failed}");
     assert!(
         failed.contains("FAILED 2000: expected leap, got common"),
         "{failed}"
     );
-    assert!(output(&after[2], "fix-2").starts_with("unread: "));
-    let corrected = output(&after[4], "fix-2-again");
+    let corrected = output(&after[2], "fix-2");
     let (_, _, fixed) = repo.line;
     assert!(
         corrected.contains(&format!("\n-{fixed_once}")),
         "{corrected}"
     );
     assert!(corrected.contains(&format!("\n+{fixed}")), "{corrected}");
-    let passed = output(&after[5], "test-3");
+    let passed = output(&after[3], "test-3");
     assert!(passed.starts_with("Exit code 0"), "{passed}");
     assert!(passed.contains("ok 2000 is leap") && !passed.contains("FAILED"));
-    assert_eq!(shape(&after[5]), CONVERSATION);
+    assert_eq!(shape(&after[3]), CONVERSATION);
 
     // Each edit landed once, the interrupted run never ran again, and the
     // session keeps the whole task.
@@ -747,8 +746,13 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
 }
 
 /// The session log of the whole task: both prompts and every item, with
-/// the interrupted run answered once and each edit's result recorded once.
+/// the interrupted run answered once, each edit's result recorded once,
+/// and each completed read and edit naming the file the model saw.
 pub(super) fn assert_task_log(records: &[Value]) {
+    let read_code = format!("read-code done seen {}", REPO.code);
+    let read_tests = format!("read-tests done seen {}", REPO.tests);
+    let fix_1 = format!("fix-1 done seen {}", REPO.code);
+    let fix_2 = format!("fix-2 done seen {}", REPO.code);
     assert_eq!(
         log_shape(records),
         [
@@ -758,11 +762,11 @@ pub(super) fn assert_task_log(records: &[Value]) {
             "find done",
             "call read-code",
             "call read-tests",
-            "read-code done",
-            "read-tests done",
+            read_code.as_str(),
+            read_tests.as_str(),
             "message",
             "call fix-1",
-            "fix-1 done",
+            fix_1.as_str(),
             "call test-1",
             "test-1 interrupted",
             "prompt",
@@ -771,11 +775,7 @@ pub(super) fn assert_task_log(records: &[Value]) {
             "test-2 failed",
             "message",
             "call fix-2",
-            "fix-2 failed",
-            "call reread",
-            "reread done",
-            "call fix-2-again",
-            "fix-2-again done",
+            fix_2.as_str(),
             "call test-3",
             "test-3 done",
             "message",
