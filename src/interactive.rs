@@ -134,7 +134,7 @@ enum Log {
     /// replies used and cost so far.
     Continue {
         store: Store,
-        writer: Writer,
+        writer: Box<Writer>,
         branch: Box<Branch>,
         spent: Box<Totals>,
     },
@@ -343,7 +343,7 @@ fn setup(
                     *session_id = Some(opened.id);
                     Log::Continue {
                         store,
-                        writer,
+                        writer: Box::new(writer),
                         branch: Box::new(opened.branch),
                         spent: Box::new(opened.spent),
                     }
@@ -1073,7 +1073,7 @@ impl Session {
         self.session_id = Some(id);
         let log = Log::Continue {
             store: store.clone(),
-            writer,
+            writer: Box::new(writer),
             branch: Box::new(branch),
             spent: Box::new(spent),
         };
@@ -1123,7 +1123,7 @@ impl Session {
                 writer,
                 branch,
                 spent,
-            } => (store, writer, *branch, *spent),
+            } => (store, *writer, *branch, *spent),
             Log::New(id) => {
                 let created = match id {
                     Some(id) => store.create_named(&id, &workspace),
