@@ -1,7 +1,8 @@
 # Shortcuts for Axio development. Run `just` to list them. Each recipe
 # prints the git, gh or script command it runs, so it also works without
-# just. Only `check` builds, for fast local feedback; GitHub Actions stays
-# authoritative. See CONTRIBUTING.md.
+# just. Only `check` and `build` build: `check` for fast local feedback,
+# with GitHub Actions authoritative, and `build` for an evaluation build.
+# See CONTRIBUTING.md.
 
 # Keep status reads from writing the index, and print without a pager so
 # T3 action buttons never wait for input.
@@ -35,6 +36,10 @@ worktrees:
 [no-exit-message]
 check:
     bash scripts/check.sh
+
+# Build a release axio for real use, stamped with this checkout's commit
+build:
+    AXIO_REVISION="$(git rev-parse --short=12 HEAD)$(git diff --quiet HEAD -- || printf -- -modified)" cargo build --locked --release --bin axio
 
 # Show this branch's pull request and its checks
 [no-exit-message]
