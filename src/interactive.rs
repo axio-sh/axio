@@ -54,6 +54,7 @@ use axio_term::{
 };
 
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
@@ -88,6 +89,9 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Lines of the last answer a resumed session shows.
 const RESUMED_LINES: usize = 12;
 const BRANCH: &str = "/branch";
+const REASONING: &str = "/reasoning";
+const REASONING_BUSY: &str =
+    "The reasoning level changes once the turn ends. Send /reasoning again when it has.";
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -259,6 +263,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         session_id,
         start,
         settings,
+        reasoning: None,
         trust: undecided.then(|| Box::new(loaded)),
     };
     let result = session.run();
@@ -505,6 +510,8 @@ struct Session {
     start: Start,
     /// The settings that apply, to set up a session chosen with `/resume`.
     settings: Settings,
+    /// The reasoning level of the worker's provider, once it has started.
+    reasoning: Option<View>,
     /// The folder's settings while the trust question waits.
     trust: Option<Box<Loaded>>,
 }
@@ -606,6 +613,10 @@ impl Session {
                 self.control.editor_mut().set_text(&text);
                 self.transcript.notice(Notice::Info, sessions::BUSY);
             }
+            Command::Steer(text) | Command::Queue(text) if reasoning_level(&text).is_some() => {
+                self.control.editor_mut().set_text(&text);
+                self.transcript.notice(Notice::Info, REASONING_BUSY);
+            }
             Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
@@ -687,6 +698,9 @@ impl Session {
                 self.transcript.notice(Notice::Info, NO_MODEL);
             }
             Backend::Ready(model) => {
+                if let Some(notice) = View::of(&model.provider).notice() {
+                    self.transcript.notice(Notice::Info, &notice);
+                }
                 if let Some(loaded) = context::loaded(&model.found) {
                     self.transcript.notice(Notice::Info, &loaded);
                 }
@@ -856,6 +870,10 @@ impl Session {
             self.open_sessions();
             return;
         }
+        if let Some(level) = reasoning_level(&text) {
+            self.reason(&text, level);
+            return;
+        }
         if text.len() > crate::MAX_PROMPT {
             self.control.editor_mut().set_text(&text);
             self.transcript.notice(
@@ -893,6 +911,55 @@ impl Session {
         }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
+    }
+
+    /// The reasoning level of the provider that runs the next request.
+    fn view(&self) -> Option<View> {
+        match &self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => {
+                Some(View::of(&model.provider))
+            }
+            Backend::Started { .. } => self.reasoning.clone(),
+            Backend::None | Backend::Broken(_) => None,
+        }
+    }
+
+    /// Shows the reasoning level for `/reasoning`, or changes it from the
+    /// next request for `/reasoning LEVEL`.
+    fn reason(&mut self, text: &str, level: &str) {
+        let Some(view) = self.view() else {
+            let problem = match &self.backend {
+                Backend::Broken(problem) => problem.clone(),
+                _ => NO_MODEL.to_owned(),
+            };
+            self.control.editor_mut().set_text(text);
+            self.transcript.notice(Notice::Info, &problem);
+            return;
+        };
+        if level.is_empty() {
+            self.transcript.notice(Notice::Info, &view.status());
+            return;
+        }
+        let Some(level) = reasoning::parse(level) else {
+            self.control.editor_mut().set_text(text);
+            self.transcript.notice(
+                Notice::Failure,
+                &format!("/reasoning takes a level: {}.", reasoning::choices()),
+            );
+            return;
+        };
+        match &mut self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => {
+                model.provider.set_reasoning(level);
+            }
+            Backend::Started { jobs, .. } => {
+                let _ = jobs.send(Job::Reasoning(level));
+            }
+            Backend::None | Backend::Broken(_) => {}
+        }
+        let next = view.with(level);
+        self.transcript.notice(Notice::Info, &next.changed());
+        self.reasoning = Some(next);
     }
 
     /// Sends a job to the worker, starting it first if need be. When it
@@ -1041,7 +1108,11 @@ impl Session {
         let opened = Store::locate()
             .map_err(|error| format!("Could not use a folder for sessions: {error}."))
             .and_then(|store| {
-                let provider = provider::choose(&self.settings)?;
+                let mut provider = provider::choose(&self.settings)?;
+                // A level chosen with /reasoning holds for the session chosen next.
+                if let Some(view) = self.view() {
+                    provider.set_reasoning(view.requested());
+                }
                 let files = Files::new(&self.start.workspace)
                     .map_err(|_| "Could not open the working directory.".to_owned())?;
                 let opened = session::open(&store, id)?;
@@ -1143,6 +1214,7 @@ impl Session {
                 .map_err(|error| format!("Could not record the session: {error}."))?;
         }
         let provider = provider.session(session.id());
+        self.reasoning = Some(View::of(&provider));
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
         let (jobs, receiver) = mpsc::channel();
@@ -1530,6 +1602,12 @@ impl Session {
 
 /// The note of a `/compact` command, empty when there is none, or `None`
 /// for any other text.
+/// What follows `/reasoning`, trimmed, when the text is that command.
+fn reasoning_level(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(REASONING)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 fn compaction(text: &str) -> Option<&str> {
     let rest = text.trim().strip_prefix(COMPACT)?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())

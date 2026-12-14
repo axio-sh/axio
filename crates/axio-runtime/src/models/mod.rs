@@ -12,6 +12,13 @@
 //! for the lifetime the write price buys. `tiers` replace them all for a
 //! reply whose input is `above` a number of tokens. A field the catalogue
 //! lacks is unknown, never zero, and so is any cost that needs it.
+//!
+//! `reasoning` lists, with its page and date, the reasoning `levels` the
+//! model accepts in increasing order, empty for a model without any, the
+//! `default` level it uses when a request names none, where documented,
+//! and for an Anthropic model the way it `thinking`s: `adaptive`, steered
+//! by an effort, or to a token `budget`. A model without `reasoning` has
+//! levels that are unknown, so none is sent.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -19,6 +26,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::reasoning::Level;
 use crate::usage::Usage;
 
 /// The catalogue format this build reads. A catalogue in a newer format
@@ -71,6 +79,30 @@ pub struct Model {
     /// Where the limits and input kinds were checked.
     pub limits: Option<Source>,
     pub prices: Option<Prices>,
+    pub reasoning: Option<Reasoning>,
+}
+
+/// The reasoning levels a model accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reasoning {
+    /// In increasing order, each once. Empty for a model without levels.
+    pub levels: Vec<Level>,
+    /// The level the model uses when a request names none, where its
+    /// documentation says.
+    pub default: Option<Level>,
+    /// How an Anthropic model thinks at a level other than off.
+    pub thinking: Option<Thinking>,
+    pub source: Source,
+}
+
+/// How an Anthropic model thinks.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    /// When and how much it decides, steered by an effort.
+    Adaptive,
+    /// Up to a fixed number of tokens.
+    Budget,
 }
 
 /// A page of the provider's documentation and the date it was read.
@@ -233,6 +265,17 @@ struct Entry {
     input: Option<Vec<String>>,
     limits: Option<SourceEntry>,
     prices: Option<PricesEntry>,
+    reasoning: Option<ReasoningEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReasoningEntry {
+    levels: Vec<String>,
+    default: Option<String>,
+    thinking: Option<Thinking>,
+    source: String,
+    checked: String,
 }
 
 #[derive(Deserialize)]
@@ -306,6 +349,43 @@ impl Entry {
             input: self.input,
             limits,
             prices: self.prices.map(PricesEntry::check).transpose()?,
+            reasoning: self.reasoning.map(ReasoningEntry::check).transpose()?,
+        })
+    }
+}
+
+impl ReasoningEntry {
+    fn check(self) -> Result<Reasoning, &'static str> {
+        let levels = self
+            .levels
+            .iter()
+            .map(|name| Level::parse(name))
+            .collect::<Option<Vec<Level>>>()
+            .ok_or("a model lists an unknown reasoning level")?;
+        if !levels.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err("reasoning levels are not in increasing order, each once");
+        }
+        let default = match self.default {
+            Some(name) => Some(
+                Level::parse(&name)
+                    .filter(|level| levels.contains(level))
+                    .ok_or("a default reasoning level is not one of the model's levels")?,
+            ),
+            None => None,
+        };
+        if levels.is_empty() && self.thinking.is_some() {
+            return Err("a model without reasoning levels has a way of thinking");
+        }
+        let source = SourceEntry {
+            source: self.source,
+            checked: self.checked,
+        }
+        .check()?;
+        Ok(Reasoning {
+            levels,
+            default,
+            thinking: self.thinking,
+            source,
         })
     }
 }

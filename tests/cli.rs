@@ -13,6 +13,8 @@ mod endpoints;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/reasoning.rs"]
+mod reasoning;
 #[path = "cli/resume.rs"]
 mod resume;
 #[path = "cli/scenario.rs"]

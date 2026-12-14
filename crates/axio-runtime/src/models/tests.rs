@@ -166,6 +166,62 @@ fn lookups_match_the_provider_and_an_id_or_alias() {
 }
 
 #[test]
+fn reasoning_levels_are_listed_with_their_source() {
+    let catalogue = Catalogue::parse(
+        r#"{"format":1,"models":[
+          {"provider":"test","id":"adaptive","reasoning":{
+            "levels":["off","low","medium","high","xhigh","max"],"default":"off",
+            "thinking":"adaptive","source":"https://example.com/thinking","checked":"2026-01-03"}},
+          {"provider":"test","id":"budget","reasoning":{
+            "levels":["off","low","medium","high"],"thinking":"budget",
+            "source":"https://example.com/thinking","checked":"2026-01-03"}},
+          {"provider":"test","id":"effort","reasoning":{
+            "levels":["minimal","low","medium"],"default":"low",
+            "source":"https://example.com/effort","checked":"2026-01-04"}},
+          {"provider":"test","id":"plain","reasoning":{
+            "levels":[],"source":"https://example.com/plain","checked":"2026-01-05"}},
+          {"provider":"test","id":"unknown"}
+        ]}"#,
+    )
+    .unwrap();
+    let reasoning = |id| catalogue.find("test", id).unwrap().reasoning.as_ref();
+    let adaptive = reasoning("adaptive").unwrap();
+    assert_eq!(
+        adaptive.levels,
+        [
+            Level::Off,
+            Level::Low,
+            Level::Medium,
+            Level::High,
+            Level::Xhigh,
+            Level::Max
+        ]
+    );
+    assert_eq!(adaptive.default, Some(Level::Off));
+    assert_eq!(adaptive.thinking, Some(Thinking::Adaptive));
+    assert_eq!(
+        adaptive.source,
+        Source {
+            url: "https://example.com/thinking".into(),
+            checked: "2026-01-03".into(),
+        }
+    );
+    assert_eq!(
+        reasoning("budget").unwrap().thinking,
+        Some(Thinking::Budget)
+    );
+    assert_eq!(reasoning("budget").unwrap().default, None);
+    let effort = reasoning("effort").unwrap();
+    assert_eq!(effort.levels, [Level::Minimal, Level::Low, Level::Medium]);
+    assert_eq!(effort.default, Some(Level::Low));
+    assert_eq!(effort.thinking, None);
+    // A model without reasoning levels says so; one the catalogue says
+    // nothing about is unknown.
+    assert!(reasoning("plain").unwrap().levels.is_empty());
+    assert!(reasoning("unknown").is_none());
+}
+
+#[test]
 fn a_newer_catalogue_format_is_refused() {
     let newer = r#"{"format": 2, "models": "a shape this version cannot read"}"#;
     let error = Catalogue::parse(newer).unwrap_err();
@@ -183,6 +239,12 @@ fn malformed_catalogues_are_refused() {
         model(&format!(
             r#""provider":"test","id":"m","prices":{{{rates},
                "source":"https://example.com/p","checked":"2026-01-01"}}"#
+        ))
+    };
+    let reasoning = |fields: &str| {
+        model(&format!(
+            r#""provider":"test","id":"m","reasoning":{{{fields},
+               "source":"https://example.com/r","checked":"2026-01-01"}}"#
         ))
     };
     let cases = [
@@ -210,6 +272,18 @@ fn malformed_catalogues_are_refused() {
         prices(r#""input":1,"output":2,"tiers":[{"above":0,"input":1}]"#),
         r#"{"format":1,"models":[{"provider":"t","id":"a"},{"provider":"t","id":"b","aliases":["a"]}]}"#
             .to_owned(),
+        reasoning(r#""levels":["extreme"]"#),
+        reasoning(r#""levels":["high","low"]"#),
+        reasoning(r#""levels":["low","low"]"#),
+        reasoning(r#""levels":["low","high"],"default":"medium""#),
+        reasoning(r#""levels":[],"default":"off""#),
+        reasoning(r#""levels":[],"thinking":"adaptive""#),
+        reasoning(r#""levels":["low"],"thinking":"sometimes""#),
+        model(r#""provider":"test","id":"m","reasoning":{"levels":["low"]}"#),
+        model(
+            r#""provider":"test","id":"m",
+               "reasoning":{"levels":["low"],"source":"http://example.com","checked":"2026-01-01"}"#,
+        ),
     ];
     for case in cases {
         assert!(
@@ -218,6 +292,14 @@ fn malformed_catalogues_are_refused() {
         );
     }
 }
+
+/// Models whose documentation, when checked, named no reasoning levels.
+const UNDOCUMENTED: [&str; 4] = [
+    "openai:gpt-6.2-astra",
+    "openai:gpt-6.2-sol",
+    "openai:gpt-4o",
+    "openai:gpt-4o-mini",
+];
 
 /// Every bundled entry is complete and well formed, and its numbers come
 /// from the provider's own documentation, with the date they were
@@ -261,6 +343,23 @@ fn every_bundled_entry_is_complete_with_its_sources() {
         };
         if let Some(written) = prices.cache_write_minutes {
             assert_eq!(written, minutes, "{name}");
+        }
+        // The reasoning levels come from the provider's documentation too,
+        // except for the models whose pages name none.
+        match &model.reasoning {
+            None => assert!(UNDOCUMENTED.contains(&name.as_str()), "{name}"),
+            Some(reasoning) => {
+                assert!(!UNDOCUMENTED.contains(&name.as_str()), "{name}");
+                assert!(
+                    reasoning.source.url.starts_with(official),
+                    "{name}: {}",
+                    reasoning.source.url
+                );
+                // A level reaches an Anthropic model only as its way of
+                // thinking takes it, so the catalogue must say which.
+                let thinks = model.provider == "anthropic" && !reasoning.levels.is_empty();
+                assert_eq!(reasoning.thinking.is_some(), thinks, "{name}");
+            }
         }
         if model.provider == "anthropic" {
             assert!(prices.base.cache_write.is_some(), "{name}");

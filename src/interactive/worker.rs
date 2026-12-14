@@ -17,6 +17,7 @@ use axio_core::{
     summary,
 };
 use axio_runtime::files::{Files, Preview};
+use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Checkpoint, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::usage::{self, Spent, Totals};
@@ -25,7 +26,7 @@ use axio_runtime::{Cancel, Runtime};
 use super::Message;
 use super::wording::{self, Call, Shade};
 use crate::provider::Provider;
-use crate::{ask, context};
+use crate::{ask, context, reasoning};
 
 /// What the model is told when the user declines a call.
 const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
@@ -47,6 +48,9 @@ pub(super) enum Job {
     /// Go back to just before the prompt at this position of the active
     /// branch. The next prompt starts a branch there.
     Branch(usize),
+    /// Reason at this level, or the model's own with `None`, from the next
+    /// request on.
+    Reasoning(Option<Level>),
 }
 
 /// What the worker tells the interface.
@@ -194,6 +198,10 @@ impl Worker {
                     }
                     continue;
                 }
+                Job::Reasoning(level) => {
+                    self.provider.set_reasoning(level);
+                    continue;
+                }
             };
             self.tools.send(Update::Ended {
                 outcome,
@@ -222,6 +230,19 @@ impl Worker {
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>, Option<String>) {
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+                None,
+            );
+        }
         let parent = self.session.head();
         let seq = match self.session.prompt(&prompt) {
             Ok(seq) => seq,
@@ -336,6 +357,20 @@ impl Worker {
                 .send(Update::Compacted(Err(Uncompacted::Nothing)));
             return (Ok(()), None);
         };
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            self.tools
+                .send(Update::Compacted(Err(Uncompacted::Stopped)));
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+            );
+        }
         let entries = &self.branch.history.entries()[..cut];
         let previous = entries.iter().rev().find_map(|entry| match entry {
             Entry::Summary(text) => Some(text.as_str()),

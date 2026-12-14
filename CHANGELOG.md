@@ -96,6 +96,17 @@ names, such as `AXIO_DIR`, may change before the first release.
   model, is unknown rather than zero. Session logs record each reply's
   usage, so totals survive resume and compaction
   ([#49](https://github.com/axio-sh/axio/pull/49)).
+- Reasoning levels from off to max, chosen with `axio ask --reasoning
+  LEVEL`, the `reasoning` setting, which a trusted project may set, or
+  `/reasoning LEVEL` in a session, where `/reasoning` shows the
+  model's levels and the one in effect. OpenAI models get
+  `reasoning.effort`, Anthropic models adaptive thinking with an effort
+  or a thinking budget, and endpoints that list their levels
+  `reasoning_effort`. A level the model lacks becomes the nearest it
+  has, with a notice, and none is sent where the bundled catalogue or
+  the endpoint does not list the model's levels. The JSON result gains
+  `reasoning`, and session logs record each change
+  ([#59](https://github.com/axio-sh/axio/pull/59)).
 
 ### Removed
 
