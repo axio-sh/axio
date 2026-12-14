@@ -490,16 +490,29 @@ in the target architecture. The user-facing behaviour is in
   3. A link shows its real target next to its text.
 - **Verification.** Unit test; PTY script
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
-  hold for text drawn by the `axio-term` renderer, which removes escape
-  sequences even when a delta splits them. The CLI does not use it yet,
-  so headless output is not covered, and Axio adds no links of its own,
-  so statement 3 waits. Evidence: `crates/axio-term/src/sanitize.rs`
+  hold for text the interactive session draws with the `axio-term`
+  renderer, and for `axio ask`, which passes answer text bound for a
+  terminal and every stderr line through the same sanitiser. It removes
+  escape sequences even when a delta splits them. An answer redirected
+  to a file or a pipe keeps the model's bytes, so a saved answer is what
+  the model wrote. The `--json` stream escapes C1 and bidirectional
+  controls as JSON escapes C0 controls, so no line carries one raw. Axio
+  adds no links of its own, so statement 3 waits. Evidence:
+  `crates/axio-term/src/sanitize.rs`
   (`clipboard_title_and_link_sequences_leave_no_escape_byte`,
   `a_sequence_split_across_pieces_is_removed_whole`,
-  `bidirectional_controls_are_shown_escaped`) and
+  `bidirectional_controls_are_shown_escaped`),
   `crates/axio-term/tests/replay.rs` (`hostile`, where the emulator
-  sees no title, clipboard or link). · **Docs.** [Showing work](../interaction.md#showing-work),
-  [Inline renderer](../architecture.md#inline-renderer)
+  sees no title, clipboard or link), `tests/cli/controls.rs`
+  (`an_answer_on_a_terminal_loses_escape_sequences_and_controls`,
+  `a_sequence_left_open_on_a_terminal_ends_with_its_message`,
+  `diagnostics_lose_escape_sequences_from_model_text`,
+  `json_escapes_every_control_and_keeps_the_text` and
+  `a_redirected_answer_keeps_the_model_bytes`) and `src/ask/json.rs`
+  (`a_line_escapes_c1_and_bidirectional_controls_and_keeps_every_value`).
+  · **Docs.** [Showing work](../interaction.md#showing-work),
+  [Inline renderer](../architecture.md#inline-renderer),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## SEC-019 · Redact credentials from outputs
 

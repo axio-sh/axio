@@ -19,6 +19,7 @@ use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Config, Runtime};
+use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Progress};
@@ -376,6 +377,8 @@ impl Run {
                 held: Vec::new(),
                 broken: false,
                 last: None,
+                terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
+                safe: String::new(),
             },
             session,
             session_error: None,
@@ -486,8 +489,7 @@ impl Run {
                 &self.provider,
             );
             let mut bytes = std::mem::take(&mut host.out.held);
-            bytes.extend_from_slice(result.to_string().as_bytes());
-            bytes.push(b'\n');
+            bytes.extend_from_slice(&json::line(&result));
             match stdio::finish(&bytes, FINISH_LIMIT) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
@@ -759,7 +761,11 @@ impl Host<'_> {
                     kind: axio_core::Kind::Message,
                     delta,
                     ..
-                } => self.out.write(delta.as_bytes()),
+                } => self.out.text(delta),
+                Event::ItemCompleted {
+                    item: Item::Message { .. },
+                    ..
+                } => self.out.end_text(),
                 _ => Ok(()),
             }
         };
@@ -867,13 +873,46 @@ struct Out<'t> {
     held: Vec<u8>,
     broken: bool,
     last: Option<u8>,
+    /// Set when the answer goes to a terminal, which must not receive the
+    /// model's escape sequences and controls. Redirected output keeps the
+    /// model's bytes, so `axio ask … > answer.md` saves what it wrote.
+    terminal: Option<Sanitizer>,
+    /// The safe form of the latest delta, kept for the next.
+    safe: String,
 }
 
 impl Out<'_> {
     fn line(&mut self, value: &Value) -> io::Result<()> {
-        let mut bytes = value.to_string().into_bytes();
-        bytes.push(b'\n');
-        self.write(&bytes)
+        self.write(&json::line(value))
+    }
+
+    /// Writes answer text, made safe first for a terminal even when a
+    /// sequence is split across deltas.
+    fn text(&mut self, delta: &str) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return self.write(delta.as_bytes());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        sanitizer.push(delta, &mut safe);
+        self.write_safe(safe)
+    }
+
+    /// Ends a message's text. On a terminal, a sequence it left open goes
+    /// no further and the next message starts afresh.
+    fn end_text(&mut self) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return Ok(());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        std::mem::take(sanitizer).finish(&mut safe);
+        self.write_safe(safe)
+    }
+
+    fn write_safe(&mut self, mut safe: String) -> io::Result<()> {
+        let written = self.write(safe.as_bytes());
+        safe.clear();
+        self.safe = safe;
+        written
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {

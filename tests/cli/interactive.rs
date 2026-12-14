@@ -107,7 +107,7 @@ impl Model {
 /// A new pseudo-terminal with the system's default settings. Its
 /// descriptors close on exec, and are made so under the spawn lock, so
 /// no other test's child keeps a copy.
-fn open() -> (File, OwnedFd) {
+pub(super) fn open() -> (File, OwnedFd) {
     let _spawning = spawning();
     let mut size = libc::winsize {
         ws_row: ROWS,

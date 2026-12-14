@@ -144,3 +144,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   running 3 seconds later. While a command runs, the watcher shows as a
   second `axio` process (`axio-watcher` on Linux). Windows already
   ended them ([#47](https://github.com/axio-sh/axio/pull/47)).
+- `axio ask` wrote model text to a terminal unchanged, so a model could
+  set the clipboard or the window title, or clear the screen, through
+  escape sequences in its answer. Answer text bound for a terminal and
+  every stderr line now lose control characters and escape sequences,
+  and show bidirectional overrides as escapes, as the interactive
+  session does. An answer redirected to a file or a pipe keeps the
+  model's bytes. `--json` now also escapes C1 and bidirectional control
+  characters, which changes no decoded value
+  ([#60](https://github.com/axio-sh/axio/pull/60)).
