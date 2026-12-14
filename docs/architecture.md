@@ -1050,9 +1050,9 @@ Responses server and check the fourth request, open a newer-format log
 read-only, and resume a log killed during a command. Against the
 loopback server they also compact, exit and continue with `axio
 --continue` and then `axio ask --continue`, checking that both send the
-summary and not the read it replaced, and branch before a compaction,
-checking that the request holds the read again in full and no summary.
-The
+summary and not the read it replaced, compact a resumed session before
+its next prompt, and branch before a compaction, checking that the
+request holds the read again in full and no summary. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 

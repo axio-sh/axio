@@ -324,6 +324,70 @@ fn a_compacted_session_continues_from_its_summary() {
 }
 
 #[test]
+fn a_resumed_session_compacts_before_its_next_prompt() {
+    let workspace = Workspace::new();
+    long_notes(&workspace);
+    let first = Server::start(vec![Reply::stream(READ), Reply::stream(ANSWER)]);
+    let url = first.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..2 {
+        first.request();
+        first.closed();
+    }
+    assert!(first.finish().is_empty());
+
+    let second = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let url = second.url();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (KEY_VARIABLE, KEY),
+        (ENDPOINT, url.as_str()),
+    ];
+    let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
+    resumed.shows("Resumed session");
+    resumed.type_until(b"/compact\r", "Compacted 3 items");
+    resumed.idle();
+    // The summary is not shown, so this is the answer.
+    resumed.type_until(b"Say hello\r", "Hello, world.");
+    resumed.idle();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    let summary = request_parts(&second.request()).1;
+    second.closed();
+    let body = request_parts(&second.request()).1;
+    second.closed();
+    assert!(second.finish().is_empty());
+    assert!(summary.get("tools").is_none(), "the summary request");
+    assert!(summary.to_string().contains("filler line"));
+    let input = shown(&body);
+    let kinds: Vec<&str> = input.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["user", "user", "assistant", "user"]);
+    assert!(
+        input[1].1.contains("## Progress\nHello, world."),
+        "{input:?}"
+    );
+    assert_eq!(input[3], ("user".into(), "Say hello".into()));
+    assert!(!body.to_string().contains("filler line"));
+    let records = session_log(&workspace);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["kind"] == "compaction")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn branching_before_a_compaction_rebuilds_the_conversation_from_the_log() {
     let workspace = Workspace::new();
     long_notes(&workspace);

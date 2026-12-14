@@ -708,7 +708,9 @@ Compaction content and the model's view of history are shared with
   `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
   `compact_waits_for_something_to_compact_and_is_refused_mid_turn`,
   `compact_refuses_when_nothing_older_than_the_recent_work_could_go` and
-  `compact_refuses_a_summary_no_smaller_than_what_it_replaces` ·
+  `compact_refuses_a_summary_no_smaller_than_what_it_replaces`;
+  `tests/cli/interactive/resume.rs`
+  `a_resumed_session_compacts_before_its_next_prompt` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-034 · Recent turns kept at safe cut points
