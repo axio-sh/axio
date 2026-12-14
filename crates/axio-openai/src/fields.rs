@@ -60,6 +60,23 @@ where
     bounded::<2, _, _>(deserializer)
 }
 
+/// A list of at most `N` records, where null means none.
+pub(super) fn nullable<'de, const N: usize, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<const M: usize, U>(Vec<U>);
+
+    impl<'de, const M: usize, U: Deserialize<'de>> Deserialize<'de> for List<M, U> {
+        fn deserialize<E: Deserializer<'de>>(deserializer: E) -> Result<Self, E::Error> {
+            bounded::<M, _, _>(deserializer).map(List)
+        }
+    }
+
+    Ok(Option::<List<N, T>>::deserialize(deserializer)?.map_or_else(Vec::new, |list| list.0))
+}
+
 // Bound the collection before deserializing any additional items.
 fn bounded<'de, const N: usize, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where

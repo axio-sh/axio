@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ,
-    SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE,
+    MODEL, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -187,7 +187,7 @@ impl Session {
         let url = server.url();
         let vars = [
             (MODEL, "fixture-model"),
-            (KEY_VARIABLE, KEY),
+            (DEV_KEY, KEY),
             (ENDPOINT, url.as_str()),
         ];
         Session::launch(workspace, None, args, &vars)
@@ -216,6 +216,7 @@ impl Session {
             .env_remove(KEY_VARIABLE)
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
+            .env_remove(DEV_KEY)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
@@ -446,6 +447,7 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(KEY_VARIABLE)
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
+                .env_remove(DEV_KEY)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)

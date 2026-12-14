@@ -155,7 +155,7 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
 }
 
 /// The API's rule for function names.
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -263,7 +263,7 @@ impl Serialize for Parts<'_> {
 
 /// Fails the write that would pass the request limit, so an oversized
 /// transcript is refused without building the whole body.
-struct Bounded(Vec<u8>);
+pub(super) struct Bounded(pub(super) Vec<u8>);
 
 impl io::Write for Bounded {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

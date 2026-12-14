@@ -31,7 +31,7 @@ pub const MARKER: &str = "AXIO";
 
 /// The variables Axio's provider credentials come from. Commands do not
 /// receive them unless the user allows one by name.
-const WITHHELD: [&str; 2] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+const WITHHELD: [&str; 2] = crate::provider::CLOUD_KEYS;
 
 /// The variables a command receives.
 #[derive(Clone, Debug)]
@@ -61,6 +61,14 @@ impl Environment {
             .collect();
         vars.push((MARKER.into(), "1".into()));
         Environment { vars }
+    }
+
+    /// Withholds `names` too, such as the variables the user's endpoints
+    /// take their keys from.
+    pub fn withhold(mut self, names: &[&str]) -> Environment {
+        self.vars
+            .retain(|(name, _)| !names.iter().any(|withheld| same_name(name, withheld)));
+        self
     }
 }
 
