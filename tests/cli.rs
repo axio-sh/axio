@@ -526,6 +526,7 @@ fn deny_rules_win_and_a_chain_needs_every_command_allowed() {
 }
 
 /// The ids of a run's refused calls and of the calls that ran.
+#[cfg(unix)]
 fn refused_and_done(output: &Output) -> (Vec<String>, Vec<String>) {
     let events = events(output);
     let result = result(&events);
