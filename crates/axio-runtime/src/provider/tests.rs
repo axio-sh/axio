@@ -17,6 +17,7 @@ use super::*;
 use crate::Config;
 use crate::files::Files;
 
+mod anthropic;
 mod server;
 
 use server::{BOUND, Event, Reply, Server};
@@ -465,17 +466,17 @@ fn refuses_plain_http_beyond_loopback() {
 #[test]
 fn reads_the_key_only_from_its_variable() {
     let mut asked = Vec::new();
-    let key = Key::from_lookup(|name| {
+    let key = Key::named(KEY_VARIABLE, |name| {
         asked.push(name.to_owned());
         Some(KEY.into())
     })
     .unwrap();
     assert_eq!(asked, [KEY_VARIABLE]);
     assert!(!format!("{key:?}").contains(KEY));
-    assert_eq!(Key::from_lookup(|_| None).err(), Some(Failure::Key));
+    assert_eq!(Key::named(KEY_VARIABLE, |_| None).err(), Some(Failure::Key));
     for bad in ["", "two words", "line\nbreak", "é"] {
         assert_eq!(
-            Key::from_lookup(|_| Some(bad.into())).err(),
+            Key::named(KEY_VARIABLE, |_| Some(bad.into())).err(),
             Some(Failure::Key)
         );
     }

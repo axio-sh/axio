@@ -29,6 +29,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "axio-anthropic"
+version = "0.0.1"
+dependencies = [
+ "axio-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "axio-core"
 version = "0.0.1"
 dependencies = [
@@ -48,6 +57,7 @@ dependencies = [
 name = "axio-runtime"
 version = "0.0.1"
 dependencies = [
+ "axio-anthropic",
  "axio-core",
  "axio-openai",
  "http-body-util",

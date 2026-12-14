@@ -30,8 +30,10 @@ SESSION chooses the session to record into, for axio and axio ask:
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
     --json         Write events as JSON Lines (experimental)
-    --model ID     Answer with this OpenAI model instead of AXIO_MODEL.
-                   The API key comes from OPENAI_API_KEY
+    --model ID     Answer with this model instead of AXIO_MODEL. An
+                   OpenAI model takes its key from OPENAI_API_KEY. Prefix
+                   anthropic: for an Anthropic model, whose key comes
+                   from ANTHROPIC_API_KEY
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE

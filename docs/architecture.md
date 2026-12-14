@@ -3,16 +3,17 @@
 The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome. The separate
-[axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
-wire encoding and decoding, and
+[axio-openai](../crates/axio-openai/src/lib.rs) and
+[axio-anthropic](../crates/axio-anthropic/src/lib.rs) packages own
+offline wire encoding and decoding, one wire format each, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
-the HTTPS transport, the Responses provider, the built-in file tools,
-the session store, the process door and the shell tool. The
+the HTTPS transport, the Responses and Messages providers, the built-in
+file tools, the session store, the process door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
-terminal renderer. All five packages are private and share one
+terminal renderer. All six packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
-The CLI depends on Core and the runtime, and reaches the codec only
-through the runtime's Responses provider. It does not use the renderer
+The CLI depends on Core and the runtime, and reaches the codecs only
+through the runtime's providers. It does not use the renderer
 yet. This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
@@ -135,6 +136,83 @@ cover text, reasoning, one and several tool calls, an error event and an
 incomplete reply; [item tests](../crates/axio-openai/src/tests/items.rs)
 decode each one at many chunk sizes and reorder and corrupt them.
 
+## Offline Messages codec
+
+The [axio-anthropic](../crates/axio-anthropic/src/lib.rs) package
+supports a subset of the Anthropic Messages
+[stream](https://platform.claude.com/docs/en/build-with-claude/streaming)
+the same way, without I/O, endpoint or credentials. It has the same
+dependencies as the Responses codec and its own copy of the SSE framer;
+the two packages are meant to merge into one wire package with a shared
+framer. Message and call identifiers are nonempty, at most 256 visible
+ASCII bytes, and tool names follow the API's rule.
+
+**Requests.** `encode` takes the model, an optional system prompt, an
+output token limit, the tool declarations and the transcript: user
+text, assistant text, thinking to replay, tool calls and their results.
+Consecutive user items form one user message and consecutive assistant
+items one assistant message, so each reply's thinking, text and calls
+stay together in order and its results follow as one message. The
+transcript must start and end with the user, since a request ending in
+assistant content would ask the model to continue it. Blank text, an
+unsigned thinking block, empty redacted thinking, invalid names, ids or
+settings are refused before encoding. A call's input is its arguments
+parsed as a JSON object, or an empty object for arguments that never
+parsed: such a call never ran, and its result says why. A failed,
+interrupted or unrun call's result is marked as an error. Streaming is
+on. Settings, tools and the system prompt come before the messages, so
+each request of a turn begins with the bytes of the one before, up to
+its last message. Two cache markers keep that prefix cached: an explicit
+one on the system prompt, or on the last tool without one, which no
+later message moves, and the top-level automatic marker, which follows
+the end of the conversation. Thinking is not requested; a model that
+thinks by default streams its thinking blocks, which are replayed. The
+body is capped at 16 MiB as it is written.
+
+**Decoding.** A `Decoder` takes the body one chunk at a time inside a
+Core provider, checks for a stop during long chunks and before each
+event, and returns the reply at `message_stop` without reading further.
+
+- The [event reducer](../crates/axio-anthropic/src/events.rs) requires
+  `message_start` first, from the assistant, with no content and no stop
+  reason; then content blocks at consecutive indexes, one open at a
+  time, each with deltas of its own kind and its stop; then
+  `message_delta` with a stop reason and `message_stop`. Event names
+  must match their data. `ping` and event types it does not know are
+  ignored, as the API's versioning policy allows; unknown block and
+  delta types are refused. A reply has up to 64 blocks. Each block
+  becomes a Core item when it starts:
+  - text, whose deltas stream as a Core message;
+  - thinking, whose text streams as Core reasoning, possibly empty when
+    the model omits it, and whose signature arrives last. Thinking after
+    the signature, or a block without one, is refused;
+  - redacted thinking, Core reasoning without text, with its data;
+  - a tool use, whose input deltas stream as Core tool call deltas. The
+    API may send an empty first piece, and a call that sends no input
+    gets `{}`.
+- Text, input, thinking, signatures and redacted data share a 256 KiB
+  output limit; the framer's 256 KiB frame and 4 MiB body limits are as
+  for Responses.
+- The stop reason must agree with the blocks: `tool_use` with at least
+  one call, `end_turn` or `stop_sequence` with none. `max_tokens`,
+  `model_context_window_exceeded` and `pause_turn` are incomplete
+  replies, `refusal` a refusal and an `error` event a failure. The reply
+  carries usage and each thinking block, signed or redacted, in start
+  order, to send back unchanged to the same model. Usage counts cache
+  writes and reads in the input, and cache reads as cached tokens; a
+  `message_delta` count replaces the one from `message_start`. Errors
+  hold no raw payloads, and an item still open after an error is Core's
+  to complete.
+
+The [tests](../crates/axio-anthropic/src/tests.rs) decode each
+[fixture](../crates/axio-anthropic/tests/fixtures/README.md) at every
+chunk size and split at every byte boundary to the same Core events,
+cut every fixture short, reorder and reshape events, fill each limit
+exactly and pass it, and stop a turn mid-stream. The
+[request tests](../crates/axio-anthropic/src/tests/request.rs) check
+exact bytes, message grouping, cache markers, the byte-stable prefix and
+every refusal.
+
 ## HTTPS transport
 
 The runtime starts one `axio-io` thread with a current-thread Tokio
@@ -212,6 +290,38 @@ prefix. Others cancel during lookup, while waiting for the head and
 while reading the body, refuse a redirect and unsafe endpoints, classify
 each failure and check that no failure or debug output shows the key.
 No test reads the environment's key or leaves loopback.
+
+## Messages provider
+
+[`Messages`](../crates/axio-runtime/src/provider/anthropic.rs) is the
+Anthropic counterpart of the Responses provider and shares its request,
+cancellation and failure handling.
+
+- **Requests.** Each step sends one POST with `anthropic-version:
+  2023-06-01`, the version the codec speaks. Blank assistant text is
+  left out of the transcript, as the API refuses it. A system prompt
+  can be set, and the output limit defaults to 32,768 tokens. The
+  Messages API has no prompt cache key; the codec's markers do that
+  work.
+- **Thinking replay.** Each reply's thinking blocks are kept for the
+  rest of the turn. A later request sends the n-th reasoning item of the
+  transcript back as the n-th block decoded, with its signature or
+  redacted data, only while its text is unchanged. Step 1 starts a new
+  turn.
+- **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
+  this provider reads, under the same rules, and travels only in the
+  `x-api-key` header. The endpoint rule is the same.
+- **Failures.** The same kinds. An error status is classified from the
+  status and the error's `type`: `billing_error` is a used-up quota, 529
+  an overload. The API reports a too-long conversation only in message
+  text, which is never read, so it counts as an invalid request.
+
+The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
+replay the Messages fixtures from the same loopback server: the file
+task across three requests with every header and body, the thinking
+replay and the byte-stable prefix; each error type; a redirect; unsafe
+endpoints; cancellation during lookup, while waiting for the head and
+while reading the body; and a reply cut off mid-call.
 
 ## File tools
 
@@ -851,6 +961,15 @@ choice from the environment and an optional model flag.
   cache key. Reasoning summaries are not requested, because nothing
   records yet which models support them. The shell tool keeps the key
   out of every command's environment.
+- **Messages.** A model id that starts with `anthropic:` runs the rest
+  of the id on the [Messages provider](#messages-provider) with the key
+  from `ANTHROPIC_API_KEY`, and `AXIO_ANTHROPIC_ENDPOINT`, a working
+  name, names a compatible server under the same rule. `openai:` names
+  the Responses provider explicitly; an id with no prefix keeps it. The
+  prefix is the smallest rule that selects a provider without a
+  registry, and the colon keeps ids that gateways write with a slash,
+  such as `anthropic/…`, on the Responses provider as before. The
+  result names the provider and the id without its prefix.
 
 **Approvals.** Every call is checked against approval rules before it
 runs ([decision 6](decisions.md#6--default-approval-mode)).
@@ -910,7 +1029,7 @@ the run starts.
 
 **Provider failures.** A failed request ends the run with exit code 1
 and one stderr line, which is also the result's `error`. A rejected key
-(401 or 403) names `OPENAI_API_KEY`. A rate limit, a used-up quota, a
+(401 or 403) names the provider's key variable. A rate limit, a used-up quota, a
 too-long conversation, a rejected request, an overload and a server
 error each name their status, and say whether trying again later may
 help. Other failures, such as a lost connection or a broken stream,
@@ -1004,9 +1123,14 @@ an edit under approval rules across three requests, the model and usage
 in the result, the session log of the turn, a missing key, an invalid
 model or endpoint, replies with status 401, 429 and 500 and, on Unix,
 Ctrl+C during a streaming reply. They check that the key reaches only
-the authorization header. Every command test removes `OPENAI_API_KEY`,
-`AXIO_MODEL` and `AXIO_OPENAI_ENDPOINT` from the child's environment,
-so a developer's own key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
+the authorization header. The Messages provider's command tests replay
+its [fixtures](../crates/axio-anthropic/tests/fixtures) the same way:
+the edit with a model chosen by flag and by variable, summed usage, a
+key from the other provider that is never sent, missing keys, invalid
+models and endpoints, and replies with status 401, 429 and 529. Every
+command test removes both providers' keys, `AXIO_MODEL` and both
+endpoint variables from the child's environment, so a developer's own
+key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
 cover rule precedence, defaults, path patterns, chains and syntax that
 rules cannot check.
 

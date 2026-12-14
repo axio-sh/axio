@@ -1,4 +1,5 @@
-//! The OpenAI Responses provider for [`axio_core::Turn::run_steps`].
+//! Providers for [`axio_core::Turn::run_steps`]: OpenAI Responses here and
+//! [Anthropic Messages](anthropic).
 //!
 //! [`Responses::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
@@ -14,7 +15,9 @@ use std::net::IpAddr;
 use axio_core::{Item, Registration, Stop, StopToken, Stream};
 use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
 
-use crate::{Cancel, Error, Kind, Phase, Request, Response, Runtime};
+use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
+
+pub mod anthropic;
 
 /// The environment variable that holds the API key. Only this provider
 /// reads it, and child processes never inherit it.
@@ -47,11 +50,16 @@ impl Key {
 
     /// Reads the key from [`KEY_VARIABLE`].
     pub fn from_env() -> Result<Key, Failure> {
-        Self::from_lookup(|name| std::env::var_os(name))
+        Self::from_variable(KEY_VARIABLE)
     }
 
-    fn from_lookup(lookup: impl FnOnce(&str) -> Option<OsString>) -> Result<Key, Failure> {
-        let value = lookup(KEY_VARIABLE).ok_or(Failure::Key)?;
+    /// Reads the key from `name`, the variable its provider documents.
+    pub fn from_variable(name: &str) -> Result<Key, Failure> {
+        Self::named(name, |name| std::env::var_os(name))
+    }
+
+    fn named(name: &str, lookup: impl FnOnce(&str) -> Option<OsString>) -> Result<Key, Failure> {
+        let value = lookup(name).ok_or(Failure::Key)?;
         Key::new(value.into_string().map_err(|_| Failure::Key)?)
     }
 }
@@ -67,7 +75,8 @@ impl fmt::Debug for Key {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Failure {
-    /// No key in [`KEY_VARIABLE`], or one that is not a usable header value.
+    /// No key in the provider's variable, or one that is not a usable
+    /// header value.
     Key,
     /// The endpoint is not an absolute `https` URL, or a plain `http` URL
     /// whose host is not a loopback address. URLs with credentials are
@@ -110,7 +119,8 @@ pub enum Class {
     Authentication,
     /// 429: too many requests for now.
     RateLimit,
-    /// 429 with `insufficient_quota`: waiting will not help.
+    /// 429 with `insufficient_quota`, or a billing error: waiting will not
+    /// help.
     Quota,
     /// The transcript is too long for the model.
     ContextLength,
@@ -127,7 +137,7 @@ pub enum Class {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failure::Key => write!(f, "{KEY_VARIABLE} is not set to a usable API key"),
+            Failure::Key => f.write_str("no usable API key is set"),
             Failure::Endpoint => {
                 f.write_str("the endpoint must be an https URL, or http only to a loopback address")
             }
@@ -202,11 +212,7 @@ impl Responses {
 
     /// Sends requests to a compatible server instead.
     pub fn endpoint(mut self, url: &str) -> Result<Responses, Failure> {
-        let request = Request::new("POST", url).map_err(|_| Failure::Endpoint)?;
-        if !request.https && !loopback(&request.host) {
-            return Err(Failure::Endpoint);
-        }
-        self.endpoint = url.into();
+        self.endpoint = checked_endpoint(url)?;
         Ok(self)
     }
 
@@ -281,43 +287,10 @@ impl Responses {
             .map_err(|_| Outcome::Failed(Failure::Key))?
             .body(body);
 
-        let bridge = Bridge {
-            token: stream.stop_token(),
-            cancel: Cancel::new(),
-        };
-        let wake = bridge.arm()?;
-        let response = runtime.fetch(http, &bridge.cancel);
-        drop(wake);
-        let mut response = response.map_err(|error| bridge.transport(stream, error))?;
-
-        let status = response.status();
-        if (300..400).contains(&status) {
-            return Err(bridge.fail(stream, Failure::Redirect { status }));
-        }
-        if !(200..300).contains(&status) {
-            let code = error_code(&mut response, &bridge);
-            let class = classify(status, code.as_deref());
-            return Err(bridge.fail(stream, Failure::Status { status, class }));
-        }
-        let streamed = response.header("content-type").is_some_and(|kind| {
-            kind.get(..17)
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("text/event-stream"))
-        });
-        if status != 200 || !streamed {
-            return Err(bridge.fail(stream, Failure::NotStream));
-        }
-
+        let (bridge, mut response) = open(runtime, http, stream)?;
         let mut decoder = Decoder::new();
         loop {
-            // The sink may have replaced this wake while it wrote.
-            let wake = bridge.arm()?;
-            let chunk = response.chunk();
-            drop(wake);
-            let chunk = match chunk {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => return Err(bridge.fail(stream, Failure::Truncated)),
-                Err(error) => return Err(bridge.transport(stream, error)),
-            };
+            let chunk = bridge.chunk(&mut response, stream)?;
             match decoder.push(&chunk, stream) {
                 Ok(None) => {}
                 // Returning drops the response, which closes the connection
@@ -397,6 +370,50 @@ fn push_items<'a>(
     }
 }
 
+/// Sends a request whose reply streams and waits for the response head.
+/// It returns the response only when the head shows an event stream.
+fn open(
+    runtime: &Runtime,
+    http: Request,
+    stream: &Stream<'_>,
+) -> Result<(Bridge, Response), Outcome> {
+    let bridge = Bridge {
+        token: stream.stop_token(),
+        cancel: Cancel::new(),
+    };
+    let wake = bridge.arm()?;
+    let response = runtime.fetch(http, &bridge.cancel);
+    drop(wake);
+    let mut response = response.map_err(|error| bridge.transport(stream, error))?;
+
+    let status = response.status();
+    if (300..400).contains(&status) {
+        return Err(bridge.fail(stream, Failure::Redirect { status }));
+    }
+    if !(200..300).contains(&status) {
+        let code = error_code(&mut response, &bridge);
+        let class = classify(status, code.as_deref());
+        return Err(bridge.fail(stream, Failure::Status { status, class }));
+    }
+    let streamed = response.header("content-type").is_some_and(|kind| {
+        kind.get(..17)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("text/event-stream"))
+    });
+    if status != 200 || !streamed {
+        return Err(bridge.fail(stream, Failure::NotStream));
+    }
+    Ok((bridge, response))
+}
+
+/// An endpoint must use HTTPS, or plain HTTP only to a loopback address.
+fn checked_endpoint(url: &str) -> Result<String, Failure> {
+    let request = Request::new("POST", url).map_err(|_| Failure::Endpoint)?;
+    if !request.https && !loopback(&request.host) {
+        return Err(Failure::Endpoint);
+    }
+    Ok(url.into())
+}
+
 /// Carries a stop of the turn to the request's [`Cancel`].
 struct Bridge {
     token: StopToken,
@@ -413,11 +430,21 @@ impl Bridge {
             .map_err(Outcome::Stopped)
     }
 
-    /// A stop of the turn wins over the failure it caused.
     fn fail(&self, stream: &Stream<'_>, failure: Failure) -> Outcome {
-        match stream.check() {
-            Err(stop) => Outcome::Stopped(stop),
-            Ok(()) => Outcome::Failed(failure),
+        settled(stream, failure)
+    }
+
+    /// The next chunk of the body. The body ending first is a failure,
+    /// since every caller is still waiting for its reply's terminal event.
+    fn chunk(&self, response: &mut Response, stream: &Stream<'_>) -> Result<Bytes, Outcome> {
+        // The sink may have replaced this wake while it wrote.
+        let wake = self.arm()?;
+        let chunk = response.chunk();
+        drop(wake);
+        match chunk {
+            Ok(Some(chunk)) => Ok(chunk),
+            Ok(None) => Err(self.fail(stream, Failure::Truncated)),
+            Err(error) => Err(self.transport(stream, error)),
         }
     }
 
@@ -442,6 +469,11 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,
     };
+    settled(stream, failure)
+}
+
+/// A stop of the turn wins over the failure it caused.
+fn settled(stream: &Stream<'_>, failure: Failure) -> Outcome {
     match stream.check() {
         Err(stop) => Outcome::Stopped(stop),
         Ok(()) => Outcome::Failed(failure),
@@ -484,7 +516,7 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
 fn classify(status: u16, code: Option<&str>) -> Class {
     match (status, code) {
         (401 | 403, _) => Class::Authentication,
-        (429, Some("insufficient_quota")) => Class::Quota,
+        (429, Some("insufficient_quota")) | (_, Some("billing_error")) => Class::Quota,
         (429, _) => Class::RateLimit,
         (400..=499, Some("context_length_exceeded")) => Class::ContextLength,
         (400..=499, _) => Class::Invalid,

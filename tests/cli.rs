@@ -190,6 +190,8 @@ const SCRIPT: &str = "AXIO_DEV_SCRIPT";
 const MODEL: &str = "AXIO_MODEL";
 const ENDPOINT: &str = "AXIO_OPENAI_ENDPOINT";
 const KEY_VARIABLE: &str = "OPENAI_API_KEY";
+const ANTHROPIC_ENDPOINT: &str = "AXIO_ANTHROPIC_ENDPOINT";
+const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
@@ -204,6 +206,8 @@ fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> C
         .env_remove(MODEL)
         .env_remove(ENDPOINT)
         .env_remove(KEY_VARIABLE)
+        .env_remove(ANTHROPIC_ENDPOINT)
+        .env_remove(ANTHROPIC_KEY_VARIABLE)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1271,4 +1275,229 @@ fn interrupting_a_streaming_reply_exits_130_with_a_result() {
     // The connection is closed rather than read to its end.
     server.closed();
     assert_no_key(&workspace, &output);
+}
+
+const MESSAGES_READ: &[u8] =
+    include_bytes!("../crates/axio-anthropic/tests/fixtures/read-call.sse");
+const MESSAGES_EDIT: &[u8] =
+    include_bytes!("../crates/axio-anthropic/tests/fixtures/edit-call.sse");
+const MESSAGES_ANSWER: &[u8] = include_bytes!("../crates/axio-anthropic/tests/fixtures/answer.sse");
+
+/// `axio ask` against the loopback server as the Messages endpoint, with a
+/// synthetic Anthropic key. An OpenAI key is set too, to show it stays
+/// unused.
+fn messages_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
+    let mut command = ask_command(workspace, None, args);
+    command
+        .env(ANTHROPIC_KEY_VARIABLE, KEY)
+        .env(KEY_VARIABLE, OTHER_KEY)
+        .env(
+            ANTHROPIC_ENDPOINT,
+            server.url().replace("/v1/responses", "/v1/messages"),
+        );
+    command
+}
+
+/// A second synthetic key, for the provider a run does not use.
+const OTHER_KEY: &str = "sk-synthetic-unused-0123456789";
+
+#[test]
+fn an_anthropic_model_edits_a_file_through_the_messages_provider() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(MESSAGES_READ),
+        Reply::stream(MESSAGES_EDIT),
+        Reply::stream(MESSAGES_ANSWER),
+    ]);
+    let output = start(&mut messages_command(
+        &workspace,
+        &server,
+        &[
+            "--json",
+            "--model",
+            "anthropic:fixture-model",
+            "--allow",
+            "edit_file",
+            "Change one to two",
+        ],
+    ))
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(workspace.get("work/notes.txt"), "two\n");
+    let events = events(&output);
+    let result = result(&events);
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["provider"], "anthropic");
+    assert_eq!(result["model"], "fixture-model");
+    assert_eq!(result["steps"], 3);
+    assert_eq!(result["text"], "notes.txt now says two.");
+    // Input counts cache reads and writes; reads are also cached tokens.
+    assert_eq!(
+        result["usage"],
+        serde_json::json!({
+            "input_tokens": 1250,
+            "output_tokens": 101,
+            "total_tokens": 1351,
+            "cached_tokens": 730,
+            "reasoning_tokens": null,
+        })
+    );
+    for step in 0..3 {
+        let (head, body) = request_parts(&server.request());
+        server.closed();
+        assert!(head.starts_with("post /v1/messages http/1.1\r\n"), "{head}");
+        assert!(head.contains(&format!("\r\nx-api-key: {}", KEY.to_ascii_lowercase())));
+        assert_eq!(head.matches(&KEY.to_ascii_lowercase()).count(), 1);
+        assert!(!head.contains(&OTHER_KEY.to_ascii_lowercase()));
+        assert!(!head.contains("authorization"));
+        assert_eq!(body["model"], "fixture-model");
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["content"][0]["text"], "Change one to two");
+        assert_eq!(messages.len(), [1, 3, 5][step], "{body}");
+    }
+    assert!(server.finish().is_empty());
+    assert_no_key(&workspace, &output);
+    for output in [&output.stdout, &output.stderr] {
+        assert!(!text(output).contains(OTHER_KEY));
+    }
+
+    // The variable can name the provider too, and the session log keeps
+    // the thinking as reasoning without its signature.
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(MESSAGES_READ),
+        Reply::stream(MESSAGES_EDIT),
+        Reply::stream(MESSAGES_ANSWER),
+    ]);
+    let output = start(
+        messages_command(&workspace, &server, &["--allow", "edit_file", "Go"])
+            .env(MODEL, "anthropic:fixture-model"),
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "Editing notes.txt.\nnotes.txt now says two."
+    );
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "fixture-model");
+    for entry in fs::read_dir(workspace.data().join("sessions")).unwrap() {
+        let log = fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!log.contains("synthetic-signature"), "{log}");
+    }
+}
+
+#[test]
+fn an_anthropic_model_needs_its_own_key_and_valid_settings() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    // Arguments, extra variables and the setting the error names.
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 6] = [
+        // An OpenAI key does not stand in for the Anthropic one.
+        (
+            &["--model", "anthropic:fixture-model", "sample-prompt"],
+            &[],
+            ANTHROPIC_KEY_VARIABLE,
+        ),
+        (
+            &["sample-prompt"],
+            &[(MODEL, "anthropic:fixture-model")],
+            ANTHROPIC_KEY_VARIABLE,
+        ),
+        (
+            &["--model", "anthropic:", "sample-prompt"],
+            &[(ANTHROPIC_KEY_VARIABLE, KEY)],
+            "--model",
+        ),
+        (
+            &["sample-prompt"],
+            &[
+                (MODEL, "anthropic:two words"),
+                (ANTHROPIC_KEY_VARIABLE, KEY),
+            ],
+            MODEL,
+        ),
+        (
+            &["--model", "anthropic:fixture-model", "sample-prompt"],
+            &[
+                (ANTHROPIC_KEY_VARIABLE, KEY),
+                (ANTHROPIC_ENDPOINT, "http://192.0.2.1/v1/messages"),
+            ],
+            ANTHROPIC_ENDPOINT,
+        ),
+        (
+            &["--model", "anthropic:fixture-model", "sample-prompt"],
+            &[(ANTHROPIC_KEY_VARIABLE, "sk-ant-synthetic with space")],
+            ANTHROPIC_KEY_VARIABLE,
+        ),
+    ];
+    for (args, env, named) in cases {
+        let mut command = ask_command(&workspace, None, args);
+        command.env(KEY_VARIABLE, OTHER_KEY);
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let output = start(&mut command).wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?} {env:?}");
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(error.contains(named), "{error}");
+        for hidden in ["sample-prompt", "two words", "192.0.2.1", "synthetic"] {
+            assert!(!error.contains(hidden), "{error}");
+        }
+    }
+    assert!(!workspace.data().exists());
+    assert!(server.finish().is_empty());
+
+    // `openai:` names the Responses provider explicitly.
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &["--model", "openai:fixture-model", "Hi"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let (head, body) = request_parts(&server.request());
+    assert!(head.starts_with("post /v1/responses"), "{head}");
+    assert_eq!(body["model"], "fixture-model");
+}
+
+#[test]
+fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
+    let body = |kind: &str| {
+        format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"synthetic {KEY}"}}}}"#)
+    };
+    for (status, kind, expected) in [
+        (401, "authentication_error", ["401", ANTHROPIC_KEY_VARIABLE]),
+        (429, "rate_limit_error", ["429", "rate limit"]),
+        (529, "overloaded_error", ["529", "overloaded"]),
+    ] {
+        let workspace = Workspace::new();
+        let server = Server::start(vec![Reply::status(status, "application/json", &body(kind))]);
+        let output = start(&mut messages_command(
+            &workspace,
+            &server,
+            &["--model", "anthropic:fixture-model", "sample-prompt"],
+        ))
+        .wait_with_output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        for word in expected {
+            assert!(error.contains(word), "{error}");
+        }
+        assert!(
+            !error.contains("synthetic") && !error.contains("sample-prompt"),
+            "{error}"
+        );
+        assert_no_key(&workspace, &output);
+        server.request();
+    }
 }
