@@ -607,7 +607,11 @@ fn stray_input_never_answers_an_approval() {
 
 #[test]
 fn escape_stops_a_running_command_and_the_turn_goes_on() {
-    let workspace = Workspace::new();
+    // Nested so the folder never fits one row, wherever the temporary
+    // folder is.
+    let outer = Workspace::new();
+    let workspace = Workspace(outer.0.join("nested-".repeat(12)));
+    fs::create_dir_all(workspace.work()).unwrap();
     workspace.put(
         "work/tree.sh",
         "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nwait\n",
