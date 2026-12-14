@@ -612,6 +612,80 @@ class NightlyTests(DecideCase):
         self.assertEqual(self.decide(self.repo.env_for("schedule"))[1], "false")
 
 
+class DocumentationTests(DecideCase):
+    """Case B: documentation-only changes on top of a fully verified commit."""
+
+    DOCS = {"docs/guide.md": "A guide\n"}
+
+    def verified_parent(self):
+        parent, _ = self.push({"src/lib.rs": "pub fn two() {}\n"})
+        return parent, self.actions.run(parent)
+
+    def test_documentation_on_a_fully_verified_commit_reuses_its_run(self):
+        parent, run = self.verified_parent()
+        commit, env = self.push(self.DOCS)
+        self.actions.pull_request(commit, "docs", "label")
+        found, verified, summary, _ = self.decide(env)
+        self.assertEqual((found["case"], found["run"], found["commit"]), ("B", run["id"], parent))
+        self.assertEqual(found["tree"], self.repo.tree(parent))
+        self.assertEqual(verified, "false")
+        self.assertIn(f"### Documentation-only change on top of `{parent[:12]}`", summary)
+        self.assertIn("not full platform evidence", summary)
+        self.assertIn("| Added | `docs/guide.md` |", summary)
+
+    def test_a_commit_that_reused_evidence_is_never_the_base(self):
+        parent, run = self.verified_parent()
+        middle, _ = self.push(self.DOCS)
+        self.actions.run(middle, "light")
+        commit, env = self.push({"README.md": "Read me\n"})
+        found, _, summary, _ = self.decide(env)
+        self.assertEqual((found["case"], found["run"], found["commit"]), ("B", run["id"], parent))
+        self.assertIn("`docs/guide.md`", summary)
+        self.assertIn("`README.md`", summary)
+
+    def test_a_commit_verified_by_its_pull_request_can_be_the_base(self):
+        parent, _ = self.push({"src/lib.rs": "pub fn two() {}\n"})
+        [run] = self.actions.pull_request(parent, "full")
+        self.actions.run(parent, "light")
+        commit, env = self.push(self.DOCS)
+        found, _, summary, _ = self.decide(env)
+        self.assertEqual((found["case"], found["run"], found["commit"]), ("B", run["id"], parent))
+        self.assertIn("pull request #60", summary)
+
+    def test_an_unverified_change_in_between_runs_full_ci(self):
+        self.verified_parent()
+        middle, _ = self.push({"src/lib.rs": "pub fn three() {}\n"})
+        self.actions.run(middle, "failed")
+        commit, env = self.push(self.DOCS)
+        summary, _ = self.full_ci(env)
+        self.assertIn("`src/lib.rs`", summary)
+
+    def test_only_what_the_classifier_calls_documentation_counts(self):
+        for path in ("AGENTS.md", "tests/notes.md", ".github/notes.md", "docs/guide.txt"):
+            with self.subTest(path=path):
+                self.verified_parent()
+                commit, env = self.push({path: f"{path} changed\n"})
+                summary, _ = self.full_ci(env)
+                self.assertIn(f"`{path}`", summary)
+
+    def test_the_search_stops_after_a_bounded_number_of_commits(self):
+        self.verified_parent()
+        for index in range(3):
+            middle, _ = self.push({f"docs/{index}.md": "Notes\n"})
+            self.actions.run(middle, "light")
+        commit, env = self.push(self.DOCS)
+        with patch.object(evidence, "DEPTH", 3):
+            summary, _ = self.full_ci(env)
+        self.assertIn("None of the 3 commits", summary)
+
+    def test_documentation_only_reuse_can_be_switched_off(self):
+        self.verified_parent()
+        commit, env = self.push(self.DOCS)
+        with patch.object(evidence, "DOCUMENTATION_ONLY", False):
+            summary, _ = self.full_ci(env)
+        self.assertIn("switched off", summary)
+
+
 class CompareTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -662,6 +736,14 @@ class CompareTests(unittest.TestCase):
                 self.assertIn("runs in full", summary)
                 self.assertIn(IMAGES["macos-latest"]["version"], summary)
                 self.assertNotIn("::notice", printed)
+
+    def test_documentation_on_top_is_never_called_evidence_for_this_tree(self):
+        self.evidence.update(case="B")
+        output, summary, printed = self.compare("windows-latest")
+        self.assertEqual(output, "reused=true\n")
+        self.assertIn("documentation", summary)
+        self.assertIn("not full platform evidence for this commit's own tree", summary)
+        self.assertIn("documentation", printed)
 
     def test_unreadable_evidence_runs_in_full(self):
         for text in ("", "{", json.dumps(dict(images={}))):

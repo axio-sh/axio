@@ -68,8 +68,9 @@ LISTED = 300
 
 MARKDOWN = re.compile(r"\.md\b", re.IGNORECASE)
 INCLUDE = re.compile(r"\b(include(?:_str|_bytes)?)\s*!\s*[(\[{]")
-# The classifier and its tests name Markdown files without reading them.
-CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py"}
+# The classifier and the tests that give it file names name Markdown files
+# without reading them.
+CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py", ".github/ci/test_evidence.py"}
 
 
 def parse(raw):
