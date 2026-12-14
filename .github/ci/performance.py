@@ -170,6 +170,8 @@ def checkout(path, sha):
 
 
 def measure(root, tmp, rustc, head):
+    # Every build gets a new target directory under this run's root, so
+    # Cargo cannot judge another revision's outputs fresh and reuse them.
     binaries, sizes, builds = {}, {}, {}
     scratch = dict(TMPDIR=tmp, TEMP=tmp, TMP=tmp)
     exe = "axio.exe" if sys.platform == "win32" else "axio"
