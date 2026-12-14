@@ -56,9 +56,13 @@ and the session records behind the model input are in
 - **Verification.** Unit test.
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 3
   hold. The prompt is a constant of four sections, held to a 1,024-byte
-  budget, and is the same on every run. Identifying its sections in the
-  session record waits for SES-042. Evidence: `src/context.rs`
-  `the_built_in_prompt_is_sectioned_and_within_its_budget` ·
+  budget, and is the same on every run. The Responses provider sends it
+  as the request's `instructions` and the Messages provider as the
+  system prompt, which ends the cached prefix. Identifying its sections
+  in the session record waits for SES-042. Evidence: `src/context.rs`
+  `the_built_in_prompt_is_sectioned_and_within_its_budget`;
+  `tests/cli.rs`
+  `an_anthropic_model_edits_a_file_through_the_messages_provider` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-002 · Environment context
@@ -141,7 +145,9 @@ and the session records behind the model input are in
   `outside_a_repository_the_walk_stops_at_home`; `tests/cli.rs`
   `instruction_files_reach_the_model_and_are_listed`;
   `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` ·
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`;
+  `crates/axio-runtime/src/provider/tests/anthropic.rs`
+  `sends_the_instructions_and_a_compacted_conversation` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-006 · Nested instructions loaded on first use

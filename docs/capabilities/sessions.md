@@ -10,25 +10,25 @@ Compaction content and the model's view of history are shared with
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| SES-001 | Automatic append-only session log | ✓ | 06 | Partially implemented |
+| SES-001 | Automatic append-only session log | ✓ | 06 | Implemented |
 | SES-002 | Crash-safe session opening | ✓ | 06 | Partially implemented |
 | SES-003 | One writer per session | ✓ | 06 | Partially implemented |
 | SES-004 | Private, link-safe storage | ✓ | 06 | Partially implemented |
 | SES-005 | Large bodies stored as blobs |  | 06 | Planned |
-| SES-006 | Forward-compatible session format |  | 06 | Partially implemented |
+| SES-006 | Forward-compatible session format |  | 06 | Implemented |
 | SES-007 | Session format upgrades |  | 13 | Planned |
 | SES-008 | Session storage location |  | 06 | Partially implemented |
 | SES-009 | One persistence path for every host |  | 06 | Planned |
 | SES-010 | Pluggable storage backends |  | 13 | Deferred |
 | SES-011 | Synced document store |  | 13 | Deferred |
-| SES-012 | Continue the latest session | ✓ | 06 | Planned |
+| SES-012 | Continue the latest session | ✓ | 06 | Partially implemented |
 | SES-013 | Session picker and resume | ✓ | 06 | Planned |
-| SES-014 | Open a session by id or path |  | 06 | Planned |
+| SES-014 | Open a session by id or path |  | 06 | Implemented |
 | SES-015 | Session bound to its working directory |  | 13 | Planned |
 | SES-016 | Resume a group of independent sessions |  | 13 | Deferred |
 | SES-017 | Run without saving a session |  | 06 | Planned |
 | SES-018 | Start a fresh session in place | ✓ | 06 | Planned |
-| SES-019 | Branch from an earlier prompt | ✓ | 06 | Planned |
+| SES-019 | Branch from an earlier prompt | ✓ | 06 | Partially implemented |
 | SES-020 | Duplicate the current session |  | 13 | Deferred |
 | SES-021 | Session tree navigation |  | 13 | Planned |
 | SES-022 | Summaries of abandoned branches |  | 13 | Deferred |
@@ -57,7 +57,7 @@ Compaction content and the model's view of history are shared with
 | SES-045 | Raw export and import |  | 13 | Planned |
 | SES-046 | Share a session by link |  | 13 | Deferred |
 | SES-047 | Read sessions written by other tools |  | 13 | Deferred |
-| SES-048 | What changed since you left |  | 06 | Planned |
+| SES-048 | What changed since you left |  | 06 | Partially implemented |
 | SES-049 | Pending requests survive a restart |  | 07 | Planned |
 | SES-050 | Branch a running session at a clean cut |  | 06 | Planned |
 | SES-051 | Rebuildable session index |  | 06 | Planned |
@@ -89,16 +89,21 @@ Compaction content and the model's view of history are shared with
   4. A standard JSON Lines reader parses every record.
 - **Verification.** Unit test; fault injection; PTY script and Command
   test (interaction scenario 13).
-- **Stage.** 06 · **Status.** Partially implemented: statements 2 to 4
-  hold for the runtime's session store. Evidence: `crates/axio-runtime/src/session/tests.rs`
+- **Stage.** 06 · **Status.** Implemented. Statement 1 holds on Unix:
+  `axio ask` killed with SIGKILL while its command increments a
+  counter, then continued, names the call as possibly partly run,
+  leaves the counter at 1 and keeps the completed read (`tests/cli/resume.rs`
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`),
+  and the interactive session names it on resume (`tests/cli/interactive/resume.rs`
+  `a_resumed_session_names_a_call_that_may_have_partly_run`).
+  Statements 2 to 4 hold for the runtime's session store. Evidence: `crates/axio-runtime/src/session/tests.rs`
   (`a_fault_at_every_write_and_byte_leaves_exactly_the_written_records`,
   `every_line_is_json_with_a_checksum_a_reader_can_verify`,
   `records_of_every_kind_survive_a_reopen`,
   `damage_before_the_tail_is_reported_and_changes_nothing`,
   `each_step_is_committed_before_the_next_starts_and_before_tools_run`).
-  `axio ask` records every run (`tests/cli.rs`
-  `the_run_is_recorded_as_a_session_in_the_data_folder`). Statement 1
-  waits for resume, a later pull request.
+  `axio ask` and the interactive session record every turn (`tests/cli.rs`
+  `the_run_is_recorded_as_a_session_in_the_data_folder`).
   · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-002 · Crash-safe session opening
@@ -200,11 +205,19 @@ Compaction content and the model's view of history are shared with
   2. A log with a newer format version opens read-only and cannot be
      appended to.
 - **Verification.** Unit test with synthetic logs.
-- **Stage.** 06 · **Status.** Partially implemented: statement 2 holds,
-  and statement 1 holds for the reader, which returns a placeholder
-  record; no host shows sessions yet. Evidence: `crates/axio-runtime/src/session/tests.rs`
+- **Stage.** 06 · **Status.** Implemented. The reader returns a
+  placeholder record for each kind it does not know, and a resumed
+  interactive session says how many records it cannot show. A log in a
+  newer format opens read-only: the interactive session shows it and
+  keeps any prompt in the editor, and `axio ask` refuses to continue it
+  without changing it. Evidence: `crates/axio-runtime/src/session/tests.rs`
   (`a_newer_format_opens_read_only_and_unchanged`,
-  `unknown_kinds_open_as_placeholders_and_the_log_stays_writable`).
+  `unknown_kinds_open_as_placeholders_and_the_log_stays_writable`),
+  `crates/axio-runtime/src/session/tests/history.rs`
+  (`unknown_records_on_the_branch_are_counted`),
+  `tests/cli/interactive/resume.rs` (`a_session_in_a_newer_format_opens_read_only`)
+  and `tests/cli/resume.rs`
+  (`a_session_in_a_newer_format_is_not_continued_or_changed`).
   · **Docs.** [Session log](../architecture.md#session-log)
 
 ## SES-007 · Session format upgrades
@@ -312,7 +325,23 @@ Compaction content and the model's view of history are shared with
      50 ms p95.
   3. Typing in the notice's draft starts a new session instead.
 - **Verification.** PTY script; Command test; hosted benchmark.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds
+  for `axio --continue` and `axio ask --continue`, which continue the
+  session of this folder written last (`tests/cli/interactive/resume.rs`
+  `the_exit_line_resumes_the_session_without_reprinting_it`,
+  `tests/cli/resume.rs`
+  `continue_resumes_the_latest_session_in_this_folder_with_its_turns`,
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `the_latest_session_is_the_last_written_in_its_workspace`). A
+  compacted session continues from its summary, in both commands
+  (`tests/cli/interactive/resume.rs`
+  `a_compacted_session_continues_from_its_summary`). For statement 2,
+  opening a 1,000-turn log and rebuilding its branch took a median of
+  36 ms in a local debug build and 5.2 ms in a local release build
+  (`resuming_a_thousand_turns`); the hosted benchmark to an editable
+  prompt is still to run. The launch notice of
+  statement 3 is not built, and `axio --continue` takes no first
+  prompt yet. · **Docs.** [Resume on launch](../interaction.md#sessions-in-the-interface)
 
 ## SES-013 · Session picker and resume
 
@@ -340,7 +369,15 @@ Compaction content and the model's view of history are shared with
      the matches and exits with status 2.
   2. A caller-chosen id is used when it is unused, and refused otherwise.
 - **Verification.** Command test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Implemented. `--session` takes an id, a
+  unique start of one or the path of a log, and an ambiguous start
+  lists the matches and exits 2. `--new-session` uses a chosen id and
+  refuses one in use with exit code 2, for `axio` and `axio ask`.
+  Evidence: `tests/cli/resume.rs`
+  (`a_session_is_named_by_id_unique_prefix_or_path`) and
+  `crates/axio-runtime/src/session/tests/history.rs`
+  (`an_id_prefix_names_its_sessions`,
+  `a_chosen_id_is_used_only_when_it_is_free`). · **Docs.** [Resuming and branching](../architecture.md#resuming-and-branching)
 
 ## SES-015 · Session bound to its working directory
 
@@ -421,7 +458,20 @@ Compaction content and the model's view of history are shared with
   2. The old branch resumes unchanged.
   3. No file changes unless restoring is chosen.
 - **Verification.** Unit test; PTY script (interaction scenario 15).
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Branching](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 and 3
+  hold. `/branch` lists the active branch's prompts, and branching at
+  the second of three and sending an edit sends turn 1 and the edit
+  only, with no file changed (`tests/cli/interactive/resume.rs`
+  `branching_sends_the_earlier_turns_and_the_revised_prompt`). A branch
+  that starts before a compaction is rebuilt from the full log, without
+  the summary (`branching_before_a_compaction_rebuilds_the_conversation_from_the_log`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_compaction_belongs_to_the_branch_it_was_written_on`). For
+  statement 2, the old branch's records stay unchanged and rebuild the
+  same history (`crates/axio-runtime/src/session/tests/history.rs`
+  `a_branch_follows_an_earlier_record_and_keeps_the_old_one`), but
+  resuming continues the newest branch and choosing the old one waits
+  for SES-021. Restoring files waits for undo. · **Docs.** [Branching](../interaction.md#sessions-in-the-interface)
 
 ## SES-020 · Duplicate the current session
 
@@ -630,7 +680,10 @@ Compaction content and the model's view of history are shared with
   `ledger_entries_carry_forward_across_compactions` and
   `a_summary_has_the_documented_sections`; `tests/cli/interactive.rs`
   `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
-  and `a_scripted_summary_replaces_the_older_items_with_its_ledger` ·
+  and `a_scripted_summary_replaces_the_older_items_with_its_ledger`.
+  Statement 1 also holds after the session is resumed
+  (`tests/cli/interactive/resume.rs`
+  `a_compacted_session_continues_from_its_summary`) ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-033 · Compact on request
@@ -646,8 +699,8 @@ Compaction content and the model's view of history are shared with
   3. It is refused while a turn is running, with a reason.
 - **Verification.** Scripted provider fixture; PTY script.
 - **Stage.** 07 · **Status.** Implemented: `/compact` in the interactive
-  session. Protocol hosts gain the command with the protocol. Evidence:
-  `tests/cli/interactive.rs`
+  session, including a resumed one. Protocol hosts gain the command with
+  the protocol. Evidence: `tests/cli/interactive.rs`
   `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
   and `compact_waits_for_something_to_compact_and_is_refused_mid_turn` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
@@ -686,11 +739,17 @@ Compaction content and the model's view of history are shared with
   1. Every record before a compaction is still in the log afterwards.
   2. The checkpoint names its boundary and token counts before and after.
 - **Verification.** Unit test.
-- **Stage.** 07 · **Status.** Implemented. Evidence:
+- **Stage.** 07 · **Status.** Implemented. A checkpoint applies only to
+  the branch it was written on, so a branch that starts before it is
+  rebuilt from the earlier records in full. Evidence:
   `crates/axio-runtime/src/session/tests.rs`
   `a_compaction_checkpoint_keeps_every_earlier_record`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_compaction_belongs_to_the_branch_it_was_written_on`;
   `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` ·
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`;
+  `tests/cli/interactive/resume.rs`
+  `branching_before_a_compaction_rebuilds_the_conversation_from_the_log` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-036 · Retrievable compacted records
@@ -899,7 +958,18 @@ Compaction content and the model's view of history are shared with
   2. A file edited outside Axio since its last write is listed.
   3. A new commit since the session ended is listed.
 - **Verification.** PTY script; Command test; unit test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds.
+  A resumed interactive session shows the last request, the folded
+  answer, how the session ended and each call that may have partly run,
+  saying it was not run again (`tests/cli/interactive/resume.rs`
+  `a_resumed_session_names_a_call_that_may_have_partly_run`), even when
+  a compaction has since replaced the call
+  (`crates/axio-runtime/src/session/tests/history.rs`
+  `calls_that_may_have_partly_run_are_reported_after_a_compaction`). `axio ask`
+  writes one stderr line per such call rather than an event
+  (`tests/cli/resume.rs`
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
+  Changes, commits, checks and approvals are not summarised yet. · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
 
 ## SES-049 · Pending requests survive a restart
 

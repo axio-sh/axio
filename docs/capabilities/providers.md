@@ -23,7 +23,7 @@ router is set out in
 | PRV-013 | Faster service tier |  | 13 | Planned |
 | PRV-014 | Tool choice on the first request |  | 14 | Deferred |
 | PRV-015 | Side model for auxiliary jobs |  | 08 | Planned |
-| PRV-016 | Anthropic Messages | ✓ | 07 | Planned |
+| PRV-016 | Anthropic Messages | ✓ | 07 | Partially implemented |
 | PRV-017 | OpenAI Responses | ✓ | 03 | Partially implemented |
 | PRV-018 | Chat Completions-compatible endpoints | ✓ | 08 | Planned |
 | PRV-019 | Per-vendor compatibility flags |  | 08 | Planned |
@@ -174,11 +174,14 @@ router is set out in
 - **Stage.** 07 · **Status.** Partially implemented: statement 1 holds
   for `axio ask`, whose `--model` flag (a working name) passes an exact
   id to the Responses provider, and `AXIO_MODEL` (a working name) does
-  the same without the flag. No registry exists, so partial matches,
-  providers and reasoning suffixes (statements 2 and 3) wait for
-  PRV-001. Evidence: `tests/cli.rs`
-  `the_json_result_names_the_model_and_sums_its_usage` and
-  `invalid_provider_settings_exit_2_and_name_the_setting` ·
+  the same without the flag. A provider and id are written
+  `anthropic:ID` for the Messages provider or `openai:ID`, the default.
+  No registry exists, so partial matches, other providers and
+  reasoning suffixes (statements 2 and 3) wait for PRV-001. Evidence:
+  `tests/cli.rs` `the_json_result_names_the_model_and_sums_its_usage`,
+  `invalid_provider_settings_exit_2_and_name_the_setting`,
+  `an_anthropic_model_edits_a_file_through_the_messages_provider` and
+  `an_anthropic_model_needs_its_own_key_and_valid_settings` ·
   **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Headless tasks](../architecture.md#headless-tasks)
 
@@ -366,7 +369,42 @@ router is set out in
   4. Errors are classified from status codes and structured error types
      before message text.
 - **Verification.** Unit test; scripted provider fixture; live run
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 07 · **Status.** Partially implemented: statements 1, 2
+  and 4 hold against synthetic streams, for text, signed and redacted
+  thinking and tool calls. Statement 3 holds for every request of a
+  turn: the system prompt, which holds the request's standing
+  instructions, or else the last tool, carries the fixed marker, the
+  top-level automatic marker follows the conversation, and each request
+  extends the one before byte for byte. A later turn sends the
+  conversation before it first, compaction summaries as user text and
+  earlier thinking left out, so its prefix matches the previous turn's
+  requests only up to the first thinking block. Effort
+  settings wait for PRV-012, and no live run has been made
+  ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
+  `axio ask` runs the provider for a model id with the `anthropic:`
+  prefix. Evidence: in `crates/axio-anthropic/src/tests.rs`,
+  `a_split_at_every_byte_boundary_reports_the_same_events`,
+  `decodes_every_fixture_at_every_chunk_size`,
+  `rejects_events_out_of_order_or_with_the_wrong_shape`,
+  `rejects_inconsistent_calls_and_thinking` and
+  `reports_errors_and_unfinished_replies_after_their_prefix`; in
+  `crates/axio-anthropic/src/tests/request.rs`,
+  `encodes_a_transcript_with_tools_in_order`,
+  `the_system_prompt_ends_the_stable_prefix` and
+  `a_longer_transcript_extends_the_earlier_request_byte_for_byte`; in
+  `crates/axio-runtime/src/provider/tests/anthropic.rs`,
+  `runs_a_file_task_across_three_requests`,
+  `classifies_failures_without_bodies_or_the_key`,
+  `cancels_during_name_lookup`,
+  `cancels_while_waiting_for_the_response_head`,
+  `cancels_while_reading_the_body`,
+  `a_later_turn_sends_the_earlier_turns_before_its_prompt` and
+  `sends_the_instructions_and_a_compacted_conversation`; in
+  `tests/cli.rs`, `an_anthropic_model_edits_a_file_through_the_messages_provider` and
+  `anthropic_errors_are_reported_in_one_line_with_exit_code_1` ·
+  **Docs.** [Offline Messages codec](../architecture.md#offline-messages-codec),
+  [Messages provider](../architecture.md#messages-provider),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## PRV-017 · OpenAI Responses
 
@@ -796,17 +834,23 @@ router is set out in
 - **Verification.** Unit test; PTY script
 - **Stage.** 07 · **Status.** Partially implemented: statement 2 holds
   for OpenAI, whose key `axio ask` reads only from `OPENAI_API_KEY`, and
+  for Anthropic, whose key it reads only from `ANTHROPIC_API_KEY`, and
   statement 4 holds for `axio ask`: a missing, unusable or rejected key
-  is reported without the key, and the key reaches only the
-  authorization header, never stdout, stderr, events or the session
-  log. Saved keys and keys passed for one run (statements 1 and 3) wait
-  for PRV-044. Evidence: `tests/cli.rs`
+  is reported without the key, and the key reaches only its provider's
+  header, never stdout, stderr, events, the session log or the other
+  provider. Saved keys and keys passed for one run (statements 1 and 3)
+  wait for PRV-044. Evidence: `tests/cli.rs`
   `ask_without_an_api_key_exits_2_before_reading_anything`,
-  `ask_edits_a_file_through_the_responses_provider_under_its_rules` and
-  `provider_errors_are_reported_in_one_line_with_exit_code_1`, and
-  `crates/axio-runtime/src/provider/tests.rs` · **Docs.**
+  `ask_edits_a_file_through_the_responses_provider_under_its_rules`,
+  `provider_errors_are_reported_in_one_line_with_exit_code_1`,
+  `an_anthropic_model_edits_a_file_through_the_messages_provider`,
+  `an_anthropic_model_needs_its_own_key_and_valid_settings` and
+  `anthropic_errors_are_reported_in_one_line_with_exit_code_1`, and
+  `crates/axio-runtime/src/provider/tests.rs` and
+  `crates/axio-runtime/src/provider/tests/anthropic.rs` · **Docs.**
   [Launch and first run](../interaction.md#launch-and-first-run),
-  [Responses provider](../architecture.md#responses-provider)
+  [Responses provider](../architecture.md#responses-provider),
+  [Messages provider](../architecture.md#messages-provider)
 
 ## PRV-042 · Credentials from environment references or helper commands
 

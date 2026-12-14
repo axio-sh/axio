@@ -1,7 +1,9 @@
 use super::tools::{read_tool, write_tool};
 use super::{WATCHDOG, describe};
 use crate::script::{self, Step};
-use crate::{Batch, Ended, Event, Item, Reason, Request, Status, Stop, Stream, Tool, turn};
+use crate::{
+    Batch, Ended, Entry, Event, Item, Prompt, Reason, Request, Status, Stop, Stream, Tool, turn,
+};
 use std::collections::HashSet;
 use std::io;
 use std::sync::mpsc;
@@ -700,4 +702,39 @@ fn a_refused_call_is_answered_without_running_and_the_turn_continues() {
         &mut Vec::new(),
     );
     assert_eq!(ended.outcome, Err(Stop::Tool));
+}
+
+#[test]
+fn every_request_of_a_later_turn_carries_the_earlier_turns() {
+    let earlier = [
+        Entry::Prompt("First".into()),
+        Entry::Item(call_item("a", "read_file", r#"{"path":"a.txt"}"#)),
+        Entry::Item(result("a", Status::Done, "one")),
+        Entry::Item(Item::Message {
+            text: "It says one.".into(),
+        }),
+        Entry::Prompt("Second".into()),
+    ];
+    let replies = [vec![read("b")], vec![Step::Text("Done.".into())]];
+    let mut seen = Vec::new();
+    let (turn, _cancel) = turn();
+    let ended = turn.run_steps(
+        Prompt {
+            history: &earlier,
+            text: "sample",
+            ..Prompt::default()
+        },
+        &[read_tool()],
+        3,
+        |request, stream| {
+            seen.push((request.history.to_vec(), request.items.len()));
+            script::play(&replies[request.step as usize - 1], stream)
+        },
+        |batch| batch.report(0, Ok("two".into())),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(seen, [(earlier.to_vec(), 0), (earlier.to_vec(), 2)]);
+    // The turn's own items exclude the earlier turns.
+    assert_eq!(ended.items.len(), 3);
 }

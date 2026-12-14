@@ -37,8 +37,8 @@ I/O thread carries it out. See the
 | RUN-026 | Cancel a running turn | ✓ | 03 | Partially implemented |
 | RUN-027 | Orderly close on termination signals | ✓ | 06 | Planned |
 | RUN-028 | Valid transcript after interruption | ✓ | 04 | Partially implemented |
-| RUN-029 | Continue an interrupted turn | ✓ | 06 | Planned |
-| RUN-030 | No blind rerun of tools with unknown outcome | ✓ | 06 | Planned |
+| RUN-029 | Continue an interrupted turn | ✓ | 06 | Partially implemented |
+| RUN-030 | No blind rerun of tools with unknown outcome | ✓ | 06 | Partially implemented |
 | RUN-031 | Guard against crash loops |  | 06 | Planned |
 | RUN-032 | Ask when automatic recovery stops |  | 05 | Planned |
 | RUN-033 | Retry transient provider errors | ✓ | 03 | Planned |
@@ -735,9 +735,14 @@ I/O thread carries it out. See the
   results Axio writes. Statement 1 holds within a turn: however a turn
   ends, each call in its transcript is followed by exactly one result,
   marked interrupted if it was running and not run otherwise, and a
-  scripted check that rejects unanswered calls accepts it. Carrying
-  the transcript into the next turn's request, and statement 2, wait
-  for sessions. Evidence: `crates/axio-core/src/tests/steps.rs`
+  scripted check that rejects unanswered calls accepts it, and the
+  next turn's requests carry that transcript
+  (`every_request_of_a_later_turn_carries_the_earlier_turns`); a check
+  of two cancelled calls followed by a new prompt is still to add.
+  Statement 2 holds: calls a resumed log has no result for are answered
+  as interrupted (`crates/axio-runtime/src/session/tests/history.rs`
+  `a_call_without_a_result_may_have_partly_run_and_is_settled_once`).
+  Evidence: `crates/axio-core/src/tests/steps.rs`
   `cancelling_during_a_batch_answers_every_call_and_starts_no_other`,
   `cancellation_wakes_an_executor_through_the_stop_token`,
   `an_output_failure_still_answers_every_call_once` and
@@ -760,7 +765,14 @@ I/O thread carries it out. See the
      names the step as interrupted and the counter stays at 1.
   3. Nothing is sent until the user continues.
 - **Verification.** PTY script; scripted provider fixture
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented: statement 2 holds.
+  Continuing a run killed while its command incremented a counter names
+  the call as possibly partly run and leaves the counter at 1
+  (`tests/cli/resume.rs`
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
+  Resuming sends a request only with a new prompt, but no test shows
+  statement 3 yet, and resending an interrupted request, statement 1,
+  is not built. · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## RUN-030 · No blind rerun of tools with unknown outcome
 
@@ -777,7 +789,15 @@ I/O thread carries it out. See the
   2. A provider retry never re-executes a tool call.
   3. A replay-safe read reruns; a command does not.
 - **Verification.** Unit test; PTY script
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds.
+  A call without a recorded result is answered as interrupted on
+  resume, reported as possibly partly run and never executed
+  (`crates/axio-runtime/src/session/tests/history.rs`
+  `a_call_without_a_result_may_have_partly_run_and_is_settled_once`,
+  `tests/cli/resume.rs`
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
+  There are no provider retries yet, and no tool reruns, not even a
+  replay-safe read. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## RUN-031 · Guard against crash loops
 

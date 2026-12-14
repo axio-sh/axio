@@ -64,7 +64,7 @@ impl<'a> From<&'a str> for Prompt<'a> {
 /// The conversation as the model sees it. Each entry has a mark, a number
 /// the host chooses, such as the sequence number of the session record it
 /// came from, so a compaction recorded by its boundary can be replayed.
-/// Marks of prompts and items must increase.
+/// Marks of prompts and items must not decrease.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct History {
     entries: Vec<Entry>,

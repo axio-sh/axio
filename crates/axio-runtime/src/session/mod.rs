@@ -14,23 +14,31 @@
 //! before tools run. Opening repairs a torn final record, refuses damage
 //! before it without changing the file, and refuses to write to a log in a
 //! newer format, which [`Store::read`] can still read.
+//!
+//! Records form a tree: each names the record it follows. A record that
+//! follows an earlier one than the record before it starts a branch, and
+//! [`Log::branch`] rebuilds the branch that ends at the last record as
+//! the conversation a resumed session continues, with each compaction
+//! checkpoint on that branch applied.
 
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use axio_core::{Entry as Said, Event, History, Item, ItemId, Status, Stop};
+use axio_core::{Event, Item, ItemId, Status, Stop};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod fault;
 mod format;
+mod history;
 mod storage;
 #[cfg(test)]
 mod tests;
 
 use format::Entry;
+pub use history::{Branch, Ending, Point, SETTLED};
 use storage::Access;
 
 /// The format version this build writes. A log whose header names a
@@ -100,7 +108,9 @@ pub struct Listed {
 
 /// A compaction: the model's view of the conversation before `boundary`
 /// became the prompts and final answers there, followed by `summary`.
-/// Every earlier record stays in the log.
+/// Every earlier record stays in the log. It belongs to the branch it was
+/// written on, so a branch that starts before it is rebuilt from the
+/// records themselves.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Checkpoint {
     /// The first record kept as it was. When it is the checkpoint's own
@@ -127,27 +137,6 @@ pub struct Log {
     /// The first damaged line. Only [`Store::read`] returns a log with
     /// damage; it holds the records before it.
     pub damage: Option<Damage>,
-}
-
-impl Log {
-    /// The conversation as the model saw it after the last record: each
-    /// prompt and item in order, with every compaction applied where it
-    /// was recorded. Marks are sequence numbers.
-    pub fn history(&self) -> History {
-        let mut history = History::new();
-        for record in &self.records {
-            match &record.body {
-                Body::Prompt { text } => history.push(record.seq, Said::Prompt(text.clone())),
-                Body::Item(item) => history.push(record.seq, Said::Item(item.clone())),
-                Body::Compaction(checkpoint) => {
-                    let cut = history.cut_at(checkpoint.boundary);
-                    history.compact(cut, record.seq, checkpoint.summary.clone());
-                }
-                _ => {}
-            }
-        }
-        history
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +166,10 @@ pub enum Error {
     Unsupported,
     /// Session ids use ASCII letters, digits, `-` and `_`.
     InvalidId,
+    /// A session with the chosen id already exists.
+    Exists,
+    /// A branch was to follow a record the session does not have.
+    NoRecord,
 }
 
 impl fmt::Display for Error {
@@ -199,6 +192,8 @@ impl fmt::Display for Error {
             }
             Error::Unsupported => f.write_str("the session format cannot record this item"),
             Error::InvalidId => f.write_str("the session id is not valid"),
+            Error::Exists => f.write_str("a session with this id already exists"),
+            Error::NoRecord => f.write_str("the session has no such record"),
         }
     }
 }
@@ -276,6 +271,9 @@ pub struct Writer {
     out: Out,
     _lock: File,
     next: u64,
+    /// The record the next one follows: the latest, unless a branch
+    /// started before it.
+    head: u64,
     /// Records written since the last commit.
     pending: bool,
     failed: bool,
@@ -358,6 +356,11 @@ impl Store {
         self.create_with(&storage::new_id(), workspace, |file| self.output(file))
     }
 
+    /// Starts a new session with a chosen id, which must be unused.
+    pub fn create_named(&self, id: &str, workspace: &str) -> Result<Writer, Error> {
+        self.create_with(id, workspace, |file| self.output(file))
+    }
+
     fn create_with(
         &self,
         id: &str,
@@ -367,7 +370,12 @@ impl Store {
         let path = self.path(id, "jsonl")?;
         storage::directory(&self.dir, true)?;
         let lock = self.lock(id)?;
-        let file = storage::open(&path, Access::New)?;
+        let file = match storage::open(&path, Access::New) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(Error::Exists);
+            }
+            file => file?,
+        };
         let header = Header {
             format: FORMAT,
             id: id.into(),
@@ -379,6 +387,7 @@ impl Store {
             out: out(file),
             _lock: lock,
             next: 0,
+            head: 0,
             pending: false,
             failed: false,
             done: Vec::new(),
@@ -424,6 +433,7 @@ impl Store {
             out: self.output(file),
             _lock: lock,
             next: log.records.len() as u64 + 1,
+            head: log.records.len() as u64,
             pending: log.committed < log.records.len(),
             failed: false,
             done: Vec::new(),
@@ -441,6 +451,67 @@ impl Store {
         let mut bytes = Vec::new();
         storage::open(&path, Access::Read)?.read_to_end(&mut bytes)?;
         Self::log(&bytes).map(|(log, _)| log)
+    }
+
+    /// The session in this store, written in `workspace`, whose log was
+    /// written last. Logs whose header cannot be read are passed over.
+    /// Nothing is created.
+    pub fn latest(&self, workspace: &str) -> Result<Option<String>, Error> {
+        let mut latest: Option<(std::time::SystemTime, String)> = None;
+        for id in self.ids()? {
+            let Ok(path) = self.path(&id, "jsonl") else {
+                continue;
+            };
+            let Some((header, modified)) = storage::header(&path) else {
+                continue;
+            };
+            let newer = latest
+                .as_ref()
+                .is_none_or(|(time, known)| (modified, &id) > (*time, known));
+            if header.workspace == workspace && newer {
+                latest = Some((modified, id));
+            }
+        }
+        Ok(latest.map(|(_, id)| id))
+    }
+
+    /// The ids that start with `prefix`, sorted. An id equal to the
+    /// prefix is the only match.
+    pub fn find(&self, prefix: &str) -> Result<Vec<String>, Error> {
+        if !storage::valid_id(prefix) {
+            return Err(Error::InvalidId);
+        }
+        let mut ids: Vec<String> = self
+            .ids()?
+            .into_iter()
+            .filter(|id| id.starts_with(prefix))
+            .collect();
+        if ids.iter().any(|id| id == prefix) {
+            return Ok(vec![prefix.to_owned()]);
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// The ids of every log in the directory, which may not exist yet.
+    fn ids(&self) -> Result<Vec<String>, Error> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => {
+                storage::directory(&self.dir, false)?;
+                entries?
+            }
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".jsonl"))
+                && storage::valid_id(id)
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(ids)
     }
 
     /// The log and the length of its verified lines.
@@ -490,6 +561,32 @@ impl Writer {
         &self.id
     }
 
+    /// The record the next one follows.
+    pub fn head(&self) -> u64 {
+        self.head
+    }
+
+    /// Starts a branch: the next record follows `parent`, an earlier
+    /// record, instead of the latest. Records not yet committed are
+    /// committed first, so they stay on the branch they belong to.
+    pub fn branch(&mut self, parent: u64) -> Result<(), Error> {
+        if parent >= self.next {
+            return Err(Error::NoRecord);
+        }
+        self.commit()?;
+        self.head = parent;
+        Ok(())
+    }
+
+    /// Records an interrupted result for each call of the latest turn the
+    /// log had no result for, and commits them. Nothing is run again.
+    pub fn settle(&mut self, branch: &mut Branch) -> Result<(), Error> {
+        for item in std::mem::take(&mut branch.missing) {
+            self.item(&item)?;
+        }
+        self.commit()
+    }
+
     /// Appends one record. A failed write leaves at most a torn final
     /// record, so the writer refuses everything after it.
     fn append(&mut self, entry: &Entry<'_>) -> Result<u64, Error> {
@@ -497,11 +594,13 @@ impl Writer {
             return Err(Error::Failed);
         }
         let seq = self.next;
-        format::encode(seq, seq.checked_sub(1), entry, &mut self.line)?;
+        let parent = (seq > 0).then_some(self.head);
+        format::encode(seq, parent, entry, &mut self.line)?;
         if let Err(error) = self.out.write_all(&self.line) {
             self.failed = true;
             return Err(error.into());
         }
+        self.head = seq;
         self.next += 1;
         self.pending = true;
         Ok(seq)

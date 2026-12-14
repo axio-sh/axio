@@ -4,17 +4,18 @@ The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome, and plans
 compaction. The separate
-[axio-openai](../crates/axio-openai/src/lib.rs) package owns offline
-wire encoding and decoding, and
+[axio-openai](../crates/axio-openai/src/lib.rs) and
+[axio-anthropic](../crates/axio-anthropic/src/lib.rs) packages own
+offline wire encoding and decoding, one wire format each, and
 [axio-runtime](../crates/axio-runtime/src/lib.rs) owns the I/O thread,
-the HTTPS transport, the Responses provider, the built-in file tools,
-the session store, the instruction file loader, the process door and
-the shell tool. The
+the HTTPS transport, the Responses and Messages providers, the built-in
+file tools, the session store, the instruction file loader, the process
+door and the shell tool. The
 [axio-term](../crates/axio-term/src/lib.rs) package owns the inline
-terminal renderer. All five packages are private and share one
+terminal renderer. All six packages are private and share one
 lockfile. Core depends only on `serde_json`, to check tool arguments.
-The CLI depends on Core and the runtime, and reaches the codec only
-through the runtime's Responses provider. It does not use the renderer
+The CLI depends on Core and the runtime, and reaches the codecs only
+through the runtime's providers. It does not use the renderer
 yet. This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
@@ -58,7 +59,10 @@ or never ran. Unlike a plain turn, a turn with tools keeps its finished
 items until it ends, because each request sends them again. An executor
 can also refuse a call, answering it as not run for a reason the
 model sees; `axio ask` refuses calls its
-[approval rules](#headless-tasks) do not allow.
+[approval rules](#headless-tasks) do not allow. The turn's `Prompt`
+can also carry standing instructions and the conversation before it,
+as a list of `Entry` values: earlier prompts, finished items and
+compaction summaries. Every request carries both before the prompt.
 
 ## Offline Responses codec
 
@@ -136,6 +140,83 @@ cover text, reasoning, one and several tool calls, an error event and an
 incomplete reply; [item tests](../crates/axio-openai/src/tests/items.rs)
 decode each one at many chunk sizes and reorder and corrupt them.
 
+## Offline Messages codec
+
+The [axio-anthropic](../crates/axio-anthropic/src/lib.rs) package
+supports a subset of the Anthropic Messages
+[stream](https://platform.claude.com/docs/en/build-with-claude/streaming)
+the same way, without I/O, endpoint or credentials. It has the same
+dependencies as the Responses codec and its own copy of the SSE framer;
+the two packages are meant to merge into one wire package with a shared
+framer. Message and call identifiers are nonempty, at most 256 visible
+ASCII bytes, and tool names follow the API's rule.
+
+**Requests.** `encode` takes the model, an optional system prompt, an
+output token limit, the tool declarations and the transcript: user
+text, assistant text, thinking to replay, tool calls and their results.
+Consecutive user items form one user message and consecutive assistant
+items one assistant message, so each reply's thinking, text and calls
+stay together in order and its results follow as one message. The
+transcript must start and end with the user, since a request ending in
+assistant content would ask the model to continue it. Blank text, an
+unsigned thinking block, empty redacted thinking, invalid names, ids or
+settings are refused before encoding. A call's input is its arguments
+parsed as a JSON object, or an empty object for arguments that never
+parsed: such a call never ran, and its result says why. A failed,
+interrupted or unrun call's result is marked as an error. Streaming is
+on. Settings, tools and the system prompt come before the messages, so
+each request of a turn begins with the bytes of the one before, up to
+its last message. Two cache markers keep that prefix cached: an explicit
+one on the system prompt, or on the last tool without one, which no
+later message moves, and the top-level automatic marker, which follows
+the end of the conversation. Thinking is not requested; a model that
+thinks by default streams its thinking blocks, which are replayed. The
+body is capped at 16 MiB as it is written.
+
+**Decoding.** A `Decoder` takes the body one chunk at a time inside a
+Core provider, checks for a stop during long chunks and before each
+event, and returns the reply at `message_stop` without reading further.
+
+- The [event reducer](../crates/axio-anthropic/src/events.rs) requires
+  `message_start` first, from the assistant, with no content and no stop
+  reason; then content blocks at consecutive indexes, one open at a
+  time, each with deltas of its own kind and its stop; then
+  `message_delta` with a stop reason and `message_stop`. Event names
+  must match their data. `ping` and event types it does not know are
+  ignored, as the API's versioning policy allows; unknown block and
+  delta types are refused. A reply has up to 64 blocks. Each block
+  becomes a Core item when it starts:
+  - text, whose deltas stream as a Core message;
+  - thinking, whose text streams as Core reasoning, possibly empty when
+    the model omits it, and whose signature arrives last. Thinking after
+    the signature, or a block without one, is refused;
+  - redacted thinking, Core reasoning without text, with its data;
+  - a tool use, whose input deltas stream as Core tool call deltas. The
+    API may send an empty first piece, and a call that sends no input
+    gets `{}`.
+- Text, input, thinking, signatures and redacted data share a 256 KiB
+  output limit; the framer's 256 KiB frame and 4 MiB body limits are as
+  for Responses.
+- The stop reason must agree with the blocks: `tool_use` with at least
+  one call, `end_turn` or `stop_sequence` with none. `max_tokens`,
+  `model_context_window_exceeded` and `pause_turn` are incomplete
+  replies, `refusal` a refusal and an `error` event a failure. The reply
+  carries usage and each thinking block, signed or redacted, in start
+  order, to send back unchanged to the same model. Usage counts cache
+  writes and reads in the input, and cache reads as cached tokens; a
+  `message_delta` count replaces the one from `message_start`. Errors
+  hold no raw payloads, and an item still open after an error is Core's
+  to complete.
+
+The [tests](../crates/axio-anthropic/src/tests.rs) decode each
+[fixture](../crates/axio-anthropic/tests/fixtures/README.md) at every
+chunk size and split at every byte boundary to the same Core events,
+cut every fixture short, reorder and reshape events, fill each limit
+exactly and pass it, and stop a turn mid-stream. The
+[request tests](../crates/axio-anthropic/src/tests/request.rs) check
+exact bytes, message grouping, cache markers, the byte-stable prefix and
+every refusal.
+
 ## HTTPS transport
 
 The runtime starts one `axio-io` thread with a current-thread Tokio
@@ -165,8 +246,10 @@ every phase.
 ## Responses provider
 
 [`Responses`](../crates/axio-runtime/src/provider/mod.rs) in the runtime
-is a provider for `Turn::run_steps`. For each step it maps the turn's
-transcript to the codec's input, sends one POST with `Runtime::fetch`
+is a provider for `Turn::run_steps`. For each step it maps the
+conversation to the codec's input: the conversation before the turn,
+as compaction left it, the prompt, then the turn's transcript. It sends one
+POST with `Runtime::fetch`
 and feeds each body chunk to a decoder, so items reach Core as they
 arrive. It returns at the terminal event and drops the response, which
 closes the connection. Usage per reply is kept on the provider, since
@@ -189,7 +272,8 @@ configured, as [Headless tasks](#headless-tasks) describes.
   reasoning is kept for the rest of the turn. A later request sends the
   n-th reasoning item of the transcript back with its encrypted content
   only if it is the n-th one decoded and its text is unchanged.
-  Otherwise it is left out. Step 1 starts a new turn.
+  Otherwise it is left out. Step 1 starts a new turn. Reasoning of
+  earlier turns is never sent, since its encrypted content is not kept.
 - **Credentials.** `Key::from_env` reads `OPENAI_API_KEY`, which only
   this provider reads. A key must be visible ASCII, cannot be printed
   and travels only in the authorization header to the configured
@@ -216,6 +300,49 @@ prefix. Others cancel during lookup, while waiting for the head and
 while reading the body, refuse a redirect and unsafe endpoints, classify
 each failure and check that no failure or debug output shows the key.
 No test reads the environment's key or leaves loopback.
+
+## Messages provider
+
+[`Messages`](../crates/axio-runtime/src/provider/anthropic.rs) is the
+Anthropic counterpart of the Responses provider and shares its request,
+cancellation and failure handling.
+
+- **Requests.** Each step sends one POST with `anthropic-version:
+  2023-06-01`, the version the codec speaks. Blank assistant text is
+  left out of the transcript, as the API refuses it. The request's
+  standing instructions become the system prompt, which carries the
+  cache marker that ends the stable prefix; without instructions the
+  last tool carries it. The output limit defaults to 32,768 tokens. The
+  Messages API has no prompt cache key; the codec's markers do that
+  work.
+- **Thinking replay.** Each reply's thinking blocks are kept for the
+  rest of the turn. A later request sends the n-th reasoning item of the
+  transcript back as the n-th block decoded, with its signature or
+  redacted data, only while its text is unchanged. Step 1 starts a new
+  turn.
+- **Conversation.** The conversation before the turn comes before the
+  prompt, as in the Responses provider: earlier prompts and compaction
+  summaries as user text, then messages, tool calls and results.
+  Adjacent user text shares one user message, so the roles still
+  alternate, and a prompt or summary after tool results joins their
+  user message after them. Earlier thinking is left out, since its
+  signature is not kept.
+- **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
+  this provider reads, under the same rules, and travels only in the
+  `x-api-key` header. The endpoint rule is the same.
+- **Failures.** The same kinds. An error status is classified from the
+  status and the error's `type`: `billing_error` is a used-up quota, 529
+  an overload. The API reports a too-long conversation only in message
+  text, which is never read, so it counts as an invalid request.
+
+The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
+replay the Messages fixtures from the same loopback server: the file
+task across three requests with every header and body, the thinking
+replay and the byte-stable prefix; earlier turns before the prompt;
+the instructions as the system prompt with its cache marker, and a
+compacted conversation that still alternates; each error type; a redirect; unsafe
+endpoints; cancellation during lookup, while waiting for the head and
+while reading the body; and a reply cut off mid-call.
 
 ## File tools
 
@@ -280,8 +407,9 @@ edit a file, including one where the file changes between the two.
 
 The runtime's [session store](../crates/axio-runtime/src/session/mod.rs)
 keeps one append-only log per session, `<id>.jsonl`, with a lock file
-`<id>.lock` beside it. `axio ask` records each run. Resume, forks,
-blobs, the session index and command-line flags are later work.
+`<id>.lock` beside it. `axio ask` and the interactive session record
+every turn, and both can [continue a session](#resuming-and-branching).
+Blobs and the session index are later work.
 
 **Location.** When `AXIO_DIR` (a working name) is set, sessions live in
 `$AXIO_DIR/sessions`, and a relative value is an error. Otherwise they
@@ -310,7 +438,8 @@ this order:
 
 - `seq` counts records from 0, so it is the line number minus one.
 - `parent` is `null` for the first record. Otherwise it is the `seq` of
-  an earlier record, the previous one within a branch.
+  an earlier record, the previous one within a branch. A record whose
+  parent is not the record before it starts a branch.
 - `kind` names the body's shape, listed below.
 - `crc` is the CRC-32C (Castagnoli: reflected polynomial `0x82F63B78`,
   initial value and final XOR `0xFFFFFFFF`, so `123456789` gives
@@ -396,6 +525,62 @@ system had accepted, is not simulated. Reading 1,000 turns (7,000
 records, 1 MB) took 7.5 ms in a local release build, against the
 Stage 06 resume target of 50 ms. A hosted measurement is still to be
 recorded.
+
+### Resuming and branching
+
+Records form a tree through their parents. The active branch is the
+chain of parents from the last record, and `Log::branch` rebuilds it
+in one pass as the conversation a resumed session continues: a Core
+`History` of each prompt and the items after it, each marked with its
+record's sequence number, with each `compaction` record on the branch
+applied where it was recorded. An `interrupted` record ends its turn
+early, and commit and `instructions` records are skipped. Records of
+kinds this version does not know are counted, and the interactive
+session says how many it cannot show. Each request of a later turn
+carries that conversation before its prompt, so the model sees the
+whole branch, as compaction left it, and nothing from other branches.
+
+- **Calls that may have partly run.** A tool call is durable before it
+  runs, so a process killed while a tool ran leaves the call without a
+  result. The rebuilt conversation answers such a call as
+  `interrupted`, saying its outcome is unknown and it was not run
+  again, and `Writer::settle` records those answers when the session
+  is opened for writing. Nothing is ever run again on resume. The
+  branch also says how the latest turn ended: with an answer, stopped
+  early for a reason, or unfinished because Axio exited during it, and
+  which of its calls may have partly run. Both come from the latest
+  turn's records, so a compaction that replaced those calls does not
+  hide them.
+- **Branches.** `Writer::branch` makes the next record follow an
+  earlier one, committing first anything not yet committed so it stays
+  on its own branch. A branch before a prompt follows that prompt's
+  parent. Earlier records are never changed, so the old branch still
+  rebuilds as it was (`Log::branch_from` its last record); choosing it
+  again waits for a tree view.
+- **Compaction on a branch.** A `compaction` record belongs to the
+  branch it was written on. A branch that starts before it does not
+  contain it, so that branch is rebuilt from the full records it holds,
+  without the summary; a branch that starts after it keeps the
+  summary.
+- **Finding a session.** `Store::latest` names the session of a
+  workspace whose log was written last, reading only each log's
+  header. `Store::find` lists the ids that start with a prefix, and an
+  exact id is the only match. `Store::create_named` starts a session
+  with a chosen id and refuses one in use. A log in a newer format, or
+  with damage before its final record, cannot be opened for writing;
+  the hosts then open it read-only, up to the damage.
+
+The [history tests](../crates/axio-runtime/src/session/tests/history.rs)
+rebuild turns and their endings, settle a call killed mid-run exactly
+once, branch before an earlier prompt and keep the old branch byte for
+byte, apply a checkpoint only on its own branch, report calls that may
+have partly run after a compaction replaced them, find the latest
+session per workspace and sessions by prefix, and refuse a chosen id in
+use. Resuming a 1,000-turn log (opening it for
+writing, which verifies every record, and rebuilding its branch) took a
+median of 36 ms in a local debug build and 5.2 ms in a local release
+build with `resuming_a_thousand_turns`, against the 50 ms target; a
+hosted measurement is still to be recorded.
 
 ## Process door and shell tool
 
@@ -714,13 +899,14 @@ summaries, each marked with its record's sequence number.
   number of the first record kept as it was, or the checkpoint's own
   when none was; `before` and `after`, the estimated tokens of the
   conversation; and the `summary`. Every earlier record stays in the
-  log. `Log::history` replays prompts and items and applies each
-  checkpoint where it was recorded, so a reader rebuilds the
-  conversation the model saw.
+  log. `Log::branch` replays prompts and items and applies each
+  checkpoint on the branch where it was recorded, so a reader, and a
+  resumed session, rebuilds the conversation the model saw.
 
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
-nothing to drop and replaying a boundary. Loader tests use synthetic
+nothing to drop and replaying a
+boundary. Loader tests use synthetic
 repositories with a private home and data folder.
 
 ## Interactive session
@@ -745,12 +931,12 @@ or compaction at a time and sends owned updates back: text as it
 streams, call rows, approvals, compactions and the turn's end.
 
 **Turns.** Instruction files are found when the session opens, and a
-notice names those that loaded and any cut or left out. Each turn
-continues the conversation: its request carries every earlier prompt
-and item, as compaction left them. The session log is created at the
-first prompt that can run, with an `instructions` record when any file
-was found, and each prompt appends a prompt record and its turn's items
-and commits as `axio ask` does. The provider comes from the same
+notice names those that loaded and any cut or left out. Each prompt is
+a turn that carries every earlier turn of the session's active branch,
+as compaction left them. A new session's log is created at the first
+prompt that can run; the first prompt of a run adds an `instructions`
+record when any file was found, and each prompt appends a prompt record
+and its turn's items and commits as `axio ask` does. The provider comes from the same
 [entry point](../src/provider.rs) as for `axio ask`, without a model
 flag: the development script when one is named, otherwise the Responses
 provider for `AXIO_MODEL`, with the session id as its prompt cache key.
@@ -768,10 +954,11 @@ compacts the conversation between turns, as
 [below](#instructions-and-compaction) describes. While it runs, a row
 says `Compacting the conversation` and Esc or Ctrl+C stops it; the row
 then ends as `Compacted 3 items · ~4,210 → ~1,050 tokens · 2.1 s ·
-used 3,900 tokens`, or says why nothing changed. Sent while a turn
-runs, the command stays in the draft with a notice to send it again
-when the turn ends. Before the first turn there is nothing to compact,
-and the session says so. Compaction does not start on its own yet.
+used 3,900 tokens`, or says why nothing changed. Sent while a turn runs, the command stays in the draft with a
+notice to send it again when the turn ends. Before a session's first
+turn there is nothing to compact, and the session says so; a resumed
+session can compact before its next prompt. Compaction does not start
+on its own yet.
 
 **Approvals.** A call the rules allow runs. A denied call is refused
 as in `axio ask`. A call that needs approval waits for the user: the
@@ -803,6 +990,30 @@ as `axio ask` and commits the session, and then the live region is
 erased, leaving the transcript in scrollback, and the terminal is
 restored. Exit waits at most 5 s for the worker. Ctrl+Z suspends.
 
+**Resuming.** `axio --continue` continues the latest session in the
+folder, or starts a new one and says so when there is none.
+`axio --session ID` continues a session by its id, a unique start of
+it or the path of its log, and `axio --new-session ID` starts one with
+a chosen id. The session is found and opened before the terminal
+changes; an unknown or ambiguous id exits 2 and a session locked by
+another process exits 1. A resumed session does not reprint its
+transcript: it says how many turns it has, shows the last prompt and
+its answer folded to 12 lines, how the last turn ended, and each call
+that may have partly run, which was not run again. A log in a newer
+format or with damage opens read-only, and a prompt sent to it stays in
+the editor with the reason. On exit, once the session has a log, Axio
+prints `Resume this session with: axio --session <id>` after restoring
+the terminal.
+
+**Branching.** `/branch` sent as a prompt opens a picker of the active
+branch's prompts, newest first. Arrows choose, Enter branches and Esc
+closes. Choosing a prompt goes back to just before it: the worker
+makes the next record follow the prompt's parent and rebuilds the
+conversation from the log up to that parent, so a compaction recorded
+after the prompt no longer applies and what it replaced is sent again.
+The prompt returns to the editor to revise. The old branch stays in the
+log. No file changes.
+
 **Windows.** The session builds and lints for Windows and uses the same
 threads; console modes come from `Terminal`. It has not been run in a
 Windows console or tested there, and Ctrl+Z does not suspend.
@@ -821,8 +1032,19 @@ holds the prompt, the final answer and the summary and no tool call,
 and that the log gains one checkpoint. With scripted replies, they
 check that the script's summary is recorded in its sections with its
 ledger, and that `/compact` before the first turn and during one
-changes nothing. After each exit they compare the terminal's settings
-and modes with those before launch, and they read the session log. The
+changes nothing. After
+each exit they compare the terminal's settings and modes with those
+before launch, and they read the session log.
+[Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
+line and `--continue`, check that a resumed session shows only its last
+turn, branch at the second of three prompts against the loopback
+Responses server and check the fourth request, open a newer-format log
+read-only, and resume a log killed during a command. Against the
+loopback server they also compact, exit and continue with `axio
+--continue` and then `axio ask --continue`, checking that both send the
+summary and not the read it replaced, and branch before a compaction,
+checking that the request holds the read again in full and no summary.
+The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 
@@ -871,6 +1093,15 @@ choice from the environment and an optional model flag.
   cache key. Reasoning summaries are not requested, because nothing
   records yet which models support them. The shell tool keeps the key
   out of every command's environment.
+- **Messages.** A model id that starts with `anthropic:` runs the rest
+  of the id on the [Messages provider](#messages-provider) with the key
+  from `ANTHROPIC_API_KEY`, and `AXIO_ANTHROPIC_ENDPOINT`, a working
+  name, names a compatible server under the same rule. `openai:` names
+  the Responses provider explicitly; an id with no prefix keeps it. The
+  prefix is the smallest rule that selects a provider without a
+  registry, and the colon keeps ids that gateways write with a slash,
+  such as `anthropic/…`, on the Responses provider as before. The
+  result names the provider and the id without its prefix.
 
 **Approvals.** Every call is checked against approval rules before it
 runs ([decision 6](decisions.md#6--default-approval-mode)).
@@ -930,7 +1161,7 @@ the run starts.
 
 **Provider failures.** A failed request ends the run with exit code 1
 and one stderr line, which is also the result's `error`. A rejected key
-(401 or 403) names `OPENAI_API_KEY`. A rate limit, a used-up quota, a
+(401 or 403) names the provider's key variable. A rate limit, a used-up quota, a
 too-long conversation, a rejected request, an overload and a server
 error each name their status, and say whether trying again later may
 help. Other failures, such as a lost connection or a broken stream,
@@ -940,7 +1171,17 @@ body.
 **Session.** The run is recorded through the [session store](#session-log)
 with its prompt and every item, refusals included. A step that cannot
 be recorded stops the run before its tools run, and the run fails with
-exit code 1. The session id is in the result.
+exit code 1. The session id is in the result. `--continue`, `--session`
+and `--new-session` choose the session as in the
+[interactive session](#interactive-session), and a continued run sends
+the conversation of the session's active branch, as compaction left
+it, with its prompt. The
+session is found before the prompt is read, so an unknown or ambiguous
+id, a chosen id in use, or `--continue` in a folder without a session,
+exits 2. It is opened once the prompt is accepted. A session that
+opens read-only, or is locked by another process, ends the run with
+exit code 1. Each call of the last turn that may have partly run gets
+one stderr line, and none is run again.
 
 ### Event stream
 
@@ -1003,16 +1244,27 @@ rules that allow it, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be
-gone afterwards. Other command tests run the Responses provider against
+gone afterwards. The [resume tests](../tests/cli/resume.rs) continue the
+latest session of a folder and check the continued request, name
+sessions by id, prefix and path, refuse an ambiguous prefix and a
+chosen id in use, leave a newer-format log unchanged and, on Unix, kill
+a run with SIGKILL while its command increments a counter, then
+continue it: the counter stays at 1 and the call is recorded as
+interrupted. Other command tests run the Responses provider against
 the runtime's loopback test server, which replays the codec's
 [fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
 an edit under approval rules across three requests, the model and usage
 in the result, the session log of the turn, a missing key, an invalid
 model or endpoint, replies with status 401, 429 and 500 and, on Unix,
 Ctrl+C during a streaming reply. They check that the key reaches only
-the authorization header. Every command test removes `OPENAI_API_KEY`,
-`AXIO_MODEL` and `AXIO_OPENAI_ENDPOINT` from the child's environment,
-so a developer's own key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
+the authorization header. The Messages provider's command tests replay
+its [fixtures](../crates/axio-anthropic/tests/fixtures) the same way:
+the edit with a model chosen by flag and by variable, summed usage, a
+key from the other provider that is never sent, missing keys, invalid
+models and endpoints, and replies with status 401, 429 and 529. Every
+command test removes both providers' keys, `AXIO_MODEL` and both
+endpoint variables from the child's environment, so a developer's own
+key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
 cover rule precedence, defaults, path patterns, chains and syntax that
 rules cannot check.
 

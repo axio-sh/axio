@@ -16,7 +16,7 @@ use axio_core::{
     summary,
 };
 use axio_runtime::files::{Files, Preview};
-use axio_runtime::session::{Checkpoint, Writer};
+use axio_runtime::session::{Branch, Checkpoint, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::{Cancel, Runtime};
 
@@ -35,12 +35,16 @@ const RESULT_TAIL: usize = 5;
 /// conversation still shortens it.
 const KEEP: u64 = 20_000;
 
-/// Work for the worker, each with the turn that can stop it.
+/// Work for the worker. A prompt and a compaction come with the turn
+/// that can stop them.
 pub(super) enum Job {
-    /// A prompt to run as one turn.
+    /// A prompt to run as one turn after the earlier ones.
     Prompt { prompt: String, turn: Turn },
     /// Compact the conversation, with the user's note on what to keep.
     Compact { note: String, turn: Turn },
+    /// Go back to just before the prompt at this position of the active
+    /// branch. The next prompt starts a branch there.
+    Branch(usize),
 }
 
 /// What the worker tells the interface.
@@ -67,6 +71,8 @@ pub(super) enum Update {
         outcome: Result<(), Stop>,
         failure: Option<String>,
     },
+    /// Something failed outside a turn.
+    Failure(String),
     /// The worker stopped, after its commands and the session closed.
     Closed {
         lingering: bool,
@@ -76,7 +82,7 @@ pub(super) enum Update {
 
 /// Why a compaction did not happen.
 pub(super) enum Uncompacted {
-    /// Every entry would be kept as it is.
+    /// Nothing older than the entries kept as they are could be replaced.
     Nothing,
     /// It stopped, or failed and the turn's failure says why.
     Stopped,
@@ -134,13 +140,16 @@ impl Running {
 /// Everything a turn needs, owned by the worker thread.
 pub(super) struct Worker {
     pub(super) provider: Provider,
+    /// The store the session's log is in, read again to branch.
+    pub(super) store: Store,
     pub(super) session: Writer,
+    /// The active branch: the conversation every request carries, marked
+    /// with session sequence numbers, and where its prompts are.
+    pub(super) branch: Branch,
     pub(super) runtime: Runtime,
     pub(super) tools: Tools,
     /// The built-in prompt and instruction files, sent with every turn.
     pub(super) instructions: String,
-    /// The conversation so far, marked with session sequence numbers.
-    pub(super) history: History,
 }
 
 /// The executor's state, kept across turns so the file ledger guards
@@ -164,6 +173,13 @@ impl Worker {
             let (outcome, failure) = match job {
                 Job::Prompt { prompt, turn } => self.turn(prompt, turn, &declared),
                 Job::Compact { note, turn } => self.compact(&note, turn),
+                Job::Branch(index) => {
+                    if let Err(error) = self.branch(index) {
+                        let failure = format!("Could not record the session: {error}.");
+                        self.tools.send(Update::Failure(failure));
+                    }
+                    continue;
+                }
             };
             self.tools.send(Update::Ended { outcome, failure });
         }
@@ -182,6 +198,7 @@ impl Worker {
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>) {
+        let parent = self.session.head();
         let seq = match self.session.prompt(&prompt) {
             Ok(seq) => seq,
             Err(error) => {
@@ -195,10 +212,11 @@ impl Worker {
         let Worker {
             provider,
             session,
+            branch,
             runtime,
             tools,
             instructions,
-            history,
+            ..
         } = self;
         let out = tools.out.clone();
         let runtime = &*runtime;
@@ -207,7 +225,7 @@ impl Worker {
         let result = turn.run_steps(
             Prompt {
                 instructions,
-                history: history.entries(),
+                history: branch.history.entries(),
                 text: &prompt,
             },
             declared,
@@ -240,10 +258,11 @@ impl Worker {
             problem.get_or_insert_with(|| error.to_string());
         }
         // The next turn continues from what the log holds.
-        history.push(seq, Entry::Prompt(prompt));
+        branch.history.push(seq, Entry::Prompt(prompt));
         for (item, seq) in result.items.into_iter().zip(session.turn_items()) {
-            history.push(*seq, Entry::Item(item));
+            branch.history.push(*seq, Entry::Item(item));
         }
+        branch.prompts.push(Point { seq, parent });
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
@@ -252,19 +271,33 @@ impl Worker {
         (result.outcome, failure)
     }
 
+    /// Goes back to just before the prompt at `index` of the active branch.
+    /// The branch is rebuilt from the log, so a compaction recorded after
+    /// that prompt no longer applies.
+    fn branch(&mut self, index: usize) -> Result<(), axio_runtime::session::Error> {
+        let Some(point) = self.branch.prompts.get(index).copied() else {
+            return Ok(());
+        };
+        self.session.commit()?;
+        let log = self.store.read(self.session.id())?;
+        self.session.branch(point.parent)?;
+        self.branch = log.branch_from(point.parent);
+        Ok(())
+    }
+
     /// Replaces older entries of the conversation with a summary the
     /// model writes, and records the checkpoint. The summary request has
     /// no tools and no part in the conversation.
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
         let started = Instant::now();
-        let before = self.history.tokens();
-        let Some(cut) = self.history.plan(KEEP.min(before / 4)) else {
+        let before = self.branch.history.tokens();
+        let Some(cut) = self.branch.history.plan(KEEP.min(before / 4)) else {
             let _ = turn.reject();
             self.tools
                 .send(Update::Compacted(Err(Uncompacted::Nothing)));
             return (Ok(()), None);
         };
-        let entries = &self.history.entries()[..cut];
+        let entries = &self.branch.history.entries()[..cut];
         let previous = entries.iter().rev().find_map(|entry| match entry {
             Entry::Summary(text) => Some(text.as_str()),
             _ => None,
@@ -308,8 +341,14 @@ impl Worker {
         };
         let text = summary::summary(reply, previous);
         let mark = self.session.next_seq();
-        let boundary = self.history.marks().get(cut).copied().unwrap_or(mark);
-        let mut after = self.history.clone();
+        let boundary = self
+            .branch
+            .history
+            .marks()
+            .get(cut)
+            .copied()
+            .unwrap_or(mark);
+        let mut after = self.branch.history.clone();
         after.compact(cut, mark, text.clone());
         let checkpoint = Checkpoint {
             boundary,
@@ -336,8 +375,8 @@ impl Worker {
                 .filter(|entry| matches!(entry, Entry::Item(_)))
                 .count()
         };
-        let dropped = items(&self.history) - items(&after);
-        self.history = after;
+        let dropped = items(&self.branch.history) - items(&after);
+        self.branch.history = after;
         let title = done(
             dropped,
             checkpoint.before,

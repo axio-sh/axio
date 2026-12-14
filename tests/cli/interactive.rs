@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ, SCRIPT, TEXT, Workspace, fixture,
-    request_parts, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, ENDPOINT, KEY, KEY_VARIABLE, MODEL, READ,
+    SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -178,30 +178,34 @@ struct Session {
 
 impl Session {
     fn start(workspace: &Workspace, script: Option<&Path>) -> Session {
-        Session::launch(workspace, |command| {
-            if let Some(script) = script {
-                command.env(SCRIPT, script);
-            }
-        })
+        Session::launch(workspace, script, &[], &[])
     }
 
     /// A session whose model is served by the loopback server, with a
-    /// synthetic key.
-    fn responses(workspace: &Workspace, server: &Server) -> Session {
-        Session::launch(workspace, |command| {
-            command
-                .env(MODEL, "fixture-model")
-                .env(KEY_VARIABLE, KEY)
-                .env(ENDPOINT, server.url());
-        })
+    /// synthetic key, and these arguments.
+    fn responses(workspace: &Workspace, server: &Server, args: &[&str]) -> Session {
+        let url = server.url();
+        let vars = [
+            (MODEL, "fixture-model"),
+            (KEY_VARIABLE, KEY),
+            (ENDPOINT, url.as_str()),
+        ];
+        Session::launch(workspace, None, args, &vars)
     }
 
-    fn launch(workspace: &Workspace, configure: impl FnOnce(&mut Command)) -> Session {
+    /// `axio` with these arguments and extra variables.
+    fn launch(
+        workspace: &Workspace,
+        script: Option<&Path>,
+        args: &[&str],
+        vars: &[(&str, &str)],
+    ) -> Session {
         let (master, slave) = open();
         let before = settings(&slave);
         let io = || Stdio::from(slave.try_clone().unwrap());
         let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
         command
+            .args(args)
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
             .envs(workspace.home())
@@ -210,12 +214,17 @@ impl Session {
             .env_remove(MODEL)
             .env_remove(ENDPOINT)
             .env_remove(KEY_VARIABLE)
+            .env_remove(ANTHROPIC_ENDPOINT)
+            .env_remove(ANTHROPIC_KEY_VARIABLE)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
             .stdin(io())
             .stdout(io())
             .stderr(io());
-        configure(&mut command);
+        if let Some(script) = script {
+            command.env(SCRIPT, script);
+        }
+        command.envs(vars.iter().copied());
         // SAFETY: setpgid is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -413,6 +422,9 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/resume.rs"]
+mod resume;
+
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
     let workspace = Workspace::new();
@@ -428,6 +440,8 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(MODEL)
                 .env_remove(ENDPOINT)
                 .env_remove(KEY_VARIABLE)
+                .env_remove(ANTHROPIC_ENDPOINT)
+                .env_remove(ANTHROPIC_KEY_VARIABLE)
                 .env(SCRIPT, fixture("answer.json"))
                 .stdin(stdin)
                 .stdout(stdout)
@@ -725,7 +739,7 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
         Reply::stream(TEXT),
         Reply::stream(TEXT),
     ]);
-    let mut session = Session::responses(&workspace, &server);
+    let mut session = Session::responses(&workspace, &server, &[]);
     session.shows("Following the instructions in AGENTS.md");
     session.type_until(b"Change one to two\r", "notes.txt now says two.");
     session.idle();

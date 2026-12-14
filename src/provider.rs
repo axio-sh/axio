@@ -1,11 +1,14 @@
 //! The provider for a turn: the development script when one is named,
-//! otherwise the OpenAI Responses provider when a model is configured.
-//! [`choose`] is the one entry point, shared by every command that runs
-//! turns. It reads only the environment, so a command calls it before it
-//! reads or creates anything else.
+//! otherwise the provider of the configured model. A model id with the
+//! prefix `anthropic:` runs on Anthropic Messages; any other id, or one
+//! with the prefix `openai:`, runs on OpenAI Responses. [`choose`] is the
+//! one entry point, shared by every command that runs turns. It reads only
+//! the environment, so a command calls it before it reads or creates
+//! anything else.
 
 use axio_core::{Request, Stop, Stream};
 use axio_runtime::Runtime;
+use axio_runtime::provider::anthropic::{self, Messages};
 use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses};
 
 mod script;
@@ -15,9 +18,17 @@ const MODEL_VARIABLE: &str = "AXIO_MODEL";
 /// Names a compatible Responses endpoint instead of the official one. A
 /// working name.
 const ENDPOINT_VARIABLE: &str = "AXIO_OPENAI_ENDPOINT";
+/// Names a compatible Messages endpoint instead of the official one. A
+/// working name.
+const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_ANTHROPIC_ENDPOINT";
+
+/// The model id prefix that selects Anthropic Messages.
+const ANTHROPIC: &str = "anthropic:";
+/// The model id prefix that selects OpenAI Responses, as no prefix does.
+const OPENAI: &str = "openai:";
 
 pub(crate) const NO_MODEL: &str = "No model is configured. Choose one with --model or AXIO_MODEL, and put \
-                        an API key in OPENAI_API_KEY.";
+                        an API key in OPENAI_API_KEY, or in ANTHROPIC_API_KEY for an anthropic: model.";
 
 /// The longest model id accepted.
 const MODEL_LIMIT: usize = 256;
@@ -33,6 +44,10 @@ pub(crate) enum Provider {
     },
     Responses {
         provider: Responses,
+        model: String,
+    },
+    Messages {
+        provider: Messages,
         model: String,
     },
 }
@@ -60,23 +75,49 @@ pub(crate) fn choose(model: Option<&str>) -> Result<Provider, String> {
             missing: None,
         });
     }
-    let model = match model {
-        Some(model) => checked(model, "--model")?,
+    let (given, source) = match model {
+        Some(model) => (model.to_owned(), "--model"),
         None => match std::env::var_os(MODEL_VARIABLE).filter(|model| !model.is_empty()) {
-            Some(model) => checked(model.to_str().unwrap_or(""), MODEL_VARIABLE)?,
+            Some(model) => (model.to_str().unwrap_or("").to_owned(), MODEL_VARIABLE),
             None => return Err(NO_MODEL.into()),
         },
     };
-    let key = Key::from_env().map_err(|failure| format!("{failure}."))?;
+    if let Some(id) = given.strip_prefix(ANTHROPIC) {
+        let model = checked(id, source)?;
+        let key = key(anthropic::KEY_VARIABLE)?;
+        let mut provider = Messages::new(model.clone(), key);
+        if let Some(url) = endpoint(ANTHROPIC_ENDPOINT_VARIABLE)? {
+            provider = provider
+                .endpoint(&url)
+                .map_err(|failure| format!("Invalid {ANTHROPIC_ENDPOINT_VARIABLE}: {failure}."))?;
+        }
+        return Ok(Provider::Messages { provider, model });
+    }
+    let model = checked(given.strip_prefix(OPENAI).unwrap_or(&given), source)?;
+    let key = key(KEY_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
-    if let Some(endpoint) = std::env::var_os(ENDPOINT_VARIABLE).filter(|url| !url.is_empty()) {
-        provider = endpoint
-            .to_str()
-            .ok_or(Failure::Endpoint)
-            .and_then(|url| provider.endpoint(url))
+    if let Some(url) = endpoint(ENDPOINT_VARIABLE)? {
+        provider = provider
+            .endpoint(&url)
             .map_err(|failure| format!("Invalid {ENDPOINT_VARIABLE}: {failure}."))?;
     }
     Ok(Provider::Responses { provider, model })
+}
+
+/// The key in `variable`. The message names the variable, never the value.
+fn key(variable: &str) -> Result<Key, String> {
+    Key::from_variable(variable).map_err(|_| format!("{variable} is not set to a usable API key."))
+}
+
+/// The endpoint in `variable`, when it is set.
+fn endpoint(variable: &str) -> Result<Option<String>, String> {
+    match std::env::var_os(variable).filter(|url| !url.is_empty()) {
+        None => Ok(None),
+        Some(url) => url
+            .into_string()
+            .map(Some)
+            .map_err(|_| format!("Invalid {variable}: {}.", Failure::Endpoint)),
+    }
 }
 
 /// A model id is 1 to [`MODEL_LIMIT`] visible ASCII characters. The
@@ -102,7 +143,9 @@ impl Provider {
                 provider: provider.cache_key(id),
                 model,
             },
-            script => script,
+            // The Messages API has no cache key; its cache follows the
+            // request prefix alone.
+            other => other,
         }
     }
 
@@ -130,6 +173,7 @@ impl Provider {
                 }
             }
             Provider::Responses { provider, .. } => provider.step(runtime, request, stream),
+            Provider::Messages { provider, .. } => provider.step(runtime, request, stream),
         }
     }
 
@@ -137,39 +181,40 @@ impl Provider {
         match self {
             Provider::Script { .. } => "script",
             Provider::Responses { .. } => "openai",
+            Provider::Messages { .. } => "anthropic",
         }
     }
 
     pub(crate) fn model(&self) -> Option<&str> {
         match self {
             Provider::Script { .. } => None,
-            Provider::Responses { model, .. } => Some(model),
+            Provider::Responses { model, .. } | Provider::Messages { model, .. } => Some(model),
         }
     }
 
     /// Usage of the latest turn, or `None` when no reply reported any.
     pub(crate) fn usage(&self) -> Option<Usage> {
-        let Provider::Responses { provider, .. } = self else {
-            return None;
-        };
-        let add = |sum: Option<u64>, part: Option<u64>| match (sum, part) {
-            (Some(sum), Some(part)) => Some(sum.saturating_add(part)),
-            (sum, part) => sum.or(part),
-        };
-        provider
-            .usage()
-            .iter()
-            .flatten()
-            .fold(None, |sum: Option<Usage>, reply| {
-                let sum = sum.unwrap_or_default();
-                Some(Usage {
-                    input: sum.input.saturating_add(reply.input),
-                    output: sum.output.saturating_add(reply.output),
-                    total: sum.total.saturating_add(reply.total),
-                    cached: add(sum.cached, reply.cached),
-                    reasoning: add(sum.reasoning, reply.reasoning),
-                })
-            })
+        match self {
+            Provider::Script { .. } => None,
+            Provider::Responses { provider, .. } => {
+                sum(provider.usage().iter().flatten().map(|reply| Usage {
+                    input: reply.input,
+                    output: reply.output,
+                    total: reply.total,
+                    cached: reply.cached,
+                    reasoning: reply.reasoning,
+                }))
+            }
+            Provider::Messages { provider, .. } => {
+                sum(provider.usage().iter().flatten().map(|reply| Usage {
+                    input: reply.input,
+                    output: reply.output,
+                    total: reply.total,
+                    cached: reply.cached,
+                    reasoning: None,
+                }))
+            }
+        }
     }
 
     /// Why the latest step ended the turn with `Stop::Provider`, as one
@@ -179,18 +224,41 @@ impl Provider {
             Provider::Script { missing, .. } => {
                 missing.map(|step| format!("The script has no reply for request {step}."))
             }
-            Provider::Responses { provider, .. } => provider.failure().map(explain),
+            Provider::Responses { provider, .. } => {
+                provider.failure().map(|f| explain(f, KEY_VARIABLE))
+            }
+            Provider::Messages { provider, .. } => provider
+                .failure()
+                .map(|f| explain(f, anthropic::KEY_VARIABLE)),
         }
     }
 }
 
-fn explain(failure: Failure) -> String {
+fn sum(replies: impl Iterator<Item = Usage>) -> Option<Usage> {
+    let add = |sum: Option<u64>, part: Option<u64>| match (sum, part) {
+        (Some(sum), Some(part)) => Some(sum.saturating_add(part)),
+        (sum, part) => sum.or(part),
+    };
+    replies.fold(None, |sum: Option<Usage>, reply| {
+        let sum = sum.unwrap_or_default();
+        Some(Usage {
+            input: sum.input.saturating_add(reply.input),
+            output: sum.output.saturating_add(reply.output),
+            total: sum.total.saturating_add(reply.total),
+            cached: add(sum.cached, reply.cached),
+            reasoning: add(sum.reasoning, reply.reasoning),
+        })
+    })
+}
+
+/// One line for a failure. `variable` holds the provider's key.
+fn explain(failure: Failure, variable: &str) -> String {
     let Failure::Status { status, class } = failure else {
         return format!("The provider failed: {failure}.");
     };
     match class {
         Class::Authentication => {
-            format!("The provider refused the API key in {KEY_VARIABLE} (status {status}).")
+            format!("The provider refused the API key in {variable} (status {status}).")
         }
         Class::RateLimit => {
             format!("The provider's rate limit was reached (status {status}). Try again later.")

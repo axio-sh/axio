@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
-use axio_core::{Batch, Event, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
+use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
 use axio_runtime::files::{self, Files};
 use axio_runtime::instructions::Instructions;
 use axio_runtime::session::{Store, Writer};
@@ -18,6 +18,7 @@ use axio_runtime::{Cancel, Config, Runtime};
 use serde_json::{Value, json};
 
 use crate::provider::{self, Provider};
+use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
 mod json;
@@ -42,6 +43,7 @@ struct Options {
     json: bool,
     model: Option<String>,
     rules: Vec<Rule>,
+    session: Choice,
     prompt: Option<String>,
 }
 
@@ -52,6 +54,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
         json: false,
         model: None,
         rules: Vec::new(),
+        session: Choice::New,
         prompt: None,
     };
     let mut flags = true;
@@ -64,10 +67,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
             continue;
         }
         if flags && arg.starts_with('-') && arg.len() > 1 {
-            let (flag, inline) = match arg.split_once('=') {
+            let (flag, mut inline) = match arg.split_once('=') {
                 Some((flag, value)) => (flag, Some(value.to_owned())),
                 None => (arg, None),
             };
+            if flag == "--continue" && inline.is_some() {
+                return Err(unsupported());
+            }
+            let value = || match inline.take() {
+                Some(value) => Ok(value),
+                None => match args.next().map(OsString::into_string) {
+                    Some(Ok(value)) => Ok(value),
+                    Some(Err(_)) => Err("Expected UTF-8 arguments.".to_string()),
+                    None => Err(format!("{flag} needs a session id.")),
+                },
+            };
+            if session::flag(&mut options.session, flag, value)? {
+                continue;
+            }
             let decision = match flag {
                 "--help" | "-h" if inline.is_none() => {
                     options.help = true;
@@ -157,6 +174,21 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             );
         }
     };
+    let files = match std::env::current_dir().and_then(Files::new) {
+        Ok(files) => files,
+        Err(_) => return report(1, "Could not open the working directory."),
+    };
+    let workspace = files.root().to_string_lossy().into_owned();
+    let found = match session::find(&store, options.session, &workspace) {
+        Ok(Found::NoLatest) => {
+            return report(
+                2,
+                "No session to continue in this folder. Start one without --continue.",
+            );
+        }
+        Ok(found) => found,
+        Err(message) => return report(2, &message),
+    };
     let turn = match crate::start_turn() {
         Ok(turn) => turn,
         Err(code) => return code,
@@ -174,20 +206,44 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let files = match std::env::current_dir().and_then(Files::new) {
-        Ok(files) => files,
-        Err(_) => return abandon(turn, 1, "Could not open the working directory."),
+    let (mut session, branch) = match found {
+        Found::Existing { store, id } => match session::open(&store, &id) {
+            Ok(session::Opened {
+                writer: Ok(writer),
+                branch,
+                ..
+            }) => (writer, branch),
+            Ok(session::Opened {
+                writer: Err(reason),
+                ..
+            }) => return abandon(turn, 1, &format!("{reason} axio ask cannot continue it.")),
+            Err(message) => return abandon(turn, 1, &message),
+        },
+        Found::New(id) => {
+            let created = match id {
+                Some(id) => store.create_named(&id, &workspace),
+                None => store.create(&workspace),
+            };
+            match created {
+                Ok(session) => (session, Default::default()),
+                Err(error) => {
+                    return abandon(turn, 1, &format!("Could not start a session: {error}."));
+                }
+            }
+        }
+        Found::NoLatest => unreachable!("reported before the prompt"),
     };
-    let workspace = files.root().to_string_lossy().into_owned();
-    let mut session = match store.create(&workspace) {
-        Ok(session) => session,
-        Err(error) => return abandon(turn, 1, &format!("Could not start a session: {error}.")),
-    };
-    let found = context::load(files.root());
-    for warning in context::warnings(&found) {
+    for (call_id, name, _) in session::uncertain(&branch) {
+        stdio::diagnostic(&format!(
+            "{name} ({call_id}) may have partly run when the session last stopped; it was not \
+             run again."
+        ));
+    }
+    let loaded = context::load(files.root());
+    for warning in context::warnings(&loaded) {
         stdio::diagnostic(&warning);
     }
-    let listing = context::listing(&found);
+    let listing = context::listing(&loaded);
     if !listing.is_empty()
         && let Err(error) = session.instructions(&listing)
     {
@@ -206,8 +262,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         files,
         runtime,
         provider: provider.session(session.id()),
+        history: branch.history,
     };
-    run.execute(turn, &token, &prompt, &found, options.json, session)
+    run.execute(turn, &token, &prompt, &loaded, options.json, session)
 }
 
 struct Run {
@@ -216,6 +273,9 @@ struct Run {
     shell: Shell,
     runtime: Runtime,
     provider: Provider,
+    /// The conversation a continued session holds, with its compactions
+    /// applied.
+    history: History,
 }
 
 /// A call the rules did not let run.
@@ -281,7 +341,7 @@ impl Run {
         let instructions = context::instructions(found);
         let prompt = Prompt {
             instructions: &instructions,
-            history: &[],
+            history: self.history.entries(),
             text: prompt,
         };
         let ended = turn.run_steps(

@@ -12,6 +12,8 @@ use super::fault::{Fault, Journal, Op};
 use super::format::crc32c;
 use super::{Body, Checkpoint, Error, FORMAT, Listed, Log, Record, Store, Writer, storage};
 
+mod history;
+
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);
 
@@ -842,50 +844,32 @@ fn storage_is_private_and_refuses_symbolic_links() {
     assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
 }
 
-/// Prints how long reading a session of 1,000 turns takes. The Stage 06
-/// target for resume is 50 ms; measure with `--release --ignored`.
+/// Prints how long resuming a session of 1,000 turns takes: opening it
+/// for writing, which verifies every record, and rebuilding the
+/// conversation. The Stage 06 target is 50 ms; measure with
+/// `--release --ignored`.
 #[test]
 #[ignore]
-fn reading_a_thousand_turns() {
+fn resuming_a_thousand_turns() {
     let scratch = Scratch::new();
     let store = scratch.store();
-    let mut writer = store.create("/w").unwrap();
-    let id = writer.id().to_owned();
-    for turn in 0..1000 {
-        let call_id = format!("c{turn}");
-        writer
-            .prompt(&format!("Read file {turn}, please."))
-            .unwrap();
-        writer
-            .item(&Item::Reasoning {
-                text: "I should read it first.".into(),
-            })
-            .unwrap();
-        writer
-            .item(&call(&call_id, "read_file", r#"{"path":"src/main.rs"}"#))
-            .unwrap();
-        writer.commit().unwrap();
-        writer
-            .item(&result(
-                &call_id,
-                Status::Done,
-                &"fn main() {}\n".repeat(20),
-            ))
-            .unwrap();
-        writer
-            .item(&Item::Message {
-                text: "The file defines an empty main function.".into(),
-            })
-            .unwrap();
-        writer.commit().unwrap();
-    }
-    drop(writer);
+    let id = history::thousand_turns(&store);
     let size = fs::metadata(log_path(&store, &id)).unwrap().len();
-    let start = std::time::Instant::now();
-    let log = store.read(&id).unwrap();
-    let elapsed = start.elapsed();
-    assert_eq!(log.records.len(), 7000);
-    println!("read 1,000 turns ({size} bytes, 7,000 records) in {elapsed:?}");
+    let mut times = Vec::new();
+    for _ in 0..20 {
+        let start = std::time::Instant::now();
+        let (log, mut writer) = store.open(&id).unwrap();
+        let mut branch = log.branch();
+        writer.settle(&mut branch).unwrap();
+        times.push(start.elapsed());
+        assert_eq!(branch.prompts.len(), 1000);
+    }
+    times.sort();
+    println!(
+        "resumed 1,000 turns ({size} bytes, 7,000 records): median {:?}, slowest {:?}",
+        times[times.len() / 2],
+        times[times.len() - 1]
+    );
 }
 
 /// The example in the architecture notes, byte for byte.
@@ -1010,9 +994,9 @@ fn a_compaction_checkpoint_keeps_every_earlier_record() {
     );
 
     // The log rebuilds what the model sees, including the compaction.
-    assert_eq!(log.history(), history);
+    assert_eq!(log.branch().history, history);
     read_turn(&mut writer, &mut history, "And once more", "alpha");
-    assert_eq!(store.read(&id).unwrap().history(), history);
+    assert_eq!(store.read(&id).unwrap().branch().history, history);
     let prompts = history
         .entries()
         .iter()

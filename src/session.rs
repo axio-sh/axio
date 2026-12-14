@@ -1,0 +1,209 @@
+//! Which session a command records into: a new one, or one to continue.
+//! `axio` and `axio ask` share the flags and the rules for finding and
+//! opening a session.
+
+use std::path::Path;
+
+use axio_core::Item;
+use axio_runtime::session::{Branch, Error, Store, Writer};
+
+/// The session flags given, at most one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Choice {
+    /// A new session with a fresh id.
+    #[default]
+    New,
+    /// `--new-session ID`: a new session with this id.
+    Named(String),
+    /// `--continue`: the latest session in this folder.
+    Latest,
+    /// `--session ID`: a session by id, unique id prefix or log path.
+    Open(String),
+}
+
+/// Takes `flag` if it is a session flag, reading its value with `value`.
+/// Returns whether it was one.
+pub(crate) fn flag(
+    choice: &mut Choice,
+    flag: &str,
+    value: impl FnOnce() -> Result<String, String>,
+) -> Result<bool, String> {
+    let chosen = match flag {
+        "--continue" => Choice::Latest,
+        "--session" => Choice::Open(value()?),
+        "--new-session" => Choice::Named(value()?),
+        _ => return Ok(false),
+    };
+    if *choice != Choice::New {
+        return Err("Choose one of --continue, --session and --new-session.".into());
+    }
+    *choice = chosen;
+    Ok(true)
+}
+
+/// Reads the arguments of `axio` itself, which may only choose a session.
+pub(crate) fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Choice, String> {
+    let unsupported = || "Unsupported arguments. Run axio --help for usage.".to_string();
+    let mut choice = Choice::New;
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let arg = arg.into_string().map_err(|_| "Expected UTF-8 arguments.")?;
+        let (name, mut inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        if name == "--continue" && inline.is_some() {
+            return Err(unsupported());
+        }
+        let value = || match inline.take() {
+            Some(value) => Ok(value),
+            None => match args.next().map(std::ffi::OsString::into_string) {
+                Some(Ok(value)) => Ok(value),
+                Some(Err(_)) => Err("Expected UTF-8 arguments.".to_string()),
+                None => Err(format!("{name} needs a session id.")),
+            },
+        };
+        if !flag(&mut choice, name, value)? {
+            return Err(unsupported());
+        }
+    }
+    Ok(choice)
+}
+
+/// A session found, before anything is opened or created.
+pub(crate) enum Found {
+    New(Option<String>),
+    Existing {
+        store: Store,
+        id: String,
+    },
+    /// `--continue` found no session in this folder.
+    NoLatest,
+}
+
+/// Finds the session a choice names without changing anything. An error
+/// is one line for stderr and means exit code 2.
+pub(crate) fn find(store: &Store, choice: Choice, workspace: &str) -> Result<Found, String> {
+    let failed = |error: Error| format!("Could not look for sessions: {error}.");
+    match choice {
+        Choice::New => Ok(Found::New(None)),
+        Choice::Named(id) => match store.find(&id) {
+            Err(Error::InvalidId) => Err(
+                "Invalid --new-session: an id is 1 to 64 ASCII letters, digits, - and _.".into(),
+            ),
+            Err(error) => Err(failed(error)),
+            Ok(ids) if ids.contains(&id) => Err(format!("A session with id {id} already exists.")),
+            Ok(_) => Ok(Found::New(Some(id))),
+        },
+        Choice::Latest => Ok(match store.latest(workspace).map_err(failed)? {
+            Some(id) => Found::Existing {
+                store: store.clone(),
+                id,
+            },
+            None => Found::NoLatest,
+        }),
+        Choice::Open(name) if name.contains(['/', '\\', '.']) => {
+            let path = Path::new(&name);
+            let id = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".jsonl"))
+                .filter(|_| path.is_file())
+                .ok_or_else(|| format!("No session log at {name}."))?;
+            let dir = std::path::absolute(path)
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .ok_or_else(|| format!("No session log at {name}."))?;
+            Ok(Found::Existing {
+                store: Store::new(dir),
+                id: id.to_owned(),
+            })
+        }
+        Choice::Open(prefix) => match store.find(&prefix) {
+            Err(Error::InvalidId) => Err(
+                "Invalid --session: name a session by its id, a unique start of it, or the path \
+                 of its log."
+                    .into(),
+            ),
+            Err(error) => Err(failed(error)),
+            Ok(ids) => match &ids[..] {
+                [] => Err(format!("No session id starts with {prefix}.")),
+                [id] => Ok(Found::Existing {
+                    store: store.clone(),
+                    id: id.clone(),
+                }),
+                [first @ .., _] => {
+                    let shown = first.len().min(4);
+                    let mut list = ids[..=shown].join(", ");
+                    if ids.len() > shown + 1 {
+                        list.push_str(&format!(" and {} more", ids.len() - shown - 1));
+                    }
+                    Err(format!(
+                        "{} session ids start with {prefix}: {list}. Give more of the id.",
+                        ids.len()
+                    ))
+                }
+            },
+        },
+    }
+}
+
+/// A session opened to continue.
+pub(crate) struct Opened {
+    pub(crate) id: String,
+    /// The active branch, with its compactions applied.
+    pub(crate) branch: Branch,
+    /// The writer, or why the session opens read-only.
+    pub(crate) writer: Result<Writer, String>,
+}
+
+/// Opens a found session to continue it. Opening repairs a torn final
+/// record and answers calls the log has no result for, which are never
+/// run again. A log in a newer format or with damage opens read-only, up
+/// to the damage. An error is one line for stderr.
+pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
+    let failed = |error: Error| format!("Could not open the session: {error}.");
+    let read_only = match store.open(id) {
+        Ok((log, mut writer)) => {
+            let mut branch = log.branch();
+            writer.settle(&mut branch).map_err(failed)?;
+            return Ok(Opened {
+                id: id.to_owned(),
+                branch,
+                writer: Ok(writer),
+            });
+        }
+        Err(Error::ReadOnly { format }) => format!(
+            "This session was written by a newer version of Axio (format {format}), so it \
+             opens read-only."
+        ),
+        Err(Error::Damaged(damage)) => format!(
+            "The session log is damaged at line {} (byte {}): {}. It opens read-only, up to \
+             that line.",
+            damage.line, damage.offset, damage.problem
+        ),
+        Err(error) => return Err(failed(error)),
+    };
+    let log = store.read(id).map_err(failed)?;
+    Ok(Opened {
+        id: id.to_owned(),
+        branch: log.branch(),
+        writer: Err(read_only),
+    })
+}
+
+/// The calls of the latest turn that may have partly run, as
+/// `(call_id, name, arguments)`.
+pub(crate) fn uncertain(branch: &Branch) -> Vec<(&str, &str, &str)> {
+    branch
+        .uncertain()
+        .filter_map(|item| match item {
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => Some((call_id.as_str(), name.as_str(), arguments.as_str())),
+            _ => None,
+        })
+        .collect()
+}

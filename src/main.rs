@@ -9,28 +9,37 @@ mod ask;
 mod context;
 mod interactive;
 mod provider;
+mod session;
 mod stdio;
 
 const HELP: &str = "Axio
 
-Usage: axio [ask [OPTIONS] [PROMPT] | demo | --help | --version]
+Usage: axio [SESSION] | axio ask [OPTIONS] [PROMPT] | axio [demo | --help | --version]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. /compact, with an optional
-note on what to keep, summarises older work. Otherwise it shows this
-help.
+the turn, and Ctrl+D or Ctrl+C twice exits. /branch goes back to before
+an earlier prompt to revise it. /compact, with an optional note on what
+to keep, summarises older work. Otherwise it shows this help.
 
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
 the repository root to the working directory.
 
+SESSION chooses the session to record into, for axio and axio ask:
+  --continue       Continue the latest session in this folder
+  --session ID     Continue a session by its id, a unique start of it,
+                   or the path of its log
+  --new-session ID Start a session with this id, if it is unused
+
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
     --json         Write events as JSON Lines (experimental)
-    --model ID     Answer with this OpenAI model instead of AXIO_MODEL.
-                   The API key comes from OPENAI_API_KEY
+    --model ID     Answer with this model instead of AXIO_MODEL. An
+                   OpenAI model takes its key from OPENAI_API_KEY. Prefix
+                   anthropic: for an Anthropic model, whose key comes
+                   from ANTHROPIC_API_KEY
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE
@@ -54,9 +63,29 @@ fn main() -> ExitCode {
     if first.as_ref().is_some_and(|command| command == "ask") {
         return ask::main(args).into();
     }
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if first.as_ref().is_some_and(|flag| {
+        flag.to_str()
+            .and_then(|flag| flag.split('=').next())
+            .is_some_and(|flag| ["--continue", "--session", "--new-session"].contains(&flag))
+    }) {
+        let choice = match session::parse(first.into_iter().chain(args)) {
+            Ok(choice) => choice,
+            Err(message) => return report(2, &message).into(),
+        };
+        if !terminal {
+            return report(
+                2,
+                "An interactive session needs a terminal. To continue a session without one, \
+                 use the same flag with axio ask and a prompt.",
+            )
+            .into();
+        }
+        return interactive::main(choice).into();
+    }
     let text = match (first, args.next()) {
-        (None, None) if io::stdin().is_terminal() && io::stdout().is_terminal() => {
-            return interactive::main().into();
+        (None, None) if terminal => {
+            return interactive::main(session::Choice::New).into();
         }
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,

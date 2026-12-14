@@ -17,6 +17,7 @@ use super::*;
 use crate::Config;
 use crate::files::Files;
 
+mod anthropic;
 mod server;
 
 use server::{BOUND, Event, Reply, Server};
@@ -324,6 +325,62 @@ fn runs_a_file_task_across_three_requests() {
 }
 
 #[test]
+fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = provider(&server).reasoning(true);
+    let history = [
+        Entry::Prompt("Read notes.txt.".into()),
+        // Reasoning from an earlier turn has no encrypted content to send.
+        Entry::Item(Item::Reasoning {
+            text: "Reading it.".into(),
+        }),
+        Entry::Item(Item::ToolCall {
+            call_id: "call_read".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"notes.txt"}"#.into(),
+        }),
+        Entry::Item(Item::ToolResult {
+            call_id: "call_read".into(),
+            status: Status::Interrupted,
+            output: "may have partly run".into(),
+        }),
+        Entry::Item(Item::Message {
+            text: "It says one.".into(),
+        }),
+    ];
+    let (turn, _) = turn();
+    let ended = turn.run_steps(
+        Prompt {
+            history: &history,
+            text: "Say hello.",
+            ..Prompt::default()
+        },
+        &[],
+        4,
+        |request, stream| provider.step(&runtime, request, stream),
+        |_| unreachable!("no tools"),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (_, body) = split(&server.request());
+    server.closed();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"message", "role":"user", "content":"Read notes.txt."},
+            {"type":"function_call", "call_id":"call_read", "name":"read_file",
+             "arguments":"{\"path\":\"notes.txt\"}"},
+            {"type":"function_call_output", "call_id":"call_read", "output":"may have partly run"},
+            {"type":"message", "role":"assistant", "content":"It says one."},
+            {"type":"message", "role":"user", "content":"Say hello."},
+        ])
+    );
+    released(runtime);
+}
+
+#[test]
 fn classifies_failures_without_bodies_or_the_key() {
     let echo = format!(
         r#"{{"error":{{"message":"Incorrect API key provided: {KEY}","type":"invalid_request_error","code":"invalid_api_key"}}}}"#
@@ -468,17 +525,17 @@ fn refuses_plain_http_beyond_loopback() {
 #[test]
 fn reads_the_key_only_from_its_variable() {
     let mut asked = Vec::new();
-    let key = Key::from_lookup(|name| {
+    let key = Key::named(KEY_VARIABLE, |name| {
         asked.push(name.to_owned());
         Some(KEY.into())
     })
     .unwrap();
     assert_eq!(asked, [KEY_VARIABLE]);
     assert!(!format!("{key:?}").contains(KEY));
-    assert_eq!(Key::from_lookup(|_| None).err(), Some(Failure::Key));
+    assert_eq!(Key::named(KEY_VARIABLE, |_| None).err(), Some(Failure::Key));
     for bad in ["", "two words", "line\nbreak", "é"] {
         assert_eq!(
-            Key::from_lookup(|_| Some(bad.into())).err(),
+            Key::named(KEY_VARIABLE, |_| Some(bad.into())).err(),
             Some(Failure::Key)
         );
     }
