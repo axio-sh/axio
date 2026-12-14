@@ -153,7 +153,7 @@ I/O thread carries it out. See the
   `blocked_output_holds_up_the_provider_but_allows_cancellation` and
   `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`;
   `src/tests.rs` `provider_failure_preserves_only_the_flushed_prefix`;
-  `tests/cli.rs` `demo_streams_counts_for_only_the_first_line`;
+  `tests/cli.rs` `ask_streams_one_message_across_a_pause`;
   `crates/axio-openai/src/tests.rs`
   `streams_before_completion_and_stops_reading_at_the_terminal_event` ·
   **Docs.** [Data flow](../architecture.md#data-flow)

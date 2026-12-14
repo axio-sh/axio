@@ -69,8 +69,7 @@ permission modes keep working names until the first terminal release.
   stdin. It never enters raw mode or prompts. The answer goes to stdout
   and diagnostics to stderr. Presentation adapts to whether stdout is a
   terminal.
-- **Scope.** One prompt per run. The temporary `demo` command on main
-  exercises the same input and output path offline.
+- **Scope.** One prompt per run.
 - **Depends on.** RUN-001, SEC-018
 - **Acceptance.**
   1. `axio ask "prompt"` and `axio ask` with the prompt on stdin each run
@@ -89,6 +88,7 @@ permission modes keep working names until the first terminal release.
   (statements 1 and 2),
   `ask_runs_a_task_that_its_rules_allow` and
   `ask_refuses_actions_outside_the_rules_and_says_why` (2),
+  `ask_takes_the_first_line_of_stdin_as_sent` (1),
   `ask_refuses_unusable_prompts_without_echoing_them` (3) and
   `ask_stops_quietly_on_a_closed_pipe` (4), with `src/tests.rs`
   `prompt_is_one_bounded_line_of_utf8` and
@@ -114,10 +114,8 @@ permission modes keep working names until the first terminal release.
      documentation.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 06 · **Status.** Partially implemented: statements 1 and 4
-  hold for `demo` and `axio ask`. Evidence: `tests/cli.rs`
-  (`demo_streams_counts_for_only_the_first_line` and
-  `ask_runs_a_task_that_its_rules_allow` for 0,
-  `demo_stops_quietly_on_a_closed_pipe` and
+  hold for `axio ask`. Evidence: `tests/cli.rs`
+  (`ask_runs_a_task_that_its_rules_allow` for 0,
   `ask_stops_quietly_on_a_closed_pipe` for 1,
   `unsupported_input_fails_without_echoing_it` and
   `ask_refuses_unusable_prompts_without_echoing_them` for 2,
@@ -126,8 +124,9 @@ permission modes keep working names until the first terminal release.
   `provider_errors_are_reported_in_one_line_with_exit_code_1` for
   provider failures, and
   `no_arguments_without_a_terminal_and_help_show_the_same_usage` for the
-  codes in the help) and `src/interrupt.rs` (`interrupt_after_first_fragment`
-  for 130).
+  codes in the help), `src/interrupt.rs` (`interrupt_after_first_fragment`
+  for 130) and `src/interrupt/stdio.rs` (`empty_input`, Ctrl+C before
+  `axio ask` reads the first byte of stdin, for 130).
   · **Docs.** [Interruption](../architecture.md#interruption)
 
 ## AUT-003 · Several prompts in one invocation

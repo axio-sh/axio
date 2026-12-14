@@ -158,6 +158,8 @@ impl Destination<'_> {
 
 // A console error can follow an accepted UTF-16 prefix. Only expose the
 // fragment's outcome. Native transfers are unbuffered, so this includes flush.
+// Only the interruption fixtures write whole fragments this way.
+#[cfg(test)]
 pub(crate) fn output(token: &StopToken, text: &str) -> io::Result<()> {
     output_counted(token, text.as_bytes()).map_err(|(error, _)| error)
 }

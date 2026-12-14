@@ -11,13 +11,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
-SETUP = "e58f5b0aee023b8b3f91299a0b7d0fe418f500cd"
+# The last revision with `demo`. Its `axio ask` runs the same scripted workload.
+SETUP = "a2e7209744bfa30334eb33130e2aa941f4fc2c34"
 # Pin inputs by Git object so the reviewed tree remains runnable after squash.
 INPUTS = {
-    "Cargo.toml": "86ac0ce2494df9c6916ecc498fa0d6d18f8b4d51",
-    "Cargo.lock": "5c5419a0df4f4f14864808b998f7484ea3542a74",
-    "crates": "776f051f6f2c830399a408a4389bc8e93a1a07d9",
-    "src": "cdc8514db37f177034e84af1f5eb223588152b55",
+    "Cargo.toml": "55c370871770dc37d3f2dc4aa66c9273273a8c36",
+    "Cargo.lock": "61c5030099a51118bfdb10c9dea062d598aa8abe",
+    "crates": "1364b40bb867bc0596392a3650b543365bac4f0d",
+    "src": "5119fa3aded4c4c99b0db60899e95cc77d6964f1",
 }
 
 
@@ -56,7 +57,7 @@ def expected_counts(windows):
         for flag in ("help", "version"):
             for phase, n in (("first", 1), ("pilot", 30), ("warm", 200)):
                 counts[f"{source}.{flag}.{phase}"] = n
-        for metric in ("demo.input", "demo.byte", "demo.prefix", "demo.exit", "peak"):
+        for metric in ("ask.input", "ask.byte", "ask.prefix", "ask.exit", "peak"):
             counts[f"{source}.{metric}"] = 30
     metrics = ["validate", "prepare", "provide", "flush", "interrupt"]
     if windows:
@@ -237,8 +238,8 @@ def main():
 * Runtime (after) `{head}`
 * Default `cargo build --release --locked` for timings. Separate `CARGO_PROFILE_RELEASE_STRIP=symbols` builds measured {sizes['setup']} bytes (setup) and {sizes['runtime']} bytes (runtime).
 * One fresh release build each, setup first, after dependency resolution. Unique normal and build dependencies include Core. Setup {builds['setup']}. Runtime {builds['runtime']}.
-* Launch to first pipe byte. First use per flag, help before version. Identical output.
-* Demo from launch with `one two` and LF. Exit includes the one-second pause. Peak covers the real demo.
+* Launch to first pipe byte. First use per flag, help before version. Setup help also lists `demo`.
+* `axio ask` from launch with `one two` and LF on stdin, answered by the scripted provider with `bytes=7`, a one-second pause and ` words=2` and LF, in a fresh private folder per run. Exit includes the pause. Peak covers the real run.
 * Release fixtures on the new runtime measure internal intervals, gated interruption, 30 seconds idle and growth across 100 turns.
 * Nearest-rank p95 and quartiles, IQR = Q3 - Q1. No failed or excluded samples. Fixture directory empty.
 

@@ -1,41 +1,71 @@
 # Axio
 
-Axio is a terminal coding agent in development at Umbral. The current
-build can stream one offline response and interrupt it with Ctrl+C.
-The demo counts bytes and words locally. It uses no model, credentials,
-project files or session storage.
+Axio is a terminal coding agent in development at Umbral. It reads your
+code, proposes edits and commands, asks before it changes anything, and
+records every session so you can continue it later.
 
-## Try a turn
+Axio is pre-release. There is no published build, and names marked as
+working names in the documentation may change before the first release.
+Build it from this repository with `cargo build --release --locked` and
+run `target/release/axio`. `ax` is the intended shortcut; this
+repository does not install it or replace an existing executable.
 
-Run `axio demo`, type `one two` and press Enter. Axio displays `bytes=7`
-immediately, pauses for one second, then finishes the line.
+## Choose a model
 
-```text
-bytes=7 words=2
+Set a model with `--model ID`, the `AXIO_MODEL` variable or a settings
+file.
+
+| Provider | Model id | Key variable | Compatible server (working name) |
+| --- | --- | --- | --- |
+| OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` | `AXIO_OPENAI_ENDPOINT` |
+| Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` | `AXIO_ANTHROPIC_ENDPOINT` |
+
+## Work in a session
+
+Run `axio` in a terminal to open an interactive session. Type a prompt
+and press Enter. Axio asks before changing files or running commands,
+showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
+stops the turn, and Ctrl+D or Ctrl+C twice exits. `/branch` goes back to
+before an earlier prompt to revise it, and `/compact` summarises older
+work, with an optional note on what to keep.
+
+## Run one task
+
+`axio ask "Fix the failing test"` runs one task without a terminal. The
+prompt can also be the first line of stdin. Answer text goes to stdout
+and diagnostics to stderr. By default, reads inside the working
+directory run and every other call needs approval, which a headless run
+cannot give, so it refuses them. Rules widen or narrow that:
+
+```sh
+axio ask --allow edit_file --allow "shell:cargo test *" "Fix the failing test"
 ```
 
-Press Ctrl+C to stop while reading, waiting or writing, including when
-a pipe is full. Output already written cannot be recalled.
-The command also accepts piped input. It reads only the first
-UTF-8 line, up to 65,536 bytes excluding LF or CRLF. EOF can end the
-line. Empty and whitespace-only prompts are invalid. Words are separated
-by Unicode whitespace.
+`--ask` and `--deny` add the other kinds of rule, and deny wins over ask
+and ask over allow. `--json` writes events as JSON Lines (experimental).
+Exit codes are 0 for success, 1 for a failure, 2 for a usage or input
+error and 130 when interrupted.
 
-| Command | Result |
-| --- | --- |
-| `axio`, `axio --help` or `axio -h` | Show usage |
-| `axio --version` or `axio -V` | Print the package version |
-| `axio demo` | Stream counts for one line of stdin |
+## Sessions
 
-Response text goes to stdout, diagnostics to stderr. Exit codes are
-0 for success, 1 for a failed operation, 2 for invalid input or arguments
-and 130 for an interrupted active turn. A closed pipe fails quietly.
-A blocked diagnostic may be cut short or omitted.
-See [interruption limits](docs/architecture.md#interruption).
+Every run is recorded as a session in Axio's data folder. `--continue`
+continues the latest session in the current folder, `--session ID`
+continues a session by its id, a unique start of it or its log path,
+and `--new-session ID` starts one with an unused id. Each works with
+`axio` and `axio ask`.
 
-`demo` is temporary and will be removed before the first public release.
-`ax` is the intended shortcut. This repository does not install it or
-replace an existing executable. There is no published build yet.
+## Settings and project trust
+
+Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
+(`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. A
+project's `.axio/project-settings.json` and `.axio/local-settings.json`
+apply only after you trust its folder, which `axio` asks about once. A
+project can choose the model and add ask and deny rules, never allow
+rules. `AXIO_MODEL` and flags override every file. Requests also carry
+the project's `AGENTS.md` files, from the repository root to the
+working directory.
+
+Run `axio --help` for the full usage.
 
 ## Development
 
@@ -46,10 +76,10 @@ and [performance plan](docs/performance.md). The [vision](docs/vision.md),
 [interaction design](docs/interaction.md) describe where Axio is going.
 The owner's [decisions](docs/decisions.md) settle the choices they left
 open.
-The standalone Rust workspace
-has a [CLI](src/main.rs), a [dependency-free engine](crates/axio-core/src/lib.rs)
-and a private [offline Responses codec](docs/architecture.md#offline-responses-codec).
-The codec is tested separately and is not linked into the CLI.
+The standalone Rust workspace has the [CLI](src/main.rs), a
+[dependency-free engine](crates/axio-core/src/lib.rs), the runtime with
+its providers, tools and session store, one package per wire format and
+the inline terminal renderer.
 GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
 The [development setup](CONTRIBUTING.md#development-setup) covers

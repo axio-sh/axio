@@ -59,7 +59,7 @@ class PerformanceTests(unittest.TestCase):
             data.replace("30000000000", "29999999999"),
             data.replace("peak 1000000", "peak 0"),
             data.replace("peak 1000000", "peak -1"),
-            data.replace("demo.exit 1000000", "demo.exit 1.0"),
+            data.replace("ask.exit 1000000", "ask.exit 1.0"),
         ):
             with self.assertRaises(ValueError):
                 parse_samples(bad, "linux")

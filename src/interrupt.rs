@@ -1,5 +1,8 @@
+use axio_core::{Stop, Stream, Turn};
 use std::io::{self, BufRead, BufReader, Read};
+use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +26,7 @@ fn run_child() -> ! {
     println!("\nbegin");
     let turn = crate::start_turn().unwrap();
     let token = turn.stop_token();
-    let code = super::run_turn(
+    let code = run_turn(
         turn,
         "one two",
         |_, stream| {
@@ -62,6 +65,76 @@ fn generate_interrupt() -> u64 {
         let requested = performance::system::counter().unwrap();
         assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
         requested
+    }
+}
+
+/// Runs a turn that writes its text as it streams and reports an
+/// interruption as the CLI does.
+fn run_turn(
+    turn: Turn,
+    prompt: &str,
+    provider: impl FnOnce(&str, &mut Stream<'_>) -> Result<(), Stop>,
+    output: impl FnMut(&str) -> io::Result<()>,
+) -> u8 {
+    match turn.run(prompt, provider, output) {
+        Ok(()) => 0,
+        Err(Stop::Cancelled) => crate::report(130, "Interrupted."),
+        Err(_) => crate::report(1, "The turn failed."),
+    }
+}
+
+/// The scripted reply of the `axio ask` fixtures: a prefix, a one-second
+/// pause, then the rest of one message.
+const REPLY: &str =
+    r#"{"replies": [[{"text": "bytes=7"}, {"pause_ms": 1000}, {"text": " words=2\n"}]]}"#;
+
+/// A private folder for one `axio ask` run with the scripted provider,
+/// holding its script, working directory, data and home folders. Removed
+/// on drop, so nothing reaches a real user's files.
+struct Headless(PathBuf);
+
+impl Headless {
+    fn new() -> Headless {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "axio-headless-{}-{}",
+            process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("script.json"), REPLY).unwrap();
+        Headless(root)
+    }
+
+    /// Points `command` at this folder: `axio ask` there answers with
+    /// [`REPLY`], and no other provider, model or user file is in reach.
+    fn apply(&self, command: &mut Command) {
+        let root = &self.0;
+        command
+            .current_dir(root.join("work"))
+            .env("AXIO_DEV_SCRIPT", root.join("script.json"))
+            .env("AXIO_DIR", root.join("data"))
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("local"))
+            .env("APPDATA", root.join("config"))
+            .env("LOCALAPPDATA", root.join("local"));
+        for variable in [
+            "AXIO_MODEL",
+            "AXIO_OPENAI_ENDPOINT",
+            "OPENAI_API_KEY",
+            "AXIO_ANTHROPIC_ENDPOINT",
+            "ANTHROPIC_API_KEY",
+        ] {
+            command.env_remove(variable);
+        }
+    }
+}
+
+impl Drop for Headless {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1,5 +1,5 @@
-use super::{Provider, Reap, WATCHDOG, isolated_command};
-use crate::{read_prompt, run_turn};
+use super::{Headless, Provider, Reap, WATCHDOG, isolated_command, run_turn};
+use crate::read_prompt;
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
@@ -19,12 +19,12 @@ fn read_prefix(output: &mut impl Read) -> io::Result<Instant> {
     let first = Instant::now();
     output.read_exact(&mut prefix[1..])?;
     if &prefix != b"bytes=7" {
-        return Err(io::Error::other("invalid demo prefix"));
+        return Err(io::Error::other("invalid reply prefix"));
     }
     Ok(first)
 }
 
-fn valid_demo(code: Option<i32>, suffix: &[u8], stderr: &[u8]) -> bool {
+fn valid_reply(code: Option<i32>, suffix: &[u8], stderr: &[u8]) -> bool {
     code == Some(0) && suffix == b" words=2\n" && stderr.is_empty()
 }
 
@@ -39,14 +39,33 @@ fn prefix_can_span_pipe_reads_without_consuming_the_suffix() {
 }
 
 #[test]
-fn only_complete_successful_demos_count() {
+fn only_complete_successful_replies_count() {
     let suffix = b" words=2\n";
-    assert!(valid_demo(Some(0), suffix, b""));
+    assert!(valid_reply(Some(0), suffix, b""));
     for code in [None, Some(1), Some(2), Some(130)] {
-        assert!(!valid_demo(code, suffix, b""));
+        assert!(!valid_reply(code, suffix, b""));
     }
-    assert!(!valid_demo(Some(0), b" words=2", b""));
-    assert!(!valid_demo(Some(0), suffix, b"unexpected"));
+    assert!(!valid_reply(Some(0), b" words=2", b""));
+    assert!(!valid_reply(Some(0), suffix, b"unexpected"));
+}
+
+/// The help of the setup revision, which still listed `demo`.
+fn setup_help() -> String {
+    let help = crate::HELP
+        .replacen("| axio [--help", "| axio [demo | --help", 1)
+        .replacen(
+            "  -h, --help ",
+            "  demo             Stream counts for one line of stdin offline (temporary)\n  -h, --help ",
+            1,
+        );
+    format!("{help}\n")
+}
+
+#[test]
+fn setup_help_differs_only_by_demo() {
+    let help = setup_help();
+    assert_eq!(help.lines().count(), crate::HELP.lines().count() + 1);
+    assert_eq!(help.matches("demo").count(), 2);
 }
 
 struct Completion {
@@ -140,9 +159,13 @@ fn launch(exe: &std::ffi::OsStr, flag: &str, expected: &[u8]) -> u128 {
     elapsed
 }
 
-fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
+/// One `axio ask` run on the scripted provider, prompted on stdin, in a
+/// fresh folder so no run sees another's sessions.
+fn ask(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
+    let headless = Headless::new();
     let mut command = Command::new(exe);
-    command.arg("demo");
+    command.arg("ask");
+    headless.apply(&mut command);
     let (times, end) = trial(
         command,
         WATCHDOG,
@@ -160,7 +183,7 @@ fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
     )
     .unwrap();
     let (start, sent, byte, prefix, suffix, stderr) = times;
-    assert!(valid_demo(
+    assert!(valid_reply(
         end.status.code(),
         suffix.as_bytes(),
         stderr.as_bytes()
@@ -172,7 +195,7 @@ fn demo(name: &str, exe: &std::ffi::OsStr, samples: &mut File) {
         ("exit", end.reaped),
     ] {
         let ns = (time - start).as_nanos();
-        writeln!(samples, "{name}.demo.{metric} {ns}").unwrap();
+        writeln!(samples, "{name}.ask.{metric} {ns}").unwrap();
     }
     #[cfg(unix)]
     let peak = end.peak;
@@ -402,17 +425,22 @@ fn baseline() {
     let counters = system::precision().unwrap();
     writeln!(samples, "precision {counters} clock_step_ns={step}").unwrap();
 
-    let help = format!("{}\n", crate::HELP);
+    let help = [setup_help(), format!("{}\n", crate::HELP)];
     let version = b"axio 0.0.1\n";
-    for (flag, expected) in [("help", help.as_bytes()), ("version", version.as_slice())] {
+    for flag in ["help", "version"] {
         let arg = format!("--{flag}");
         for (phase, count) in [("first", 1), ("pilot", 30), ("warm", 200)] {
             for i in 0..count {
-                let mut pair = [("setup", &setup), ("runtime", &runtime)];
+                let mut pair = [("setup", &setup, &help[0]), ("runtime", &runtime, &help[1])];
                 if i % 2 == 1 {
                     pair.reverse();
                 }
-                for (name, exe) in pair {
+                for (name, exe, help) in pair {
+                    let expected = if flag == "help" {
+                        help.as_bytes()
+                    } else {
+                        version
+                    };
                     let ns = launch(exe, &arg, expected);
                     writeln!(samples, "{name}.{flag}.{phase} {ns}").unwrap();
                 }
@@ -425,7 +453,7 @@ fn baseline() {
             pair.reverse();
         }
         for (name, exe) in pair {
-            demo(name, exe, &mut samples);
+            ask(name, exe, &mut samples);
         }
     }
     for (phase, count) in [("pilot", 30), ("warm", 200), ("idle", 3)] {
