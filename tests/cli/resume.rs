@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
-    TEXT, Workspace, ask, ask_command, ask_responses, events, fixture, request_parts, result,
-    start, text,
+    TEXT, Workspace, ask, ask_responses, events, fixture, request_parts, result, start, text,
 };
 
 /// The id of the session a `--json` run used.
@@ -215,6 +214,8 @@ fn a_session_in_a_newer_format_is_not_continued_or_changed() {
 #[test]
 fn continuing_after_a_kill_never_runs_the_interrupted_command_again() {
     use std::time::{Duration, Instant};
+
+    use super::ask_command;
 
     let workspace = Workspace::new();
     workspace.put(
