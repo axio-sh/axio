@@ -23,17 +23,19 @@ describes the proposed direction.
 ## Data flow
 
 1. [The CLI](../src/main.rs) handles help and version before setting up
-   a turn. For `demo`, register Ctrl+C before reading the first byte. Read
-   one bounded UTF-8 line, including the extra read for a possible CRLF
-   at the 65,536-byte limit. Reject invalid input before provider entry.
+   a turn. For a prompt on stdin, `axio ask` registers Ctrl+C before
+   reading the first byte. It reads one bounded UTF-8 line, including the
+   extra read for a possible CRLF at the 65,536-byte limit, and rejects
+   invalid input before provider entry.
 2. Core calls the provider synchronously with a borrowed prompt. The
    provider starts items and sends their deltas through `Stream`, and
    Core reports each as an event keyed by item id. The CLI writes each
    assistant message delta in full and flushes it before returning.
-3. The demo runs the [scripted provider](../crates/axio-core/src/script.rs).
-   It waits on the turn's condition variable between the two counts.
-   Cancellation wakes it. The one-second pause makes streaming visible
-   and is excluded from Axio overhead.
+3. In tests, the [scripted provider](../crates/axio-core/src/script.rs)
+   stands in for a live one. A pause waits on the turn's condition
+   variable, and cancellation wakes it. The performance fixture's
+   one-second pause makes streaming visible and is excluded from Axio
+   overhead.
 4. The caller receives one result after the provider returns. Core
    creates no workers or queues. It keeps the content of open items until
    they complete and nothing after the turn. A slow writer holds up the
@@ -1201,7 +1203,7 @@ running, done and approval sentences and the numbered diff rows.
 `axio ask` runs one task without a terminal
 ([decision 7](decisions.md#7--command-names)). [The command](../src/ask.rs)
 takes the prompt as its one argument, or reads one bounded line of
-stdin with the same limits and refusals as `demo`. It never enters raw
+stdin, at most 65,536 bytes of UTF-8 without its line ending. It never enters raw
 mode. With no prompt argument and a terminal on stdin, it exits 2
 instead of waiting for someone to type. Ctrl+C is registered before
 stdin is read.
@@ -1229,8 +1231,9 @@ choice from the `model` setting and the environment.
   made of text and reasoning deltas, tool calls, pauses and failures.
   It wins over any model. It replays the same replies whatever the
   prompt, and a request past the last reply fails the run. The variable
-  and the scripted provider are temporary and go with `demo` before a
-  public release. The [fixtures](../tests/fixtures/ask) are checked in.
+  and the scripted provider stay as a development-only regression
+  fixture for tests and the performance harness. The
+  [fixtures](../tests/fixtures/ask) are checked in.
 - **Responses.** Otherwise the `model` setting names a model, from
   `--model`, then `AXIO_MODEL`, then the settings files, and the run
   uses the [Responses provider](#responses-provider) with the key from
@@ -1295,8 +1298,9 @@ headless run cannot ask, so it refuses those calls.
   Writes inside `.git`, `.hg`, `.jj` and `.svn`, to links and to
   hard-linked files fail even when a rule allows the call.
 
-**Output.** Without `--json`, assistant text streams to stdout as in
-`demo`, with a line break between messages. Reasoning and tool output
+**Output.** Without `--json`, assistant text streams to stdout as it
+arrives, each fragment written in full before the next, with a line
+break between messages. Reasoning and tool output
 are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
 stdout ends the run quietly with exit code 1.
@@ -1491,9 +1495,11 @@ runs the CLI adapter in an isolated test child, observes a fragment without
 a newline and interrupts a provider with no deadline. Windows uses a
 separate console. [Command tests](../tests/cli.rs) exercise the built binary.
 
-[Stdio fixtures](../src/interrupt/stdio.rs) keep stdin open and the output
-pipes full. They check exact input progress, unchanged queued byte counts,
-a deliberately missed wake, terminal modes and the original diagnostic
-or exit code. Unix checks readiness and descriptor flags. Windows checks
+[Stdio fixtures](../src/interrupt/stdio.rs) run `axio ask` with the
+scripted provider in an isolated test child, keep stdin open and the output
+pipes full. `axio ask` refuses a terminal on stdin, so the terminal case
+reads one through the same reader directly. They check exact input
+progress, unchanged queued byte counts, a deliberately missed wake,
+terminal modes and the original diagnostic or exit code. Unix checks readiness and descriptor flags. Windows checks
 pending I/O and verifies the console has only the fixture process before
 sending Ctrl+C. A watchdog kill fails the test.

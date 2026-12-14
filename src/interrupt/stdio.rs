@@ -1,4 +1,4 @@
-use super::{Reap, WATCHDOG, isolated_command};
+use super::{Headless, Reap, WATCHDOG, isolated_command};
 use std::io::{self, Write};
 use std::process::{self, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -165,7 +165,11 @@ fn child(case: &str) -> ! {
             interrupt();
         }
     });
-    let code = crate::run_demo();
+    let code = if case == "terminal" {
+        read_terminal()
+    } else {
+        crate::ask::main(std::iter::empty())
+    };
     trigger.join().unwrap();
     // A FIFO that has never been drained must contain exactly its original fill.
     assert_eq!(queued(), initial);
@@ -182,6 +186,17 @@ fn child(case: &str) -> ! {
     process::exit(i32::from(code));
 }
 
+/// Reads a prompt from a terminal as `axio ask` reads one from a pipe.
+/// `axio ask` itself refuses a terminal on stdin without reading it.
+fn read_terminal() -> u8 {
+    let turn = crate::start_turn().unwrap();
+    let token = turn.stop_token();
+    match crate::read_prompt(crate::stdio::input(&token)) {
+        Ok(_) => 0,
+        Err((code, message)) => crate::ask::abandon(turn, code, message),
+    }
+}
+
 #[test]
 fn isolated_stdio() {
     if let Ok(case) = std::env::var(CASE) {
@@ -190,7 +205,9 @@ fn isolated_stdio() {
 }
 
 fn check(case: &str, input: &[u8], expected: i32) {
+    let headless = Headless::new();
     let mut command = isolated_command();
+    headless.apply(&mut command);
     command
         .args(["--exact", "interrupt::stdio::isolated_stdio", "--nocapture"])
         .env(CASE, case)

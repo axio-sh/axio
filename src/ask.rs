@@ -136,7 +136,7 @@ fn check_prompt(prompt: String) -> Result<String, (u8, &'static str)> {
 }
 
 /// Rejects the turn before it starts. An interruption that came first wins.
-fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
+pub(crate) fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
     if turn.reject() == Stop::Cancelled {
         report(130, "Interrupted.")
     } else {

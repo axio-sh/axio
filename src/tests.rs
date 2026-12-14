@@ -1,5 +1,4 @@
-use super::{MAX_PROMPT, demo, read_prompt, run_turn, stdio::send_all};
-use axio_core::script::{self, Step};
+use super::{MAX_PROMPT, read_prompt, stdio::send_all};
 use std::io::{self, BufReader, Write};
 
 #[test]
@@ -95,40 +94,4 @@ fn provider_failure_preserves_only_the_flushed_prefix() {
     cancel.request();
     assert_eq!(result, Err(axio_core::Stop::Provider));
     assert_eq!(bytes, b"prefix");
-}
-
-#[test]
-fn demo_script_streams_counts_in_one_message() {
-    let steps = demo("one two");
-    assert_eq!(steps.len(), 3);
-    assert_eq!(steps[0], Step::Text("bytes=7".into()));
-    assert!(matches!(steps[1], Step::Pause(_)));
-    assert_eq!(steps[2], Step::Text(" words=2\n".into()));
-}
-
-#[test]
-fn scripted_tool_calls_are_named_but_not_run() {
-    let (turn, _cancel) = axio_core::turn();
-    let mut output = String::new();
-    let steps = [
-        Step::Reasoning("hidden".into()),
-        Step::Text("Reading.\n".into()),
-        Step::ToolCall {
-            call_id: "call-1".into(),
-            name: "read_file".into(),
-            arguments: "{\"path\":\"a.txt\"}".into(),
-        },
-        Step::Text("Done.\n".into()),
-    ];
-    let code = run_turn(
-        turn,
-        "sample",
-        |_, stream| script::play(&steps, stream),
-        |text| {
-            output.push_str(text);
-            Ok(())
-        },
-    );
-    assert_eq!(code, 0);
-    assert_eq!(output, "Reading.\n[tool call read_file not run]\nDone.\n");
 }

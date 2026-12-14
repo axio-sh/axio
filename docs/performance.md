@@ -125,7 +125,10 @@ guards only the offline core. Values are starting / stretch.
 New results are rows here, not prose sections
 ([decision 4](decisions.md#4--verification-weight)). Each row links the
 hosted run and the commit it measured. Records made before the ledger
-keep their sections below.
+keep their sections below. Their demo rows measured the `demo` command,
+which has since been removed. The harness now runs the same input and
+reply through `axio ask`, so those rows are history, not a baseline for
+new runs.
 
 | Date (UTC) | Change | Head | Hosted run | Result |
 | --- | --- | --- | --- | --- |
@@ -388,9 +391,11 @@ The evidence branch is not part of the product PR.
 ## Reproduce on hosted runners
 
 Use a reviewed branch containing this workflow and the same runtime
-inputs. The current comparison uses the previous offline CLI on main at
-`e58f5b0` as `setup` and the dispatch commit as `runtime`. The original
-Stage 02.1 comparison used the harness linked in its record above.
+inputs. The current comparison uses main at `a2e7209`, the last revision
+with `demo`, as `setup` and the dispatch commit as `runtime`. Its
+`axio ask` runs the same workload, and its help differs only by the
+`demo` line. The records above compared against `e58f5b0`, and the
+original Stage 02.1 comparison used the harness linked in its record.
 From the reviewed checkout, dispatch once with the full expected head.
 
 ```sh
@@ -422,12 +427,19 @@ are discarded. Temporary samples stay on the runner.
   Version follows all help trials. Cache state is uncontrolled. Both
   versions now have identical output. Only the original Stage 02.1
   comparison changed help from 121 to 203 bytes including LF.
-- **Demo.** Alternate the two actual executables, 30 runs each with
-  `one two` and LF. The original comparison had no demo on the setup side.
-  All timestamps start before spawn. Record input write completion, first
-  byte, complete `bytes=7` while still running, and reaping. Require the
-  exact suffix ` words=2` and LF, empty stderr and exit 0. Total time includes
-  the deliberate one-second wait. Pipe receipt cannot measure terminal paint.
+- **Headless reply.** Alternate the two actual executables, 30 runs of
+  `axio ask` each with `one two` and LF on stdin. The scripted provider
+  (`AXIO_DEV_SCRIPT`) replies `bytes=7`, pauses for one second, then
+  replies ` words=2` and LF. Each run gets a fresh private folder for its
+  script, working directory, session data and home folders, so it reads
+  no user settings or instructions. All timestamps start before spawn.
+  Record input write completion, first byte, complete `bytes=7` while
+  still running, and reaping. Require the exact suffix, empty stderr and
+  exit 0. Total time includes the deliberate one-second wait. Pipe
+  receipt cannot measure terminal paint. Unlike the removed `demo`, the
+  run also reads settings, records a session and starts the I/O thread,
+  so it is not comparable with the demo rows above. The Stage 02.1
+  comparison had no demo on the setup side.
 - **Internal timing.** The [release test fixture](../src/interrupt/performance.rs)
   uses the real prompt reader, turn, signal handler and output writer.
   Its 30 pilot and 200 warm children measure registration through input
@@ -455,7 +467,7 @@ are discarded. Temporary samples stay on the runner.
   by 100. Counter reads add boundary overhead. Zero means no observed
   increment. Counter units and the smallest positive back-to-back clock
   reading do not guarantee equivalent accuracy.
-- **Memory.** Peak covers each real demo child's lifetime. Growth is the
+- **Memory.** Peak covers each real `axio ask` child's lifetime. Growth is the
   signed change in current resident bytes across 100 completed sequential
   Core turns in one process after ten warm-ups and a probe warm-up.
   Repeat in three fresh processes. Each turn validates input and writes

@@ -269,12 +269,21 @@ the target architecture.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
   hold for the results of `edit_file` and `write_file`, which show one
-  hunk around the changed lines and at most 80 changed lines. A binary
-  file is refused instead of shown by size and hash, and no approval
-  prompt shows the diff yet. Evidence:
-  `crates/axio-runtime/src/files/tests.rs`
+  hunk around the changed lines and at most 80 changed lines. They also
+  hold for the interactive approval, which shows the proposed diff as
+  numbered rows with its `+N −M` counts before anything is written, and
+  applies the edit only if the file still gives the same diff when the
+  user approves it. A binary file is refused instead of shown by size and
+  hash. Evidence: `crates/axio-runtime/src/files/tests.rs`
   `an_exact_unique_edit_applies_and_reports_a_diff` and
-  `a_whole_file_write_keeps_endings_and_reports_a_diff` · **Docs.**
+  `a_whole_file_write_keeps_endings_and_reports_a_diff`;
+  `src/interactive/wording/tests.rs`
+  `diff_rows_number_each_line_and_keep_its_sign`; on Linux and macOS,
+  `tests/cli/interactive.rs`
+  `an_edit_waits_for_approval_with_its_diff_and_yes_applies_it` and
+  `a_file_that_changes_while_its_edit_waits_withdraws_the_approval`,
+  and `tests/cli/interactive/scenario.rs`
+  `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue` · **Docs.**
   [Review and permission](../interaction.md#review-and-permission)
 
 ## TOOL-010 · Read-before-write freshness check

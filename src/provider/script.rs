@@ -1,7 +1,7 @@
 //! The development-only scripted provider. It replays a script file of
-//! replies, one per request in the order a session makes them, so `axio ask` can run end to end without a
-//! live provider. It is temporary and goes with `demo` before a public
-//! release.
+//! replies, one per request in the order a session makes them, so
+//! `axio ask` can run end to end without a live provider. It stays as a
+//! regression fixture for the tests and the performance harness.
 //!
 //! A script is a JSON object with a `replies` array. Each reply is an
 //! array of steps, each an object with one key: `text` or `reasoning`

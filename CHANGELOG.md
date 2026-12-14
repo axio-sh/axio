@@ -63,3 +63,9 @@ names, such as `AXIO_DIR`, may change before the first release.
   `axio` asks about once. They can choose the model and add ask and deny
   rules, but never allow rules or instruction limits. `axio ask` never asks, and reports the settings it left
   off ([#39](https://github.com/axio-sh/axio/pull/39)).
+
+### Removed
+
+- The temporary `axio demo` command, which counted the bytes and words
+  of one line of stdin offline. `axio ask` reads a prompt from stdin
+  with the same limits and refusals ([#41](https://github.com/axio-sh/axio/pull/41)).

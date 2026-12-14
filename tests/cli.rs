@@ -86,57 +86,12 @@ fn unsupported_input_fails_without_echoing_it() {
     }
 }
 
-fn demo(input: &[u8], stdout: Stdio) -> Output {
-    let mut child = start(
-        Command::new(env!("CARGO_BIN_EXE_axio"))
-            .arg("demo")
-            .stdin(Stdio::piped())
-            .stdout(stdout)
-            .stderr(Stdio::piped()),
-    );
-    let sent = child.stdin.take().unwrap().write_all(input);
-    let output = child.wait_with_output().expect("wait for demo");
-    sent.expect("send prompt");
-    output
-}
-
 #[test]
-fn demo_streams_counts_for_only_the_first_line() {
-    let output = demo(b"one two\r\nignored\n", Stdio::piped());
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"bytes=7 words=2\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn demo_rejects_a_truncated_character_without_echoing_the_prompt() {
-    let output = demo(b"sample-prompt\xe2\x82", Stdio::piped());
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("UTF-8"));
-    assert!(!error.contains("sample-prompt"));
-}
-
-#[test]
-fn demo_stops_quietly_on_a_closed_pipe() {
-    let writer = {
-        let _spawning = spawning();
-        let (reader, writer) = pipe().unwrap();
-        drop(reader);
-        writer
-    };
-    let output = demo(b"sample\n", writer.into());
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn demo_counts_utf8_bytes_and_words_at_eof() {
-    let output = demo("é\u{2003}two".as_bytes(), Stdio::piped());
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"bytes=8 words=2\n");
-    assert!(output.stderr.is_empty());
+fn demo_is_an_unsupported_command() {
+    let unsupported = axio(&["sample-command"]);
+    assert_eq!(unsupported.status.code(), Some(2));
+    assert_eq!(axio(&["demo"]), unsupported);
+    assert!(!text(&axio(&["--help"]).stdout).contains("demo"));
 }
 
 /// A private folder per test, removed on drop: `work` is the workspace
@@ -249,8 +204,8 @@ fn ask(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Output {
     child.wait_with_output().expect("wait for axio")
 }
 
-fn ask_with_input(workspace: &Workspace, script: &Path, input: &[u8]) -> Output {
-    let mut child = start(ask_command(workspace, Some(script), &[]).stdin(Stdio::piped()));
+fn ask_with_input(workspace: &Workspace, script: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = start(ask_command(workspace, Some(script), args).stdin(Stdio::piped()));
     let sent = child.stdin.take().unwrap().write_all(input);
     let output = child.wait_with_output().expect("wait for axio");
     sent.expect("send prompt");
@@ -303,7 +258,7 @@ fn ask_answers_a_prompt_from_the_argument_or_stdin() {
     for output in [
         ask(&workspace, Some(&script), &["sample-prompt"]),
         ask(&workspace, Some(&script), &["--", "--sample-prompt"]),
-        ask_with_input(&workspace, &script, b"sample-prompt\r\nignored\n"),
+        ask_with_input(&workspace, &script, &[], b"sample-prompt\r\nignored\n"),
     ] {
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(text(&output.stdout), "Hello from the script.\n");
@@ -322,16 +277,81 @@ fn ask_refuses_unusable_prompts_without_echoing_them() {
         ask(&workspace, Some(&script), &[" \t"]),
         ask(&workspace, Some(&script), &[&long]),
         ask(&workspace, Some(&script), &[]),
-        ask_with_input(&workspace, &script, b"sample-prompt\xe2\x82"),
+        ask_with_input(&workspace, &script, &[], "\u{2003}\r\n".as_bytes()),
     ];
-    for output in outputs {
+    let not_utf8 = [
+        ask_with_input(&workspace, &script, &[], b"sample-prompt\xe2\x82"),
+        ask_with_input(&workspace, &script, &[], b"sample-prompt\xff\n"),
+    ];
+    for (output, utf8) in outputs
+        .into_iter()
+        .map(|output| (output, false))
+        .chain(not_utf8.into_iter().map(|output| (output, true)))
+    {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         let error = text(&output.stderr);
         assert_eq!(error.lines().count(), 1, "{error}");
         assert!(!error.contains("sample-prompt") && !error.contains("€€"));
+        assert_eq!(error.contains("UTF-8"), utf8, "{error}");
     }
     assert!(!workspace.data().exists());
+}
+
+/// The prompt a run recorded in its session.
+fn recorded_prompt(workspace: &Workspace, output: &Output) -> String {
+    let events = events(output);
+    let id = result(&events)["session"].as_str().unwrap().to_owned();
+    let log = workspace.get(&format!("data/sessions/{id}.jsonl"));
+    let prompt = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["kind"] == "prompt")
+        .expect("a prompt record");
+    prompt["body"]["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn ask_takes_the_first_line_of_stdin_as_sent() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    for (input, prompt) in [
+        ("one two\r\nignored\n", "one two"),
+        // At end of input, with no line break and with Unicode whitespace.
+        ("é\u{2003}two", "é\u{2003}two"),
+        ("  one  \ntwo", "  one  "),
+    ] {
+        let output = ask_with_input(&workspace, &script, &["--json"], input.as_bytes());
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+        assert_eq!(result(&events(&output))["text"], "Hello from the script.\n");
+        assert_eq!(recorded_prompt(&workspace, &output), prompt);
+    }
+}
+
+#[test]
+fn ask_streams_one_message_across_a_pause() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "pause.json",
+        r#"{"replies": [[{"text": "bytes=7"}, {"pause_ms": 50}, {"text": " words=2\n"}]]}"#,
+    );
+    let script = workspace.0.join("pause.json");
+    let output = ask_with_input(&workspace, &script, &[], b"one two\n");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stdout), "bytes=7 words=2\n");
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+
+    let output = ask_with_input(&workspace, &script, &["--json"], b"one two\n");
+    let events = events(&output);
+    let deltas: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "item.delta")
+        .collect();
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas[0]["id"].is_u64(), "{}", deltas[0]);
+    assert_eq!(deltas[0]["id"], deltas[1]["id"]);
+    assert_eq!(result(&events)["text"], "bytes=7 words=2\n");
 }
 
 #[test]
@@ -691,17 +711,29 @@ fn invalid_settings_from_the_environment_exit_2_and_name_the_variable() {
 #[test]
 fn ask_stops_quietly_on_a_closed_pipe() {
     let workspace = Workspace::new();
-    for args in [&["sample-prompt"][..], &["--json", "sample-prompt"]] {
+    let script = fixture("answer.json");
+    for (args, input) in [
+        (&["sample-prompt"][..], None),
+        (&["--json", "sample-prompt"], None),
+        (&[], Some(b"sample-prompt\n")),
+    ] {
         let writer = {
             let _spawning = spawning();
             let (reader, writer) = pipe().unwrap();
             drop(reader);
             writer
         };
-        let output =
-            start(ask_command(&workspace, Some(&fixture("answer.json")), args).stdout(writer))
-                .wait_with_output()
-                .unwrap();
+        let mut command = ask_command(&workspace, Some(&script), args);
+        command.stdout(writer);
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = start(&mut command);
+        let sent = input.map(|input| child.stdin.take().unwrap().write_all(input));
+        let output = child.wait_with_output().unwrap();
+        if let Some(sent) = sent {
+            sent.expect("send prompt");
+        }
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     }

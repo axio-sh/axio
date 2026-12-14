@@ -11,10 +11,6 @@
 | 03.2 · Dependencies | The [hosted comparison](https://github.com/axio-sh/axio/actions/runs/49039728787) measures two HTTPS candidates. Transport selection remains open. |
 | 03.3 · Wire codec | The [private adapter](architecture.md#offline-responses-codec) encodes and replays one bounded text response offline. |
 
-Retire the temporary `demo` command before a public release
-([number 16](#next-pull-requests)). Keep its deterministic provider as a
-regression fixture.
-
 ## Plan
 
 **Status · Proposal.** The stages below replace the earlier outline from
@@ -263,12 +259,15 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-The first fourteen pull requests are merged. They brought the engine,
-tools, transport, session log, headless `axio ask`, the Responses
-provider, the interactive session, resume and fork, instruction files
-and compaction, the Messages provider and layered settings with project
-trust. The live run in number 7 waits for the spending cap
-([decision 2](decisions.md#2--first-provider-and-live-testing)).
+All sixteen planned pull requests are merged. They brought
+the engine, tools, transport, session log, headless `axio ask`, the
+Responses provider, the interactive session, resume and fork,
+instruction files and compaction, the Messages provider, layered
+settings with project trust and the first usable scenario as a fixture,
+and retired the temporary `demo` command. The live run in number 7
+waits for the spending cap
+([decision 2](decisions.md#2--first-provider-and-live-testing)). Stage
+07 still needs the two weeks of use in its completion evidence.
 
 | # | Merged as | Outcome |
 | ---: | --- | --- |
@@ -286,11 +285,5 @@ trust. The live run in number 7 waits for the spending cap
 | 12 | [#36](https://github.com/axio-sh/axio/pull/36) | `AGENTS.md` instructions and basic compaction |
 | 13 | [#34](https://github.com/axio-sh/axio/pull/34) | Anthropic Messages, the second wire format |
 | 14 | [#39](https://github.com/axio-sh/axio/pull/39) | Layered settings with project trust |
-
-The next pull requests complete Stage 07. Every provider test uses
-fixtures until a live run is authorised.
-
-| # | Title | Outcome | Depends on | Notes |
-| ---: | --- | --- | --- | --- |
-| 15 | `test(cli): run the first usable scenario as a fixture` | The Stage 07 task from start to finish, including an interruption and a resume, in CI on three platforms ([OPS-007](capabilities/operations.md#ops-007--golden-replay-fixtures)) | 11 to 14 | Scripted replies from the loopback Responses server |
-| 16 | `refactor(cli): remove the demo command` | The temporary `demo` command is gone and its provider remains a regression fixture | 15 | Before a public release |
+| 15 | [#40](https://github.com/axio-sh/axio/pull/40) | The Stage 07 task from start to finish as a fixture, with an interruption and a resume |
+| 16 | [#41](https://github.com/axio-sh/axio/pull/41) | The `demo` command removed; its scripted provider remains a regression fixture |
