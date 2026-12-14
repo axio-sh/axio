@@ -51,12 +51,14 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 
 - **Need.** A change that breaks one platform must be caught before it
   reaches main.
-- **Behaviour.** Every push to main and every pull request that changes
-  more than documentation runs lint and the workspace tests on Linux,
-  macOS and Windows, and checks formatting. A failure on one platform
-  does not cancel the others. A pull request that changes only Markdown
+- **Behaviour.** Every pull request that changes more than
+  documentation runs lint and the workspace tests on Linux, macOS and
+  Windows, and checks formatting. A failure on one platform does not
+  cancel the others. A pull request that changes only Markdown
   documentation keeps the three check names, checks privacy and the CI
-  scripts on Linux and lists in each job summary what it skipped.
+  scripts on Linux and lists in each job summary what it skipped. A push
+  to main does the same, unless the same tree on the same runner images
+  already passed in full. A nightly run then checks main's head in full.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -67,6 +69,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   5. A pull request takes the shorter documentation check only when Git
      shows every changed file is documentation. Any other change, an
      empty diff, a doubt or an error runs everything.
+  6. A push to main skips the build and tests on a platform only when
+     the Actions API shows a full run of the same tree, from this
+     repository's workflow, on that platform's runner image, and the
+     push changes nothing under `.github/`. Any doubt runs everything,
+     and main's head gets a full run of its own each night unless it
+     has one.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
@@ -76,7 +84,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   Linux. Statement 5: the `classify` job runs `.github/ci/changes.py`.
   Tests in `.github/ci/test_changes.py` cover each rule, the fallback to
   full CI and the job summary, and fail if a Rust or Python source
-  starts reading Markdown. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  starts reading Markdown. Statement 6: the `classify` and `check` jobs
+  run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
+  cover what counts as full platform evidence, its cross-checks against
+  the API and runner logs, the image comparison, the nightly run and
+  the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 

@@ -604,8 +604,7 @@ class NightlyTests(DecideCase):
         found, verified, summary, _ = self.decide(self.repo.env_for("schedule"))
         self.assertIsNone(found)
         self.assertEqual(verified, "false")
-        self.assertIn("### Nightly full run", summary)
-        self.assertNotIn("skipped", summary)
+        self.assertIn("### Nightly full run\n", summary)
 
     def test_pull_request_evidence_is_not_the_heads_own(self):
         commit, _ = self.push({"src/lib.rs": "pub fn two() {}\n"})
@@ -780,7 +779,7 @@ class WorkflowTests(unittest.TestCase):
         condition = re.search(r"if: >-\n((?:      .*\n)+)", classify).group(1)
         self.assertIn("github.event_name == 'push'", condition)
         self.assertIn("github.event_name == 'schedule'", condition)
-        permissions = block(classify, "permissions", 4)
+        permissions = re.sub(r"#.*", "", block(classify, "permissions", 4))
         self.assertEqual(sorted(permissions.split()), sorted(
             ["contents:", "read", "actions:", "read", "pull-requests:", "read"]))
         self.assertIn("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}",

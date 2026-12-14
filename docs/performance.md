@@ -129,6 +129,14 @@ guards only the offline core. Values are starting / stretch.
   nothing and saves no artifact, so an approval label on it repeats the
   documentation-only checks instead
   ([Verification](../CONTRIBUTING.md#verification)).
+- **Runs on `main`.** A push to `main` whose tree, on the same runner
+  images, already passed full CI on all three platforms reuses that run
+  instead of rebuilding
+  ([decision 24](decisions.md#24--equivalent-runs-on-main)). It
+  measures nothing and saves no `gate-<os>` artifact. Its summary links
+  the run whose sizes and counts apply to the same tree. A nightly run
+  measures `main`'s head in full unless the head has a full run of its
+  own.
 - **Resume timing.** The [Resume timing](../.github/workflows/resume.yml)
   workflow builds `resuming_a_thousand_turns` in release on each
   platform and reports the median of 20 resumes of a 1,000-turn log in
@@ -146,6 +154,7 @@ guards only the offline core. Values are starting / stretch.
 | --- | --- | ---: | --- |
 | Every pull request except documentation-only | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
 | When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
+| Push to `main` with an equivalent full run | Same tree and runner images as a run that passed in full | None | None. The reused run's measurements apply, and a nightly run measures `main`'s head |
 | Resume timing | Nightly, after a merge to `main` that can change resume time, or by hand, on three platforms | None in CI | The median of 20 resumes of a 1,000-turn log, failing past 50 ms |
 | Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
 | Release | All of the above | Manual | The full record for release notes and budget changes |

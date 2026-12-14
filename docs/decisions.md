@@ -34,8 +34,9 @@ evidence behind them.
 | 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
-| 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided | Documentation pull requests |
+| 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided. [Decision 24](#24--equivalent-runs-on-main) lets pushes to `main` reuse full platform evidence | Documentation pull requests |
 | 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
+| 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | Decided | Faster pushes to `main` |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -111,6 +112,9 @@ metadata.
 - A pull request that changes only documentation runs a shorter check
   on Linux instead of both
   ([decision 22](#22--documentation-only-pull-requests)).
+- A push to `main` whose tree already passed full CI on all three
+  platforms reuses that run, and a nightly run verifies `main` in full
+  ([decision 24](#24--equivalent-runs-on-main)).
 - Performance jobs run only when a measured path changes, as the
   [tiers](performance.md#how-these-are-measured) list.
 - A full hosted record is made when a stage completes.
@@ -352,3 +356,20 @@ Recorded 14 December 2026.
 - **Same target.** The timing still fails past 50 ms. Caching stays off, and it uses only standard GitHub-hosted runners.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the schedule, and [SES-012](capabilities/sessions.md#ses-012--continue-the-latest-session) records it.
+
+## 24 · Equivalent runs on main
+
+Recorded 14 December 2026.
+
+**Decision.** A run on `main` skips the build and tests only when Git and the Actions API show that the same tree, on the same runner images, already passed full CI on all three platforms. Otherwise it runs full CI.
+
+- **Full platform evidence.** Only a run of this repository's `ci.yml` counts, and only when its three `check (…)` jobs ran in full, each on its own platform's standard GitHub-hosted runner, and passed every step. It holds for the one tree those jobs checked out, on the runner images and pinned Rust release they recorded. Documentation-only checks, approval-label rejudgements, runs that reused evidence, failed runs and runners that were never acquired never count.
+- **Checked independently.** Job and step results come from the Actions API, each runner image version from the header its runner writes to the job log, and each tree from the commit GitHub reports. The `gate-<os>` record supplies the tree, image and toolchain, and each fact is checked against those sources.
+- **Same tree.** A push reuses the last full run of the pull request that merged as its commit, or a full run of an earlier commit on `main` whose tree is byte-identical. A push that changes anything under `.github/` never reuses, since the evidence came from the workflow it changes.
+- **Same image.** Each `check (…)` job still starts on its own platform and compares its runner image with the recorded one. On a match it builds and tests nothing, and Linux still checks privacy and the CI scripts. Otherwise it runs in full. Only a job on that platform can see the image it would build with, so the macOS job still waits for a runner, but holds it for well under a minute.
+- **Full CI on doubt.** An API error, a missing or expired artifact, any mismatch, several pull requests for one commit or a change under `.github/` runs full CI, and manual runs always do. Every run's summary says which case applied and why.
+- **Nightly verification.** A nightly run verifies `main`'s head in full unless the head already has a full run of its own, so every head that reused evidence gets one within a day. Commits that a later push replaced before the night keep only the evidence they reused, as superseded runs on `main` are already cancelled.
+- **What a reusing run omits.** It uploads no `gate-<os>` artifact and writes no size or allocation summary. The run it reuses has both for the same tree, and the nightly run measures `main`'s head.
+- **Nothing else changes.** Pull requests, the required checks, every correctness gate, the owner-only approval labels, cancellation of superseded runs, read-only permissions, pinned actions and disabled caching stay as they are. CI uses only standard GitHub-hosted runners.
+
+**Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the rules, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records them.

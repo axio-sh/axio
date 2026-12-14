@@ -61,6 +61,7 @@ SKIPPED = {
     "Upload results for approval labels":
         "No `gate-{os}` artifact is saved. An approval label repeats these checks instead.",
     "Measure offline baselines": "Runs only on a manual run given a baseline commit.",
+    "Compare with platform evidence": "Runs only on a push to `main`.",
 }
 # Lists longer than this end with a count, to keep the summary small.
 LISTED = 300
