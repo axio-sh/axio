@@ -71,7 +71,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   file changed since is still refused as stale. A branch keeps what the
   model had seen where it starts. Session logs record each such file's
   path and content hash, never its contents, and older logs continue as
-  before.
+  before ([#45](https://github.com/axio-sh/axio/pull/45)).
 
 ### Removed
 
