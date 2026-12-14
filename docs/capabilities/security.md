@@ -553,7 +553,11 @@ in the target architecture. The user-facing behaviour is in
 
 - **Need.** A credential must reach only the service it belongs to.
 - **Behaviour.** Requests that carry credentials never follow redirects.
-  Custom endpoints require HTTPS, except loopback addresses. Addresses
+  Custom endpoints require HTTPS. The one exception is a local model
+  server the user configured explicitly, which may use plain HTTP only
+  when the address actually connected is loopback. A cloud provider's
+  credential is never sent to a local server
+  ([decision 19](../decisions.md#19--local-model-servers)). Addresses
   opened during sign-in must be normalised web addresses.
 - **Scope.** The network door.
 - **Depends on.** —
@@ -563,6 +567,8 @@ in the target architecture. The user-facing behaviour is in
   2. A custom endpoint using plain HTTP on a non-loopback address is
      refused.
   3. A sign-in address with a non-web scheme is refused.
+  4. A name that resolves beyond loopback is refused for plain HTTP,
+     and a local server never receives a cloud provider's credential.
 - **Verification.** Unit test against a loopback server
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
   hold for the Responses provider, the only sender of credentials so

@@ -205,14 +205,18 @@ they start.
   A live run when authorised.
 - **Performance.** The interactive targets in
   [performance](performance.md) for every capability the stage includes.
-- **Completion evidence.** The fixture passes on three platforms and
-  maintainers record two weeks of use with issues filed for each defect.
-  The fixture is in place: [`axio ask`](../tests/cli/scenario.rs) runs
-  the whole task, killed during its tests and continued, on Linux, macOS
-  and Windows, and the [interactive session](../tests/cli/interactive/scenario.rs)
-  runs it with key approvals, Ctrl+C and `axio --continue` on Linux and
-  macOS. Both use the loopback Responses server. The two weeks of use
-  remain.
+- **Completion evidence.** Recorded separately
+  ([decision 20](decisions.md#20--implementation-and-acceptance)).
+  - **Implementation, complete.** The fixture passes on three platforms.
+    [`axio ask`](../tests/cli/scenario.rs) runs the whole task on Linux,
+    macOS and Windows, killed during its tests and continued. The
+    [interactive session](../tests/cli/interactive/scenario.rs) runs it
+    on Linux and macOS with key approvals, Ctrl+C and `axio --continue`.
+    Both use the loopback Responses server.
+  - **Acceptance, pending.** Maintainers record two weeks of use, with
+    an issue filed for each defect. A live run within the
+    [spending cap](decisions.md#18--live-check-budget) supports it but
+    does not replace it.
 
 ### 08 · Providers and context
 
@@ -259,15 +263,17 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-All sixteen planned pull requests are merged. They brought
-the engine, tools, transport, session log, headless `axio ask`, the
-Responses provider, the interactive session, resume and fork,
-instruction files and compaction, the Messages provider, layered
-settings with project trust and the first usable scenario as a fixture,
-and retired the temporary `demo` command. The live run in number 7
-waits for the spending cap
-([decision 2](decisions.md#2--first-provider-and-live-testing)). Stage
-07 still needs the two weeks of use in its completion evidence.
+All sixteen planned pull requests are merged, completing Stage 07's
+implementation. They brought the engine, tools, transport, session log,
+headless `axio ask`, the Responses provider, the interactive session,
+resume and fork, instruction files and compaction, the Messages
+provider, layered settings with project trust and the first usable
+scenario as a fixture, and retired the temporary `demo` command.
+
+- **Live run.** The live run in number 7 has a
+  [cap](decisions.md#18--live-check-budget) and waits for a check that
+  can estimate and record its cost (number 23).
+- **Acceptance.** Stage 07's acceptance still needs the two weeks of use.
 
 | # | Merged as | Outcome |
 | ---: | --- | --- |
@@ -287,3 +293,32 @@ waits for the spending cap
 | 14 | [#39](https://github.com/axio-sh/axio/pull/39) | Layered settings with project trust |
 | 15 | [#40](https://github.com/axio-sh/axio/pull/40) | The Stage 07 task from start to finish as a fixture, with an interruption and a resume |
 | 16 | [#41](https://github.com/axio-sh/axio/pull/41) | The `demo` command removed; its scripted provider remains a regression fixture |
+
+### Ready for daily use
+
+The two weeks of use that complete Stage 07 need a session that
+behaves well after an interruption, trust that cannot drift and an easy
+way back into earlier work. These pull requests close the gaps the
+Stage 07 reviews found. Stage 08 runs alongside them where the
+work does not overlap.
+
+| # | Pull request | Outcome | After |
+| ---: | --- | --- | --- |
+| 17 | `fix(session): keep read state across a resume` | A continued or forked session can edit an unchanged file the model read before the interruption, and an edit to a file changed since still fails as stale | — |
+| 18 | `fix(config): ask again when trusted project settings change` | Trust covers the settings that were trusted; a trust record or data folder others can write is refused; a damaged record or interrupted write leaves the folder untrusted, never trusted by mistake | — |
+| 19 | `feat(interactive): choose a session to resume` | The interactive session lists this folder's sessions to continue; the no-model notice names every supported provider's key; Ctrl+C stops a streaming Messages reply cleanly | — |
+| 20 | `fix(process): end a killed run's commands` | On Unix, no command Axio started keeps running after Axio itself is killed, matching the job objects on Windows | 17 |
+
+### Stage 08 · Providers and context
+
+The first Stage 08 pull requests follow
+[decisions 18 and 19](decisions.md#18--live-check-budget). Later ones
+are refined when they start: reasoning levels, file mentions, skills and
+prompt templates, images, the context view and Gemini.
+
+| # | Pull request | Outcome | After |
+| ---: | --- | --- | --- |
+| 21 | `feat(provider): stream from Chat Completions endpoints` | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
+| 22 | `feat(provider): show usage and cost from a model registry` | Context windows and prices for known models. Usage and cost per turn and per session, in the terminal and in JSON events | 21 |
+| 23 | `test(live): check real providers within the spending cap` | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
+| 24 | `feat(context): compact automatically near the context limit` | Compaction starts before a request would exceed the model's context window | 22 |
