@@ -282,9 +282,14 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(request, stream, provider, &writer, &mut |progress| {
-                    compacting(&out, progress, &mut replies, &problem);
-                })?;
+                automatic.check(
+                    request,
+                    stream,
+                    provider,
+                    &writer,
+                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
+                    &mut |retry| retrying(&out, &name, retry),
+                )?;
                 provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
                     retrying(&out, &name, retry)
                 })?;
@@ -374,13 +379,14 @@ impl Worker {
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
         let name = self.provider.name().to_owned();
         let out = &self.tools.out;
+        let recorder = RefCell::new(&mut self.session);
         let compaction = compaction::compact(
             &self.branch.history,
             note,
             turn,
             &mut self.provider,
             &self.runtime,
-            &mut self.session,
+            &|| RefMut::map(recorder.borrow_mut(), |writer| &mut **writer),
             &mut |retry| retrying(out, &name, retry),
         );
         if let Some(used) = &compaction.used {

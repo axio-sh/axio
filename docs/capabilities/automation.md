@@ -284,7 +284,9 @@ permission modes keep working names until the first terminal release.
   `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`
   for `step.retrying`, and `tests/cli/compaction.rs`
   `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`
-  for `compaction.started` and `compaction.completed` · **Docs.**
+  for `compaction.started` and `compaction.completed`, and
+  `a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions`
+  for a compaction's `step.retrying` · **Docs.**
   [Event stream](../architecture.md#event-stream)
 
 ## AUT-009 · Machine-readable output for every command

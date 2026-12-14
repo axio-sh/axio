@@ -108,12 +108,13 @@ def usage(step, usd):
                      "cost": None if usd is None else {"usd": usd, "source": "estimate"}}}
 
 
-def retrying(status, sent, attempt=2):
+def retrying(status, sent, attempt=2, step=1, purpose="turn"):
     """An attempt Axio sends again: refused with `status`, or with no status
     when the connection failed, after it was `sent` or before."""
     reason = "network" if status is None else "rate_limit"
-    return {"line": {"type": "step.retrying", "step": 1, "attempt": attempt, "attempts": 4,
-                     "delay_ms": 0, "reason": reason, "status": status, "sent": sent}}
+    return {"line": {"type": "step.retrying", "step": step, "purpose": purpose,
+                     "attempt": attempt, "attempts": 4, "delay_ms": 0, "reason": reason,
+                     "status": status, "sent": sent}}
 
 
 def result(outcome="completed", stop=None, error=None, done=True):
@@ -493,6 +494,45 @@ class Check(Folder):
         self.assertEqual(code, 1)
         self.assertEqual(self.runs()[2]["cost_usd"], Decimal("0.015"))
 
+    def test_a_retried_summary_request_counts_with_its_compaction(self):
+        # A summary request dropped once, then answered: the dropped attempt
+        # at its worst case, the reply at its cost. A refused one is free.
+        retried = [retrying(None, True, step=2, purpose="compaction"),
+                   retrying(429, True, 3, step=2, purpose="compaction")]
+        started, *ended = compacting(2, 0.000072)
+        steps = [STARTED, usage(1, 0.00094), started, *retried, *ended, {"edit": True},
+                 usage(2, 0.000698), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "1",
+                                    steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.01571")))
+        self.assertIn("passed in 3 replies, counting 1 retried request at its worst case. "
+                      "Counted $0.0158.", out)
+        # Dropped, then failed for good: each attempt once, at its worst case.
+        started, *ended = compacting(2, outcome="failed", error="The provider failed.")
+        steps = [STARTED, usage(1, 0.001), started, retried[0], *ended, {"edit": True},
+                 usage(2, 0.001), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "1",
+                                    steps=steps)
+        self.assertEqual(code, 0, out + err)
+        run = self.runs()[1]
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.030")))
+        self.assertIn("counting 1 retried request at its worst case, with a failed compaction "
+                      "request counted at its worst case. Counted $0.0300.", out)
+        # A retried summary request counts toward the allowance, and the run
+        # stopped in its wait counts the request that may have followed.
+        steps = [STARTED, usage(1, 0.004), started, retried[0], {"sleep": 30}, *ended,
+                 usage(2, 0.001), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "0.01",
+                                    steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(2))
+        run = self.runs()[2]
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("stopped", Decimal("0.032")))
+        self.assertLessEqual(run["cost_usd"], run["worst_case_usd"])
+        self.assertIn("stopped once its requests cost $0.0180, past its allowance of $0.0100", out)
+
     def test_the_time_limit_stops_a_run(self):
         with mock.patch.object(live, "TIMEOUT", 0.3):
             code, out, err = self.check("--provider", "openai", *FIXTURE,
@@ -845,6 +885,23 @@ class EndToEnd(Folder):
         self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.016314")))
         self.assertIn("with a failed compaction request counted at its worst case", out)
         self.assertEqual(len(requests), 4)
+
+    def test_a_summary_request_dropped_after_it_was_sent_counts_at_its_worst_case(self):
+        # The summary request is read and its connection closed unanswered,
+        # so the provider may have billed it. Axio sends it again.
+        names = ("text", "edit-call", "answer")
+        replies = [fixture("axio-openai", "read-call"), DROP,
+                   *(fixture("axio-openai", name) for name in names)]
+        code, out, err, requests = self.run_compacting(replies, "--allowance", "1")
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        # The four replies, $0.002386 as above, and the dropped request at
+        # $0.014.
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.016386")))
+        self.assertIn("passed in 4 replies, counting 1 retried request at its worst case", out)
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(requests[1].partition("\r\n\r\n")[2],
+                         requests[2].partition("\r\n\r\n")[2])
 
     def test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance(self):
         replies = [fixture("axio-openai", name) for name in ("read-call", "text")]

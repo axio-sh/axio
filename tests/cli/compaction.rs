@@ -530,6 +530,58 @@ fn a_failed_compaction_still_sends_the_request_and_says_why() {
     requests(server, 3);
 }
 
+#[test]
+fn a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions() {
+    let workspace = Workspace::new();
+    notes(&workspace, 1_200);
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        super::retry::limited("0"),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let output = ask(
+        &workspace,
+        &server,
+        &["--json", "--model", "small-window-model", "Go"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    // The wait shows on stderr as a turn's request's would.
+    assert_eq!(
+        text(&output.stderr),
+        "Rate limited by openai (status 429) · retrying now (attempt 2 of 4)\n"
+    );
+    let events = events(&output);
+    // Its event comes within the compaction's and names its purpose.
+    let at = position(&events, "compaction.started");
+    assert_eq!(
+        events[at + 1],
+        json!({"type": "step.retrying", "step": 2, "purpose": "compaction", "attempt": 2,
+               "attempts": 4, "delay_ms": 0, "reason": "rate_limit", "status": 429,
+               "sent": true})
+    );
+    assert_eq!(events[at + 2]["type"], "step.usage");
+    assert_eq!(events[at + 2]["purpose"], "compaction");
+    assert_eq!(events[at + 3]["type"], "compaction.completed");
+    assert_eq!(events[at + 3]["outcome"], "compacted");
+    assert_eq!(of_type(&events, "step.retrying").len(), 1);
+    assert_eq!(result(&events)["outcome"], "completed");
+    // The same summary request went again, and the next request carried
+    // its summary.
+    let sent = requests(server, 4);
+    assert_eq!(sent[1], sent[2]);
+    assert!(sent[1].get("tools").is_none(), "{}", sent[1]);
+    let next = shown(&sent[3]);
+    assert!(next[1].1.starts_with("Summary of earlier work"), "{next:?}");
+    // The refused attempt recorded no usage.
+    let purposes: Vec<String> = session_log(&workspace)
+        .iter()
+        .filter(|record| record["kind"] == "usage")
+        .map(|record| record["body"]["purpose"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(purposes, ["turn", "compaction", "turn"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn interrupting_a_compaction_ends_the_run_and_the_session_continues() {

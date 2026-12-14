@@ -397,6 +397,8 @@ describes.
   501. A failed attempt reports no usage and Core sees
   only the attempt that succeeded, so the session log and the usage
   totals count the step once, and a retry never runs a tool again.
+  A [compaction](#instructions-and-compaction)'s summary request is
+  sent again by the same policy.
 
 The [tests](../crates/axio-runtime/src/provider/tests.rs) run a loopback
 server that replays the synthetic streams in small chunks. One runs the
@@ -1333,8 +1335,11 @@ compare the request's context use with the model's threshold, and
   so and does not compact on its own again, so it never repeats a
   compaction that cannot help. A failed summary request leaves the
   conversation as it was, and the request goes ahead without
-  compacting: it may still fit, and the turn keeps its work. Ctrl+C
-  during the summary request stops the turn as it would stop a reply;
+  compacting: it may still fit, and the turn keeps its work. A summary
+  request that is limited, overloaded or dropped is first sent again,
+  as any request is, and fails only once its attempts run out. Ctrl+C
+  during the summary request, or during a wait to send it again, stops
+  the turn as it would stop a reply;
   the log has the request's usage and no checkpoint, and the next turn
   compacts first if it is still over. A compaction the session cannot
   record stops the turn, as any record does.
@@ -1345,9 +1350,13 @@ compare the request's context use with the model's threshold, and
   nothing changed, with a line below it when the turn will not compact
   on its own again. `axio ask` writes the same lines to stderr, or with
   `--json` the `compaction.started` and `compaction.completed` events
-  ([below](#event-stream)). The summary request's usage counts toward
+  ([below](#event-stream)). A wait to send the summary request again
+  shows as a turn's request's does, as the footer's countdown, the
+  stderr line or a `step.retrying` event with `purpose` `compaction`
+  between those two. The summary request's usage counts toward
   the turn and the session in both, and toward a
-  [live check](#live-checks)'s allowance and record.
+  [live check](#live-checks)'s allowance and record, as does each
+  attempt sent again that may have been billed.
 
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
@@ -1370,9 +1379,11 @@ its provider, that one for another model changes nothing, that a
 project cannot set one, and that an endpoint's model compacts only
 with an override. A compaction that leaves the context over the
 threshold is not repeated, a failed summary request lets the request
-go ahead whole and says why, and, on Unix, Ctrl+C during the summary
-request stops the run without a checkpoint, after which the continued
-session compacts before its first request.
+go ahead whole and says why, a rate-limited summary request is sent
+again with its stderr line and its `step.retrying` event within the
+compaction's and its usage recorded once, and, on Unix, Ctrl+C during
+the summary request stops the run without a checkpoint, after which
+the continued session compacts before its first request.
 
 ## Settings and trust
 
@@ -1677,8 +1688,9 @@ are not built.
 again, the footer row that says `Working · Esc stops` names the wait
 instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
 of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
-the wait at once and the turn stops as any other. A compaction's request
-waits the same way.
+the wait at once and the turn stops as any other. A compaction's
+summary request waits the same way, whether `/compact` or the turn
+sent it.
 
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
@@ -1765,7 +1777,9 @@ and Ctrl+C twice. Against the loopback Messages server, Ctrl+C during a
 streamed reply stops the turn, closes the connection and records the
 stop, and the next prompt runs. Against the loopback Responses server,
 a rate limit's 30-second wait counts down in the footer, and Esc stops
-the turn without sending the request again. Against the loopback Responses server they check that
+the turn without sending the request again, both for a turn's request
+and for an automatic compaction's summary request, which records no
+checkpoint. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
@@ -1999,7 +2013,7 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
-| `step.retrying` | Before the provider waits to send the step's request again: `step`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
+| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
 | `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
 | `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
@@ -2199,7 +2213,8 @@ before it sends the next request, so when the check stops it, at most
 one more request is on its way. That includes an
 [automatic compaction](#instructions-and-compaction)'s summary request,
 whose `step.usage`, with purpose `compaction`, comes before the request
-it shortens and counts like any reply. A run therefore costs less than
+it shortens and counts like any reply, and whose attempts sent again
+count like any others. A run therefore costs less than
 A + 2W, for what it spent before the request that reached A, that
 request and the one after it, however many requests the turn sends or
 sends again. This holds while the check handles
@@ -2261,9 +2276,12 @@ unanswered, sent again and counted at W. With a task file long enough
 to pass the compaction threshold of the test catalogue's model, it
 compacts before its second request and the record counts the summary
 request; a failed summary request counts at W while the task goes on;
-and a summary that reaches the allowance stops the run. The fake `axio`
-also checks that a summary's usage counts once and that an interrupted
-compaction counts once. CI runs them on all three platforms after the workspace
+a summary request read and dropped unanswered is sent again and counted
+at W; and a summary that reaches the allowance stops the run. The fake
+`axio` also checks that a summary's usage counts once, that an
+interrupted compaction counts once, and that a summary request sent
+again counts at W with its compaction, whether that replies, fails or
+is stopped at the allowance. CI runs them on all three platforms after the workspace
 tests; the test killed by a signal runs on Unix only.
 
 ## Verification

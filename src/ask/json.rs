@@ -123,14 +123,16 @@ pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
     })
 }
 
-/// A request sent again after a wait: the attempt that comes next and the
-/// most there can be, why, the failed attempt's status, or null when no
-/// response came, and whether that attempt may have been sent, and so
-/// billed.
-pub(super) fn step_retrying(step: u32, retry: &Retry) -> Value {
+/// A request sent again after a wait: whether it is the step's own or an
+/// automatic compaction's summary request, as in `step.usage`, the attempt
+/// that comes next and the most there can be, why, the failed attempt's
+/// status, or null when no response came, and whether that attempt may
+/// have been sent, and so billed.
+pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry) -> Value {
     json!({
         "type": "step.retrying",
         "step": step,
+        "purpose": purpose,
         "attempt": retry.attempt,
         "attempts": retry.attempts,
         "delay_ms": u64::try_from(retry.delay.as_millis()).unwrap_or(u64::MAX),

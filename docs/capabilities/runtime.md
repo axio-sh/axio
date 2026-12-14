@@ -875,7 +875,8 @@ I/O thread carries it out. See the
   A request is sent at most four times with at most 120 s of waiting.
   `axio ask` writes each wait to stderr and, with `--json`, as a
   `step.retrying` event; the interactive session counts it down in the
-  footer. Ctrl+C, and Esc in the interactive session, ends a wait at
+  footer. A compaction's summary request is sent again the same way,
+  and its event's `purpose` is `compaction`. Ctrl+C, and Esc in the interactive session, ends a wait at
   once with the usual interrupted outcome. When the attempts or the
   window run out, the turn fails with the last failure's class and the
   number of attempts. Evidence: in
@@ -903,8 +904,12 @@ I/O thread carries it out. See the
   `when_the_attempts_run_out_the_failure_says_how_many`,
   `a_rejected_request_is_not_sent_again` and, on Unix,
   `ctrl_c_during_a_wait_ends_the_run_at_once`; in
-  `tests/cli/interactive.rs`,
-  `a_retry_wait_counts_down_and_escape_stops_the_turn` (3) ·
+  `tests/cli/compaction.rs`,
+  `a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions`;
+  in `tests/cli/interactive.rs`,
+  `a_retry_wait_counts_down_and_escape_stops_the_turn` and
+  `a_retry_wait_in_an_automatic_compaction_counts_down_and_escape_stops_the_turn`
+  (3) ·
   **Docs.** [Responses provider](../architecture.md#responses-provider),
   [Headless tasks](../architecture.md#headless-tasks)
 

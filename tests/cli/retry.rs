@@ -10,7 +10,7 @@ use super::{
     result, start, text,
 };
 
-fn limited(retry_after: &str) -> Reply {
+pub(super) fn limited(retry_after: &str) -> Reply {
     Reply::status(
         429,
         "application/json",
@@ -68,8 +68,9 @@ fn a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once() {
     );
     assert_eq!(
         events[2],
-        json!({"type": "step.retrying", "step": 1, "attempt": 2, "attempts": 4, "delay_ms": 0,
-               "reason": "rate_limit", "status": 429, "sent": true})
+        json!({"type": "step.retrying", "step": 1, "purpose": "turn", "attempt": 2,
+               "attempts": 4, "delay_ms": 0, "reason": "rate_limit", "status": 429,
+               "sent": true})
     );
     let result = result(&events);
     assert_eq!(result["outcome"], "completed");

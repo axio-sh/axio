@@ -1087,6 +1087,54 @@ fn a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_retry_wait_in_an_automatic_compaction_counts_down_and_escape_stops_the_turn() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let limited = Reply::status(
+        429,
+        "application/json",
+        r#"{"error":{"message":"synthetic","type":"requests","code":"rate_limit_exceeded"}}"#,
+    )
+    .header("retry-after", "30");
+    let server = Server::start(vec![Reply::stream(READ), limited]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    let vars = [
+        (MODEL, "small-window-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "Compacting automatically");
+    // The summary request's wait shows as a turn's request's would.
+    session.shows("Rate limited by openai · retrying in 30 s (attempt 2 of 4) · Esc stops");
+    session.shows("Rate limited by openai · retrying in 28 s (attempt 2 of 4)");
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    assert!(!session.contents().contains("Rate limited"));
+    session.shows("Did not compact the conversation");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    // The read and the summary request, which was not sent again.
+    for _ in 0..2 {
+        server.request();
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    let records = session_log(&workspace);
+    assert!(!records.iter().any(|record| record["kind"] == "compaction"));
+    let stopped = records
+        .iter()
+        .find(|record| record["kind"] == "interrupted")
+        .expect("the stopped turn is recorded");
+    assert_eq!(stopped["body"]["stop"], "cancelled");
+}
+
+#[test]
 fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
     let workspace = Workspace::new();
     workspace.put(

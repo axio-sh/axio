@@ -419,13 +419,16 @@ impl Run {
                     &mut self.provider,
                     &session,
                     &mut |progress| host.borrow_mut().compaction(progress),
+                    &mut |retry| {
+                        host.borrow_mut()
+                            .retrying(step, usage::COMPACTION, &name, retry);
+                    },
                 )?;
-                let mut notice = |retry: &Retry| host.borrow_mut().retrying(step, &name, retry);
                 self.provider.step(
                     &self.runtime,
                     &automatic.request(request),
                     stream,
-                    &mut notice,
+                    &mut |retry| host.borrow_mut().retrying(step, usage::TURN, &name, retry),
                 )?;
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
@@ -779,10 +782,10 @@ impl Host<'_> {
     }
 
     /// Reports that the step's request is sent again after a wait.
-    fn retrying(&mut self, step: u32, name: &str, retry: &Retry) {
+    fn retrying(&mut self, step: u32, purpose: &str, name: &str, retry: &Retry) {
         if self.json {
             let _ = self.replied();
-            let _ = self.out.line(&json::step_retrying(step, retry));
+            let _ = self.out.line(&json::step_retrying(step, purpose, retry));
         }
         stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
     }
