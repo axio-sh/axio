@@ -51,7 +51,8 @@ names, such as `AXIO_DIR`, may change before the first release.
   sessions, newest first, with when each was last active, its first
   prompt and its size in turns, and continues the one you choose.
   Sessions open in another Axio or written by a newer version are
-  marked and cannot be chosen.
+  marked and cannot be chosen
+  ([#44](https://github.com/axio-sh/axio/pull/44)).
 - `AGENTS.md` files from the repository and a personal instruction file
   go with every request, within size and link limits
   ([#36](https://github.com/axio-sh/axio/pull/36)).
@@ -73,7 +74,7 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 - Without a model, the interactive session named only `OPENAI_API_KEY`.
   It now says how to choose a model and names both providers' key
-  variables.
+  variables ([#44](https://github.com/axio-sh/axio/pull/44)).
 
 ### Removed
 
