@@ -11,8 +11,8 @@ use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use axio_term::{
-    Capabilities, Command, Control, Decoder, Drawn, ESCAPE_TIMEOUT, Event, Inline, Notice, Size,
-    Terminal, Transcript,
+    Capabilities, Command, Control, Decoder, Drawn, Event, Inline, Notice, Size, Terminal,
+    Transcript,
 };
 
 fn main() -> io::Result<()> {
@@ -42,8 +42,7 @@ pub fn run() -> io::Result<()> {
         inline.set_cursor(Some(view.cursor()));
         draw(&mut inline, &mut transcript, &mut out)?;
 
-        let timeout = decoder.is_waiting().then_some(ESCAPE_TIMEOUT);
-        match wait(timeout)? {
+        match wait(decoder.wait_for())? {
             Ready::Input => {
                 let count = stdin.read(&mut buffer)?;
                 if count == 0 {

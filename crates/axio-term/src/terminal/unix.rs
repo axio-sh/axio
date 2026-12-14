@@ -1,11 +1,20 @@
 //! Terminal modes through termios. Everything a signal handler touches
 //! is in statics written before the handlers can run, and the handlers
 //! call only async-signal-safe functions.
+//!
+//! A restore first claims the terminal, then writes the restore sequence
+//! and puts the settings back. A signal can arrive in between, on this
+//! thread or another. Its handler then restores again rather than assume
+//! the restore it interrupted will finish, since the signal's default
+//! action may end the process first. Writing the sequence and settings
+//! twice is harmless, and each sequence starts with CAN, which ends one
+//! that the other write cut short. If the terminal reads none of its
+//! output, the handler's write waits for it as the interrupted one did.
 
 use std::cell::UnsafeCell;
 use std::io;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 use libc::c_int;
 
@@ -29,8 +38,16 @@ const SIGNALS: [c_int; 5] = [
 
 /// A Terminal exists.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The terminal is in raw mode and must be restored.
-static ARMED: AtomicBool = AtomicBool::new(false);
+/// Whether the terminal is in raw mode, being restored or restored.
+static MODE: AtomicU8 = AtomicU8::new(COOKED);
+const COOKED: u8 = 0;
+/// In raw mode; the first restore claims it.
+const RAW: u8 = 1;
+/// A restore has claimed raw mode and not finished.
+const RESTORING: u8 = 2;
+/// The Terminal is leaving or a panic restored it, so a continue after a
+/// stop does not enter raw mode again.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 /// The kitty keyboard flags are pushed.
 static KEYBOARD: AtomicBool = AtomicBool::new(false);
 static RESUMED: AtomicBool = AtomicBool::new(false);
@@ -43,15 +60,15 @@ static HOST_OUTPUT_FLAGS: AtomicI32 = AtomicI32::new(0);
 static INSTALLED: [AtomicBool; SIGNALS.len()] = [const { AtomicBool::new(false) }; SIGNALS.len()];
 
 static ORIGINAL: Shared<libc::termios> = Shared::new();
-static RAW: Shared<libc::termios> = Shared::new();
+static RAW_SETTINGS: Shared<libc::termios> = Shared::new();
 static PREVIOUS: Shared<[libc::sigaction; SIGNALS.len()]> = Shared::new();
 
 /// A value set while no handler can read it, then read by handlers.
 struct Shared<T>(UnsafeCell<MaybeUninit<T>>);
 
-// SAFETY: values are written only while ARMED and the handlers' INSTALLED
-// flags are clear, and read only after those flags are set with release
-// ordering.
+// SAFETY: values are written only while MODE is COOKED and the handlers'
+// INSTALLED flags are clear, and read only after those flags are set with
+// release ordering.
 unsafe impl<T> Sync for Shared<T> {}
 
 impl<T: Copy> Shared<T> {
@@ -114,23 +131,25 @@ fn arm() -> io::Result<()> {
             check(libc::fcntl(OUTPUT, libc::F_GETFL))?,
         )
     };
-    // SAFETY: no handler is installed and ARMED is clear, so nothing reads
+    // SAFETY: no handler is installed and MODE is COOKED, so nothing reads
     // these yet.
     unsafe {
         ORIGINAL.set(original);
-        RAW.set(raw(original));
+        RAW_SETTINGS.set(raw(original));
     }
     INPUT_FLAGS.store(input_flags, Ordering::Relaxed);
     OUTPUT_FLAGS.store(output_flags, Ordering::Relaxed);
     KEYBOARD.store(false, Ordering::Relaxed);
     RESUMED.store(false, Ordering::Relaxed);
+    CLOSING.store(false, Ordering::Release);
     super::panic_hook(|| {
+        CLOSING.store(true, Ordering::Release);
         let _ = restore();
     });
     install();
-    ARMED.store(true, Ordering::Release);
-    // SAFETY: RAW was set above. TCSANOW keeps keys already typed.
-    check(unsafe { libc::tcsetattr(INPUT, libc::TCSANOW, &RAW.get()) })?;
+    MODE.store(RAW, Ordering::Release);
+    // SAFETY: RAW_SETTINGS was set above. TCSANOW keeps keys already typed.
+    check(unsafe { libc::tcsetattr(INPUT, libc::TCSANOW, &RAW_SETTINGS.get()) })?;
     write_all(super::ENTER)
 }
 
@@ -155,7 +174,7 @@ pub(crate) fn raw(mut termios: libc::termios) -> libc::termios {
 }
 
 pub(super) fn enable_keyboard(bytes: &[u8]) -> io::Result<()> {
-    if !ARMED.load(Ordering::Acquire) {
+    if MODE.load(Ordering::Acquire) != RAW {
         return Ok(());
     }
     // Set first, so a signal during the write still pops the flags.
@@ -182,7 +201,7 @@ pub(super) fn size() -> io::Result<Size> {
 
 pub(super) fn suspend() -> io::Result<bool> {
     let index = SIGNALS.len() - 1;
-    if !ARMED.load(Ordering::Acquire) || !INSTALLED[index].load(Ordering::Acquire) {
+    if MODE.load(Ordering::Acquire) != RAW || !INSTALLED[index].load(Ordering::Acquire) {
         return Ok(false);
     }
     // The handler restores, stops and re-enters.
@@ -197,6 +216,7 @@ pub(super) fn resumed() -> bool {
 
 /// Restores the terminal and removes the handlers.
 pub(super) fn leave() -> io::Result<()> {
+    CLOSING.store(true, Ordering::Release);
     let result = restore();
     uninstall();
     ACTIVE.store(false, Ordering::Release);
@@ -204,10 +224,12 @@ pub(super) fn leave() -> io::Result<()> {
 }
 
 /// Writes the restore sequence, then puts back the settings and
-/// descriptor flags, once. Async-signal-safe.
+/// descriptor flags: once, unless a signal interrupts it, when the
+/// handler does it again. Async-signal-safe.
 fn restore() -> io::Result<()> {
-    if !ARMED.swap(false, Ordering::AcqRel) {
-        return Ok(());
+    match MODE.compare_exchange(RAW, RESTORING, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) | Err(RESTORING) => {}
+        Err(_) => return Ok(()),
     }
     let bytes = if KEYBOARD.load(Ordering::Acquire) {
         RESTORE_KEYBOARD
@@ -215,7 +237,7 @@ fn restore() -> io::Result<()> {
         RESTORE
     };
     let written = write_all(bytes);
-    // SAFETY: ARMED was set, so ORIGINAL was too; tcsetattr and fcntl are
+    // SAFETY: MODE was RAW, so ORIGINAL was set; tcsetattr and fcntl are
     // async-signal-safe.
     let settings = check(unsafe { libc::tcsetattr(INPUT, libc::TCSANOW, &ORIGINAL.get()) });
     // SAFETY: fcntl on the standard descriptors is async-signal-safe.
@@ -225,16 +247,18 @@ fn restore() -> io::Result<()> {
         libc::fcntl(INPUT, libc::F_SETFL, INPUT_FLAGS.load(Ordering::Relaxed));
         libc::fcntl(OUTPUT, libc::F_SETFL, OUTPUT_FLAGS.load(Ordering::Relaxed));
     }
+    MODE.store(COOKED, Ordering::Release);
     written.and(settings.map(drop))
 }
 
 /// Enters raw mode again after the process continues. Async-signal-safe.
 fn reenter() {
-    if !ACTIVE.load(Ordering::Acquire) {
+    if !ACTIVE.load(Ordering::Acquire) || CLOSING.load(Ordering::Acquire) {
         return;
     }
-    ARMED.store(true, Ordering::Release);
-    // SAFETY: RAW was set on entry; these calls are async-signal-safe.
+    MODE.store(RAW, Ordering::Release);
+    // SAFETY: RAW_SETTINGS was set on entry; these calls are
+    // async-signal-safe.
     unsafe {
         libc::fcntl(
             INPUT,
@@ -246,7 +270,7 @@ fn reenter() {
             libc::F_SETFL,
             HOST_OUTPUT_FLAGS.load(Ordering::Relaxed),
         );
-        libc::tcsetattr(INPUT, libc::TCSANOW, &RAW.get());
+        libc::tcsetattr(INPUT, libc::TCSANOW, &RAW_SETTINGS.get());
     }
     let bytes = if KEYBOARD.load(Ordering::Acquire) {
         RESUME_KEYBOARD

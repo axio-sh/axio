@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 /// Set in the child's environment to run the program.
 const PROGRAM: &str = "AXIO_TEST_PROMPT";
+/// Set in the child's environment to run the blocked restore.
+const RESTORER: &str = "AXIO_TEST_RESTORE";
 /// Bounds every wait for something the program should already be doing.
 const WATCHDOG: Duration = Duration::from_secs(20);
 const COLS: u16 = 60;
@@ -37,6 +39,32 @@ fn program() {
     if std::env::var_os(PROGRAM).is_some() {
         prompt::run().unwrap();
     }
+}
+
+/// Not a test: enters raw mode, fills the terminal's output queue so the
+/// restore's first write waits for the test to read, says so on standard
+/// error and restores.
+#[test]
+#[ignore = "a helper that a test starts in a pseudo-terminal"]
+fn blocked_restore() {
+    if std::env::var_os(RESTORER).is_none() {
+        return;
+    }
+    let terminal = axio_term::Terminal::enter().unwrap();
+    let output = libc::STDOUT_FILENO;
+    // SAFETY: reads and sets the flags of standard output, a terminal,
+    // and writes from a valid buffer.
+    unsafe {
+        let flags = libc::fcntl(output, libc::F_GETFL);
+        libc::fcntl(output, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let fill = [b'x'; 1024];
+        while libc::write(output, fill.as_ptr().cast(), fill.len()) > 0 {}
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+        libc::fcntl(output, libc::F_SETFL, flags);
+    }
+    eprintln!("restoring");
+    terminal.restore().unwrap();
 }
 
 // ---- The terminal ---------------------------------------------------------
@@ -505,6 +533,80 @@ fn termination_signals_restore_the_terminal_and_end_the_process() {
             |status| status.signal() == Some(signal),
         );
     }
+}
+
+#[test]
+fn a_signal_while_the_terminal_restores_still_restores_it() {
+    let (master, slave) = open();
+    let before = summary(&settings(&slave));
+    let io = || Stdio::from(slave.try_clone().unwrap());
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "blocked_restore",
+            "--ignored",
+            "--nocapture",
+            "--quiet",
+        ])
+        .env(RESTORER, "1")
+        .env("TERM", "xterm-256color")
+        .env_remove("RUST_BACKTRACE")
+        .stdin(io())
+        .stdout(io())
+        .stderr(Stdio::piped());
+    // SAFETY: setpgid is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setpgid(0, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let mut session = Session {
+        master,
+        slave,
+        child,
+        screen: vt100::Parser::new(
+            NonZeroU16::new(ROWS).unwrap(),
+            NonZeroU16::new(COLS).unwrap(),
+            0,
+        ),
+        model: Model::new(Kind::Plain),
+        output: Vec::new(),
+        status: None,
+    };
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stderr), &mut line);
+        let _ = said.send(line);
+    });
+    let line = heard.recv_timeout(WATCHDOG).expect("the helper reports");
+    assert_eq!(line, "restoring\n");
+    // The restore has claimed the terminal and waits to write.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_ne!(summary(&settings(&session.slave)), before, "raw mode");
+    assert!(session.child.try_wait().unwrap().is_none());
+
+    session.signal(libc::SIGTERM);
+    // Read nothing for a while, so the restore that was under way cannot
+    // finish before the signal takes effect.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline && session.child.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = session.exit();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_eq!(
+        summary(&settings(&session.slave)),
+        before,
+        "terminal settings"
+    );
+    session.model.assert_restored();
 }
 
 #[test]

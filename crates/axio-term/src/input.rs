@@ -8,6 +8,14 @@
 //! host's queries come out as [`Reply`] events. Anything else, such as a
 //! mouse report, an unknown sequence or invalid UTF-8, is dropped whole
 //! and never becomes a key press.
+//!
+//! A paste whose end never arrives would hold every later byte,
+//! Ctrl+C included. A paste keeps at most 1 MiB, and Ctrl+C next to a
+//! pause of [`PASTE_TIMEOUT`], before or after it, ends an open paste:
+//! the text so far is the paste and Ctrl+C then counts as a key. Within
+//! a paste that keeps arriving, Ctrl+C is pasted text like any other
+//! control, so pasted bytes only become keys if the clipboard holds a
+//! Ctrl+C next to a stall in delivery.
 
 use std::fmt;
 use std::ops::BitOr;
@@ -170,6 +178,13 @@ const MAX_SEQUENCE: usize = 32;
 /// The end of a bracketed paste.
 const PASTE_END: &[u8] = b"\x1b[201~";
 
+/// Bytes of one paste that are kept.
+pub(crate) const PASTE_LIMIT: usize = 1 << 20;
+
+/// How long an open paste may go without input before it counts as
+/// stalled.
+pub const PASTE_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Decodes terminal input. See the [module](self) documentation.
 #[derive(Debug, Default)]
 pub struct Decoder {
@@ -180,6 +195,12 @@ pub struct Decoder {
     /// Whether the sequence outgrew `seq` and will be dropped.
     overflow: bool,
     paste: Vec<u8>,
+    /// Bytes of the paste's end marker seen so far, held back from it.
+    matched: usize,
+    /// The open paste went [`PASTE_TIMEOUT`] without input.
+    stalled: bool,
+    /// The open paste's latest byte was Ctrl+C, held back from it.
+    interrupted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -218,21 +239,93 @@ impl Decoder {
 
     /// Whether an unfinished sequence waits for more bytes. The host then
     /// calls [`timeout`](Self::timeout) once [`ESCAPE_TIMEOUT`] passes
-    /// with no input.
+    /// with no input. [`wait_for`](Self::wait_for) covers pastes too.
     pub fn is_waiting(&self) -> bool {
         !matches!(self.state, State::Ground | State::Paste)
     }
 
+    /// How long the host waits for more bytes before it calls
+    /// [`timeout`](Self::timeout), or None to wait for the next byte:
+    /// [`ESCAPE_TIMEOUT`] inside a sequence and [`PASTE_TIMEOUT`] inside a
+    /// paste that has not stalled.
+    pub fn wait_for(&self) -> Option<Duration> {
+        match self.state {
+            State::Ground => None,
+            State::Paste if self.stalled => None,
+            State::Paste => Some(PASTE_TIMEOUT),
+            _ => Some(ESCAPE_TIMEOUT),
+        }
+    }
+
     /// Ends an unfinished sequence after [`ESCAPE_TIMEOUT`]. A lone ESC
-    /// becomes the Esc key; anything longer is dropped. A paste keeps
-    /// waiting for its end.
+    /// becomes the Esc key; anything longer is dropped. After
+    /// [`PASTE_TIMEOUT`], a paste whose latest byte was Ctrl+C ends with
+    /// that key, and any other paste stalls: it keeps waiting for its end,
+    /// and Ctrl+C next ends it.
     pub fn timeout(&mut self, events: &mut Vec<Event>) {
         match self.state {
             State::Escape => events.push(Event::Key(Key::plain(KeyCode::Escape))),
-            State::Paste => return,
+            State::Paste if self.interrupted => return self.end_paste(true, events),
+            State::Paste => {
+                self.stalled = true;
+                return;
+            }
             _ => {}
         }
         self.reset();
+    }
+
+    /// Ends the open paste with what it holds, then Ctrl+C if `interrupt`.
+    fn end_paste(&mut self, interrupt: bool, events: &mut Vec<Event>) {
+        self.keep_held();
+        if !self.paste.is_empty() {
+            events.push(Event::Paste(paste_text(&self.paste)));
+        }
+        self.paste.clear();
+        self.stalled = false;
+        self.interrupted = false;
+        self.state = State::Ground;
+        if interrupt {
+            events.push(Event::Key(Key::ctrl('c')));
+        }
+    }
+
+    /// Adds the end marker's bytes held back so far to the paste.
+    fn keep_held(&mut self) {
+        let held = std::mem::take(&mut self.matched);
+        self.keep(&PASTE_END[..held]);
+    }
+
+    /// Adds bytes to the paste, up to its limit.
+    fn keep(&mut self, bytes: &[u8]) {
+        let room = PASTE_LIMIT.saturating_sub(self.paste.len());
+        self.paste
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    fn paste_byte(&mut self, byte: u8, events: &mut Vec<Event>) {
+        if byte == PASTE_END[self.matched] {
+            self.matched += 1;
+            if self.matched == PASTE_END.len() {
+                self.matched = 0;
+                self.end_paste(false, events);
+            }
+            return;
+        }
+        self.keep_held();
+        if byte == PASTE_END[0] {
+            self.matched = 1;
+        } else if byte == 0x03 {
+            if self.stalled {
+                return self.end_paste(true, events);
+            }
+            self.interrupted = true;
+            return;
+        } else {
+            self.keep(&[byte]);
+        }
+        self.stalled = false;
+        self.interrupted = false;
     }
 
     fn reset(&mut self) {
@@ -320,15 +413,7 @@ impl Decoder {
                     self.byte(byte, events);
                 }
             }
-            State::Paste => {
-                self.paste.push(byte);
-                if self.paste.ends_with(PASTE_END) {
-                    self.paste.truncate(self.paste.len() - PASTE_END.len());
-                    events.push(Event::Paste(paste_text(&self.paste)));
-                    self.paste.clear();
-                    self.state = State::Ground;
-                }
-            }
+            State::Paste => self.paste_byte(byte, events),
         }
     }
 
@@ -394,6 +479,9 @@ impl Decoder {
                 Some(200) => {
                     self.state = State::Paste;
                     self.paste.clear();
+                    self.matched = 0;
+                    self.stalled = false;
+                    self.interrupted = false;
                     return;
                 }
                 Some(27) => params
