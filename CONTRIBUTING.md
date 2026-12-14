@@ -139,6 +139,10 @@ tracked files have uncommitted changes, and fails if `HEAD` moves
 during the run. At the end it prints the build folder's size as a
 reminder to run `cargo clean` once the work is handed off.
 
+The script runs on macOS and Linux. It compares POSIX paths, so under
+Git Bash on Windows it refuses every build folder; on Windows, run the
+three commands above directly from the checkout.
+
 Local checks are fast feedback on one platform. GitHub Actions remains
 authoritative: it runs on Linux, macOS and Windows, checks privacy and
 catches leftover temporary files. CI runs for each pull request
