@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/controls.rs"]
+mod controls;
 #[path = "cli/endpoints.rs"]
 mod endpoints;
 #[cfg(unix)]

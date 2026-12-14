@@ -1760,7 +1760,16 @@ arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
 are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
-stdout ends the run quietly with exit code 1. Without `--json`, once
+stdout ends the run quietly with exit code 1. Text bound for a terminal
+on stdout, and every stderr line, first passes through the interactive
+session's [sanitiser](../crates/axio-term/src/sanitize.rs): control
+characters and escape sequences are removed, even when fragments split
+them, and bidirectional overrides are shown as escapes such as
+`<U+202E>`. Each message starts afresh, so a sequence one leaves open
+hides nothing of the next. Answer text redirected to a file or a pipe
+keeps the model's bytes, so `axio ask "…" > answer.md` saves what the
+model wrote. Stderr carries only messages for people, so it is cleaned
+wherever it goes. Without `--json`, once
 the turn ends, one stderr line before any failure sums the turn's
 [usage and cost](#model-registry-and-usage), as the interactive
 session shows them, such as `1,250 tokens in (730 cached, 490 written) ·
@@ -1806,7 +1815,10 @@ one stderr line, and none is run again.
 With `--json`, each stdout line is one JSON object with a `type`. The
 stream is experimental: fields may change until the protocol is
 declared stable, and `version` changes when they do. Decoders ignore
-fields and types they do not know. Once the run has set up its session
+fields and types they do not know. Strings keep every character, but
+DEL, C1 controls and bidirectional controls are written as `\u`
+escapes, as C0 controls are, so a line shown on a terminal cannot act
+on it or reorder it. Once the run has set up its session
 and I/O thread, the last line is always `result`, for completed, failed
 and interrupted runs alike, and the first is `turn.started` unless
 Ctrl+C came before the turn began. A run that ends earlier, at a usage
