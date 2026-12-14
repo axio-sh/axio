@@ -176,6 +176,9 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 const SCRIPT: &str = "AXIO_DEV_SCRIPT";
+const MODEL: &str = "AXIO_MODEL";
+const ENDPOINT: &str = "AXIO_OPENAI_ENDPOINT";
+const KEY_VARIABLE: &str = "OPENAI_API_KEY";
 
 /// `axio ask` in the workspace with the scripted provider, if any.
 fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> Command {
@@ -185,7 +188,11 @@ fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> C
         .args(args)
         .current_dir(workspace.work())
         .env("AXIO_DIR", workspace.data())
+        // A developer's own key, model or endpoint must never reach a test.
         .env_remove(SCRIPT)
+        .env_remove(MODEL)
+        .env_remove(ENDPOINT)
+        .env_remove(KEY_VARIABLE)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -777,4 +784,480 @@ fn ask_never_reads_a_terminal() {
     assert!(output.stdout.is_empty());
     assert!(text(&output.stderr).contains("prompt"));
     assert!(!workspace.data().exists());
+}
+
+/// The runtime's loopback server, which replays one recorded reply per
+/// connection. These tests use only part of it.
+#[allow(dead_code)]
+#[path = "../crates/axio-runtime/src/provider/tests/server.rs"]
+mod server;
+
+use server::{Reply, Server};
+
+const READ: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/read-call.sse");
+const EDIT: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/edit-call.sse");
+const ANSWER: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/answer.sse");
+const TEXT: &[u8] = include_bytes!("../crates/axio-openai/tests/fixtures/text.sse");
+
+/// A synthetic key. Tests check it reaches only the authorization header.
+const KEY: &str = "sk-synthetic-cli-test-0123456789";
+
+/// `axio ask` against the loopback server with a synthetic key. The model
+/// comes from `--model` or the variable, as each test chooses.
+fn responses_command(workspace: &Workspace, server: &Server, args: &[&str]) -> Command {
+    let mut command = ask_command(workspace, None, args);
+    command.env(KEY_VARIABLE, KEY).env(ENDPOINT, server.url());
+    command
+}
+
+fn ask_responses(workspace: &Workspace, server: &Server, args: &[&str]) -> Output {
+    start(&mut responses_command(workspace, server, args))
+        .wait_with_output()
+        .expect("wait for axio")
+}
+
+/// The request's head, lower-cased, and its JSON body.
+fn request_parts(request: &str) -> (String, Value) {
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    (
+        head.to_ascii_lowercase(),
+        serde_json::from_str(body).unwrap(),
+    )
+}
+
+/// Nothing the run wrote, to its output or its data folder, holds the key.
+fn assert_no_key(workspace: &Workspace, output: &Output) {
+    assert!(!text(&output.stdout).contains(KEY));
+    assert!(!text(&output.stderr).contains(KEY));
+    if let Ok(sessions) = fs::read_dir(workspace.data().join("sessions")) {
+        for entry in sessions {
+            let log = fs::read(entry.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&log).contains(KEY));
+        }
+    }
+}
+
+#[test]
+fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(EDIT),
+        Reply::stream(ANSWER),
+    ]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &[
+            "--model",
+            "fixture-model",
+            "--allow",
+            "edit_file",
+            "Change one to two",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(workspace.get("work/notes.txt"), "two\n");
+    assert_eq!(
+        text(&output.stdout),
+        "Editing notes.txt.\nnotes.txt now says two."
+    );
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    for step in 0..3 {
+        let (head, body) = request_parts(&server.request());
+        server.closed();
+        assert!(
+            head.starts_with("post /v1/responses http/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(head.matches(&KEY.to_ascii_lowercase()).count(), 1);
+        assert!(head.contains(&format!(
+            "\r\nauthorization: bearer {}",
+            KEY.to_ascii_lowercase()
+        )));
+        assert_eq!(body["model"], "fixture-model");
+        assert_eq!(body["input"][0]["content"], "Change one to two", "{body}");
+        // Each request carries what the turn has done so far.
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), [1, 4, 8][step], "{body}");
+    }
+    assert!(server.finish().is_empty());
+    assert_no_key(&workspace, &output);
+
+    // Without the rule, the same edit is refused and the file is kept.
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(EDIT),
+        Reply::stream(ANSWER),
+    ]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &["--model", "fixture-model", "Change one to two"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(workspace.get("work/notes.txt"), "one\n");
+    let error = text(&output.stderr);
+    assert_eq!(error.lines().count(), 1, "{error}");
+    assert!(
+        error.starts_with("Refused edit_file (call_edit): "),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_json_result_names_the_model_and_sums_its_usage() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(EDIT),
+        Reply::stream(ANSWER),
+    ]);
+    // The flag wins over the variable.
+    let output = start(
+        responses_command(
+            &workspace,
+            &server,
+            &[
+                "--json",
+                "--model=fixture-model",
+                "--allow",
+                "edit_file",
+                "Go",
+            ],
+        )
+        .env(MODEL, "other-model"),
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let completed = events(&output);
+    let result = result(&completed);
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["provider"], "openai");
+    assert_eq!(result["model"], "fixture-model");
+    assert_eq!(result["steps"], 3);
+    assert_eq!(result["text"], "notes.txt now says two.");
+    assert_eq!(
+        result["usage"],
+        serde_json::json!({
+            "input_tokens": 1250,
+            "output_tokens": 101,
+            "total_tokens": 1351,
+            "cached_tokens": 730,
+            "reasoning_tokens": 38,
+        })
+    );
+    for _ in 0..3 {
+        let (_, body) = request_parts(&server.request());
+        assert_eq!(body["model"], "fixture-model");
+        server.closed();
+    }
+    assert_no_key(&workspace, &output);
+
+    // The variable chooses the model when no flag does.
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let output = start(
+        responses_command(&workspace, &server, &["--json", "Say hello"])
+            .env(MODEL, "fixture-model"),
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let answered = events(&output);
+    let answer = &answered[answered.len() - 1];
+    assert_eq!(answer["type"], "result");
+    assert_eq!(answer["model"], "fixture-model");
+    assert_eq!(answer["text"], "Hello, world. 雪🌱");
+    assert_eq!(answer["usage"]["total_tokens"], 18);
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "fixture-model");
+}
+
+#[test]
+fn the_session_log_records_the_provider_turn() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        Reply::stream(EDIT),
+        Reply::stream(ANSWER),
+    ]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &[
+            "--json",
+            "--model",
+            "fixture-model",
+            "--allow",
+            "edit_file",
+            "Change one to two",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let events = events(&output);
+    let id = result(&events)["session"].as_str().unwrap().to_owned();
+    let log = workspace.get(&format!("data/sessions/{id}.jsonl"));
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[1]["kind"], "prompt");
+    assert_eq!(records[1]["body"]["text"], "Change one to two");
+    let items: Vec<String> = records
+        .iter()
+        .filter(|record| record["kind"] == "item")
+        .map(|record| {
+            let body = &record["body"];
+            match body["type"].as_str().unwrap() {
+                "tool_call" => format!("tool_call {}", body["name"].as_str().unwrap()),
+                "tool_result" => format!("tool_result {}", body["status"].as_str().unwrap()),
+                kind => kind.to_owned(),
+            }
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "reasoning",
+            "tool_call read_file",
+            "tool_result done",
+            "reasoning",
+            "message",
+            "tool_call edit_file",
+            "tool_result done",
+            "message",
+        ],
+        "{log}"
+    );
+    assert_eq!(records.last().unwrap()["kind"], "commit");
+    assert!(!log.contains(KEY));
+    // Requests of one session share a cache key: its id.
+    for _ in 0..3 {
+        let (_, body) = request_parts(&server.request());
+        assert_eq!(body["prompt_cache_key"], id.as_str());
+        server.closed();
+    }
+}
+
+#[test]
+fn ask_without_an_api_key_exits_2_before_reading_anything() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    for args in [
+        &["--model", "fixture-model", "sample-prompt"][..],
+        &["--json", "--model", "fixture-model", "sample-prompt"],
+        &["--model", "fixture-model"],
+    ] {
+        let output = start(responses_command(&workspace, &server, args).env_remove(KEY_VARIABLE))
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(error.contains(KEY_VARIABLE), "{error}");
+        assert!(!error.contains("sample-prompt"));
+    }
+    // A key that cannot be a header value is refused without echoing it.
+    let output = start(
+        responses_command(&workspace, &server, &["--model", "fixture-model", "Hi"])
+            .env(KEY_VARIABLE, "sk-synthetic with space"),
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = text(&output.stderr);
+    assert!(
+        error.contains(KEY_VARIABLE) && !error.contains("synthetic"),
+        "{error}"
+    );
+    assert!(!workspace.data().exists());
+    // No request was sent.
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn invalid_provider_settings_exit_2_and_name_the_setting() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    for (args, model, endpoint, named) in [
+        (&["--model", "", "Hi"][..], None, None, "--model"),
+        (&["--model", "two words", "Hi"], None, None, "--model"),
+        (&["Hi"], Some(""), None, MODEL),
+        (&["Hi"], Some("bad\u{7f}model"), None, MODEL),
+        (
+            &["--model", "fixture-model", "Hi"],
+            None,
+            Some("http://192.0.2.1/v1/responses"),
+            ENDPOINT,
+        ),
+        (
+            &["--model", "fixture-model", "Hi"],
+            None,
+            Some("not a url"),
+            ENDPOINT,
+        ),
+    ] {
+        let mut command = responses_command(&workspace, &server, args);
+        if let Some(model) = model {
+            command.env(MODEL, model);
+        }
+        if let Some(endpoint) = endpoint {
+            command.env(ENDPOINT, endpoint);
+        }
+        let output = start(&mut command).wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(error.contains(named), "{error}");
+        assert!(
+            !error.contains("two words") && !error.contains("192.0.2.1"),
+            "{error}"
+        );
+    }
+    let output = ask(&workspace, None, &["--model"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("--model"));
+    assert!(!workspace.data().exists());
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn provider_errors_are_reported_in_one_line_with_exit_code_1() {
+    let body = |kind: &str, code: &str| {
+        format!(r#"{{"error":{{"message":"synthetic {KEY}","type":"{kind}","code":"{code}"}}}}"#)
+    };
+    let cases = [
+        (
+            Reply::status(
+                401,
+                "application/json",
+                &body("invalid_request_error", "invalid_api_key"),
+            ),
+            ["401", KEY_VARIABLE],
+        ),
+        (
+            Reply::status(
+                429,
+                "application/json",
+                &body("requests", "rate_limit_exceeded"),
+            ),
+            ["429", "rate limit"],
+        ),
+        (
+            Reply::status(
+                500,
+                "application/json",
+                &body("server_error", "server_error"),
+            ),
+            ["500", "server"],
+        ),
+    ];
+    for (reply, expected) in cases {
+        let workspace = Workspace::new();
+        let server = Server::start(vec![reply]);
+        let output = ask_responses(
+            &workspace,
+            &server,
+            &["--model", "fixture-model", "sample-prompt"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert_eq!(error.lines().count(), 1, "{error}");
+        for word in expected {
+            assert!(error.contains(word), "{error}");
+        }
+        assert!(
+            !error.contains("synthetic") && !error.contains("sample-prompt"),
+            "{error}"
+        );
+        assert_no_key(&workspace, &output);
+        let (head, _) = request_parts(&server.request());
+        assert!(head.contains(&KEY.to_ascii_lowercase()));
+    }
+
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::status(
+        429,
+        "application/json",
+        &body("requests", "rate_limit_exceeded"),
+    )]);
+    let output = ask_responses(
+        &workspace,
+        &server,
+        &["--json", "--model", "fixture-model", "sample-prompt"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let events = events(&output);
+    let result = result(&events);
+    assert_eq!(result["outcome"], "failed");
+    assert_eq!(result["stop"], "provider");
+    assert_eq!(result["exit_code"], 1);
+    assert_eq!(result["model"], "fixture-model");
+    assert_eq!(result["usage"], Value::Null);
+    let message = result["error"].as_str().unwrap();
+    assert!(message.contains("429"), "{message}");
+    assert_eq!(text(&output.stderr), format!("{message}\n"));
+    assert_no_key(&workspace, &output);
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_a_streaming_reply_exits_130_with_a_result() {
+    use std::io::{BufRead, BufReader, Read};
+
+    // Stall after the first text delta, until the client goes away.
+    let second = TEXT
+        .windows(6)
+        .position(|window| window == b", wor\"")
+        .unwrap();
+    let stall = TEXT[..second]
+        .windows(6)
+        .rposition(|window| window == b"event:")
+        .unwrap();
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT).stall_after(stall)]);
+    let mut child = Interrupt(Some(start(&mut responses_command(
+        &workspace,
+        &server,
+        &["--json", "--model", "fixture-model", "Say hello"],
+    ))));
+    server.request();
+    match server.next() {
+        server::Event::Prefix => {}
+        event => panic!("expected the stalled prefix, got {event:?}"),
+    }
+    // Interrupt once the first delta is out. If it never comes, the
+    // server's bound closes the connection and the run ends.
+    let mut stdout = BufReader::new(child.0.as_mut().unwrap().stdout.take().unwrap());
+    let mut lines = String::new();
+    while !lines.contains("\"item.delta\"") {
+        let read = stdout.read_line(&mut lines).unwrap();
+        assert!(read > 0, "the run ended before the first delta: {lines}");
+    }
+    child.signal();
+    stdout.read_to_string(&mut lines).unwrap();
+    let output = child.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(text(&output.stderr), "Interrupted.\n");
+    let events: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = result(&events);
+    assert_eq!(result["outcome"], "interrupted");
+    assert_eq!(result["stop"], "cancelled");
+    assert_eq!(result["exit_code"], 130);
+    assert_eq!(result["model"], "fixture-model");
+    assert_eq!(result["text"], "Hello");
+    // The connection is closed rather than read to its end.
+    server.closed();
+    assert_no_key(&workspace, &output);
 }
