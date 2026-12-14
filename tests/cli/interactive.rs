@@ -843,3 +843,51 @@ fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
     let records = session_log(&workspace);
     assert!(records.iter().all(|record| record["kind"] != "compaction"));
 }
+
+#[test]
+fn a_scripted_summary_replaces_the_older_items_with_its_ledger() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    workspace.put(
+        "compact.json",
+        r###"{"replies": [
+            [{"tool_call": {"id": "read", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+            [{"text": "It says one."}],
+            [{"text": "## Goal\nRead the notes.\n\n## Ledger\n- notes.txt holds one line"}],
+            [{"text": "Still one."}]
+        ]}"###,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("compact.json")));
+    session.type_until(b"Read the notes\r", "It says one.");
+    session.idle();
+    session.type_until(b"/compact\r", "Compacted 2 items");
+    session.idle();
+    session.type_until(b"And now?\r", "Still one.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let checkpoint = records
+        .iter()
+        .find(|record| record["kind"] == "compaction")
+        .expect("a compaction record");
+    let summary = checkpoint["body"]["summary"].as_str().unwrap();
+    assert!(summary.contains("## Goal\nRead the notes."), "{summary}");
+    assert!(
+        summary.contains("## Next steps\nNone recorded."),
+        "{summary}"
+    );
+    assert!(
+        summary.ends_with("## Ledger\n- notes.txt holds one line\n"),
+        "{summary}"
+    );
+    // The answer is kept as it was; the call and its result are behind
+    // the boundary.
+    let boundary = checkpoint["body"]["boundary"].as_u64().unwrap() as usize;
+    assert_eq!(records[boundary]["body"]["text"], "It says one.");
+    assert!(
+        records[..boundary]
+            .iter()
+            .any(|record| record["body"]["type"] == "tool_result")
+    );
+}

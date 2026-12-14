@@ -629,7 +629,8 @@ Compaction content and the model's view of history are shared with
   `compaction_keeps_every_prompt_and_final_answer_verbatim`,
   `ledger_entries_carry_forward_across_compactions` and
   `a_summary_has_the_documented_sections`; `tests/cli/interactive.rs`
-  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` ·
+  `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`
+  and `a_scripted_summary_replaces_the_older_items_with_its_ledger` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-033 · Compact on request

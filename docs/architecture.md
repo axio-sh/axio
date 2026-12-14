@@ -818,8 +818,10 @@ and Ctrl+C twice. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
-and that the log gains one checkpoint. They also check that `/compact`
-before the first turn and during one changes nothing. After each exit they compare the terminal's settings
+and that the log gains one checkpoint. With scripted replies, they
+check that the script's summary is recorded in its sections with its
+ledger, and that `/compact` before the first turn and during one
+changes nothing. After each exit they compare the terminal's settings
 and modes with those before launch, and they read the session log. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
