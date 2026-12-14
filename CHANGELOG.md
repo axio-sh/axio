@@ -101,6 +101,18 @@ names, such as `AXIO_DIR`, may change before the first release.
   evaluation build apart from development checkouts, with its own
   `AXIO_DIR`, to use Axio on real work
   ([#57](https://github.com/axio-sh/axio/pull/57)).
+- `s` on a command's approval approves it for the rest of the
+  interactive session: each command of the line that no rule decides,
+  exactly as written, listed before you choose. Session rules stay in
+  memory, never beat a deny or ask rule, and a new or resumed session
+  starts with none. Edits are still approved one at a time. `/permissions`
+  lists every rule that applies and where it comes from, and the
+  project rules left off and why, without sending anything to the
+  model ([#60](https://github.com/axio-sh/axio/pull/60)).
+- A command line that starts with `cd` into a folder inside the
+  workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
+  the commands after it are judged as usual
+  ([#60](https://github.com/axio-sh/axio/pull/60)).
 
 ### Removed
 
