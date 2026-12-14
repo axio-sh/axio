@@ -10,6 +10,7 @@ use axio_runtime::settings::Entry;
 use axio_runtime::usage::{Spent, Usage};
 use serde_json::{Value, json};
 
+use crate::compaction::{Report, Uncompacted};
 use crate::context;
 
 /// The stream's version, in its first event and in the result.
@@ -143,6 +144,36 @@ pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
         "purpose": spent.purpose,
         "usage": usage(spent.usage),
         "cost": cost(spent.cost),
+    })
+}
+
+/// How an automatic compaction ended. `items` is how many it replaced,
+/// `after` the estimated context use after it, and `over` whether that is
+/// still over the threshold, so the turn compacts automatically no more.
+pub(super) fn compaction(report: &Report) -> Value {
+    let (outcome, reason, error) = match (&report.result, &report.unrecorded) {
+        (_, Some(problem)) => (
+            "failed",
+            None,
+            Some(format!("Could not record the session: {problem}.")),
+        ),
+        (Ok(_), None) => ("compacted", None, None),
+        (Err(Uncompacted::Nothing), None) => ("unchanged", Some("nothing"), None),
+        (Err(Uncompacted::Larger), None) => ("unchanged", Some("larger"), None),
+        (Err(Uncompacted::Failed(error)), None) => ("failed", None, Some(error.clone())),
+        (Err(Uncompacted::Stopped), None) => ("interrupted", None, None),
+    };
+    json!({
+        "type": "compaction.completed",
+        "step": report.step,
+        "automatic": true,
+        "outcome": outcome,
+        "reason": reason,
+        "items": report.result.as_ref().map_or(0, |dropped| *dropped),
+        "before": report.before,
+        "after": report.after,
+        "over": report.over(),
+        "error": error,
     })
 }
 

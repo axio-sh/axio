@@ -7,7 +7,7 @@
 //! keeps the newest entries within a budget, and replaces everything else
 //! with one summary. It never separates a tool call from its result.
 
-use crate::Item;
+use crate::{Item, Tool};
 
 /// One entry of the conversation before a turn's prompt.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,21 +22,117 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// The bytes of content a request sends for the entry.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Entry::Prompt(text) | Entry::Summary(text) => text.len(),
+            Entry::Item(item) => item_bytes(item),
+        }
+    }
+
     /// A rough token count: one token for every four bytes of content.
     pub fn tokens(&self) -> u64 {
-        let bytes = match self {
-            Entry::Prompt(text) | Entry::Summary(text) => text.len(),
-            Entry::Item(Item::Message { text } | Item::Reasoning { text }) => text.len(),
-            Entry::Item(Item::ToolCall {
-                call_id,
-                name,
-                arguments,
-            }) => call_id.len() + name.len() + arguments.len(),
-            Entry::Item(Item::ToolResult {
-                call_id, output, ..
-            }) => call_id.len() + output.len(),
+        (self.bytes() as u64).div_ceil(4)
+    }
+}
+
+fn item_bytes(item: &Item) -> usize {
+    match item {
+        Item::Message { text } | Item::Reasoning { text } => text.len(),
+        Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => call_id.len() + name.len() + arguments.len(),
+        Item::ToolResult {
+            call_id, output, ..
+        } => call_id.len() + output.len(),
+    }
+}
+
+/// How many tokens the next request of a turn carries: the latest count a
+/// provider reported, plus a conservative estimate for what was appended
+/// since. A host keeps one for a turn's requests, to decide before each
+/// one whether to compact first.
+///
+/// A reply's input and output cover the request it answered and the items
+/// it wrote, so after a reported count only the tool results that follow
+/// are estimated. A reply that reports nothing leaves its own items to the
+/// estimate too.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Measure {
+    /// Tokens of the request up to the turn's item at `from`.
+    counted: u64,
+    from: usize,
+    /// Whether a reported count covers the reply's own items from `from`,
+    /// so only results after it need estimating.
+    replied: bool,
+}
+
+/// Bytes per token of [`Measure::estimate`].
+const ESTIMATE_BYTES: u64 = 3;
+
+impl Measure {
+    /// A conservative token count for `bytes` of text that no provider has
+    /// counted: one token for every three bytes, rounded up. Every token
+    /// covers at least one byte, so no text has more tokens than bytes and
+    /// the estimate is at most three times too low, for text as dense as
+    /// one byte a token. Prose and code in Latin scripts take three to four
+    /// bytes a token, so for them it is about right or at most a third too
+    /// high.
+    pub fn estimate(bytes: usize) -> u64 {
+        (bytes as u64).div_ceil(ESTIMATE_BYTES)
+    }
+
+    /// Starts at `tokens` for a request that carries the turn's first
+    /// `items` items.
+    pub fn new(tokens: u64, items: usize) -> Measure {
+        Measure {
+            counted: tokens,
+            from: items,
+            replied: false,
+        }
+    }
+
+    /// The estimate of a whole request, before any provider counted it:
+    /// its instructions, tool declarations, conversation and prompt,
+    /// followed by the turn's first `items` items, which `entries` holds.
+    pub fn estimated(
+        instructions: &str,
+        tools: &[Tool],
+        entries: &[Entry],
+        prompt: &str,
+        items: usize,
+    ) -> Measure {
+        let declared: usize = tools.iter().map(Tool::bytes).sum();
+        let conversation: usize = entries.iter().map(Entry::bytes).sum();
+        let bytes = instructions.len() + declared + conversation + prompt.len();
+        Measure::new(Measure::estimate(bytes), items)
+    }
+
+    /// The tokens of a request that carries the turn's `items`.
+    pub fn tokens(&self, items: &[Item]) -> u64 {
+        let since = items.get(self.from..).unwrap_or_default();
+        let estimated: u64 = since
+            .iter()
+            .filter(|item| !self.replied || item.kind() == crate::Kind::ToolResult)
+            .map(|item| Measure::estimate(item_bytes(item)))
+            .sum();
+        self.counted.saturating_add(estimated)
+    }
+
+    /// Takes account of the reply to a request that carried the turn's
+    /// `items`. `reported` is the reply's input and output tokens as its
+    /// provider reported them, or `None` when it reported none.
+    pub fn replied(&mut self, items: &[Item], reported: Option<u64>) {
+        *self = match reported {
+            Some(tokens) => Measure {
+                counted: tokens,
+                from: items.len(),
+                replied: true,
+            },
+            None => Measure::new(self.tokens(items), items.len()),
         };
-        (bytes as u64).div_ceil(4)
     }
 }
 
