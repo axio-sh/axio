@@ -165,9 +165,15 @@ GitHub Actions checks formatting, lint and tests on hosted runners and
 is authoritative for merging. Lint and test commands must include
 `--workspace` so the engine’s tests run alongside the root CLI tests.
 Run [local checks](#local-checks) for fast feedback before pushing.
-Keep benchmarks and release builds on hosted runners. For behaviour changes,
-show the failing regression on the draft before pushing its fix. The CI
-workflow reads repository contents and requires no provider credentials.
+Keep benchmarks and release builds on hosted runners. The CI workflow
+reads repository contents and requires no provider credentials.
+
+Behaviour changes are test-driven. Write the regression test first, run
+it against the unchanged code and see it fail, then make it pass. Show
+that evidence under "How to verify" in the PR description: the test's
+name, the command and the failing result before the fix. The regression
+test stays in the final change. CI then runs once, on the finished
+change, so a PR needs no failing draft run.
 
 Verification is [tiered](docs/decisions.md#4--verification-weight).
 Routine CI runs for every change. The

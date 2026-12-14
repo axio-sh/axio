@@ -4,7 +4,7 @@
 
 ## How to verify
 
-<!-- Give a command or example and the expected result. List checks run, results and gaps. -->
+<!-- Give a command or example and the expected result. List checks run, results and gaps. For a behaviour change, name the regression test and show it failing before the fix. -->
 
 ## Risks
 
