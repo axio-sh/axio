@@ -2356,7 +2356,7 @@ impl Session {
         let draft = self.control.editor().text();
         if !draft.is_empty() {
             text.push('\n');
-            text.push_str(&draft);
+            text.push_str(draft);
         }
         self.control.editor_mut().set_text(&text);
     }
