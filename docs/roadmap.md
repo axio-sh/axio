@@ -417,7 +417,7 @@ cleanup. External change detection and attachment compaction remain open.
 
 The [first terminal changes](https://github.com/axio-sh/axio/pull/82)
 cover menu layout, model focus, cursor restoration, prose width and
-session commands. The complete replay matrix and hosted input latency
+session commands. The complete replay matrix and streaming input latency
 measurements remain open.
 
 Keep normal scrollback, copyable code and readable diffs. Maintain the
@@ -463,8 +463,10 @@ plain output and the machine interface predictable.
 
 The manual rehearsal can measure first frame and idle echo on Linux
 and macOS. Static editors skip unchanged layout and menu searches.
-Terminal layout now lives separately from event handling. Hosted results
-and process-wide idle wakeups still need verification.
+Terminal layout now lives separately from event handling. The [hosted rehearsal](performance.md#ledger)
+met the idle echo target on both Unix hosts. Repeat the macOS first
+frame measurement with the phase breakdown to investigate its high p95.
+Process-wide idle wakeups still need verification.
 
 Use the [performance targets](performance.md) on hosted shipping builds.
 Record editable launch and resume, first-submit feedback, streaming key

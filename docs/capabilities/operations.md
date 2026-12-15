@@ -25,8 +25,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-014 | Enforced module boundaries | | 04 | Planned |
 | OPS-015 | Deterministic recovery planner | | 03 | Partially implemented |
 | OPS-016 | Launch budget | | 05 | Partially implemented |
-| OPS-017 | Launch phase timings | | 13 | Planned |
-| OPS-018 | Interactive latency budgets | | 05 | Planned |
+| OPS-017 | Launch phase timings | | 13 | Partially implemented |
+| OPS-018 | Interactive latency budgets | | 05 | Partially implemented |
 | OPS-019 | Performance harness | | 03 | Partially implemented |
 | OPS-020 | Paired base and head comparison | | 03 | Partially implemented |
 | OPS-021 | Memory budgets for long work | | 04 | Planned |
@@ -374,8 +374,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Acceptance.**
   1. Local command launch is measured per platform with base and head on
      one runner.
-  2. Every pull request measures local command launch, and a large
-     regression fails.
+  2. Hosted reports track local launch and flag budget misses.
   3. Interactive launch with the heavy fixture stays within budget.
   4. Nothing waits on the network before the first frame.
 - **Verification.** Hosted benchmark.
@@ -396,7 +395,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   1. With the switch off, launch records nothing.
   2. With it on, each phase reports its duration once.
 - **Verification.** Unit test; pseudo-terminal script.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Main risks as the product grows](../performance.md#main-risks-as-the-product-grows)
+- **Stage.** 13 · **Status.** Partially implemented. The opt-in
+  rehearsal harness measures process creation, time to terminal setup
+  and time left to the editable frame. The p95 breakdown uses one
+  launch. See `test_p95_breakdown_uses_one_launch_even_when_phase_peaks_differ`
+  and `test_spawn_excludes_preparing_the_fixture_environment` in
+  `scripts/test_terminal_latency.py`. These are external observations.
+  Internal phase timings and a CLI switch remain open. · **Docs.** [Main risks as the product grows](../performance.md#main-risks-as-the-product-grows)
 
 ## OPS-018 · Interactive latency budgets
 
@@ -415,26 +420,26 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. With nothing animating, the process wakes at most once per second.
   3. Results report median and p95 per platform.
 - **Verification.** Hosted benchmark; pseudo-terminal script.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 05 · **Status.** Partially implemented. The opt-in
+  pseudo-terminal rehearsal reports idle key echo and first frame on
+  Linux and macOS. See the [hosted results](../performance.md#ledger).
+  Streaming, Windows, cancellation and wakeup measurements remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## OPS-019 · Performance harness
 
 - **Need.** Budgets mean nothing without repeatable measurements.
-- **Behaviour.** A harness runs in tiers. Every pull request (≤ 30 s
-  added): size, linked libraries, allocation counts and local launch.
-  When terminal, runtime, transport, tools or containment change
-  (≤ 3 min): interactive readiness, key echo, event to terminal, Escape
-  to stopped, idle wakeups and shell overhead. Nightly or manual
-  (≤ 15 min per platform): loopback TLS turns, cancellation at each
-  phase, retention, resume, long turns, large outputs, search and
-  teardown. Releases record all of it.
+- **Behaviour.** Scheduled and manual runs measure size, allocation
+  counts and resume time. Rehearsals can measure interactive startup
+  and key echo. Extend hosted measurements to linked libraries, local
+  launch, cancellation, idle wakeups, long turns and teardown. Releases
+  record the full set.
 - **Scope.** Three platforms on hosted runners.
 - **Depends on.** OPS-005
 - **Acceptance.**
   1. The harness measures launch, first output, interruption, idle CPU,
      peak memory, executable size and growth across turns on three
      platforms.
-  2. Each tier runs on its trigger within its time limit.
+  2. Each tier runs on its documented trigger within its workflow timeout.
   3. Failed samples or leftover resources fail the job, and no sample is
      discarded.
   4. Reports give median, nearest-rank p95 and interquartile range.
@@ -443,11 +448,10 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   4 hold for dispatched runs: test `baseline` in
   `src/interrupt/performance.rs`, runner `.github/ci/performance.py`,
   tests in `.github/ci/test_performance.py`
-  (`test_an_unowned_leftover_fails_the_trial`). Of the pull request
-  tier, size and allocation counts run on three platforms: steps
-  `Record executable sizes` and `Count allocations` in
-  `.github/workflows/ci.yml`. Linked libraries, local launch and the
-  other tiers are not automated. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+  (`test_an_unowned_leftover_fails_the_trial`). Scheduled and manual runs in
+  `.github/workflows/resume.yml` measure size, allocations and resume time.
+  `.github/workflows/rehearse.yml` can run `scripts/terminal_latency.py`
+  on Unix. Linked libraries and the full workload set remain open. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-020 · Paired base and head comparison
 

@@ -32,6 +32,7 @@ ROWS, COLS = 30, 80
 # Starting targets from the performance guide, in milliseconds. They guide
 # work; they are not gates.
 TARGETS = dict(first_frame=20, echo=8)
+PHASES = ("spawn", "setup_wait", "remaining_frame")
 QUIET = 0.1
 # A printable character absent from the fresh scripted editor and status row.
 PROBE = b"^"
@@ -76,14 +77,17 @@ class Terminal:
         work = home / "work"
         work.mkdir(mode=0o700)
         (home / "tmp").mkdir(mode=0o700)
+        env = environment(home)
         self.master, slave = os.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             os.set_blocking(self.master, False)
+            self.entered = None
             self.start = time.perf_counter()
             self.child = subprocess.Popen(
                 [str(binary)], stdin=slave, stdout=slave, stderr=slave, cwd=work,
-                env=environment(home), start_new_session=True, close_fds=True)
+                env=env, start_new_session=True, close_fds=True)
+            self.spawned = time.perf_counter()
         except BaseException:
             os.close(self.master)
             raise
@@ -109,6 +113,8 @@ class Terminal:
             if not chunk:
                 raise RuntimeError("the session exited")
             self.data += chunk
+            if self.entered is None and b"\x1b[?2004h" in self.data:
+                self.entered = now
             queries = len(DEVICE_ATTRIBUTES.findall(self.data))
             if queries > self.answered:
                 self.write(b"\x1b[?62;22c" * (queries - self.answered))
@@ -136,7 +142,7 @@ class Terminal:
                 select.select([], [self.master], [], 0.01)
 
     def first_frame(self):
-        ready = self.read(lambda data: b"\x1b[?2004h" in data and "AskAxio" in visible(data)
+        ready = self.read(lambda data: self.entered is not None and "AskAxio" in visible(data)
                           and framed(data))
         if ready is None:
             raise TimeoutError("no editable prompt before the timeout")
@@ -204,13 +210,17 @@ def measure(binary, launches, keys, timeout):
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError(f"not an executable file: {binary}")
     require_platform()
-    result = dict(first_frame=[], echo=[])
+    result = {name: [] for name in ("first_frame", "echo", *PHASES)}
     for _ in range(launches):
         home = Path(tempfile.mkdtemp(prefix="axio-latency-")).resolve()
         try:
             terminal = Terminal(binary, home, timeout)
             try:
                 result["first_frame"].append(terminal.first_frame())
+                result["spawn"].append(terminal.spawned - terminal.start)
+                result["setup_wait"].append(terminal.entered - terminal.spawned)
+                result["remaining_frame"].append(result["first_frame"][-1] -
+                                                 (terminal.entered - terminal.start))
                 for _ in range(keys):
                     result["echo"].append(terminal.echo())
                 terminal.finish()
@@ -226,6 +236,14 @@ def summary(values):
     ordered = sorted(values)
     rank = lambda p: round(ordered[math.ceil(p * len(ordered)) - 1] * 1000, 3)
     return dict(count=len(ordered), median=rank(0.5), p95=rank(0.95), max=rank(1))
+
+
+def p95_launch(result):
+    """Keep phases paired. Their individual p95 values can come from different launches."""
+    frames = result["first_frame"]
+    index = sorted(range(len(frames)), key=frames.__getitem__)[math.ceil(0.95 * len(frames)) - 1]
+    phases = " ".join(f"{name}={round(result[name][index] * 1000, 3)}" for name in PHASES)
+    return f"launch={index + 1} {phases} ms"
 
 
 def misses(result):
@@ -250,6 +268,7 @@ def main():
     result = measure(args.binary, args.launches, args.keys, args.timeout)
     for name, values in result.items():
         print(name, " ".join(f"{k}={v}" for k, v in summary(values).items()), "ms")
+    print("first_frame_p95", p95_launch(result))
     for miss in misses(result):
         print("above target:", miss)
 
