@@ -158,11 +158,14 @@ pub(super) enum Update {
         failed: bool,
     },
     /// The turn ended. `failure` says why, when it failed, and `usage`
-    /// what its replies used and cost.
+    /// what its replies used and cost, with only what is known.
+    /// `details` is the latest turn's usage, the session's and the
+    /// context use, saying what is unknown, for `/usage`.
     Ended {
         outcome: Result<(), Stop>,
         failure: Option<String>,
         usage: Option<String>,
+        details: Option<String>,
     },
     /// A prompt was not sent. `message` is why, or `None` when the user
     /// stopped it. The draft is `prompt`.
@@ -330,7 +333,7 @@ impl Worker {
         ]
         .concat();
         for job in jobs {
-            let (outcome, failure, usage) = match job {
+            let (outcome, failure, usage, details) = match job {
                 Job::Prompt {
                     prompt,
                     reads,
@@ -356,7 +359,8 @@ impl Worker {
                 },
                 Job::Compact { note, turn } => {
                     let (outcome, failure) = self.compact(&note, turn);
-                    (outcome, failure, None)
+                    let details = crate::usage::details(None, &self.spent, None);
+                    (outcome, failure, None, Some(details))
                 }
                 Job::Branch(index) => {
                     let result = self
@@ -394,6 +398,7 @@ impl Worker {
                 outcome,
                 failure,
                 usage,
+                details,
             });
         }
         let failure = self
@@ -480,7 +485,12 @@ impl Worker {
         attached: Vec<Attached>,
         turn: Turn,
         declared: &[Tool],
-    ) -> (Result<(), Stop>, Option<String>, Option<String>) {
+    ) -> (
+        Result<(), Stop>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
         let recorded = reasoning::record(
             &self.provider,
             &mut self.session,
@@ -491,6 +501,7 @@ impl Worker {
             return (
                 Err(stop),
                 Some(format!("Could not record the session: {error}.")),
+                None,
                 None,
             );
         }
@@ -504,6 +515,7 @@ impl Worker {
                 return (
                     Err(stop),
                     Some(format!("Could not record the session: {error}.")),
+                    None,
                     None,
                 );
             }
@@ -635,12 +647,13 @@ impl Worker {
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
         spent.merge(&replies);
-        let line = crate::usage::line(&replies, spent, used.as_ref());
+        let line = crate::usage::brief(&replies, spent, used.as_ref());
+        let details = crate::usage::details(Some(&replies), spent, used.as_ref());
         tools.send(Update::Meter(super::status::Status {
             context: used,
             cost: spent.cost(),
         }));
-        (result.outcome, failure, line)
+        (result.outcome, failure, line, Some(details))
     }
 
     /// Goes back to just before the prompt at `index` of the active branch.

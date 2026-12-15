@@ -25,6 +25,56 @@ pub(crate) fn line(turn: &Totals, session: &Totals, context: Option<&Context>) -
     Some(line)
 }
 
+/// A turn's line in the interactive transcript, with only what is
+/// known: a cost or window that is not known is left out rather than
+/// shown as unknown, and never as zero. `None` when no reply reported
+/// usage. [`details`] says what is unknown.
+pub(crate) fn brief(turn: &Totals, session: &Totals, context: Option<&Context>) -> Option<String> {
+    let mut parts = vec![tokens(turn)?];
+    if let Some(spent) = turn.cost() {
+        parts.push(cost(Some(spent)));
+    }
+    if session.replies > turn.replies
+        && let Some(spent) = session.cost()
+    {
+        parts.push(format!("session {}", cost(Some(spent))));
+    }
+    if let Some(context) = context {
+        parts.push(context.brief());
+    }
+    Some(parts.join(" · "))
+}
+
+/// The latest turn's usage, the session's and the context use, one per
+/// line, saying what is unknown. `turn` is `None` after a job that was
+/// no turn, such as a compaction.
+pub(crate) fn details(
+    turn: Option<&Totals>,
+    session: &Totals,
+    context: Option<&Context>,
+) -> String {
+    let mut lines: Vec<String> = turn
+        .map(|turn| format!("Turn: {}", summary(turn)))
+        .into_iter()
+        .collect();
+    lines.push(format!("Session: {}", summary(session)));
+    lines.push(match context {
+        Some(context) => format!("Context: {}", context.amount()),
+        None => "Context: not measured".into(),
+    });
+    lines.join("\n")
+}
+
+fn summary(totals: &Totals) -> String {
+    let replies = match totals.replies {
+        0 => return "no replies".into(),
+        1 => "1 reply".to_owned(),
+        count => format!("{} replies", grouped(count)),
+    };
+    let tokens = tokens(totals).unwrap_or_else(|| "usage not reported".into());
+    format!("{tokens} · {} · {replies}", cost(totals.cost()))
+}
+
 /// A session's usage and cost in all, for the exit line.
 pub(crate) fn total(session: &Totals) -> Option<String> {
     Some(format!(
@@ -148,5 +198,97 @@ mod tests {
         );
         assert_eq!(line(&Totals::default(), &session, None), None);
         assert_eq!(total(&Totals::default()), None);
+    }
+
+    fn context(tokens: u64, window: Option<u64>, estimated: bool) -> Context {
+        Context {
+            tokens,
+            window,
+            estimated,
+        }
+    }
+
+    #[test]
+    fn a_brief_line_shows_only_what_is_known() {
+        let priced = reply((830, 49), Some(420), None, Some(1_616_000_000));
+        let unpriced = reply((12, 6), None, None, None);
+        let used = context(529, Some(2000), false);
+        assert_eq!(
+            brief(&priced, &priced, Some(&used)).unwrap(),
+            "830 tokens in (420 cached) · 49 out · ~$0.0016 · context 529 of 2,000 tokens (26%)"
+        );
+        let mut session = priced;
+        session.merge(&unpriced);
+        // Neither the turn's nor the session's cost is known, and the
+        // window is not: none of them reads as unknown or as zero.
+        let line = brief(&unpriced, &session, Some(&context(18, None, false))).unwrap();
+        assert_eq!(line, "12 tokens in · 6 out · context 18 tokens");
+        let estimated = context(310, Some(1000), true);
+        assert_eq!(
+            brief(&unpriced, &unpriced, Some(&estimated)).unwrap(),
+            "12 tokens in · 6 out · context ~310 of 1,000 tokens (31%)"
+        );
+        assert_eq!(
+            brief(&unpriced, &unpriced, Some(&context(310, None, true))).unwrap(),
+            "12 tokens in · 6 out · context ~310 tokens"
+        );
+        let mut later = priced;
+        later.merge(&priced);
+        assert_eq!(
+            brief(&priced, &later, None).unwrap(),
+            "830 tokens in (420 cached) · 49 out · ~$0.0016 · session ~$0.0032"
+        );
+        assert_eq!(brief(&Totals::default(), &session, Some(&used)), None);
+    }
+
+    #[test]
+    fn details_say_honestly_what_is_unknown() {
+        let priced = reply((830, 49), Some(420), None, Some(1_616_000_000));
+        let unpriced = reply((12, 6), None, None, None);
+        let mut session = priced;
+        session.merge(&unpriced);
+        assert_eq!(
+            details(Some(&unpriced), &session, Some(&context(18, None, false))),
+            "Turn: 12 tokens in · 6 out · cost unknown · 1 reply\n\
+             Session: 842 tokens in (420 cached) · 55 out · cost unknown · 2 replies\n\
+             Context: 18 tokens (window unknown)"
+        );
+        assert_eq!(
+            details(
+                Some(&priced),
+                &priced,
+                Some(&context(529, Some(2000), true))
+            ),
+            "Turn: 830 tokens in (420 cached) · 49 out · ~$0.0016 · 1 reply\n\
+             Session: 830 tokens in (420 cached) · 49 out · ~$0.0016 · 1 reply\n\
+             Context: ~529 of 2,000 tokens (26%, estimated)"
+        );
+        // A turn that failed before any reply, and a compaction, which is
+        // no turn of its own.
+        assert_eq!(
+            details(Some(&Totals::default()), &priced, None),
+            "Turn: no replies\n\
+             Session: 830 tokens in (420 cached) · 49 out · ~$0.0016 · 1 reply\n\
+             Context: not measured"
+        );
+        assert_eq!(
+            details(None, &Totals::default(), None),
+            "Session: no replies\nContext: not measured"
+        );
+        let silent = {
+            let mut totals = Totals::default();
+            totals.add(&Spent {
+                purpose: TURN.into(),
+                provider: "test".into(),
+                model: "m".into(),
+                usage: None,
+                cost: None,
+            });
+            totals
+        };
+        assert_eq!(
+            details(None, &silent, None),
+            "Session: usage not reported · cost unknown · 1 reply\nContext: not measured"
+        );
     }
 }
