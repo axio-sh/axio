@@ -50,13 +50,14 @@ names, such as `AXIO_DIR`, may change before the first release.
   matches, and skips a folder such a rule covers whole
   ([#63](https://github.com/axio-sh/axio/pull/63)).
 - `search_files` searches file contents for literal text or a regular
-  expression without running a command, in the files `find_files`
-  would list or one named file. It can list matching lines with
+  expression without running a command, using the same walker as
+  `find_files` or searching one named file. It can list matching lines with
   context, only file names or counts, pages with `limit` and `offset`,
   and cuts long lines around the match. Binary files are skipped and
   counted. It runs without approval, as a read does. A `read_file` or
-  `search_files` deny rule keeps a file out of every result and count,
-  and a `read_file` ask rule keeps its lines unread. Regular
+  `search_files` deny rule excludes files from matches and match totals.
+  Axio reports how many files and folders it withheld. A `read_file`
+  ask rule keeps the matching files unread. Regular
   expressions use `regex-lite`, which adds about 50 KB
   ([#65](https://github.com/axio-sh/axio/pull/65)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the

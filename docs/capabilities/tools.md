@@ -395,8 +395,9 @@ the target architecture.
   text, with path and glob filters, case options, context lines and
   match limits. It can return matches, file names or counts. Ignore files
   are respected. A file that a `read_file` or `search_files` deny rule
-  covers is not searched, counted or named. A deny rule for one search
-  tool does not affect the other.
+  covers is never searched or included in match totals. The summary
+  reports how many files and folders were withheld without listing
+  their names. A deny rule for one search tool does not affect the other.
 - **Scope.** Text files inside the readable roots. Runs off the I/O
   thread and stops on cancellation.
 - **Depends on.** RUN-018, SEC-004, TOOL-011
@@ -409,7 +410,7 @@ the target architecture.
   4. Binary files are skipped and counted.
   5. With a `read_file` or `search_files` deny rule for `secret/**`, no
      content search shows a line of a file under `secret/`, names the
-     file or counts it. A `search_files` deny rule leaves what
+     file or counts it as a match. A `search_files` deny rule leaves what
      `find_files` lists unchanged.
 - **Verification.** Unit test; hosted benchmark
 - **Stage.** 04 · **Status.** Implemented, without the hosted
