@@ -7,6 +7,7 @@ use axio_core::Turn;
 mod ask;
 mod auth;
 mod compaction;
+mod config;
 mod context;
 mod doctor;
 mod help;
@@ -47,6 +48,8 @@ Commands:
   providers         Show whether each provider is ready, and its models
   models            List the models Axio knows, with prices and windows
   doctor            Check folders, settings, the default model and keys
+  config            Show the settings that apply here and where each
+                    comes from
   sessions          List sessions; sessions export writes one as Markdown
   help              Show a command's help, as axio COMMAND --help does
   -h, --help        Show this help
@@ -108,6 +111,7 @@ fn main() -> ExitCode {
             .into();
         }
         Some("doctor") => return doctor::main(args).into(),
+        Some("config") => return config::main(args).into(),
         Some("sessions") => {
             let args: Vec<OsString> = args.collect();
             let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
