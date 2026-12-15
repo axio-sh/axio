@@ -22,18 +22,18 @@ const CHAT_ANSWER: &[u8] =
 const CHAT_TEXT: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
 
 /// A notes file whose read is about `lines` × 19 bytes of tool output.
-fn notes(workspace: &Workspace, lines: usize) {
+pub(super) fn notes(workspace: &Workspace, lines: usize) {
     workspace.put(
         "work/notes.txt",
         &format!("one\n{}", "filler line\n".repeat(lines)),
     );
 }
 
-fn user_settings(workspace: &Workspace, settings: Value) {
+pub(super) fn user_settings(workspace: &Workspace, settings: Value) {
     workspace.put("data/user-settings.json", &settings.to_string());
 }
 
-fn run(command: &mut Command) -> Output {
+pub(super) fn run(command: &mut Command) -> Output {
     start(command).wait_with_output().unwrap()
 }
 
@@ -42,14 +42,14 @@ fn ask(workspace: &Workspace, server: &Server, args: &[&str]) -> Output {
     run(responses_command(workspace, server, args).env(MODELS, super::usage::catalogue()))
 }
 
-fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(super) fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events
         .iter()
         .filter(|event| event["type"] == kind)
         .collect()
 }
 
-fn position(events: &[Value], kind: &str) -> usize {
+pub(super) fn position(events: &[Value], kind: &str) -> usize {
     events
         .iter()
         .position(|event| event["type"] == kind)
@@ -58,7 +58,7 @@ fn position(events: &[Value], kind: &str) -> usize {
 
 /// The `count` requests the server received, as JSON bodies, after
 /// which it must have received no other.
-fn requests(server: Server, count: usize) -> Vec<Value> {
+pub(super) fn requests(server: Server, count: usize) -> Vec<Value> {
     let requests = (0..count)
         .map(|_| {
             let body = request_parts(&server.request()).1;
@@ -71,7 +71,7 @@ fn requests(server: Server, count: usize) -> Vec<Value> {
 }
 
 /// The roles or types and the text of a Responses request's input.
-fn shown(request: &Value) -> Vec<(String, String)> {
+pub(super) fn shown(request: &Value) -> Vec<(String, String)> {
     request["input"]
         .as_array()
         .unwrap()
@@ -84,7 +84,7 @@ fn shown(request: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn session_log(workspace: &Workspace) -> Vec<Value> {
+pub(super) fn session_log(workspace: &Workspace) -> Vec<Value> {
     let dir = workspace.data().join("sessions");
     let mut logs = std::fs::read_dir(dir)
         .unwrap()

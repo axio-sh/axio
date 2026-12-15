@@ -188,6 +188,20 @@ names, such as `AXIO_DIR`, may change before the first release.
   other settings but rewriting the formatting. Use `/model ID` to
   switch directly or `axio --model ID` to choose at launch
   ([#70](https://github.com/axio-sh/axio/pull/70)).
+- If the provider rejects a request as too long before returning
+  output, Axio tries to compact older work and resend the request
+  once per turn. It keeps completed tool results. If there is no
+  older work to summarise or the retry still overflows, the turn
+  stops. Compaction events now name the trigger, and
+  `step.retrying` reports `context_length`
+  ([#71](https://github.com/axio-sh/axio/pull/71)).
+- The usage line shows how much context the latest reply used, such
+  as `context 529 of 2,000 tokens (26%)`. It marks estimates and
+  unknown windows. `axio ask --json` includes `context` in turn
+  `step.usage` events and the result. Set `context_windows` for
+  models at a configured endpoint to show their sizes in `/model`
+  and enable automatic compaction. Explicit `compaction.thresholds`
+  still take precedence ([#71](https://github.com/axio-sh/axio/pull/71)).
 - A running command shows its latest five lines below its row and how
   long it has run, such as `Running cargo test · 12 s`, and folds the
   lines away when it succeeds. Searches count their seconds too.
@@ -197,7 +211,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   `axio ask` reports each call on stderr in the same words, such as
   `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
   of a failed command's output below it. JSON events are unchanged
-  ([#72](https://github.com/axio-sh/axio/pull/72)).
+  ([#74](https://github.com/axio-sh/axio/pull/74)).
 
 ### Removed
 

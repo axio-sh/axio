@@ -27,7 +27,7 @@ use axio_runtime::{Cancel, Runtime};
 use super::Message;
 use super::permissions::Approved;
 use super::wording::{self, Call, Shade};
-use crate::compaction::{self, Automatic, Progress, Uncompacted};
+use crate::compaction::{self, Automatic, Hooks, Progress, Trigger, Uncompacted};
 use crate::provider::Provider;
 use crate::{ask, context, reasoning};
 
@@ -334,17 +334,19 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(
+                automatic.step(
                     request,
                     stream,
                     provider,
                     &writer,
-                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
-                    &mut |retry| retrying(&out, &name, retry),
+                    &mut Hooks {
+                        progress: &mut |progress| {
+                            compacting(&out, progress, &mut replies, &problem);
+                        },
+                        retry: &mut |retry| retrying(&out, &name, retry),
+                        summary_retry: &mut |retry| retrying(&out, &name, retry),
+                    },
                 )?;
-                provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
-                    retrying(&out, &name, retry)
-                })?;
                 let reply = provider.spent(usage::TURN);
                 automatic.replied(request.items, reply.as_ref());
                 if let Some(reply) = reply {
@@ -385,6 +387,10 @@ impl Worker {
         // The next turn continues from what the log holds, with what the
         // turn compacted.
         *context = Some(automatic.tokens(&result.items));
+        // The script has no model, so no context to fill.
+        let used = (provider.model().is_some())
+            .then(|| automatic.context(&result.items, provider.window()));
+        let overflow = automatic.failure().map(str::to_owned);
         let synced = match automatic.into_compacted() {
             Some((history, synced)) => {
                 branch.history = history;
@@ -403,10 +409,12 @@ impl Worker {
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
+            (None, Err(Stop::Provider)) if overflow.is_some() => overflow,
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
         spent.merge(&replies);
-        (result.outcome, failure, crate::usage::line(&replies, spent))
+        let line = crate::usage::line(&replies, spent, used.as_ref());
+        (result.outcome, failure, line)
     }
 
     /// Goes back to just before the prompt at `index` of the active branch.
@@ -513,12 +521,21 @@ fn compacting(
 ) {
     let update = match progress {
         Progress::Started {
-            tokens, threshold, ..
-        } => Update::Compacting(format!(
-            "Compacting automatically: ~{} tokens, over the threshold of {}",
-            context::grouped(tokens),
-            context::grouped(threshold)
-        )),
+            tokens,
+            threshold,
+            trigger,
+            ..
+        } => Update::Compacting(match (trigger, threshold) {
+            (Trigger::Threshold, Some(threshold)) => format!(
+                "Compacting automatically: ~{} tokens, over the threshold of {}",
+                context::grouped(tokens),
+                context::grouped(threshold)
+            ),
+            _ => format!(
+                "Compacting automatically: the request was too long for the model at ~{} tokens",
+                context::grouped(tokens)
+            ),
+        }),
         Progress::Ended(report) => {
             if let Some(used) = &report.used {
                 replies.add(used);

@@ -10,6 +10,8 @@ use serde_json::Value;
 
 #[path = "cli/compaction.rs"]
 mod compaction;
+#[path = "cli/context_use.rs"]
+mod context_use;
 #[path = "cli/controls.rs"]
 mod controls;
 #[path = "cli/endpoints.rs"]
@@ -21,6 +23,8 @@ mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/overflow.rs"]
+mod overflow;
 #[path = "cli/reasoning.rs"]
 mod reasoning;
 #[path = "cli/resume.rs"]
@@ -1202,7 +1206,8 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
     assert_eq!(
         text(&output.stderr),
         "Read notes.txt\nEdited notes.txt +1 −1\n\
-         1,250 tokens in (730 cached) · 101 out · cost unknown\n"
+         1,250 tokens in (730 cached) · 101 out · cost unknown · context 529 tokens (window \
+         unknown)\n"
     );
     for step in 0..3 {
         let (head, body) = request_parts(&server.request());
@@ -1248,7 +1253,10 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
         lines[1].starts_with("Refused edit_file (call_edit): "),
         "{error}"
     );
-    assert!(lines[2].ends_with(" · cost unknown"), "{error}");
+    assert!(
+        lines[2].ends_with(" · cost unknown · context 529 tokens (window unknown)"),
+        "{error}"
+    );
 }
 
 #[test]
