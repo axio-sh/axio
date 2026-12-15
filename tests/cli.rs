@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/auth.rs"]
+mod auth;
 #[path = "cli/background.rs"]
 mod background;
 #[path = "cli/compaction.rs"]

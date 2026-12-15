@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use axio_core::Turn;
 
 mod ask;
+mod auth;
 mod compaction;
 mod context;
 mod doctor;
@@ -12,6 +13,7 @@ mod models;
 mod provider;
 mod reasoning;
 mod redact;
+mod saved;
 mod session;
 mod sessions;
 mod settings;
@@ -24,6 +26,7 @@ Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help 
        axio models [--json] [WORD...] | axio doctor [--json]
        axio sessions [--search TEXT] [--limit N] [--json]
        axio sessions export (ID | --latest) [--full] [--output FILE]
+       axio auth set PROVIDER [--stdin] | axio auth list | axio auth remove PROVIDER
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
@@ -107,6 +110,16 @@ SESSION chooses the session to record into, for axio and axio ask:
     --full         Add each call's arguments and output
     -o, --output FILE
                    Write a new file instead; an existing one is kept
+  auth set PROVIDER
+                   Save an API key for openai or anthropic. Type it at
+                   the hidden prompt, which waits 5 minutes; a key is
+                   never an argument
+    --stdin        Read the key from a pipe instead, up to 4096 bytes
+  auth list        Show whether each provider's key is available, and
+                   whether it comes from its variable or was saved,
+                   never the key itself
+  auth remove PROVIDER
+                   Delete the saved key for PROVIDER
   -h, --help       Show this help
   -V, --version    Print the version, and the commit of a stamped build
 
@@ -135,6 +148,7 @@ fn main() -> ExitCode {
     match first.as_deref().and_then(|arg| arg.to_str()) {
         Some("ask") => return ask::main(args, false).into(),
         Some("-p" | "--print") => return ask::main(args, true).into(),
+        Some("auth") => return auth::main(args).into(),
         Some("models") => return models::main(args).into(),
         Some("doctor") => return doctor::main(args).into(),
         Some("sessions") => return sessions::main(args).into(),
