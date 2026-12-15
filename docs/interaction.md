@@ -170,6 +170,8 @@ if you close the picker without selecting a model.
 Enter on a ready model applies it to the next request in this session.
 Ctrl+S also saves the default. Neither sends a request. `/model ID`
 takes an exact id, `provider:id`, or an unambiguous part of an id.
+Before a colon the provider name must match exactly. For example,
+`openai:ft:example` selects the OpenAI id `ft:example`.
 
 ## Showing work
 
@@ -337,7 +339,9 @@ model when the id can be copied safely into a shell command. A wrapper
 needs to preserve the executable name for Axio to recognise it.
 
 **Branching.** `/branch` lists your earlier messages. Choosing one
-starts a branch just before it, with the message ready to revise. The
+asks Axio to start a branch just before it. Once the branch is saved,
+the message appears ready to revise. If saving fails, your current
+history and draft stay in place and you can retry. The
 old branch stays resumable. Files change only if you also choose to
 restore them, under the undo rules.
 

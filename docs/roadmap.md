@@ -384,6 +384,11 @@ remains open. It never establishes readiness for public distribution.
 
 ### 45 · Preserve intent
 
+The [first changes](https://github.com/axio-sh/axio/pull/81) cover
+workspace confirmation, provider names, paste and file completion,
+command preparation, branch confirmation and resume hints. Index
+refresh, attachment compaction and automation outcomes remain open.
+
 - Bind resume to the recorded workspace (SES-015). Check before repair,
   settlement or execution. Exercise two projects with identical file
   names, a moved folder, explicit IDs, prefixes and log paths. Provide

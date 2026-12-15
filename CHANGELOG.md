@@ -6,6 +6,26 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
+### Breaking
+
+- Axio refuses an unknown provider in `NAME:ID`. For an OpenAI id
+  containing a colon, use `openai:ft:…` in place of `ft:…`
+  ([#81](https://github.com/axio-sh/axio/pull/81)).
+- `axio ask --session ID` exits 2 for a session from another folder.
+  Run it in the original folder or confirm the change interactively
+  with `axio --session ID` ([#81](https://github.com/axio-sh/axio/pull/81)).
+
+### Fixed
+
+- File completion keeps large pastes intact. Quote paths with spaces
+  and Unicode as in `@"my notes/café.md":2-3`
+  ([#81](https://github.com/axio-sh/axio/pull/81)).
+- Esc during command preparation prevents launch. A failed branch
+  leaves the current history intact, and activity details stay in
+  their session. Resume hints keep recognised launcher names and
+  shell-safe temporary model ids
+  ([#81](https://github.com/axio-sh/axio/pull/81)).
+
 ## 0.1.0-alpha.1 (unreleased candidate)
 
 This is the first candidate in a new version series. It does not
