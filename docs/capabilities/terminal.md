@@ -494,7 +494,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   statement 3 holds for it. The interactive session acts on its
   commands: Esc stops a running command's process tree and the turn goes
   on, a second Esc within 1 s stops the turn, and Ctrl+C stops the turn
-  and its command. Statement 2 holds with that 1 s window. For
+  and its command. Esc reaches a command from the moment its row shows,
+  so Esc or a stopped turn during its preparation keeps it from
+  starting. Statement 2 holds with that 1 s window. For
   statement 1, Ctrl+C during a streamed Messages reply stops the turn,
   closes the connection and leaves a ready editor whose next prompt
   runs, but the 100 ms budget is not measured and there are no delegated
@@ -503,6 +505,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   (`ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on`,
   `escape_stops_a_running_command_and_the_turn_goes_on`,
   `an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),
+  `src/interactive/worker/tests.rs`
+  (`escape_while_a_command_is_prepared_stops_it_before_it_starts`,
+  `a_command_stopped_by_the_turn_before_launch_never_starts`,
+  `escape_while_a_command_runs_stops_it_and_says_the_user_did`),
   `crates/axio-term/src/control/tests.rs`
   (`ctrl_c_stops_work_clears_the_draft_and_exits_on_a_second_press`,
   `escape_backs_out_one_layer`, `ctrl_d_exits_only_with_an_empty_draft`,
