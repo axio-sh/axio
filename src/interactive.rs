@@ -1424,6 +1424,7 @@ impl Session {
                 &self.settings.endpoints(),
                 &provider::key_variable,
                 &provider::is_set,
+                &provider::has_saved_key,
             )
         });
         let rows = match rows {

@@ -2,7 +2,7 @@
 //! bundled registry for the built-in providers, then those the user's
 //! endpoints list, each with what is known of its window, prices and
 //! reasoning levels and whether its key is missing. `axio models` lists
-//! the same rows. Nothing here reads a key or makes a request.
+//! the same rows. The caller checks credential availability offline.
 
 use axio_runtime::models::Model;
 use axio_runtime::reasoning::Level;
@@ -62,6 +62,7 @@ pub(crate) fn rows(
     endpoints: &[Endpoint],
     key_variable: &dyn Fn(&str) -> Option<&'static str>,
     set: &dyn Fn(&str) -> bool,
+    saved: &dyn Fn(&str) -> bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for endpoint in endpoints {
@@ -127,7 +128,7 @@ pub(crate) fn rows(
         let key_set = key.is_none_or(set)
             || *available
                 .entry(&model.provider)
-                .or_insert_with(|| crate::provider::has_saved_key(&model.provider));
+                .or_insert_with(|| saved(&model.provider));
         rows.push(Row {
             spec: format!("{}:{}", model.provider, model.id),
             provider: model.provider.clone(),

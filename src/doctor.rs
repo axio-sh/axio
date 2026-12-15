@@ -2,7 +2,7 @@
 //! catalogue, the settings files, the project's trust, the default model
 //! and the user's endpoints. Each finding passes, warns or fails, and
 //! every one that does not pass says how to fix it. It reads settings and
-//! the environment, never a key's value, writes nothing and makes no
+//! credential sources without printing keys, writes nothing and makes no
 //! request.
 
 use std::ffi::OsString;

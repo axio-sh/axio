@@ -1,6 +1,6 @@
 //! `axio models`: the models the `/model` picker offers, from the model
 //! registry and the user's endpoints, with whether each one's key is
-//! set. It reads settings and the environment, never a key's value, and
+//! set. It reports credential availability without printing values and
 //! makes no request.
 
 use std::ffi::OsString;
@@ -78,6 +78,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         &settings.endpoints(),
         &provider::key_variable,
         &provider::is_set,
+        &provider::has_saved_key,
     );
     let shown: Vec<&Row> = models::filter(&rows, &options.words.join(" "))
         .into_iter()

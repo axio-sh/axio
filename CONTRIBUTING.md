@@ -239,7 +239,9 @@ else, including an empty diff or any doubt or error, runs full CI.
 the push or in the nightly run, which catches a change classified
 wrongly. A test in
 [test_changes.py](.github/ci/test_changes.py) fails if a Rust or Python
-source starts reading Markdown. An approval label on a
+source in a skipped step starts reading Markdown. The public guide
+checks run in the privacy step even for documentation-only changes.
+Update [the public sources](docs/public-docs.md) with supported behaviour. An approval label on a
 documentation-only PR repeats these checks, since nothing was measured
 for it to approve.
 
