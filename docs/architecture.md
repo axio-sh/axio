@@ -248,8 +248,14 @@ The instructions become a system message, followed by user messages,
 assistant messages and tool results with their call ids. Each reply's
 text and calls form one assistant message, whose content is `null` when
 it has only calls. Arguments that never parsed as a JSON object are
-sent as `{}`: such a call never ran, and its result says why. Reasoning
-cannot be sent back, as the API has no place for it. Streaming and
+sent as `{}`: such a call never ran, and its result says why. The API
+defines no field for reasoning, so the transcript's reasoning text is
+left out unless the caller sets `reasoning_content`, for a provider
+that documents the field of that name. Then a request that declares
+tools sends each reply's reasoning in the `reasoning_content` of its
+assistant message, after `content`. A request without tools sends none,
+since such a provider ignores it there. Reasoning followed by no text
+or call, from a reply cut short, is never sent. Streaming and
 usage reporting are on. Settings and tools come before the messages, so
 each request of a turn begins with the bytes of the one before, up to
 its last message. Invalid names, ids or settings are refused before
@@ -282,7 +288,8 @@ The [tests](../crates/axio-openai/src/chat/tests.rs) decode each
 [fixture](../crates/axio-openai/tests/fixtures/README.md#chat-completions)
 at every chunk size and split at every byte boundary to the same Core
 events, reshape and reorder chunks, fill each limit and pass it, and
-check exact request bytes and the byte-stable prefix.
+check exact request bytes and the byte-stable prefix, with and without
+reasoning sent back.
 
 ## HTTPS transport
 
@@ -517,12 +524,33 @@ cancellation and failure handling.
   Redirects are reported, never followed, with or without a key.
 - **Conversation.** As for Responses: the instructions as a system
   message, then the conversation before the turn, the prompt and the
-  turn's items. Reasoning is never sent back. An endpoint the user
+  turn's items. An endpoint the user
   defines is sent no output limit, so the server's own applies, since
   local models differ in what they accept. OpenCode Go's requests carry
   `max_tokens`, the built-in providers' usual output limit. A
   [reasoning level](#reasoning-levels) is sent only from the
   levels the endpoint lists. The API has no prompt cache key.
+- **Reasoning.** Only OpenCode Go's requests send reasoning back, in
+  `reasoning_content`. DeepSeek's
+  [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)
+  documents that a request with tools must pass back the
+  `reasoning_content` of every earlier assistant message, which joins
+  the model's context, and that a request without tools ignores it.
+  Moonshot's [thinking guide](https://platform.moonshot.ai/docs/guide/use-kimi-k2-thinking-model)
+  asks the same for `kimi-k3`, which always keeps earlier reasoning. In
+  live runs on Go without it, `deepseek-v4.1-flash` planned almost every
+  step of a task again from the start. Every Go model gets the field,
+  since Go returns reasoning in it and the models it offers ask for it
+  back. Go's requests therefore carry the reasoning of every assistant message
+  the conversation still holds, from earlier turns too, when they
+  declare tools, and a summary request, which declares none, carries
+  none. The session log keeps reasoning items, so a continued session
+  sends them as well. Compaction keeps a final answer without the
+  reasoning before it, and that message goes without. An endpoint the
+  user defines is never sent the field, since a server that follows the
+  API may refuse it. Reasoning from an earlier model of the session goes
+  back too, until a model switch drops it
+  ([PRV-009](capabilities/providers.md#prv-009--switch-model-mid-session)).
 - **Failures.** The same kinds and classes, sent again by the same
   rules, plus `NotLoopback` for a local endpoint that resolved
   elsewhere. Some servers send a numeric `code`; the error's `type`
@@ -537,7 +565,9 @@ cancellation and failure handling.
 The [tests](../crates/axio-runtime/src/provider/tests/chat.rs) replay
 the Chat fixtures from the loopback server: a keyless file task across
 three requests with every header and body and the byte-stable prefix; a
-configured key only in its header; instructions and earlier turns; each
+configured key only in its header; instructions and earlier turns;
+reasoning sent back to OpenCode Go within a turn and from earlier turns
+only with tools, and never to another endpoint; each
 failure class; a redirect with and without a key; a name that resolves
 to loopback and one that resolves beyond it; the endpoint rules; and
 cancellation while waiting for the head.
@@ -1957,8 +1987,10 @@ compare the request's context use with the model's threshold, and
   low, for text as dense as one byte a token. Prose and code in Latin
   scripts take three to four bytes a token, so for them it is about
   right or at most a third too high. Reported output includes
-  reasoning, which later turns do not send back, so a count carried to
-  the next turn errs high, toward compacting early.
+  reasoning, and the estimate counts the bytes of reasoning items, so
+  context use covers the reasoning OpenCode Go is sent back. Other
+  providers' later requests leave it out, so for them a count carried
+  forward errs high, toward compacting early.
 - **Threshold.** The registry's, [above](#model-registry-and-usage),
   or the one an endpoint's model's `context_windows` entry gives, or
   the user's `compaction.thresholds` for the model
@@ -1981,7 +2013,7 @@ compare the request's context use with the model's threshold, and
   usual output limit. Once the turn ends, the
   next one continues the compacted conversation, as the log replays it.
   Reasoning from before the compaction is not sent back for the rest of
-  the turn.
+  the turn. OpenCode Go is still sent the reasoning of the items kept.
 - **Limits.** It compacts at most once before each request, and only
   when something older than the newest work could go; otherwise the
   request goes out as it is and the next one checks again. When the

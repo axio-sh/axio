@@ -343,7 +343,9 @@ router is set out in
      call ids are valid for the new format.
   3. The log reproduces the requests before and after the switch.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 07 · **Status.** Planned. Until then, OpenCode Go is sent
+  the reasoning of an earlier model of the session with the rest of the
+  history (PRV-060). · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-010 · Models filtered by usable credentials
 
@@ -641,7 +643,9 @@ router is set out in
   calls interleaved; a local endpoint answers a three-request file task
   without a key; and statuses, error chunks and broken streams map to
   the shared failure classes. A reasoning level (PRV-012) is sent as
-  `reasoning_effort` only from the levels the endpoint lists. Vendor
+  `reasoning_effort` only from the levels the endpoint lists. Reasoning
+  goes back, as `reasoning_content`, only to OpenCode Go (PRV-060); an
+  endpoint the user defines is never sent the field. Vendor
   flags for differences beyond the subset are PRV-019. Evidence: in
   `crates/axio-openai/src/chat/tests.rs`,
   `decodes_every_fixture_at_every_chunk_size`,
@@ -649,10 +653,12 @@ router is set out in
   `reports_failures_after_what_they_follow`,
   `a_rate_limit_or_overload_before_any_delta_is_busy`, an error chunk
   before any delta that RUN-033 sends again, and
-  `encodes_a_transcript_with_tools_in_order` and
-  `sends_the_reasoning_effort_before_the_tools_and_messages`; in
+  `encodes_a_transcript_with_tools_in_order`,
+  `sends_the_reasoning_effort_before_the_tools_and_messages` and
+  `sends_reasoning_back_on_its_assistant_message_when_asked_and_with_tools`; in
   `crates/axio-runtime/src/provider/tests/chat.rs`,
-  `a_keyless_local_server_runs_a_file_task_across_three_requests` and
+  `a_keyless_local_server_runs_a_file_task_across_three_requests`,
+  `other_endpoints_never_send_reasoning_back` and
   `classifies_failures_without_bodies_or_the_key`; in
   `tests/cli/endpoints.rs`,
   `a_keyless_local_endpoint_edits_a_file_without_any_key` ·
@@ -672,7 +678,9 @@ router is set out in
   1. Each flag has a fixture showing its effect on the encoded request.
   2. An unknown flag is refused with the closest valid name.
 - **Verification.** Unit test
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Planned. The Chat Completions codec's
+  `reasoning_content` option is the first such difference, set only for
+  OpenCode Go (PRV-060) and not yet configurable. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-020 · Gemini
 
@@ -1413,7 +1421,7 @@ router is set out in
   1. Each preset needs only a key to answer a scripted turn.
   2. Its model list comes from the vendor's list endpoint.
 - **Verification.** Scripted provider fixture
-- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. Its requests ask for Axio's usual output limit of 32,768 tokens as `max_tokens` (`opencode_go_asks_for_the_output_limit_and_other_endpoints_for_none`; `tests/cli/endpoints.rs` `a_go_request_asks_for_the_usual_output_limit_at_every_level`). The picker includes `deepseek-v4.1-flash`, `deepseek-v4-pro` and `kimi-k3`
+- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. Its requests ask for Axio's usual output limit of 32,768 tokens as `max_tokens` (`opencode_go_asks_for_the_output_limit_and_other_endpoints_for_none`; `tests/cli/endpoints.rs` `a_go_request_asks_for_the_usual_output_limit_at_every_level`). Its requests send each assistant message's reasoning back as `reasoning_content` whenever they declare tools, from earlier turns and continued sessions too, as the thinking modes of DeepSeek and Kimi require, and requests without tools send none (`opencode_go_sends_a_tool_reply_reasoning_back_in_the_next_request`, `opencode_go_sends_earlier_reasoning_back_only_with_tools`; `tests/cli/endpoints.rs` `a_go_tool_turn_sends_its_reasoning_back_and_a_user_endpoint_does_not`). The picker includes `deepseek-v4.1-flash`, `deepseek-v4-pro` and `kimi-k3`
   (`the_picker_offers_the_checked_go_models_once`). Live model discovery remains open. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-061 · Subscription usage limits

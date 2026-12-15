@@ -270,6 +270,15 @@ fn refuses_invalid_requests_before_encoding() {
         ),
         Err(Error::Input)
     );
+    // Reasoning in plain text is for Chat Completions alone.
+    assert_eq!(
+        encode(
+            &options(None, true),
+            &[],
+            &[Input::User("hi"), Input::Thought("Plan.")]
+        ),
+        Err(Error::Input)
+    );
 }
 
 #[test]

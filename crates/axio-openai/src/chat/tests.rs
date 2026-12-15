@@ -390,6 +390,7 @@ fn options() -> Options<'static> {
         max_tokens: None,
         reasoning_effort: None,
         instructions: Some("Follow AGENTS.md."),
+        reasoning_content: false,
     }
 }
 
@@ -521,6 +522,105 @@ fn a_longer_transcript_extends_the_earlier_request_byte_for_byte() {
     let bodies: Vec<Vec<u8>> = ends
         .iter()
         .map(|&end| encode(&options(), &tools, &TRANSCRIPT[..end]).unwrap())
+        .collect();
+    for pair in bodies.windows(2) {
+        let earlier = &pair[0][..pair[0].len() - "]}".len()];
+        assert!(pair[1].starts_with(earlier));
+    }
+}
+
+/// A turn whose replies reasoned before their call and their answer,
+/// with reasoning that a reply cut short left alone.
+const THOUGHTFUL: [Input<'static>; 9] = [
+    Input::User("Read a.txt."),
+    Input::Thought("Read it first."),
+    Input::Call {
+        call_id: "call_a",
+        name: "read_file",
+        arguments: r#"{"path":"a.txt"}"#,
+    },
+    Input::Output {
+        call_id: "call_a",
+        output: "1\talpha",
+    },
+    Input::Thought("It says alpha."),
+    Input::Assistant("a.txt says alpha."),
+    Input::User("And b.txt?"),
+    Input::Thought("Cut off before any answer."),
+    Input::User("Go on."),
+];
+
+#[test]
+fn sends_reasoning_back_on_its_assistant_message_when_asked_and_with_tools() {
+    let parameters = json!({"type": "object"});
+    let tools = read_tool(&parameters);
+    let asked = Options {
+        instructions: None,
+        reasoning_content: true,
+        ..options()
+    };
+    let body = encode(&asked, &tools, &THOUGHTFUL).unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        value["messages"],
+        json!([
+            {"role": "user", "content": "Read a.txt."},
+            {"role": "assistant", "content": null, "reasoning_content": "Read it first.",
+             "tool_calls": [{"id": "call_a", "type": "function",
+                 "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}}]},
+            {"role": "tool", "tool_call_id": "call_a", "content": "1\talpha"},
+            {"role": "assistant", "content": "a.txt says alpha.",
+             "reasoning_content": "It says alpha."},
+            {"role": "user", "content": "And b.txt?"},
+            {"role": "user", "content": "Go on."},
+        ])
+    );
+    // The field follows the content, before the calls.
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        text.contains(r#"{"role":"assistant","content":null,"reasoning_content":"Read it first.","tool_calls":["#),
+        "{text}"
+    );
+
+    // Without tools the model does not use it, and without the switch
+    // the endpoint may refuse it, so neither sends it.
+    let plain = |value: Value| {
+        let mut messages = value["messages"].as_array().unwrap().clone();
+        for message in &mut messages {
+            message.as_object_mut().unwrap().remove("reasoning_content");
+        }
+        messages
+    };
+    let expected = plain(value);
+    for (options, tools) in [
+        (asked, &[][..]),
+        (
+            Options {
+                reasoning_content: false,
+                ..asked
+            },
+            &tools[..],
+        ),
+    ] {
+        let body = encode(&options, tools, &THOUGHTFUL).unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(!text.contains("reasoning_content"), "{text}");
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(plain(value), expected);
+    }
+}
+
+#[test]
+fn a_longer_transcript_with_reasoning_extends_the_earlier_request_byte_for_byte() {
+    let parameters = json!({"type": "object"});
+    let tools = read_tool(&parameters);
+    let options = Options {
+        reasoning_content: true,
+        ..options()
+    };
+    let bodies: Vec<Vec<u8>> = [1, 4, 7, 9]
+        .iter()
+        .map(|&end| encode(&options, &tools, &THOUGHTFUL[..end]).unwrap())
         .collect();
     for pair in bodies.windows(2) {
         let earlier = &pair[0][..pair[0].len() - "]}".len()];

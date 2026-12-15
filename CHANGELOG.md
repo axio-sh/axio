@@ -81,7 +81,7 @@ adds its entry under Unreleased.
   over. On a large window it keeps up to a quarter of the threshold
   verbatim, so one step of large reads is no longer all summarised. The
   summary request carries the model's newest reasoning whole, including
-  reasoning a Chat Completions model never sees again, and asks for the
+  reasoning the model may not see again, and asks for the
   files read with the code facts found, the planned edits and the next
   step ([#105](https://github.com/umbral-au/axio/pull/105)).
 
@@ -138,6 +138,13 @@ adds its entry under Unreleased.
   ([#82](https://github.com/axio-sh/axio/pull/82)).
 
 ### Fixed
+
+- OpenCode Go models keep their reasoning across the steps of a task.
+  Requests that offer tools send each earlier reply's reasoning back as
+  `reasoning_content`, as the DeepSeek and Kimi models require, including
+  in a continued session. Without it, `deepseek-v4.1-flash` planned each
+  step again from the start. Endpoints you define are never sent the
+  field ([#106](https://github.com/umbral-au/axio/pull/106)).
 
 - Setup, help and recovery commands use the launcher you started, such as
   `axio-alpha`, so you can keep two installations side by side. Switching

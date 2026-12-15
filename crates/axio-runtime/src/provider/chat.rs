@@ -15,7 +15,10 @@
 //! [`Chat::session`] gave one. Only they ask for an output limit, as the
 //! other built-in providers' requests do. An endpoint the user defines
 //! keeps its server's own, since its context may be smaller than any
-//! limit Axio could pick.
+//! limit Axio could pick. Only they send reasoning back, in
+//! `reasoning_content`, as the DeepSeek and Kimi models Go serves require
+//! in requests that declare tools. An endpoint the user defines may
+//! refuse that field, so its requests never carry it.
 
 use std::net::IpAddr;
 
@@ -24,8 +27,8 @@ use axio_openai::chat::{Decoder, Options, encode};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    Failure, Key, MAX_OUTPUT_TOKENS, Outcome, Policy, Retry, checked_endpoint, decoded, functions,
-    open, post, retry, settle, transcript,
+    Failure, Key, MAX_OUTPUT_TOKENS, Outcome, Policy, Replay, Retry, checked_endpoint, decoded,
+    functions, open, post, retry, settle, transcript,
 };
 use crate::reasoning::Level;
 use crate::{Bytes, Request, Runtime};
@@ -70,8 +73,7 @@ pub fn checked_base(base: &str, local: bool) -> Result<String, &'static str> {
 }
 
 /// A provider for the steps of one turn at a time at one endpoint. It
-/// keeps the usage each reply reported. Reasoning is never sent back, as
-/// the API has no place for it.
+/// keeps the usage each reply reported.
 #[derive(Debug)]
 pub struct Chat {
     url: String,
@@ -285,10 +287,15 @@ impl Chat {
             max_tokens: self.max_tokens,
             reasoning_effort: self.effort.map(super::effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
+            reasoning_content: self.service == Service::OpencodeGo,
         };
-        let outcome = encode(&options, &functions(request), &transcript(request, None))
-            .map(Bytes::from)
-            .map_err(|_| Outcome::Failed(Failure::Request));
+        let outcome = encode(
+            &options,
+            &functions(request),
+            &transcript(request, Replay::Text),
+        )
+        .map(Bytes::from)
+        .map_err(|_| Outcome::Failed(Failure::Request));
         let (policy, mut made) = (self.retry, 0);
         let outcome = outcome.and_then(|body| {
             retry::retried(&policy, &mut made, stream, notice, |stream| {

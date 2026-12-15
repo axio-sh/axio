@@ -11,6 +11,8 @@ const ANSWER: &[u8] = include_bytes!("../../../../axio-openai/tests/fixtures/cha
 const TEXT: &[u8] = include_bytes!("../../../../axio-openai/tests/fixtures/chat/text.sse");
 const ERROR: &[u8] = include_bytes!("../../../../axio-openai/tests/fixtures/chat/error.sse");
 const LENGTH: &[u8] = include_bytes!("../../../../axio-openai/tests/fixtures/chat/length.sse");
+const THINK: &[u8] =
+    include_bytes!("../../../../axio-openai/tests/fixtures/chat/reasoning-call.sse");
 
 /// A local server's own synthetic key, configured for the endpoint.
 const LOCAL_KEY: &str = "synthetic-local-server-key-0123456789";
@@ -684,6 +686,136 @@ fn opencode_go_never_follows_a_redirect() {
     assert_eq!(provider.failure(), Some(Failure::Redirect { status: 307 }));
     server.request();
     server.closed();
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+/// The reasoning in `reasoning-call.sse`.
+const THOUGHT: &str = "The task names notes.txt, so read it first.";
+
+/// Runs a turn that reads `notes.txt` with the file tools, from a reply
+/// that reasons before its call, and returns the second request's body.
+fn tool_turn(runtime: &Runtime, server: &Server, provider: &mut Chat) -> Value {
+    let folder = Folder::new();
+    fs::write(folder.path().join("notes.txt"), "one\n").unwrap();
+    let mut files = Files::new(folder.path()).unwrap();
+    let tools = Files::tools();
+    let (turn, _) = turn();
+    let ended = turn.run_steps(
+        "What does notes.txt say?",
+        &tools,
+        4,
+        |request, stream| provider.step(runtime, request, stream),
+        |batch| files.execute(batch),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    assert_eq!(ended.steps, 2);
+    let (_, first) = split(&server.request());
+    server.closed();
+    let (_, second) = split(&server.request());
+    server.closed();
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert!(!first.to_string().contains("reasoning_content"), "{first}");
+    serde_json::from_str(&second).unwrap()
+}
+
+#[test]
+fn opencode_go_sends_a_tool_reply_reasoning_back_in_the_next_request() {
+    let server = Server::start(vec![Reply::stream(THINK), Reply::stream(ANSWER)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let body = tool_turn(&runtime, &server, &mut go(&server));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        messages[1],
+        json!({"role": "assistant", "content": null, "reasoning_content": THOUGHT,
+               "tool_calls": [{"id": "call_read", "type": "function",
+                   "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]})
+    );
+    assert_eq!(messages[2]["role"], "tool");
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+#[test]
+fn other_endpoints_never_send_reasoning_back() {
+    let server = Server::start(vec![Reply::stream(THINK), Reply::stream(ANSWER)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let body = tool_turn(&runtime, &server, &mut local(&server, None));
+    assert!(!body.to_string().contains("reasoning_content"), "{body}");
+    assert!(!body.to_string().contains("read it first"), "{body}");
+    assert_eq!(
+        body["messages"][1],
+        json!({"role": "assistant", "content": null,
+               "tool_calls": [{"id": "call_read", "type": "function",
+                   "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]})
+    );
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+/// The reasoning of earlier turns goes back too, but only in a request
+/// that declares tools: without them the model does not use it.
+#[test]
+fn opencode_go_sends_earlier_reasoning_back_only_with_tools() {
+    let history = [
+        Entry::Prompt("Read a.txt".into()),
+        Entry::Item(Item::Reasoning {
+            text: "Read it.".into(),
+        }),
+        Entry::Item(Item::ToolCall {
+            call_id: "call_a".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        }),
+        Entry::Item(Item::ToolResult {
+            call_id: "call_a".into(),
+            status: Status::Done,
+            output: "1\talpha".into(),
+        }),
+        Entry::Item(Item::Reasoning {
+            text: "Answer.".into(),
+        }),
+        Entry::Item(Item::Message {
+            text: "It says alpha.".into(),
+        }),
+    ];
+    let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = go(&server);
+    let tools = Files::tools();
+    for declared in [&tools[..], &[]] {
+        let (turn, _) = turn();
+        let ended = turn.run_steps(
+            Prompt {
+                instructions: "",
+                history: &history,
+                text: "Say hello.",
+            },
+            declared,
+            1,
+            |request, stream| provider.step(&runtime, request, stream),
+            |_| unreachable!("no calls"),
+            |_| Ok(()),
+        );
+        assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+        let (_, body) = split(&server.request());
+        server.closed();
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let messages = &body["messages"];
+        if declared.is_empty() {
+            assert!(!body.to_string().contains("reasoning_content"), "{body}");
+        } else {
+            assert_eq!(messages[1]["reasoning_content"], "Read it.");
+            assert_eq!(messages[3]["reasoning_content"], "Answer.");
+        }
+        assert_eq!(messages[1]["tool_calls"][0]["id"], "call_a");
+        assert_eq!(messages[3]["content"], "It says alpha.");
+        assert_eq!(
+            messages[4],
+            json!({"role": "user", "content": "Say hello."})
+        );
+    }
     assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
     released(runtime);
 }
