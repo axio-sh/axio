@@ -262,11 +262,7 @@ fn closing_the_session_ends_every_background_tree() {
     start(&shell, &runtime, platform(&unix, &windows)).unwrap();
     let pids = scratch.sleepers(4);
     assert_eq!(shell.processes().handles(), ["bg-1", "bg-2"]);
-    crate::common::finish(runtime);
-    assert!(
-        gone_within(&pids, Duration::ZERO).is_some(),
-        "a background tree outlived the session"
-    );
+    finish_with_sleepers(runtime, &pids);
 }
 
 #[test]
@@ -311,8 +307,7 @@ fn cancelling_a_wait_returns_at_once_and_leaves_the_command_running() {
     assert!(returned.duration_since(cancelled) < BUDGET);
     assert!(result.starts_with("bg-1 is running after "), "{result}");
     assert!(pids.iter().all(|&pid| crate::common::alive(pid)));
-    crate::common::finish(runtime);
-    assert!(gone_within(&pids, Duration::ZERO).is_some());
+    finish_with_sleepers(runtime, &pids);
 }
 
 #[test]
@@ -399,4 +394,48 @@ fn starts_past_the_limit_or_with_a_timeout_are_refused() {
     let next = start(&shell, &runtime, "sort").unwrap();
     assert!(next.contains(&format!(" as bg-{}.", OPEN + 1)), "{next}");
     crate::common::finish(runtime);
+}
+
+#[cfg(unix)]
+fn finish_with_sleepers(runtime: Runtime, pids: &[u32]) {
+    crate::common::finish(runtime);
+    assert!(
+        gone_within(pids, Duration::ZERO).is_some(),
+        "a background tree outlived the session"
+    );
+}
+
+#[cfg(windows)]
+fn finish_with_sleepers(runtime: Runtime, pids: &[u32]) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // Opening by id after shutdown can find an unrelated process that
+    // reused the id. Keep each original process object through shutdown.
+    let mut sleepers = Vec::new();
+    for &pid in pids {
+        // SAFETY: each successful open transfers one handle to OwnedHandle.
+        let process = unsafe {
+            let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            assert!(
+                !raw.is_null(),
+                "open sleeper {pid}: {}",
+                std::io::Error::last_os_error()
+            );
+            OwnedHandle::from_raw_handle(raw)
+        };
+        // SAFETY: the process handle is live and has synchronize access.
+        let state = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+        assert_eq!(state, WAIT_TIMEOUT, "sleeper {pid} exited before shutdown");
+        sleepers.push((pid, process));
+    }
+    crate::common::finish(runtime);
+    for (pid, process) in sleepers {
+        // SAFETY: the same owned handle remains open for this zero-time check.
+        let state = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+        assert_eq!(state, WAIT_OBJECT_0, "sleeper {pid} outlived the session");
+    }
 }
