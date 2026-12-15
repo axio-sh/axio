@@ -49,6 +49,8 @@ without a further request for each crate:
   `process`, `sync` and `io-util` features;
 - `hyper` 1.x as an HTTP/1.1 client, with `http-body-util`;
 - `native-tls` with `tokio-native-tls` on macOS and Windows;
+- for saved API keys, the approved `security-framework` bindings on
+  macOS and the Credential Manager feature of `windows-sys` on Windows;
 - `serde` and `serde_json`, including derives in `axio-core` for
   protocol and storage types;
 - `sha2` for change-ledger content hashes;
@@ -343,7 +345,7 @@ Recorded 14 December 2026.
 **Decision.** A pull request that changes only documentation runs a
 shorter, conservative check.
 
-- **Classified in Git.** The workflow compares the pull request's merge commit with its base. Labels and other input play no part. Only regular Markdown files outside folders that CI, tests or builds read count as documentation. Any doubt, error or empty diff runs full CI.
+- **Classified in Git.** The workflow compares the pull request's merge commit with its base. Labels and other input play no part. Only regular Markdown files outside code and fixture folders count as documentation. The public guide tests run even on the shorter path. Any doubt, error or empty diff runs full CI.
 - **Same required checks.** The three `check (…)` jobs keep their names and run on Linux. Each still checks privacy, runs the CI scripts' tests and lists in its job summary every step it skipped and why.
 - **Nothing else changes.** Other pull requests, pushes to `main` and manual runs keep full CI. Every correctness gate and the owner-only approval labels stay. Dependency caching stays off, and CI uses only standard GitHub-hosted runners.
 

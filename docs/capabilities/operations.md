@@ -57,7 +57,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   Windows, and checks formatting. A failure on one platform does not
   cancel the others. A pull request that changes only Markdown
   documentation keeps the three check names, checks privacy and the CI
-  scripts on Linux and lists in each job summary what it skipped. A push
+  scripts (including `test_public_docs.py`) on Linux and lists in each job summary what it skipped. A push
   to main does the same, unless the same tree on the same runner images
   already passed in full, or only documentation was added to such a
   tree. A nightly run then checks main's head in full. A first attempt

@@ -24,7 +24,7 @@ pub(super) const VERSION: u32 = 1;
 /// controls and bidirectional controls as they are, and a terminal acts
 /// on C1 controls and reorders text around the others. They can only be
 /// in strings, so they are escaped too, which changes no value.
-pub(super) fn line(value: &Value) -> Vec<u8> {
+pub(crate) fn line(value: &Value) -> Vec<u8> {
     let unsafe_char = |c: char| c.is_control() || axio_term::is_bidi_control(c);
     let mut text = value.to_string();
     if text.contains(unsafe_char) {

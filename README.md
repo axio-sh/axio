@@ -4,11 +4,16 @@ Axio is a terminal coding agent in development at Umbral. It reads your
 code, proposes edits and commands, asks before it changes anything, and
 records every session so you can continue it later.
 
-Axio is pre-release. There is no published build, and names marked as
-working names in the documentation may change before the first release.
+This rewrite starts a new version series. `0.1.0-alpha.1` identifies a
+[rehearsal candidate](docs/alpha.md). There is no published build of
+this series. Earlier sessions and settings are not migrated. Working
+names in the documentation may still change.
 Build it from this repository with `cargo build --release --locked` and
 run `target/release/axio`. `ax` is the intended shortcut; this
 repository does not install it or replace an existing executable.
+
+Start with [your first task](docs/guides/first-task.md) or
+[troubleshooting](docs/guides/troubleshooting.md).
 
 ## Choose a model
 
@@ -19,7 +24,20 @@ file.
 | --- | --- | --- |
 | OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` |
 | Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` |
+| OpenCode Go | `opencode-go:kimi-k3` or `opencode-go:ID` | `OPENCODE_GO_API_KEY` |
 | An endpoint in your user settings | `NAME:ID` | Its `key_variable`, if any |
+
+Run `axio auth set opencode-go` to type a key with input hidden. Use
+`openai` or `anthropic` for the other built-in providers. For automation,
+`auth set PROVIDER --stdin` reads one line from a pipe. `axio auth list`
+shows sources and `axio auth remove PROVIDER` removes the local copy.
+A configured environment key takes precedence. Saving a key makes no
+request. Check setup offline with `axio doctor`.
+
+Keys are scoped to the data directory. Axio uses macOS Keychain,
+Windows Credential Manager or a private plaintext file on Linux.
+Commands running as your user can read that file. A system store error
+never switches to file storage. Custom endpoints use their own variables.
 
 An endpoint is a server that speaks the Chat Completions API, such as a
 gateway or a model server on your machine. Define it in
@@ -41,7 +59,8 @@ gateway or a model server on your machine. Define it in
 
 An endpoint must use HTTPS unless it is marked `"local": true`. A local
 endpoint may use plain HTTP, connects only to loopback addresses and
-never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
+never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENCODE_GO_API_KEY` or another
 endpoint's key. Without `key_variable` it sends no key. A project's
 settings can choose one of these models but cannot define an endpoint.
 Give a model its context window with `"context_windows": {"coder":
@@ -69,7 +88,7 @@ show where they go. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. A running
 command shows its latest lines and how long it has run. Esc stops a
 running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
-finished call, such as a command's whole output, and Ctrl+D or Ctrl+C
+finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
@@ -92,7 +111,7 @@ the version you use stays put while the code changes. From a checkout:
 ```sh
 git worktree add --detach ../axio-eval origin/main
 cd ../axio-eval
-just build   # or: cargo build --locked --release
+just build
 ```
 
 `target/release/axio --version` then names the commit it was built
@@ -164,6 +183,17 @@ continues a session by its id, a unique start of it or its log path,
 and `--new-session ID` starts one with an unused id. Each works with
 `axio` and `axio ask`.
 
+`axio sessions` lists the current folder's sessions, newest first, with
+their ids, when each was last written, their turns and first prompts.
+`--search TEXT` keeps those with a prompt that contains the text,
+`--limit N` lists more or fewer than 50, and `--json` writes one object
+per session. `axio sessions export ID` writes a session as Markdown to
+stdout, or `--latest` the latest one here; `--full` adds each tool
+call's arguments and output, and `--output FILE` writes a new file
+without replacing one. An export leaves out reasoning, settings and the
+session's environment and redacts credentials. Neither command opens a
+connection.
+
 ## Settings and project trust
 
 Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
@@ -184,6 +214,13 @@ note of where the session started: the folder, operating system,
 shell, date, model, what runs without approval and the Git branch. In a
 trusted project, Axio also runs Git, with the project's hooks and
 filters switched off, to summarise the working tree.
+
+`axio models` lists the models `/model` offers, with the variable a
+model's key still needs; words after it narrow the list. `axio doctor`
+checks the folders, settings files, project trust, default model, its
+key and your endpoints, and gives a fix for each problem. Both read
+settings, the environment and saved credentials, never print a key and make no
+request, and `--json` writes one object per line.
 
 Run `axio --help` for the full usage.
 

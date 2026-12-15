@@ -79,9 +79,9 @@ use crate::{context, report, stdio};
 
 mod commands;
 mod mentions;
-mod models;
+pub(crate) mod models;
 mod permissions;
-mod sessions;
+pub(crate) mod sessions;
 mod undo;
 pub(crate) mod wording;
 mod worker;
@@ -1422,8 +1422,9 @@ impl Session {
             models::rows(
                 &catalogue.models,
                 &self.settings.endpoints(),
-                &provider::missing_key,
+                &provider::key_variable,
                 &provider::is_set,
+                &provider::has_saved_key,
             )
         });
         let rows = match rows {

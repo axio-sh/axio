@@ -185,7 +185,12 @@ fn a_local_endpoint_sends_only_the_key_configured_for_it() {
 #[test]
 fn a_local_endpoint_never_takes_a_cloud_key() {
     let workspace = Workspace::new();
-    for variable in [KEY_VARIABLE, ANTHROPIC_KEY_VARIABLE, "GATEWAY_API_KEY"] {
+    for variable in [
+        KEY_VARIABLE,
+        ANTHROPIC_KEY_VARIABLE,
+        "OPENCODE_GO_API_KEY",
+        "GATEWAY_API_KEY",
+    ] {
         let server = Server::start(Vec::new());
         let mut endpoint = local_endpoint(&server);
         endpoint["key_variable"] = variable.into();

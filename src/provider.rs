@@ -64,6 +64,8 @@ const MODELS_VARIABLE: &str = "AXIO_DEV_MODELS";
 const ANTHROPIC: &str = "anthropic:";
 /// The model id prefix that selects OpenAI Responses, as no prefix does.
 const OPENAI: &str = "openai:";
+const GO: &str = "opencode-go:";
+const GO_KEY: &str = "OPENCODE_GO_API_KEY";
 
 pub(crate) const NO_MODEL: &str = "No model is configured. Choose one with --model, AXIO_MODEL or the model \
                         setting, and put an API key in OPENAI_API_KEY, or in ANTHROPIC_API_KEY for \
@@ -155,6 +157,20 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
             "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
         ));
     }
+    if let Some(id) = given.strip_prefix(GO) {
+        let (key, source) = official_key("opencode-go", GO_KEY)?;
+        let provider = Chat::opencode_go(id, key)
+            .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
+        return Ok(Provider::Chat {
+            provider,
+            model: id.to_owned(),
+            endpoint: "opencode-go".to_owned(),
+            variable: Some(source.to_owned()),
+            levels: None,
+            window: None,
+            applied: UNSET,
+        });
+    }
     if let Some(id) = given.strip_prefix(ANTHROPIC) {
         let model = id.to_owned();
         let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
@@ -209,9 +225,23 @@ fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
 /// names another, which must be one this version can read.
 pub(crate) fn catalogue() -> Result<Catalogue, String> {
     let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
-        return models::bundled()
+        let mut catalogue = models::bundled()
             .cloned()
-            .map_err(|error| format!("The bundled model catalogue is invalid: {error}."));
+            .map_err(|error| format!("The bundled model catalogue is invalid: {error}."))?;
+        // A starting choice for the picker. Other Go IDs work by name.
+        catalogue.models.push(Model {
+            provider: "opencode-go".into(),
+            id: "kimi-k3".into(),
+            aliases: vec![],
+            context_window: None,
+            max_input: None,
+            max_output: None,
+            input: None,
+            limits: None,
+            prices: None,
+            reasoning: None,
+        });
+        return Ok(catalogue);
     };
     let invalid =
         |problem: String| format!("{MODELS_VARIABLE} must name a model catalogue, but {problem}.");
@@ -227,21 +257,37 @@ pub(crate) fn catalogue() -> Result<Catalogue, String> {
     Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))
 }
 
-/// The variable a built-in provider's key would come from, when it is
-/// unset. Only whether it is set is read, never its value.
-pub(crate) fn missing_key(provider: &str) -> Option<&'static str> {
+/// The variable a built-in provider's key comes from: its own, or the
+/// development key while its development endpoint is set. Only whether
+/// that endpoint is set is read.
+pub(crate) fn key_variable(provider: &str) -> Option<&'static str> {
     let (variable, endpoint) = match provider {
+        "opencode-go" => return Some(GO_KEY),
         PROVIDER_OPENAI => (KEY_VARIABLE, ENDPOINT_VARIABLE),
         PROVIDER_ANTHROPIC => (anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE),
         _ => return None,
     };
-    let variable = if is_set(endpoint) {
+    Some(if is_set(endpoint) {
         DEV_KEY_VARIABLE
     } else {
         variable
-    };
-    (!is_set(variable)).then_some(variable)
+    })
 }
+
+/// What a model setting `given` chooses, as `openai:ID`, `anthropic:ID`
+/// or `NAME:ID` for one of the user's endpoints, as [`pick`] reads it.
+pub(crate) fn spec_of(given: &str, settings: &Settings) -> String {
+    if given.starts_with(ANTHROPIC) || given.starts_with(OPENAI) || given.starts_with(GO) {
+        return given.to_owned();
+    }
+    match given.split_once(':') {
+        Some((name, _)) if settings.endpoint(name).is_some() => given.to_owned(),
+        _ => format!("{OPENAI}{given}"),
+    }
+}
+
+/// The variable for the development script that answers every request.
+pub(crate) const SCRIPT_VARIABLE: &str = script::VARIABLE;
 
 /// Whether the environment variable `name` is set and not empty.
 pub(crate) fn is_set(name: &str) -> bool {
@@ -255,8 +301,8 @@ pub(crate) fn scripted() -> bool {
 }
 
 const CATALOGUE_LIMIT: u64 = 1 << 20;
-const PROVIDER_OPENAI: &str = "openai";
-const PROVIDER_ANTHROPIC: &str = "anthropic";
+pub(crate) const PROVIDER_OPENAI: &str = "openai";
+pub(crate) const PROVIDER_ANTHROPIC: &str = "anthropic";
 
 /// The key for a built-in provider, the variable it came from and the
 /// development endpoint, if one is set. With a development endpoint, which
@@ -267,10 +313,34 @@ fn built_in(
     endpoint_variable: &str,
 ) -> Result<(Key, &'static str, Option<String>), String> {
     let Some(url) = endpoint(endpoint_variable)? else {
-        return Ok((key(variable)?, variable, None));
+        let provider = if variable == KEY_VARIABLE {
+            PROVIDER_OPENAI
+        } else {
+            PROVIDER_ANTHROPIC
+        };
+        let (key, source) = official_key(provider, variable)?;
+        return Ok((key, source, None));
     };
     check_endpoint(&url).map_err(|failure| format!("Invalid {endpoint_variable}: {failure}."))?;
     Ok((key(DEV_KEY_VARIABLE)?, DEV_KEY_VARIABLE, Some(url)))
+}
+
+/// A malformed explicit key must not silently switch accounts.
+fn official_key(provider: &str, variable: &'static str) -> Result<(Key, &'static str), String> {
+    if is_set(variable) {
+        return Ok((key(variable)?, variable));
+    }
+    let Some(value) = crate::saved::get(provider)? else {
+        return Err(format!("{variable} is not set to a usable API key."));
+    };
+    let key = Key::new(value).map_err(|_| format!("The saved {provider} key is unusable."))?;
+    Ok((key, "the saved credentials"))
+}
+
+/// A development endpoint and a custom endpoint never use a stored key.
+pub(crate) fn has_saved_key(provider: &str) -> bool {
+    key_variable(provider).is_some_and(|variable| variable != DEV_KEY_VARIABLE && !is_set(variable))
+        && crate::saved::get(provider).is_ok_and(|key| key.is_some())
 }
 
 /// The Chat Completions provider for model `id` at the user's endpoint
@@ -349,7 +419,24 @@ impl Provider {
                 known,
                 applied,
             },
-            // The Messages and Chat Completions APIs have no cache key;
+            Provider::Chat {
+                provider,
+                model,
+                endpoint,
+                variable,
+                levels,
+                window,
+                applied,
+            } => Provider::Chat {
+                provider: provider.session(id),
+                model,
+                endpoint,
+                variable,
+                levels,
+                window,
+                applied,
+            },
+            // The Messages API has no cache key;
             // a cache follows the request prefix alone.
             other => other,
         }

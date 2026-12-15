@@ -9,11 +9,16 @@
 //! the endpoint has one, travels only in the authorization header. A local
 //! endpoint connects only to loopback addresses: the transport checks
 //! every address its name resolves to and the peer of the connection.
+//!
+//! [`Chat::opencode_go`] reaches the OpenCode Go service at its one
+//! official URL. Only its requests carry a session header, and only when
+//! [`Chat::session`] gave one.
 
 use std::net::IpAddr;
 
 use axio_core::{Stop, Stream};
 use axio_openai::chat::{Decoder, Options, encode};
+use sha2::{Digest as _, Sha256};
 
 use super::{
     Failure, Key, Outcome, Policy, Retry, decoded, functions, open, post, retry, settle, transcript,
@@ -25,6 +30,14 @@ pub use axio_openai::Usage;
 
 /// The path the API adds to an endpoint's base URL.
 const PATH: &str = "/chat/completions";
+
+/// The OpenCode Go service's Chat Completions URL. Its requests go only
+/// here, and a redirect is never followed.
+pub const OPENCODE_GO: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
+
+/// The header that keeps a conversation's requests together, so the
+/// service can route them alike and reuse their prompt cache.
+const SESSION_HEADER: &str = "x-opencode-session";
 
 /// Checks an endpoint's base URL and returns the URL requests go to, or
 /// why it is refused, in words a settings notice can show. Every endpoint
@@ -63,12 +76,51 @@ pub struct Chat {
     local: bool,
     key: Option<Key>,
     model: String,
+    /// The value of the session header, which only OpenCode Go sends.
+    session: Option<Session>,
+    service: Service,
     effort: Option<Level>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
     retry: Policy,
     /// The attempts the latest step made.
     attempts: u32,
+}
+
+/// Who serves an endpoint, for the headers only that service takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Service {
+    /// An endpoint the user defined.
+    Endpoint,
+    OpencodeGo,
+}
+
+/// A session's opaque id for the session header: the first 128 bits of a
+/// SHA-256 digest, in hex. It stays the same for the same session, and
+/// none of a session id, which may name a folder, leaves the machine.
+struct Session(String);
+
+impl Session {
+    fn new(id: &str) -> Session {
+        let mut hash = Sha256::new();
+        hash.update(b"axio opencode-go session\0");
+        hash.update(id.as_bytes());
+        let digest = hash.finalize();
+        let hex = digest[..16]
+            .iter()
+            .fold(String::with_capacity(32), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
+        Session(hex)
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session(hidden)")
+    }
 }
 
 impl Chat {
@@ -85,18 +137,57 @@ impl Chat {
         Chat::new(base, model.into(), key, true)
     }
 
+    /// A provider for `id`, an OpenCode Go model that speaks Chat
+    /// Completions or that the service translates, at [`OPENCODE_GO`]. The
+    /// caller approves the model and the key.
+    pub fn opencode_go(id: &str, key: Key) -> Result<Chat, Failure> {
+        if id.trim().is_empty() {
+            return Err(Failure::Request);
+        }
+        let mut chat = Chat::new(
+            OPENCODE_GO.trim_end_matches(PATH),
+            id.into(),
+            Some(key),
+            false,
+        )?;
+        chat.service = Service::OpencodeGo;
+        Ok(chat)
+    }
+
     fn new(base: &str, model: String, key: Option<Key>, local: bool) -> Result<Chat, Failure> {
         Ok(Chat {
             url: checked_base(base, local).map_err(|_| Failure::Endpoint)?,
             local,
             key,
             model,
+            session: None,
+            service: Service::Endpoint,
             effort: None,
             usage: Vec::new(),
             failure: None,
             retry: Policy::DEFAULT,
             attempts: 0,
         })
+    }
+
+    /// The conversation `id` belongs to, such as an Axio session id. Every
+    /// provider takes it, and only OpenCode Go sends it: as an opaque
+    /// digest in its session header on every request.
+    pub fn session(mut self, id: &str) -> Chat {
+        self.session = match self.service {
+            Service::OpencodeGo => Some(Session::new(id)),
+            Service::Endpoint => None,
+        };
+        self
+    }
+
+    /// Sends this provider's requests to a loopback test server instead,
+    /// keeping its service and headers.
+    #[cfg(test)]
+    pub(crate) fn through(mut self, base: &str) -> Chat {
+        self.url = checked_base(base, true).expect("a loopback base");
+        self.local = true;
+        self
     }
 
     /// How a failed request is sent again; [`Policy::DEFAULT`] unless set.
@@ -187,6 +278,11 @@ impl Chat {
             http = http
                 .header("authorization", &format!("Bearer {}", key.0))
                 .map_err(|_| Outcome::Failed(Failure::Key))?;
+        }
+        if let Some(Session(session)) = &self.session {
+            http = http
+                .header(SESSION_HEADER, session)
+                .map_err(|_| Outcome::Failed(Failure::Request))?;
         }
 
         let (bridge, mut response) = open(runtime, http.body(body.clone()), stream)?;

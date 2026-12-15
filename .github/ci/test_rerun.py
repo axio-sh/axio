@@ -522,7 +522,7 @@ class WorkflowTests(unittest.TestCase):
     def test_every_workflow_is_pinned_uncached_and_guarded(self):
         found = {path.name for path in (ROOT / ".github/workflows").iterdir()}
         # A new workflow must join a guard on its permissions.
-        self.assertEqual(found, {"ci.yml", "resume.yml", "rerun.yml"})
+        self.assertEqual(found, {"ci.yml", "resume.yml", "rerun.yml", "rehearse.yml"})
         for name in sorted(found):
             with self.subTest(workflow=name):
                 text = workflow(name)

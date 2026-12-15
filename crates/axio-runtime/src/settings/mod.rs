@@ -224,7 +224,7 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
 /// Whether `id`, after an optional `anthropic:` or `openai:` prefix, is 1
 /// to [`MODEL_LIMIT`] visible ASCII characters.
 pub fn valid_model(id: &str) -> bool {
-    let id = ["anthropic:", "openai:"]
+    let id = ["anthropic:", "openai:", "opencode-go:"]
         .iter()
         .find_map(|prefix| id.strip_prefix(prefix))
         .unwrap_or(id);
@@ -574,11 +574,11 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
             shown(field)
         ));
     }
-    if ["openai", "anthropic"]
+    if ["openai", "anthropic", "opencode-go"]
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(name))
     {
-        return Err("openai and anthropic name the built-in providers".into());
+        return Err("openai, anthropic and opencode-go name the built-in providers".into());
     }
     let named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
     if name.is_empty() || name.len() > NAME_LIMIT || !name.bytes().all(named) {

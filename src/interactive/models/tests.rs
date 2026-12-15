@@ -37,8 +37,18 @@ fn sample() -> Vec<Row> {
         endpoint("lab", &["qwen-local"], None, true),
         endpoint("far", &["far-1", "far-2"], Some("FAR_KEY"), false),
     ];
-    let missing = |provider: &str| (provider == "anthropic").then_some("ANTHROPIC_API_KEY");
-    rows(&catalogue.models, &endpoints, &missing, &|_| false)
+    let variable = |provider: &str| match provider {
+        "openai" => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        _ => None,
+    };
+    rows(
+        &catalogue.models,
+        &endpoints,
+        &variable,
+        &|variable| variable == "OPENAI_API_KEY",
+        &|_| false,
+    )
 }
 
 #[test]
@@ -204,4 +214,26 @@ fn the_picker_shows_the_query_the_rows_and_the_keys() {
     // A short space keeps the heading, the picked row and the keys.
     let short = picker.lines(4);
     assert!(short.len() <= 4, "{short:?}");
+}
+
+#[test]
+fn saved_key_lookup_is_once_per_missing_provider() {
+    let catalogue = Catalogue::parse(CATALOGUE).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let offered = rows(
+        &catalogue.models,
+        &[],
+        &|_| Some("TEST_KEY"),
+        &|_| false,
+        &|name| {
+            calls.set(calls.get() + 1);
+            name == "openai"
+        },
+    );
+    assert_eq!(calls.get(), 2);
+    assert!(
+        offered
+            .iter()
+            .all(|row| row.key_set == (row.provider == "openai"))
+    );
 }

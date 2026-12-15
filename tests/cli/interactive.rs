@@ -218,6 +218,9 @@ impl Session {
             .env_remove(KEY_VARIABLE)
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
+            .env_remove("OPENCODE_GO_API_KEY")
+            // The file fixture is available only in debug builds.
+            .env("AXIO_DEV_AUTH_FIXTURE", "1")
             .env_remove(DEV_KEY)
             .env_remove(MODELS)
             .env("TERM", "xterm-256color")
@@ -495,6 +498,9 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(KEY_VARIABLE)
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
+                .env_remove("OPENCODE_GO_API_KEY")
+                // The file fixture is available only in debug builds.
+                .env("AXIO_DEV_AUTH_FIXTURE", "1")
                 .env_remove(DEV_KEY)
                 .env_remove(MODELS)
                 .env(SCRIPT, fixture("answer.json"))

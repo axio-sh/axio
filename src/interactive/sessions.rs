@@ -186,7 +186,7 @@ fn refusal(summary: &Summary) -> Option<&'static str> {
 }
 
 /// The short state a row shows before the prompt, if any.
-fn tag(summary: &Summary) -> Option<&'static str> {
+pub(crate) fn tag(summary: &Summary) -> Option<&'static str> {
     if summary.format > FORMAT {
         Some("newer format")
     } else if summary.locked {
@@ -212,7 +212,7 @@ fn ago(now: SystemTime, then: SystemTime) -> String {
 
 /// A session's size: `1 turn`, `4 turns`, or `4+ turns` when the log goes
 /// on past the part read.
-fn turns(count: usize, cut: bool) -> String {
+pub(crate) fn turns(count: usize, cut: bool) -> String {
     let more = if cut { "+" } else { "" };
     let plural = if count == 1 && !cut { "" } else { "s" };
     format!("{count}{more} turn{plural}")
@@ -222,7 +222,7 @@ fn turns(count: usize, cut: bool) -> String {
 /// `…` when there is more. A tab becomes a space and any other control
 /// character a visible escape such as `<U+001B>`, so a row stays one line
 /// and shows what was typed.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let text = text.trim_start();
     let first = text.lines().next().unwrap_or("");
     let mut out = String::new();

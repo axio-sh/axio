@@ -6,8 +6,11 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
-Axio has not been released yet. Names the documentation marks as working
-names, such as `AXIO_DIR`, may change before the first release.
+## 0.1.0-alpha.1 (unreleased candidate)
+
+This is the first candidate in a new version series. It does not
+replace existing installations. Names marked as working names, such as
+`AXIO_DIR`, may change before the first public release.
 
 ### Breaking
 
@@ -24,6 +27,31 @@ names, such as `AXIO_DIR`, may change before the first release.
   ([decision 19](docs/decisions.md#19--local-model-servers), [#46](https://github.com/axio-sh/axio/pull/46)).
 
 ### Added
+
+- Save, list and remove provider keys with `axio auth`. OpenCode Go
+  joins OpenAI and Anthropic as a built-in provider. Environment keys
+  take precedence over saved keys
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
+
+- `axio models` lists the models `/model` offers, with their context
+  windows, prices and reasoning levels where known and the variable a
+  model's key still needs. Words after it narrow the list, and `--json`
+  writes one object per model. `axio doctor` checks the folders,
+  settings files, project trust, default model, its key and the
+  endpoints, with a fix for each problem and `--json` output, and exits
+  1 when a check fails. Neither makes a request or prints a key
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
+- `axio sessions` lists the current folder's sessions, newest first,
+  with `--search`, `--limit` and `--json`. `axio sessions export`
+  writes a session as Markdown, chosen by id or `--latest`, to stdout
+  or a new file with `--output`; `--full` adds tool inputs and outputs,
+  and credentials are redacted. Neither opens a connection
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
+
+- `axio -p` and `axio --print` run one task with the options of
+  `axio ask`. Without a prompt argument, they read the whole pipe
+  as one prompt, including line breaks
+  ([#75](https://github.com/axio-sh/axio/pull/75)).
 
 - `/undo` reverts the latest turn's `edit_file` and `write_file` changes
   using byte-exact prior data stored privately beside `sessions/`,
@@ -48,12 +76,6 @@ names, such as `AXIO_DIR`, may change before the first release.
   that changed since is refused as stale. A name that was not selected
   is not read
   ([#76](https://github.com/axio-sh/axio/pull/76)).
-
-- `axio -p` and `axio --print` run one task with the options of
-  `axio ask`. Without a prompt argument, they read the whole pipe
-  as one prompt, including line breaks
-  ([#75](https://github.com/axio-sh/axio/pull/75)).
-
 - `edit_file` can apply several replacements to one file in a single
   approval and write. Set `replace_all` on a replacement to change every
   occurrence. The model receives counts and the first changed line,

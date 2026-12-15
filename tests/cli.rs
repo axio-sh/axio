@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/auth.rs"]
+mod auth;
 #[path = "cli/background.rs"]
 mod background;
 #[path = "cli/compaction.rs"]
@@ -39,8 +41,12 @@ mod retry;
 mod scenario;
 #[path = "cli/search.rs"]
 mod search;
+#[path = "cli/sessions.rs"]
+mod sessions;
 #[path = "cli/settings.rs"]
 mod settings;
+#[path = "cli/setup.rs"]
+mod setup;
 #[path = "cli/usage.rs"]
 mod usage;
 
@@ -240,6 +246,9 @@ fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
+        .env_remove("OPENCODE_GO_API_KEY")
+        // The file fixture is available only in debug builds.
+        .env("AXIO_DEV_AUTH_FIXTURE", "1")
         .env_remove(DEV_KEY)
         .env_remove(MODELS)
         .stdin(Stdio::null())

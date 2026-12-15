@@ -352,8 +352,7 @@ describes.
   only if it is the n-th one decoded and its text is unchanged.
   Otherwise it is left out. Step 1 starts a new turn. Reasoning of
   earlier turns is never sent, since its encrypted content is not kept.
-- **Credentials.** `Key::from_env` reads `OPENAI_API_KEY`, which only
-  this provider reads. A key must be visible ASCII, cannot be printed
+- **Credentials.** OpenAI uses `OPENAI_API_KEY` or its saved key. A key must be visible ASCII, cannot be printed
   and travels only in the authorization header to the configured
   endpoint. The endpoint defaults to the official one and can name a
   compatible server. It must use HTTPS, or plain HTTP to a loopback
@@ -474,8 +473,7 @@ cancellation and failure handling.
   alternate, and a prompt or summary after tool results joins their
   user message after them. Earlier thinking is left out, since its
   signature is not kept.
-- **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
-  this provider reads, under the same rules, and travels only in the
+- **Credentials.** The key comes from `ANTHROPIC_API_KEY` or the saved Anthropic key, under the same rules, and travels only in the
   `x-api-key` header. The endpoint rule is the same.
 - **Failures.** The same kinds, sent again by the same rules. An error
   status is classified from the status and the error's `type`:
@@ -1204,6 +1202,52 @@ started by hand. It reports the median in the job summary and fails
 past 50 ms. Pull requests skip it, since wall time on shared runners is
 too noisy to gate them.
 
+### Listing and export
+
+`axio sessions` reads the headers of the logs in the data folder and
+lists those created in the current folder, newest first, as
+`Store::sessions` summarises them: id, last write time in UTC,
+turns and first prompt, with `in use`, `newer format` or `damaged`
+where that applies. `--search` reads each of them in full and keeps the
+sessions with a prompt on any branch that contains the phrase, ignoring
+case; `--limit` bounds the rows, 50 by default, and an older remainder
+is counted on stderr. `--json` writes one object per line with the
+fields `id`, `modified` (RFC 3339, UTC), `turns`, `partial` (the log
+goes on past the 128 KiB read, so `turns` may be low), `state`
+(`ready`, `in_use`, `newer_format` or `damaged`) and `first` (the first
+prompt or `null`). `axio sessions export` finds a session as
+`--session` and `--continue` do and reads it without the lock. It writes
+the active branch as Markdown: each prompt under `## You` and the
+replies and tool calls that answered it under `## Axio`, each call as
+its tool, main argument and outcome; `--full` adds arguments and output
+in fences longer than any backtick run inside them. Reasoning, the
+header's environment and workspace, instruction files, usage and
+compaction summaries stay out. Text is made terminal-safe, then
+redacted: saved provider keys, configured endpoint key values and values of environment variables named like `*_KEY`,
+`*_TOKEN`, `*_SECRET` or `*_PASSWORD`, private-key blocks and common key
+and token shapes become `[redacted]`. `--output` creates a new file,
+private to its owner on Unix, and refuses with exit 2 to replace one.
+
+## Provider credentials
+
+`auth set` accepts hidden terminal input or an explicit pipe. The CLI
+looks up the provider variable first and uses the corresponding saved
+key only when the variable is absent. An invalid value stops selection.
+Development and custom endpoints never receive saved credentials.
+
+The data directory scopes native entries in macOS Keychain and Windows
+Credential Manager. Linux uses `credentials/keys.json` in that directory,
+a plaintext file (0600 in a 0700 directory) replaced under a lock.
+System store errors propagate. Session listings and exports stop when
+they cannot load the values needed for redaction. A rebuilt executable
+may prompt for Keychain access. Removing a key only deletes it locally.
+
+`opencode-go:ID` selects Chat Completions at
+`https://opencode.ai/inference/go/openai/v1/chat/completions`.
+Only that provider adds `x-opencode-session`, a stable, truncated hash
+of the session id. Its key variable is `OPENCODE_GO_API_KEY`.
+The CLI uses the bundled model list and accepts explicit ids.
+
 ## Process door and shell tool
 
 Every child process starts through the
@@ -1330,7 +1374,7 @@ line again, invalid UTF-8 is replaced, and a line or character cut off
 at the start of what was kept is left out. They are for people; the
 result the model receives is the same as without them.
 Commands get Axio's environment without its provider credentials
-(`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENCODE_GO_API_KEY`) unless the host allows one
 by name, and with `AXIO=1`. The CLI also withholds `AXIO_DEV_KEY` and
 the key variable of every endpoint in the user's settings. Both hosts
 offer the tool.
@@ -3125,3 +3169,10 @@ progress, unchanged queued byte counts, a deliberately missed wake,
 terminal modes and the original diagnostic or exit code. Unix checks readiness and descriptor flags. Windows checks
 pending I/O and verifies the console has only the fixture process before
 sending Ctrl+C. A watchdog kill fails the test.
+
+## Public documentation
+
+The [public content contract](public-docs.md) defines what consumers
+may import at an exact source revision. Runtime parsers, command
+registries and synthetic tests own the behaviour. Rendering and
+deployment are independent of the executable and release workflow.

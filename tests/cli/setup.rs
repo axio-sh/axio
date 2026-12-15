@@ -1,0 +1,393 @@
+//! `axio models` and `axio doctor`: what Axio can use and what stops it,
+//! from local settings and the environment alone. No test starts a
+//! server, so any request would fail; every key is synthetic and none may
+//! appear in any output.
+
+use std::path::Path;
+use std::process::Output;
+
+use serde_json::{Value, json};
+
+use super::{
+    ANTHROPIC_KEY_VARIABLE, KEY_VARIABLE, MODEL, MODELS, Workspace, axio_in, events, start, text,
+};
+
+const OPENAI_SECRET: &str = "sk-synthetic-doctor-openai-0123456789";
+const ENDPOINT_SECRET: &str = "synthetic-doctor-endpoint-key-0123456789";
+const ENDPOINT_VARIABLE: &str = "AXIO_TEST_DOCTOR_ENDPOINT_KEY";
+
+fn catalogue() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/models.json"
+    ))
+}
+
+/// Runs `axio ARGS` with the test catalogue, the variables `set` and no
+/// key unless `set` names one.
+fn run(workspace: &Workspace, args: &[&str], set: &[(&str, &str)]) -> Output {
+    let mut command = axio_in(workspace, args);
+    command
+        .env(MODELS, catalogue())
+        .env_remove("OPENCODE_GO_API_KEY")
+        .env_remove(ENDPOINT_VARIABLE);
+    command.envs(set.iter().copied());
+    let output = start(&mut command).wait_with_output().unwrap();
+    for secret in [OPENAI_SECRET, ENDPOINT_SECRET] {
+        assert!(!text(&output.stdout).contains(secret));
+        assert!(!text(&output.stderr).contains(secret));
+    }
+    output
+}
+
+fn endpoints(workspace: &Workspace, endpoints: Value) {
+    workspace.put(
+        "data/user-settings.json",
+        &json!({ "endpoints": endpoints }).to_string(),
+    );
+}
+
+fn remote_endpoint() -> Value {
+    json!({
+        "base_url": "https://models.example.com/v1",
+        "models": ["far-1"],
+        "key_variable": ENDPOINT_VARIABLE,
+        "context_windows": {"far-1": 32000},
+    })
+}
+
+#[test]
+fn models_lists_the_catalogue_and_endpoints_with_their_keys() {
+    let workspace = Workspace::new();
+    endpoints(&workspace, json!({"far": remote_endpoint()}));
+    let output = run(
+        &workspace,
+        &["models"],
+        &[(KEY_VARIABLE, OPENAI_SECRET), (MODEL, "fixture-model")],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert!(lines[0].starts_with("far:far-1 "), "{stdout}");
+    assert!(lines[0].contains(&format!("needs {ENDPOINT_VARIABLE}")));
+    assert!(lines[0].contains("32K window"));
+    assert!(lines[1].starts_with("openai:fixture-model "), "{stdout}");
+    assert!(lines[1].contains("default"));
+    assert!(lines[1].contains("2K window"));
+    assert!(!lines[1].contains("needs"));
+    assert!(lines[2].starts_with("anthropic:fixture-model "), "{stdout}");
+    assert!(lines[2].contains("needs ANTHROPIC_API_KEY"));
+    assert!(!lines[2].contains("default"));
+}
+
+#[test]
+fn models_filters_and_writes_one_json_object_per_model() {
+    let workspace = Workspace::new();
+    endpoints(&workspace, json!({"far": remote_endpoint()}));
+    let filtered = run(&workspace, &["models", "OpenAI", "window"], &[]);
+    assert_eq!(filtered.status.code(), Some(0));
+    assert_eq!(
+        text(&filtered.stdout)
+            .lines()
+            .map(|line| line.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>(),
+        ["openai:small-window-model"]
+    );
+
+    let output = run(
+        &workspace,
+        &["models", "--json", "far"],
+        &[(ENDPOINT_VARIABLE, ENDPOINT_SECRET)],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        events(&output),
+        [json!({
+            "spec": "far:far-1",
+            "provider": "far",
+            "id": "far-1",
+            "aliases": [],
+            "context_window": 32000,
+            "prices": null,
+            "reasoning": null,
+            "key_variable": ENDPOINT_VARIABLE,
+            "credentials": "set",
+            "default": false,
+        })]
+    );
+
+    let all = run(&workspace, &["models", "--json"], &[]);
+    let all = events(&all);
+    assert_eq!(all.len(), 5);
+    let fixture = &all[1];
+    assert_eq!(fixture["spec"], "openai:fixture-model");
+    assert_eq!(fixture["credentials"], "missing");
+    assert_eq!(fixture["key_variable"], KEY_VARIABLE);
+    assert_eq!(fixture["prices"], json!({"input": 2.0, "output": 8.0}));
+
+    let none = run(&workspace, &["models", "no-such-model"], &[]);
+    assert_eq!(none.status.code(), Some(1));
+    assert!(none.stdout.is_empty());
+    assert!(text(&none.stderr).contains("No model matches"));
+}
+
+#[test]
+fn models_and_doctor_refuse_unknown_options_without_echoing_them() {
+    let workspace = Workspace::new();
+    for args in [
+        &["models", "--sample-option"][..],
+        &["doctor", "sample-word"],
+    ] {
+        let output = run(&workspace, args, &[]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(error.contains("--help"), "{error}");
+        assert!(!error.contains("sample"), "{error}");
+    }
+    let help = run(&workspace, &["--help"], &[]);
+    assert_eq!(run(&workspace, &["models", "--help"], &[]), help);
+    assert_eq!(run(&workspace, &["doctor", "-h"], &[]), help);
+    assert!(text(&help.stdout).contains("axio models"));
+    assert!(text(&help.stdout).contains("axio doctor"));
+}
+
+fn findings(output: &Output) -> Vec<Value> {
+    let found = events(output);
+    for finding in &found {
+        let status = finding["status"].as_str().unwrap();
+        assert!(
+            ["pass", "warning", "failure"].contains(&status),
+            "{finding}"
+        );
+        assert!(finding["check"].is_string());
+        assert!(finding["message"].is_string());
+        // Every finding that is not a pass says how to fix it.
+        assert_eq!(finding["fix"].is_string(), status != "pass", "{finding}");
+    }
+    found
+}
+
+fn finding<'a>(found: &'a [Value], check: &str) -> &'a Value {
+    found
+        .iter()
+        .find(|finding| finding["check"] == check)
+        .unwrap_or_else(|| panic!("no {check} finding in {found:?}"))
+}
+
+#[test]
+fn doctor_without_a_model_fails_and_says_how_to_choose_one() {
+    let workspace = Workspace::new();
+    let output = run(&workspace, &["doctor"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("failure  No model is configured."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("axio models"), "{stdout}");
+    assert!(stdout.contains("pass     The model catalogue from AXIO_DEV_MODELS lists 4 models"));
+
+    let json = run(&workspace, &["doctor", "--json"], &[]);
+    assert_eq!(json.status.code(), Some(1));
+    let found = findings(&json);
+    assert_eq!(finding(&found, "model")["status"], "failure");
+    assert_eq!(finding(&found, "catalogue")["status"], "pass");
+    assert_eq!(finding(&found, "settings")["status"], "pass");
+}
+
+#[test]
+fn doctor_checks_the_default_model_key_without_printing_it() {
+    let workspace = Workspace::new();
+    let missing = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[(MODEL, "fixture-model")],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    let found = findings(&missing);
+    let model = finding(&found, "model");
+    assert_eq!(model["status"], "failure");
+    assert!(model["message"].as_str().unwrap().contains(KEY_VARIABLE));
+    assert!(model["fix"].as_str().unwrap().contains(KEY_VARIABLE));
+
+    let ready = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[(MODEL, "fixture-model"), (KEY_VARIABLE, OPENAI_SECRET)],
+    );
+    assert_eq!(ready.status.code(), Some(0), "{}", text(&ready.stdout));
+    let found = findings(&ready);
+    assert!(found.iter().all(|finding| finding["status"] == "pass"));
+    assert!(
+        finding(&found, "model")["message"]
+            .as_str()
+            .unwrap()
+            .contains("openai:fixture-model")
+    );
+
+    // A model the catalogue lacks can run, but its window and prices are
+    // unknown.
+    let unknown = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[
+            (MODEL, "anthropic:unlisted-model"),
+            (ANTHROPIC_KEY_VARIABLE, OPENAI_SECRET),
+        ],
+    );
+    assert_eq!(unknown.status.code(), Some(0));
+    let found = findings(&unknown);
+    assert!(found.iter().any(|finding| {
+        finding["check"] == "model"
+            && finding["status"] == "warning"
+            && finding["message"]
+                .as_str()
+                .unwrap()
+                .contains("not in the model catalogue")
+    }));
+}
+
+#[test]
+fn doctor_reports_endpoint_and_settings_problems_with_fixes() {
+    let workspace = Workspace::new();
+    let mut unset = remote_endpoint();
+    unset["key_variable"] = json!("AXIO_TEST_DOCTOR_UNSET_KEY");
+    let mut unusable = remote_endpoint();
+    unusable["base_url"] = json!("http://models.example.com/v1");
+    endpoints(
+        &workspace,
+        json!({"far": remote_endpoint(), "near": unset, "plain": unusable}),
+    );
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"model": "far:far-1"}"#,
+    );
+    let output = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[(MODEL, "far:far-2"), (ENDPOINT_VARIABLE, ENDPOINT_SECRET)],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let found = findings(&output);
+    let model = finding(&found, "model");
+    assert_eq!(model["status"], "failure");
+    assert!(model["message"].as_str().unwrap().contains("does not list"));
+    let endpoint: Vec<&Value> = found
+        .iter()
+        .filter(|finding| finding["check"] == "endpoint")
+        .collect();
+    assert_eq!(endpoint.len(), 2, "{found:?}");
+    assert_eq!(endpoint[0]["status"], "pass");
+    assert_eq!(endpoint[1]["status"], "warning");
+    assert!(endpoint[1]["message"].as_str().unwrap().contains("near"));
+    assert!(
+        endpoint[1]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("AXIO_TEST_DOCTOR_UNSET_KEY")
+    );
+    let settings = finding(&found, "settings");
+    assert_eq!(settings["status"], "warning");
+    assert!(settings["message"].as_str().unwrap().contains("plain"));
+    // The base URL could carry credentials, so it is never repeated.
+    assert!(!text(&output.stdout).contains("models.example.com"));
+    assert_eq!(finding(&found, "trust")["status"], "warning");
+
+    workspace.put("data/user-settings.json", "{not json");
+    let broken = run(&workspace, &["doctor", "--json"], &[]);
+    let found = findings(&broken);
+    assert_eq!(finding(&found, "settings")["status"], "warning");
+    assert!(found.iter().all(|finding| finding["check"] != "endpoint"));
+}
+
+#[test]
+fn doctor_reads_settings_without_writing_anything() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/.axio/project-settings.json",
+        r#"{"model": "fixture-model"}"#,
+    );
+    let output = run(&workspace, &["doctor"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!workspace.data().exists());
+}
+
+#[test]
+fn go_uses_its_own_key_and_reports_only_the_source() {
+    let workspace = Workspace::new();
+    let model = "opencode-go:kimi-k3";
+    let missing = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[(MODEL, model), (KEY_VARIABLE, OPENAI_SECRET)],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing.stdout).contains("OPENCODE_GO_API_KEY"));
+    let ready = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[(MODEL, model), ("OPENCODE_GO_API_KEY", ENDPOINT_SECRET)],
+    );
+    assert_eq!(ready.status.code(), Some(0), "{}", text(&ready.stdout));
+    assert!(text(&ready.stdout).contains("OPENCODE_GO_API_KEY"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn saved_keys_apply_only_to_the_matching_official_provider() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let workspace = Workspace::new();
+    let mut child = start(
+        axio_in(&workspace, &["auth", "set", "opencode-go", "--stdin"])
+            .env("AXIO_DEV_AUTH_FIXTURE", "1")
+            .stdin(Stdio::piped()),
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(ENDPOINT_SECRET.as_bytes())
+        .unwrap();
+    let saved = child.wait_with_output().unwrap();
+    assert!(saved.status.success());
+    let model = "opencode-go:kimi-k3";
+    let fixture = ("AXIO_DEV_AUTH_FIXTURE", "1");
+    let stored = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[fixture, (MODEL, model)],
+    );
+    assert!(stored.status.success());
+    assert!(text(&stored.stdout).contains("saved"));
+    let overridden = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[
+            fixture,
+            (MODEL, model),
+            ("OPENCODE_GO_API_KEY", OPENAI_SECRET),
+        ],
+    );
+    assert!(overridden.status.success());
+    assert!(text(&overridden.stdout).contains("OPENCODE_GO_API_KEY"));
+    let other = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[fixture, (MODEL, "openai:fixture-model")],
+    );
+    assert_eq!(other.status.code(), Some(1));
+    let dev = run(
+        &workspace,
+        &["doctor", "--json"],
+        &[
+            fixture,
+            (MODEL, "openai:fixture-model"),
+            ("AXIO_DEV_OPENAI_ENDPOINT", "http://127.0.0.1:1234"),
+        ],
+    );
+    assert!(text(&dev.stdout).contains("AXIO_DEV_KEY"));
+}
