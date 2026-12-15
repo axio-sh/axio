@@ -94,7 +94,7 @@ use wording::Shade;
 use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
 const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
-                        Need a key? Run axio auth set PROVIDER in your shell.\n\
+                        Add a key with /provider here or axio auth set PROVIDER in your shell.\n\
                         /help lists providers and commands · Ctrl+D exits.";
 const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
@@ -254,7 +254,7 @@ enum Picker {
     /// Ctrl+O: the picked activity row, newest first.
     Details(usize),
     Sessions(Sessions),
-    Models(models::Picker),
+    Models(Box<models::Picker>),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
     Undo(undo::Conflict),
 }
@@ -702,8 +702,12 @@ impl Session {
         }
         let mut events = Vec::new();
         let mut commands = Vec::new();
+        let mut redraw = true;
         loop {
-            self.draw()?;
+            if redraw {
+                self.draw()?;
+            }
+            redraw = true;
             let timeout = match (self.decoder.wait_for(), self.waiting_since) {
                 (Some(wait), Some(since)) => (since + wait)
                     .saturating_duration_since(Instant::now())
@@ -715,6 +719,7 @@ impl Session {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
+            let idle = next.is_none();
             let mut exit = false;
             while let Some(message) = next {
                 match message {
@@ -741,19 +746,47 @@ impl Session {
                 self.decoder.timeout(&mut events);
                 self.waiting_since = self.decoder.wait_for().map(|_| Instant::now());
             }
-            if self.terminal.resumed() {
+            let resumed = self.terminal.resumed();
+            if resumed {
                 self.inline.leave();
             }
             let size = window(&self.terminal);
+            // Browsing is static. Hidden entry still needs its timeout tick.
+            if idle
+                && !resumed
+                && events.is_empty()
+                && size == self.inline.size()
+                && matches!(&self.picker, Some(Picker::Models(picker)) if !picker.hidden())
+            {
+                redraw = false;
+                continue;
+            }
             self.inline.resize(size);
 
             let now = Instant::now();
             // Each key's commands run before the next key is read, so a
             // key sees the menu, picker and work the keys before it left.
+            if let Some(Picker::Models(picker)) = &mut self.picker {
+                picker.expire();
+            }
             for event in events.drain(..) {
+                if matches!(&event, Event::Key(_) | Event::Paste(_))
+                    && let Some(Picker::Models(picker)) = &mut self.picker
+                    && picker.hidden()
+                {
+                    if picker.hidden_input(event) {
+                        break;
+                    }
+                    continue;
+                }
                 match event {
                     Event::Reply(reply) => self.terminal.reply(reply)?,
                     Event::Resize(size) => self.inline.resize(size),
+                    Event::Paste(ref text) if matches!(self.picker, Some(Picker::Models(_))) => {
+                        if let Some(Picker::Models(picker)) = &mut self.picker {
+                            picker.paste_search(text);
+                        }
+                    }
                     event => {
                         self.control.event(event, now, &mut commands);
                         // Ctrl+C on an approval declines and stops the
@@ -1114,7 +1147,9 @@ impl Session {
         }
         match spec.name {
             Name::Help => self.show_help(),
-            Name::Model => self.model_command(rest, text),
+            Name::Model | Name::Provider => {
+                self.model_command(rest, text, spec.name == Name::Provider)
+            }
             Name::New => self.new_session(),
             Name::Compact if self.prompts.is_empty() => {
                 self.transcript
@@ -1427,7 +1462,7 @@ impl Session {
 
     /// Opens the model picker for `/model`, or chooses the model `rest`
     /// names for `/model ID`, keeping the draft when it cannot.
-    fn model_command(&mut self, rest: &str, text: &str) {
+    fn model_command(&mut self, rest: &str, text: &str, browse: bool) {
         if provider::scripted() {
             self.transcript.notice(
                 Notice::Info,
@@ -1441,7 +1476,7 @@ impl Session {
                 &self.settings.endpoints(),
                 &provider::key_variable,
                 &provider::is_set,
-                &provider::has_saved_key,
+                &|name| (browse || rest.is_empty()) && provider::has_saved_key(name),
             )
         });
         let rows = match rows {
@@ -1451,11 +1486,17 @@ impl Session {
                 return;
             }
         };
-        if rest.is_empty() {
-            self.picker = Some(Picker::Models(models::Picker::new(
-                rows,
-                self.current_model(),
-            )));
+        if browse || rest.is_empty() {
+            let mut picker = models::Picker::new(rows, self.current_model());
+            if browse && !picker.providers(rest) {
+                self.refuse(
+                    text,
+                    Notice::Failure,
+                    "Unknown provider. Open /provider to see the available providers.",
+                );
+                return;
+            }
+            self.picker = Some(Picker::Models(Box::new(picker)));
             self.control.open_picker();
             return;
         }
@@ -1897,6 +1938,10 @@ impl Session {
             Some(Picker::Models(picker)) => {
                 let (spec, save) = match picker.key(key) {
                     models::Action::Stay => return,
+                    models::Action::Connect(name) => {
+                        picker.connect(&name);
+                        return;
+                    }
                     models::Action::Use(spec) => (spec, false),
                     models::Action::Save(spec) => (spec, true),
                 };
@@ -2498,7 +2543,8 @@ impl Session {
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
         if let Some(Picker::Models(picker)) = &self.picker {
-            let space = half.saturating_sub(above.len() + 1);
+            let space =
+                half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
             above.extend(picker.lines_within(space, cols));
         } else if let Some(Picker::Undo(conflict)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);

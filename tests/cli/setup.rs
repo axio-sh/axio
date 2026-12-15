@@ -435,3 +435,189 @@ fn saved_keys_apply_only_to_the_matching_official_provider() {
     );
     assert!(text(&dev.stdout).contains("AXIO_DEV_KEY"));
 }
+
+#[test]
+fn providers_show_availability_model_count_and_default_without_secrets() {
+    let workspace = Workspace::new();
+    endpoints(
+        &workspace,
+        json!({
+            "far": remote_endpoint(),
+            "near": {"base_url": "http://127.0.0.1:9/v1", "models": ["near-1", "near-2"], "local": true},
+            "open": {"base_url": "https://open.example.com/v1", "models": ["open-1"]},
+        }),
+    );
+    let set = [(KEY_VARIABLE, OPENAI_SECRET), (MODEL, "fixture-model")];
+    let output = run(&workspace, &["providers"], &set);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let names: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["openai", "anthropic", "opencode-go", "far", "near", "open"],
+        "{stdout}"
+    );
+    let line = |name: &str| {
+        stdout
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(line("openai").contains("authenticated"), "{stdout}");
+    assert!(line("openai").contains("3 models"), "{stdout}");
+    assert!(
+        line("openai").contains("default openai:fixture-model"),
+        "{stdout}"
+    );
+    assert!(line("anthropic").contains("needs key"), "{stdout}");
+    assert!(
+        line("anthropic").contains("axio auth set anthropic"),
+        "{stdout}"
+    );
+    assert!(line("anthropic").contains("1 model"), "{stdout}");
+    assert!(!line("anthropic").contains("default"), "{stdout}");
+    assert!(line("opencode-go").contains("no models listed"), "{stdout}");
+    assert!(line("far").contains(&format!("needs key ({ENDPOINT_VARIABLE})")));
+    assert!(line("near").contains("local"), "{stdout}");
+    assert!(line("open").contains("no key"), "{stdout}");
+
+    let json = events(&run(&workspace, &["providers", "--json"], &set));
+    assert_eq!(json.len(), 6);
+    assert_eq!(
+        json[0],
+        json!({
+            "provider": "openai",
+            "kind": "built-in",
+            "availability": "authenticated",
+            "key_variable": KEY_VARIABLE,
+            "models": 3,
+            "default": "openai:fixture-model",
+        })
+    );
+    assert_eq!(json[1]["availability"], "needs key");
+    assert_eq!(json[1]["default"], Value::Null);
+    assert_eq!(json[3]["kind"], "endpoint");
+    assert_eq!(json[3]["availability"], "needs key");
+    assert_eq!(json[4]["availability"], "local");
+    assert_eq!(json[4]["models"], 2);
+    assert_eq!(json[5]["availability"], "no key");
+    assert_eq!(json[5]["key_variable"], Value::Null);
+
+    let filled = run(
+        &workspace,
+        &["providers"],
+        &[(ENDPOINT_VARIABLE, ENDPOINT_SECRET)],
+    );
+    assert!(
+        text(&filled.stdout)
+            .lines()
+            .any(|line| line.starts_with("far ") && line.contains("authenticated"))
+    );
+}
+
+#[test]
+fn models_narrow_to_a_provider_and_to_ready_models() {
+    let workspace = Workspace::new();
+    endpoints(&workspace, json!({"far": remote_endpoint()}));
+    let specs = |output: &Output| -> Vec<String> {
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        text(&output.stdout)
+            .lines()
+            .map(|line| line.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    };
+    let set = [(KEY_VARIABLE, OPENAI_SECRET)];
+    let anthropic = run(&workspace, &["models", "--provider", "anthropic"], &set);
+    assert_eq!(specs(&anthropic), ["anthropic:fixture-model"]);
+    let inline = run(&workspace, &["models", "--provider=anthropic"], &set);
+    assert_eq!(inline.stdout, anthropic.stdout);
+
+    let ready = run(&workspace, &["models", "--ready"], &set);
+    assert_eq!(
+        specs(&ready),
+        [
+            "openai:fixture-model",
+            "openai:small-window-model",
+            "openai:unpriced-model"
+        ]
+    );
+    let combined = run(
+        &workspace,
+        &[
+            "models",
+            "window",
+            "--ready",
+            "--provider",
+            "openai",
+            "--json",
+        ],
+        &set,
+    );
+    let listed = events(&combined);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["spec"], "openai:small-window-model");
+
+    let none = run(
+        &workspace,
+        &["models", "--ready", "--provider", "far"],
+        &set,
+    );
+    assert_eq!(none.status.code(), Some(1));
+    assert!(none.stdout.is_empty());
+    assert!(
+        text(&none.stderr).contains("axio providers"),
+        "{}",
+        text(&none.stderr)
+    );
+
+    for args in [
+        &["models", "--provider", "sample-provider"][..],
+        &["models", "--provider=sample-provider"],
+        &["models", "--provider"],
+        &["models", "--provider", "openai", "--provider", "far"],
+        &["models", "--ready=yes-sample"],
+        &["providers", "sample-word"],
+    ] {
+        let output = run(&workspace, args, &set);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = text(&output.stderr);
+        assert!(
+            error.contains("axio providers") || error.contains("--help"),
+            "{args:?}: {error}"
+        );
+        assert!(!error.contains("sample"), "{args:?}: {error}");
+    }
+}
+
+#[test]
+fn local_endpoint_requires_its_configured_key() {
+    let workspace = Workspace::new();
+    endpoints(
+        &workspace,
+        json!({"lab":{"base_url":"http://127.0.0.1:9/v1","local":true,"models":["m"],"key_variable":"AXIO_TEST_LAB_KEY"}}),
+    );
+    let output = run(&workspace, &["providers"], &[]);
+    let report = text(&output.stdout);
+    assert!(
+        report
+            .lines()
+            .any(|line| line.starts_with("lab ") && line.contains("needs key (AXIO_TEST_LAB_KEY)")),
+        "{report}"
+    );
+    let ready = run(&workspace, &["models", "--provider", "lab", "--ready"], &[]);
+    assert_eq!(ready.status.code(), Some(1));
+}
+
+#[test]
+fn search_accepts_a_literal_help_flag() {
+    let workspace = Workspace::new();
+    let output = run(&workspace, &["sessions", "--search", "-h", "--json"], &[]);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+}

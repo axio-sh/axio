@@ -12,6 +12,7 @@ mod tests;
 pub(super) enum Name {
     Help,
     Model,
+    Provider,
     New,
     Compact,
     Reasoning,
@@ -36,7 +37,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 9] = [
+pub(super) const COMMANDS: [Spec; 10] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -50,6 +51,13 @@ pub(super) const COMMANDS: [Spec; 9] = [
         args: "[ID]",
         summary: "Choose the model for the next requests",
         busy: Some("The model changes once the turn ends. Send /model again when it has."),
+    },
+    Spec {
+        name: Name::Provider,
+        word: "/provider",
+        args: "[NAME]",
+        summary: "Browse providers and their models",
+        busy: Some("Wait for the turn to end, then use /provider."),
     },
     Spec {
         name: Name::New,

@@ -78,8 +78,8 @@ first one happens when you send a prompt. Keys typed while Axio starts
 are kept in order. An Enter typed during startup sends that prompt,
 which waits visibly until the session is ready.
 
-**First run today.** The prompt points to `/model`, `/help` and the
-hidden `axio auth set PROVIDER` prompt in the shell. Without a terminal,
+**First run today.** The prompt points to `/model`, `/provider` and
+the hidden `axio auth set PROVIDER` prompt in the shell. Without a terminal,
 running Axio with no arguments prints help.
 
 **First-run target.** With no model configured, the notice becomes an inline
@@ -150,18 +150,24 @@ The [command reference](commands.txt) matches `/help`. During a turn,
 `/help` and `/permissions` run immediately. Other commands stay in the
 editor with a notice so you can submit them when the turn ends.
 
-**Choosing a model.** `/model` opens a picker of the models the model
-registry lists for the built-in providers and those your endpoints
-list, each with its context window, prices and reasoning levels where
-they are known, and `local` or the key variable it still needs. The
-active model comes first even if unlisted. Ready models follow, then
-those needing keys. Typing
-filters it. Enter uses the model from the next request for this session
-only; Ctrl+S also saves it as the default in your user settings. A
-model whose key is missing, or that cannot be used, changes nothing and
-says why. `/model ID` takes an exact id, `provider:id`, or a part of an
-id that only one model has. Choosing sends nothing, and the conversation
-carries on with the new model. Axio never asks for a key here.
+**Choosing a model.** Open `/provider [NAME]` to browse providers or
+`/model` to start at the active model, even if unlisted. At 60 columns
+or more, moving down the provider list updates the models alongside it.
+Narrow terminals show the focused pane. Tab switches panes. Left goes
+to providers and Right to models. Type to filter across providers,
+Ctrl+U to clear, Esc to close. Window, price and reasoning details
+appear when known.
+
+Authenticated means a key is present locally. Axio has not checked it
+online. Local and keyless endpoints have separate groups. Under
+**Needs a key**, Enter on a built-in provider opens hidden entry.
+Enter saves the key and returns to its models. Esc cancels entry.
+Custom endpoints use the variable shown. A saved key persists even
+if you close the picker without selecting a model.
+
+Enter on a ready model applies it to the next request in this session.
+Ctrl+S also saves the default. Neither sends a request. `/model ID`
+takes an exact id, `provider:id`, or an unambiguous part of an id.
 
 ## Showing work
 

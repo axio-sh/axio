@@ -34,7 +34,15 @@ path of the new executable wherever this guide says `axio`.
 For an isolated trial, point `AXIO_DIR` at a new, private, absolute
 folder outside your project. Keep using the same folder to resume.
 In a disposable project with a `notes.txt` containing the word `draft`,
-run `axio models`. Pick a model your provider allows. For example:
+start `axio` and type `/provider`. Move with ↑ and ↓. Under **Needs a key**,
+press Enter on a built-in provider, enter your key at the hidden prompt
+and press Enter again. Use → to view models, type to filter and press
+Enter on one to use it for the session. Use ← to change providers.
+**Authenticated** means a key is present. Account access is checked
+only when you send a request.
+
+For shell setup, run `axio providers` and `axio models --provider opencode-go`.
+Choose a model your account allows. For example:
 
 ```sh
 axio auth set opencode-go

@@ -7,7 +7,7 @@
 use axio_runtime::models::Model;
 use axio_runtime::reasoning::Level;
 use axio_runtime::settings::Endpoint;
-use axio_term::{Key, KeyCode, Modifiers, Style};
+use axio_term::{Colour, Key, KeyCode, Modifiers, Style, width as cells};
 
 use super::{BOLD, CHOSEN, DIM};
 
@@ -42,6 +42,7 @@ pub(crate) struct Row {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Action {
     Stay,
+    Connect(String),
     /// Use this model for the rest of the session.
     Use(String),
     /// Use it, and save it as the default in the user's settings.
@@ -49,9 +50,8 @@ pub(super) enum Action {
 }
 
 /// The providers the registry may list that Axio can send requests to.
-const BUILT_IN: [&str; 3] = ["openai", "anthropic", "opencode-go"];
-const HINT: &str = "Enter use · Ctrl+S save as default · Esc close";
-const SHORT_HINT: &str = "Enter use · Ctrl+S default · Esc close";
+use axio_runtime::credentials::PROVIDERS as BUILT_IN;
+
 /// What a model outside the registry and the endpoints' lists shows.
 const UNLISTED: &str = "unlisted";
 
@@ -69,7 +69,7 @@ pub(crate) fn rows(
     let mut rows = Vec::new();
     for endpoint in endpoints {
         let key_set = endpoint.key_variable.as_deref().is_none_or(set);
-        let note = if endpoint.local {
+        let note = if endpoint.local && key_set {
             Some("local".to_owned())
         } else {
             endpoint
@@ -199,20 +199,29 @@ pub(crate) fn order(rows: &mut Vec<Row>, active: Option<&str>) {
 
 /// `segments` cut to `width` characters, ending with `…` where cut.
 fn fit(segments: Vec<(String, Style)>, width: usize) -> Vec<(String, Style)> {
-    let total: usize = segments.iter().map(|(text, _)| text.chars().count()).sum();
+    let total: usize = segments.iter().map(|(text, _)| cells(text)).sum();
     if total <= width {
         return segments;
     }
     let mut room = width.saturating_sub(1);
     let mut out = Vec::new();
     for (text, style) in segments {
-        let count = text.chars().count();
+        let count = cells(&text);
         if count <= room {
             room -= count;
             out.push((text, style));
             continue;
         }
-        let mut cut: String = text.chars().take(room).collect();
+        let mut cut = String::new();
+        for c in text.chars() {
+            let mut buf = [0; 4];
+            let n = cells(c.encode_utf8(&mut buf));
+            if n > room {
+                break;
+            }
+            room -= n;
+            cut.push(c);
+        }
         cut.push('…');
         out.push((cut, style));
         break;
@@ -317,177 +326,521 @@ fn trimmed(value: f64, places: usize) -> String {
     }
 }
 
-/// The picker's state.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    Authenticated,
+    Local,
+    NoKey,
+    Missing,
+}
+
+impl Section {
+    fn of(row: &Row) -> Self {
+        if !row.key_set {
+            Self::Missing
+        } else if row.note.as_deref() == Some("local") {
+            Self::Local
+        } else if row.key.is_none() {
+            Self::NoKey
+        } else {
+            Self::Authenticated
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::Authenticated => "Authenticated",
+            Self::Local => "Local",
+            Self::NoKey => "No key required",
+            Self::Missing => "Needs a key",
+        }
+    }
+}
+
+struct Group {
+    name: String,
+    section: Section,
+    indices: Vec<usize>,
+    picked: usize,
+}
+
+type Line = Vec<(String, Style)>;
+const ACCENT: Style = Style::PLAIN.fg(Colour::Cyan).bold();
+const TWO_PANES: usize = 60;
+
+/// Group indices and search strings are built once, outside the paint loop.
 pub(super) struct Picker {
     rows: Vec<Row>,
+    search: Vec<String>,
+    groups: Vec<Group>,
+    at: usize,
+    models: bool,
     query: String,
-    /// The rows the query keeps, by index.
-    shown: Vec<usize>,
-    /// The highlighted one of `shown`.
-    picked: usize,
     current: Option<String>,
+    remembered: std::collections::HashMap<String, usize>,
+    entry: Option<crate::auth::Entry>,
+    // Keep swallowing late input after a timeout or invalid paste.
+    blocked: Option<&'static str>,
+    pub(super) message: Option<&'static str>,
 }
 
 impl Picker {
-    /// A picker over `rows` with the model in use, `current`, first and
-    /// picked, then the models ready to use.
-    pub(super) fn new(mut rows: Vec<Row>, current: Option<String>) -> Picker {
+    pub(super) fn new(mut rows: Vec<Row>, current: Option<String>) -> Self {
         order(&mut rows, current.as_deref());
-        let shown: Vec<usize> = (0..rows.len()).collect();
-        let picked = current
-            .as_ref()
-            .and_then(|current| rows.iter().position(|row| &row.spec == current))
-            .unwrap_or(0);
-        Picker {
+        let search = rows
+            .iter()
+            .map(|r| format!("{} {}", r.spec, r.aliases.join(" ")).to_lowercase())
+            .collect();
+        let mut this = Self {
             rows,
+            search,
+            groups: vec![],
+            at: 0,
+            models: current.is_some(),
             query: String::new(),
-            shown,
-            picked,
             current,
+            remembered: Default::default(),
+            entry: None,
+            blocked: None,
+            message: None,
+        };
+        this.refilter();
+        if let Some(active) = &this.current
+            && let Some(index) = this
+                .groups
+                .iter()
+                .position(|g| g.indices.iter().any(|&i| this.rows[i].spec == *active))
+        {
+            this.at = index;
+        }
+        this
+    }
+
+    pub(super) fn providers(&mut self, name: &str) -> bool {
+        self.models = false;
+        if name.is_empty() {
+            return true;
+        }
+        let Some(at) = self
+            .groups
+            .iter()
+            .position(|g| g.name.eq_ignore_ascii_case(name))
+        else {
+            return false;
+        };
+        self.at = at;
+        true
+    }
+
+    fn refilter(&mut self) {
+        let previous = self.groups.get(self.at).map(|g| g.name.clone());
+        let words: Vec<_> = self
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        self.groups.clear();
+        let mut positions = std::collections::HashMap::new();
+        for (i, row) in self.rows.iter().enumerate() {
+            if !words.iter().all(|w| self.search[i].contains(w)) {
+                continue;
+            }
+            let index = *positions.entry(&row.provider).or_insert_with(|| {
+                self.groups.push(Group {
+                    name: row.provider.clone(),
+                    section: Section::of(row),
+                    indices: vec![],
+                    picked: 0,
+                });
+                self.groups.len() - 1
+            });
+            let g = &mut self.groups[index];
+            if self.remembered.get(&g.name) == Some(&i) {
+                g.picked = g.indices.len();
+            }
+            g.indices.push(i);
+        }
+        self.groups.sort_by_key(|g| g.section);
+        self.at = self
+            .groups
+            .iter()
+            .position(|g| Some(&g.name) == previous.as_ref())
+            .unwrap_or(0);
+    }
+
+    fn selected(&self) -> Option<&Row> {
+        let group = self.groups.get(self.at)?;
+        self.rows.get(group.indices[group.picked])
+    }
+
+    #[cfg(test)]
+    pub(super) fn picked(&self) -> Option<&str> {
+        self.selected().map(|r| r.spec.as_str())
+    }
+
+    // A key pasted before the hidden prompt must not appear as a failed search.
+    pub(super) fn paste_search(&mut self, text: &str) {
+        let previous = self.query.clone();
+        self.paste(text);
+        if self.groups.is_empty() {
+            self.query = previous;
+            self.refilter();
+            self.models = false;
+            self.message = Some("Paste ignored · press Enter before adding a key");
         }
     }
 
+    pub(super) fn paste(&mut self, text: &str) {
+        let left = 128usize.saturating_sub(self.query.chars().count());
+        self.query
+            .extend(text.chars().filter(|c| !c.is_control()).take(left));
+        self.models = true;
+        self.message = None;
+        self.refilter();
+    }
+
+    pub(super) fn connect(&mut self, name: &str) {
+        match crate::auth::Entry::new(name) {
+            Ok(entry) => self.entry = Some(entry),
+            Err(message) => self.blocked = Some(message),
+        }
+    }
+
+    pub(super) fn hidden(&self) -> bool {
+        self.entry.is_some() || self.blocked.is_some()
+    }
+
+    pub(super) fn expire(&mut self) {
+        if self.entry.as_ref().is_some_and(crate::auth::Entry::expired) {
+            self.entry = None;
+            self.blocked = Some("Key entry timed out. Nothing was saved.");
+        }
+    }
+
+    /// Stop processing the current input batch when leaving hidden entry.
+    pub(super) fn hidden_input(&mut self, event: axio_term::Event) -> bool {
+        use crate::auth::Progress;
+        if let Some(entry) = &mut self.entry {
+            let progress = entry.input(event);
+            if progress == Progress::Pending {
+                return false;
+            }
+            self.entry = None;
+            match progress {
+                Progress::Saved => {
+                    let name = self.groups[self.at].name.clone();
+                    self.connected(&name);
+                }
+                Progress::Cancelled => self.message = Some("Cancelled · no key saved"),
+                Progress::Failed(msg) => self.blocked = Some(msg),
+                Progress::Pending => unreachable!(),
+            }
+            return true;
+        }
+        if let axio_term::Event::Key(key) = event
+            && (key.code == KeyCode::Escape || key == Key::ctrl('c'))
+        {
+            self.blocked = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn connected(&mut self, name: &str) {
+        for row in self.rows.iter_mut().filter(|r| r.provider == name) {
+            row.key_set = true;
+            row.note = None;
+        }
+        self.refilter();
+        self.models = true;
+        self.message = Some("Key saved · choose a model");
+    }
+
     pub(super) fn key(&mut self, key: Key) -> Action {
+        self.message = None;
         let plain = key.mods.without(Modifiers::SHIFT).is_empty();
+        let save = key == Key::ctrl('s');
         match key.code {
-            KeyCode::Up => self.picked = self.picked.saturating_sub(1),
-            KeyCode::Down => {
-                self.picked = (self.picked + 1).min(self.shown.len().saturating_sub(1));
-            }
-            KeyCode::Enter if plain => {
-                if let Some(spec) = self.picked() {
-                    return Action::Use(spec.to_owned());
-                }
-            }
-            KeyCode::Char('s') if key.mods == Modifiers::CTRL => {
-                if let Some(spec) = self.picked() {
-                    return Action::Save(spec.to_owned());
-                }
-            }
+            KeyCode::Left => self.models = false,
+            KeyCode::Right => self.models = true,
+            KeyCode::Tab => self.models = !self.models,
             KeyCode::Backspace => {
                 if self.query.pop().is_some() {
                     self.refilter();
                 }
             }
-            KeyCode::Char(c) if plain && !c.is_control() => {
-                self.query.push(c);
+            KeyCode::Char('u') if key == Key::ctrl('u') => {
+                self.query.clear();
                 self.refilter();
             }
-            _ => {}
+            KeyCode::Char(c) if plain && !c.is_control() => self.paste(c.encode_utf8(&mut [0; 4])),
+            _ if save || (key.code == KeyCode::Enter && plain) => {
+                let Some(row) = self.selected() else {
+                    return Action::Stay;
+                };
+                if !row.key_set {
+                    if BUILT_IN.contains(&row.provider.as_str())
+                        && row.key.as_deref() != Some(crate::provider::DEV_KEY_VARIABLE)
+                    {
+                        return Action::Connect(row.provider.clone());
+                    }
+                    self.message = Some("Set the key variable in your shell, then restart Axio.");
+                } else if !self.models && !save {
+                    self.models = true;
+                } else if save {
+                    return Action::Save(row.spec.clone());
+                } else {
+                    return Action::Use(row.spec.clone());
+                }
+            }
+            code => {
+                let count = self.groups.len();
+                let Some(g) = self.groups.get_mut(self.at) else {
+                    return Action::Stay;
+                };
+                let (index, len) = if self.models {
+                    (&mut g.picked, g.indices.len())
+                } else {
+                    (&mut self.at, count)
+                };
+                *index = match code {
+                    KeyCode::Up => index.saturating_sub(1),
+                    KeyCode::Down => (*index + 1).min(len - 1),
+                    KeyCode::Home => 0,
+                    KeyCode::End => len - 1,
+                    KeyCode::PageUp => index.saturating_sub(5),
+                    KeyCode::PageDown => (*index + 5).min(len - 1),
+                    _ => return Action::Stay,
+                };
+                if self.models {
+                    self.remembered.insert(g.name.clone(), g.indices[g.picked]);
+                }
+            }
         }
         Action::Stay
     }
 
-    /// Filters again, keeping the highlighted row when the query keeps it.
-    fn refilter(&mut self) {
-        let before = self.shown.get(self.picked).copied();
-        self.shown = filter(&self.rows, &self.query);
-        self.picked = before
-            .and_then(|row| self.shown.iter().position(|shown| *shown == row))
-            .unwrap_or(0);
-    }
-
-    /// The highlighted row's spec.
-    pub(super) fn picked(&self) -> Option<&str> {
-        let index = *self.shown.get(self.picked)?;
-        Some(&self.rows[index].spec)
-    }
-
-    /// The picker's rows, keeping to `space` rows: a heading, the query,
-    /// the rows that fit around the highlighted one and the keys.
     #[cfg(test)]
-    pub(super) fn lines(&self, space: usize) -> Vec<Vec<(String, Style)>> {
-        self.lines_within(space, usize::MAX)
+    pub(super) fn lines(&self, space: usize) -> Vec<Line> {
+        self.lines_within(space, 110)
     }
 
-    /// The visible rows within `width` columns. A narrow window drops the
-    /// column alignment, then cuts each row's end.
-    pub(super) fn lines_within(&self, space: usize, width: usize) -> Vec<Vec<(String, Style)>> {
-        self.unfitted(space, width)
+    fn provider_lines(&self, height: usize, width: usize) -> Vec<Line> {
+        let mut lines = Vec::new();
+        let mut section = None;
+        let mut selected = 0;
+        for (i, g) in self.groups.iter().enumerate() {
+            if section != Some(g.section) {
+                lines.push(vec![(
+                    g.section.title().into(),
+                    if g.section == Section::Authenticated {
+                        ACCENT
+                    } else {
+                        BOLD
+                    },
+                )]);
+                section = Some(g.section);
+            }
+            let marker = if i == self.at {
+                selected = lines.len();
+                "› "
+            } else {
+                "  "
+            };
+            let name = match g.name.as_str() {
+                "opencode-go" => "OpenCode Go",
+                "openai" => "OpenAI",
+                "anthropic" => "Anthropic",
+                _ => &g.name,
+            };
+            let count = g.indices.len().to_string();
+            let padding = width.saturating_sub(cells(name) + 2 + count.len()).max(1);
+            lines.push(vec![
+                (
+                    format!("{marker}{name}"),
+                    self.highlight(i == self.at, false),
+                ),
+                (format!("{count:>pad$}", pad = padding + count.len()), DIM),
+            ]);
+        }
+        let first = selected.saturating_sub(height.saturating_sub(1));
+        lines
             .into_iter()
-            .map(|line| fit(line, width))
+            .skip(first)
+            .take(height)
+            .map(|l| fit(l, width))
             .collect()
     }
 
-    fn unfitted(&self, space: usize, width: usize) -> Vec<Vec<(String, Style)>> {
+    fn highlight(&self, selected: bool, models: bool) -> Style {
+        if !selected {
+            Style::PLAIN
+        } else if self.models == models {
+            CHOSEN
+        } else {
+            ACCENT
+        }
+    }
+
+    pub(super) fn lines_within(&self, space: usize, width: usize) -> Vec<Line> {
+        if space == 0 || width == 0 {
+            return vec![];
+        }
+        let mut out = Vec::new();
+        let Some(g) = self.groups.get(self.at) else {
+            if space > 1 {
+                out.push(fit(
+                    vec![(format!("No model matches {}", self.query), DIM)],
+                    width,
+                ));
+            }
+            out.push(fit(vec![("Ctrl+U clear · Esc close".into(), DIM)], width));
+            return out;
+        };
+        if self.hidden() {
+            let lines = if let Some(message) = self.blocked {
+                vec![
+                    (message.into(), BOLD),
+                    ("Esc back to providers".into(), DIM),
+                ]
+            } else {
+                vec![
+                    (format!("{} · API key", g.name), ACCENT),
+                    ("Type or paste a key · input hidden".into(), BOLD),
+                    ("Enter save key · Ctrl+U clear · Esc cancel".into(), DIM),
+                ]
+            };
+            return lines
+                .into_iter()
+                .take(space)
+                .map(|s| fit(vec![s], width))
+                .collect();
+        }
+        let wide = width >= TWO_PANES;
+        let left = if wide {
+            (width / 4).clamp(18, 28)
+        } else {
+            width
+        };
         let heading = if self.query.is_empty() {
             "Choose a model · type to filter".to_owned()
         } else {
             format!("Choose a model · {}", self.query)
         };
-        let mut out = vec![vec![(heading, BOLD)]];
-        if self.shown.is_empty() {
-            out.push(vec![(
-                format!(
-                    "No model matches {}. Backspace widens the search.",
-                    self.query
-                ),
-                Style::PLAIN,
-            )]);
-            out.push(vec![("Esc close".into(), DIM)]);
-            return out;
+        if space >= 3 {
+            out.push(vec![(heading, BOLD)]);
         }
-        let room = space.saturating_sub(2).max(1);
-        let first = self.picked.saturating_sub(room - 1);
-        let longest = self
-            .shown
-            .iter()
-            .map(|&index| self.rows[index].spec.chars().count())
-            .max()
-            .unwrap_or(0);
-        // Aligning the facts is worth it only while they keep some room.
-        let column = if longest.saturating_add(24) <= width {
-            longest
-        } else {
-            0
-        };
-        for (place, &index) in self.shown.iter().enumerate().skip(first).take(room) {
-            let row = &self.rows[index];
-            let style = if place == self.picked {
-                CHOSEN
+        let labels = space >= 7;
+        let details = space >= 5;
+        let height = space
+            - out.len()
+            - usize::from(labels)
+            - usize::from(details)
+            - usize::from(space >= 2);
+        let row = &self.rows[g.indices[g.picked]];
+        let mut providers = self.provider_lines(height, left).into_iter();
+        let first = g
+            .picked
+            .saturating_sub(height / 2)
+            .min(g.indices.len().saturating_sub(height));
+        if labels {
+            let label = format!(
+                "Models · {}  ·  {} of {}",
+                g.name,
+                g.picked + 1,
+                g.indices.len()
+            );
+            let mut line = Vec::new();
+            if wide || !self.models {
+                line.push((
+                    format!("{:<left$}", "Providers"),
+                    if self.models { DIM } else { ACCENT },
+                ));
+            }
+            if wide {
+                line.push((" │ ".into(), DIM));
+            }
+            if wide || self.models {
+                line.push((label, if self.models { ACCENT } else { DIM }));
+            }
+            out.push(line);
+        }
+        for n in 0..height {
+            let mut line = if wide || !self.models {
+                providers.next().unwrap_or_default()
             } else {
-                Style::PLAIN
+                vec![]
             };
-            // Whether it is in use or needs a key matters more than the
-            // details, which a narrow window cuts first.
-            let mut facts: Vec<&str> = Vec::new();
-            let mut room = width.saturating_sub(column.max(axio_term::width(&row.spec)) + 4);
-            let mut gap = "  ";
-            if self.current.as_deref() == Some(&row.spec) {
-                if room < 7 {
-                    gap = " ";
-                    facts.push("in use");
-                } else {
-                    facts.push("current");
+            let model = g.indices.get(first + n).filter(|_| wide || self.models);
+            if line.is_empty() && model.is_none() {
+                break;
+            }
+            if wide {
+                let used: usize = line.iter().map(|(s, _)| cells(s)).sum();
+                line.push((format!("{} │ ", " ".repeat(left.saturating_sub(used))), DIM));
+            }
+            if let Some(&index) = model {
+                let r = &self.rows[index];
+                let selected = n + first == g.picked;
+                let marker = if selected { "› " } else { "  " };
+                let current = self.current.as_ref() == Some(&r.spec);
+                let name = if wide { &r.id } else { &r.spec };
+                line.push((format!("{marker}{name}"), self.highlight(selected, true)));
+                if current {
+                    line.push((
+                        if !wide && cells(name) + 11 > width {
+                            " in use"
+                        } else {
+                            "  current"
+                        }
+                        .into(),
+                        ACCENT,
+                    ));
+                } else if wide && let Some(window) = r.window {
+                    line.push((format!("  {}", tokens(window)), DIM));
                 }
-                room = room.saturating_sub(10);
             }
-            if let Some(note) = row.note.as_deref() {
-                let short = note
-                    .split_once(" or axio auth set ")
-                    .map_or(note, |(key, _)| key);
-                facts.push(if axio_term::width(note) <= room {
-                    note
-                } else if axio_term::width(short) <= room || row.key_set {
-                    short
-                } else {
-                    "needs key"
-                });
-            }
-            if !row.details.is_empty() && facts.last().is_none_or(|fact| room >= fact.len() + 7) {
-                facts.push(&row.details);
-            }
-            out.push(vec![
-                (format!("  {:column$}", row.spec), style),
-                (format!("{gap}{}", facts.join(" · ")), DIM),
-            ]);
+            out.push(line);
         }
-        let hint = if HINT.chars().count() <= width {
-            HINT
-        } else {
-            SHORT_HINT
-        };
-        out.push(vec![(hint.into(), DIM)]);
-        out
+        if details {
+            let detail = if let Some(msg) = self.message {
+                msg.to_owned()
+            } else if !row.key_set {
+                let note = row.note.as_deref().unwrap_or_default();
+                if axio_term::width(note) > width
+                    && let Some(key) = &row.key
+                {
+                    format!("needs {key}")
+                } else {
+                    note.to_owned()
+                }
+            } else if row.details.is_empty() {
+                row.spec.clone()
+            } else {
+                row.details.clone()
+            };
+            out.push(vec![(detail, DIM)]);
+        }
+        if space >= 2 {
+            let hint = if !row.key_set
+                && BUILT_IN.contains(&g.name.as_str())
+                && row.key.as_deref() != Some(crate::provider::DEV_KEY_VARIABLE)
+            {
+                if width < 38 {
+                    "Enter add key · Esc close"
+                } else {
+                    "Enter add key · Tab switch · Esc close"
+                }
+            } else if !self.models {
+                "↑↓ provider · → models · Esc close"
+            } else if width >= 72 {
+                "← providers · Enter use · Ctrl+S save as default · Esc close"
+            } else if width >= 40 {
+                "Enter use · Ctrl+S default · Esc close"
+            } else {
+                "← back · Enter use · Esc close"
+            };
+            out.push(vec![(hint.into(), DIM)]);
+        }
+        out.into_iter().map(|l| fit(l, width)).collect()
     }
 }

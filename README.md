@@ -98,11 +98,13 @@ finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
-`@path:10-40` attaches that file, or those lines, as a read. `/model` picks the model for the session from a searchable list
-with the current model first, then usable models, then those needing
-keys. The list includes context windows, prices and reasoning levels
-where known. Ctrl+S there
-also saves it as your default; `axio --model ID` chooses one at
+`@path:10-40` attaches that file, or those lines, as a read. `/provider` opens
+the provider list. Select a provider to see its models. Enter adds a
+missing built-in key at a hidden prompt. Switch columns with Tab or
+the left and right arrows. Type to filter, then press Enter on a model
+to use it for this session or Ctrl+S to save it as your default.
+`/model` opens the same picker at your current model.
+`axio --model ID` chooses one at
 launch. `/new` starts a new session and keeps the current one to
 resume. `/resume` lists this
 folder's other sessions to continue one, `/branch` goes back to
@@ -223,14 +225,16 @@ shell, date, model, what runs without approval and the Git branch. In a
 trusted project, Axio also runs Git, with the project's hooks and
 filters switched off, to summarise the working tree.
 
-`axio models` lists the models `/model` offers, with the variable a
-model's key still needs; words after it narrow the list. `axio doctor`
+`axio providers` lists providers, key availability and model counts.
+Try `axio models --provider opencode-go --ready flash` to narrow the
+catalogue by provider, local readiness and name. A configured key
+does not guarantee account access. `axio doctor`
 checks the folders, settings files, project trust, default model, its
-key and your endpoints, and gives a fix for each problem. Both read
-settings, the environment and saved credentials, never print a key and make no
-request, and `--json` writes one object per line.
+key and your endpoints, and gives a fix for each problem. All three read
+settings, the environment and saved credentials without printing keys
+or making requests. `--json` writes one object per line.
 
-Run `axio --help` for the full usage.
+Run `axio --help` to get started or `axio help auth set` for a specific topic.
 
 ## Development
 

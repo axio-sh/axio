@@ -57,7 +57,11 @@ fn input_for_a_background_command_waits_for_approval() {
     session.shows("first answer");
     std::thread::sleep(AFTER_GUARD);
     session.send(b"y");
-    session.shows("Send input to bg-1");
+    // Both reviews have the same heading. Wait for the new input before
+    // starting the guard interval, or the first review can match again.
+    session.until("the second input review", |screen| {
+        screen.contains("Send input to bg-1") && screen.lines().any(|line| line.trim() == "second")
+    });
     std::thread::sleep(AFTER_GUARD);
     // Declined input is never sent; the poll and stop then run without
     // asking, and the turn ends.

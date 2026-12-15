@@ -1230,7 +1230,13 @@ private to its owner on Unix, and refuses with exit 2 to replace one.
 
 ## Provider credentials
 
-`auth set` accepts hidden terminal input or an explicit pipe. The CLI
+`auth set` accepts hidden terminal input or an explicit pipe. The
+provider picker shares its key editor, validation and store. Hidden
+entry consumes input before search and the composer. After timeout or
+failure it discards input until dismissal. Saving a key refreshes the
+provider group locally without selecting a model or sending a prompt.
+`providers` and `models` share catalogue rows and key availability
+with the picker. None of these lists tests a key online. The CLI
 looks up the provider variable first and uses the corresponding saved
 key only when the variable is absent. An invalid value stops selection.
 Development and custom endpoints never receive saved credentials.
@@ -1280,7 +1286,10 @@ sees changes nothing about the outcome.
   descendants are born in the job and cannot leave it. The tree has a
   hidden console of its own, so Ctrl+C in Axio's console does not reach
   it. Tokio reads Windows child pipes on its blocking pool; those reads
-  end once the job is terminated.
+  end once the job is terminated. A process leaves the job's count of
+  active processes and closes its handles before it has ended, so the
+  job also reports each process that joins to a completion port, and
+  the I/O thread holds each one's process object until it has ended.
 
 However a child ends (it exits, runs past its timeout, its caller
 cancels or the runtime shuts down), the I/O thread ends what remains of

@@ -560,7 +560,8 @@ the target architecture.
   `a_timeout_stops_the_whole_tree_and_says_so`,
   `cancelling_returns_at_once_and_ends_the_whole_tree`,
   `a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace`
-  (Unix), `processes_left_in_the_background_end_with_the_command` and
+  (Unix), `a_killed_tree_is_gone_once_its_cleanup_is_done`,
+  `processes_left_in_the_background_end_with_the_command` and
   `shutdown_ends_what_a_cancelled_call_left_running`;
   `crates/axio-runtime/tests/children/shell.rs`
   `a_timeout_out_of_bounds_is_refused_and_one_within_applies` and

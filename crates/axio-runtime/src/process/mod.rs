@@ -17,13 +17,14 @@
 //! cancelling or by the runtime shutting down. In every case the I/O
 //! thread then ends what remains of the group or job: SIGTERM to the group
 //! (with SIGCONT, so stopped members can act on it), a grace period, then
-//! SIGKILL; on Windows the job is terminated at once. It reaps the child
-//! and reads the output to its end before it reports, so when a command
-//! returns nothing it started is left running. A cancelled caller returns
-//! at once with the output so far while the I/O thread finishes the
-//! cleanup, and shutdown waits for that cleanup. A deadline the cleanup
-//! misses is reported in [`Cleanup`], and the child stays owned until it
-//! is reaped. Nothing is detached.
+//! SIGKILL; on Windows the job is terminated at once. It reaps the child,
+//! reads the output to its end and waits until no process of the group
+//! or job is left before it reports, so when a command returns nothing
+//! it started is left running. A cancelled caller returns at once with
+//! the output so far while the I/O thread finishes the cleanup, and
+//! shutdown waits for that cleanup. A deadline the cleanup misses is
+//! reported in [`Cleanup`], and the child stays owned until it is
+//! reaped. Nothing is detached.
 //!
 //! If Axio dies first, however it dies, every group still ends. On Unix
 //! each child registers its group, before it runs its program, with a
@@ -91,6 +92,9 @@ const CLOSING_GRACE: Duration = Duration::from_millis(250);
 const REAP: Duration = Duration::from_secs(2);
 /// How often to check whether a group has emptied.
 const POLL: Duration = Duration::from_millis(10);
+/// How often a running child's job lets go of the processes that ended.
+#[cfg(windows)]
+const TEND: Duration = Duration::from_secs(1);
 /// The most read from one pipe at a time.
 const READ: usize = 16 * 1024;
 /// The most input a background child may have waiting to be written.
@@ -841,10 +845,17 @@ async fn supervise(
     let mut closed = Once::new(closed.as_mut());
 
     let mut timeout = pin!(sleep(spec.timeout));
+    #[cfg(windows)]
+    let mut tend = pin!(sleep(TEND));
     let end = poll_fn(|cx| {
         watch.poll(cx);
         if let Some(feed) = &mut feed {
             feed.poll(cx);
+        }
+        #[cfg(windows)]
+        while tend.as_mut().poll(cx).is_ready() {
+            group.tend();
+            tend.as_mut().reset(tokio::time::Instant::now() + TEND);
         }
         if let Some(status) = &watch.status {
             return Poll::Ready(status.as_ref().map(|status| exit(*status)).ok());
@@ -879,13 +890,7 @@ async fn supervise(
                 grace.as_mut().reset(sooner);
             }
         }
-        if watch.settled() {
-            while !group.is_empty() {
-                if check.as_mut().poll(cx).is_pending() {
-                    return poll_grace(grace.as_mut(), cx);
-                }
-                check.as_mut().reset(tokio::time::Instant::now() + POLL);
-            }
+        if poll_ended(&watch, &mut group, check.as_mut(), cx).is_ready() {
             return Poll::Ready(true);
         }
         poll_grace(grace.as_mut(), cx)
@@ -897,20 +902,22 @@ async fn supervise(
     } else {
         group.kill();
         let mut reap = pin!(sleep(REAP));
-        let settled = poll_fn(|cx| {
+        let ended = poll_fn(|cx| {
             watch.poll(cx);
-            if watch.settled() {
+            if poll_ended(&watch, &mut group, check.as_mut(), cx).is_ready() {
                 return Poll::Ready(true);
             }
             reap.as_mut().poll(cx).map(|()| false)
         })
         .await;
-        if settled {
+        if ended {
             Cleanup::Done
         } else if watch.status.is_none() {
             Cleanup::Missed("the command did not exit after it was killed")
-        } else {
+        } else if !watch.settled() {
             Cleanup::Missed("a process outside its group kept its output open")
+        } else {
+            Cleanup::Missed("a process of its group did not end after it was killed")
         }
     };
 
@@ -937,6 +944,25 @@ async fn supervise(
 
 fn poll_grace(grace: Pin<&mut tokio::time::Sleep>, cx: &mut Context<'_>) -> Poll<bool> {
     grace.poll(cx).map(|()| false)
+}
+
+/// Ready once the child has exited, its output has closed and no process
+/// of its group or job is left. A closed output alone does not show that:
+/// a process closes its handles before it has ended.
+fn poll_ended<W: Future<Output = io::Result<ExitStatus>>>(
+    watch: &Watch<'_, W>,
+    group: &mut Group,
+    mut check: Pin<&mut tokio::time::Sleep>,
+    cx: &mut Context<'_>,
+) -> Poll<()> {
+    if !watch.settled() {
+        return Poll::Pending;
+    }
+    while !group.is_empty() {
+        std::task::ready!(check.as_mut().poll(cx));
+        check.as_mut().reset(tokio::time::Instant::now() + POLL);
+    }
+    Poll::Ready(())
 }
 
 fn exit(status: ExitStatus) -> End {

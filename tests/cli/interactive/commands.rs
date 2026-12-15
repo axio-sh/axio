@@ -125,12 +125,12 @@ fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
     session.send(b"/model\r");
     session.shows("Choose a model");
     // The rows say what the registry knows: window, prices and keys.
-    session.shows("openai:small-window-model");
-    session.shows("8K window · $2 in, $8 out per 1M tokens");
-    session.shows("needs ANTHROPIC_API_KEY");
-    session.send(b"small");
+    session.shows("small-window-model");
+    session.shows("Needs a key");
+    session.type_until(b"anthropic", "needs ANTHROPIC_API_KEY");
+    session.type_until(b"\x15small", "8K window · $2 in, $8 out per 1M tokens");
     session.until("the filtered picker", |contents| {
-        !contents.contains("openai:unpriced-model")
+        !contents.contains("unpriced-model")
     });
     session.send(b"\r");
     shows_wrapped(
@@ -351,4 +351,74 @@ fn changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt() {
     assert!(session.exit().success());
     assert!(server.finish().is_empty());
     assert_eq!(logs(&workspace).len(), 1);
+}
+
+#[test]
+fn browse_providers_add_a_hidden_key_and_select_a_model_without_sending() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(&workspace, None, &[], &[]);
+    session.type_until(b"/provider opencode-go\r", "Needs a key");
+    session.shows("deepseek-v4.1-flash");
+    session.type_until(b"\r", "API key");
+    session.send(b"\x1b[200~synthetic-picker-key-456\x1b[201~\r");
+    session.shows("Authenticated");
+    assert!(!session.contents().contains("synthetic-picker-key-456"));
+    session.type_until(b"flash\r", "Model: opencode-go:deepseek-v4.1-flash");
+    session.shows("Nothing was sent");
+    assert!(!session.contents().contains("synthetic-picker-key-456"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("user-settings.json").exists());
+}
+
+#[test]
+fn cancelled_key_entry_discards_the_whole_paste_and_restores_the_picker() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(&workspace, None, &[], &[]);
+    session.type_until(b"/provider openai\r", "Enter add key");
+    session.type_until(b"\r", "input hidden");
+    session.send(b"\x1b[200~synthetic-only-ignored\x1b[201~\x03");
+    session.shows("no key saved");
+    session.type_until(b"\x1b", "Ask Axio");
+    assert!(!session.contents().contains("synthetic-only-ignored"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("credentials/keys.json").exists());
+}
+
+#[test]
+fn late_key_input_does_not_become_search_text_or_a_draft() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(
+        &workspace,
+        None,
+        &[],
+        &[("AXIO_DEV_AUTH_TIMEOUT_MS", "500")],
+    );
+    session.type_until(b"/provider anthropic\r", "Enter add key");
+    session.type_until(b"\r", "input hidden");
+    session.shows("Key entry timed out");
+    session.send(b"synthetic-only-late\r");
+    session.type_until(b"\x1b", "Choose a model");
+    session.type_until(b"\x1b", "Ask Axio");
+    assert!(!session.contents().contains("synthetic-only-late"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("credentials/keys.json").exists());
+}
+
+#[test]
+fn unmatched_paste_before_key_entry_stays_off_screen() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(&workspace, None, &[], &[]);
+    session.type_until(b"/provider openai\r", "Enter add key");
+    session.send(b"\x1b[200~synthetic-only-early\x1b[201~");
+    session.until("paste handled", |screen| {
+        screen.contains("Paste ignored") || screen.contains("synthetic-only-early")
+    });
+    assert!(!session.contents().contains("synthetic-only-early"));
+    session.type_until(b"\x1b", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("credentials/keys.json").exists());
 }
