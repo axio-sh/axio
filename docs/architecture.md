@@ -3371,11 +3371,13 @@ the usage before the first fix and after each one, and stops before the
 next when a window is rate-limited, the rolling window reaches the
 threshold or the usage cannot be read.
 
-**Past fixes on Anthropic.** `--provider anthropic` runs the same fixes
-on Anthropic, on `claude-haiku-5-5` unless `--anthropic-model` names
-another, to tell what the model cannot do from what Axio cannot. These
-runs are charged to the cap with the edit task's dollar bound, take
-only `ANTHROPIC_API_KEY` and read no OpenCode Go usage. A request's
+**Past fixes on a paid provider.** `--provider anthropic` runs the same
+fixes on Anthropic, on `claude-haiku-5-5` unless `--anthropic-model`
+names another, and `--provider openai` on OpenAI, on `gpt-5.4-nano`
+unless `--openai-model` names another, to tell what a model cannot do
+from what Axio cannot. One provider runs at a time. These runs are
+charged to the cap with the edit task's dollar bound, take only that
+provider's key and read no OpenCode Go usage. A request's
 worst case W would otherwise be the model's whole window, a million
 tokens and about US$0.71 for `claude-haiku-5-5`, so the run's settings
 give the model the same 128,000-token compaction threshold as on
