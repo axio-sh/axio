@@ -63,15 +63,15 @@ fn talker(scratch: &Scratch) -> &'static str {
     if cfg!(windows) {
         fs::write(
             scratch.path().join("talk.cmd"),
-            "@echo off\r\necho ready\r\nset /p first=\r\necho got %first%\r\n\
-             set /p second=\r\necho then %second%\r\nexit /b 3\r\n",
+            "@echo off\r\necho ready\r\nset /p first= || exit /b 3\r\necho got %first%\r\n\
+             set /p second= || exit /b 3\r\necho then %second%\r\nexit /b 3\r\n",
         )
         .unwrap();
         "talk.cmd"
     } else {
         fs::write(
             scratch.path().join("talk.sh"),
-            "echo ready\nread first\necho \"got $first\"\nread second\n\
+            "echo ready\nread first || exit 3\necho \"got $first\"\nread second || exit 3\n\
              echo \"then $second\"\nexit 3\n",
         )
         .unwrap();
