@@ -57,10 +57,28 @@ fn a_shorter_history_after_a_switch_stops_browsing() {
 #[test]
 fn search_finds_prompts_by_substring_newest_first() {
     let prompts = prompts();
-    let search = Search {
-        query: "PARSER".into(),
-        picked: 0,
-    };
+    let mut search = Search::new(prompts.len());
+    for c in "PARSER".chars() {
+        search.edit(Some(c));
+    }
+    assert!(std::ptr::eq(
+        search.matches(&prompts),
+        search.matches(&prompts)
+    ));
     assert_eq!(search.matches(&prompts), [2, 0]);
-    assert_eq!(Search::default().matches(&prompts), [2, 1, 0]);
+    assert_eq!(Search::new(prompts.len()).matches(&prompts), [2, 1, 0]);
+}
+
+#[test]
+fn finishing_a_turn_does_not_move_an_open_search() {
+    let mut prompts = prompts();
+    let mut search = Search::new(prompts.len());
+    let selected = search.matches(&prompts)[search.picked];
+    prompts.push("just completed".into());
+    assert_eq!(search.matches(&prompts)[search.picked], selected);
+    search.edit(Some('j'));
+    assert!(search.matches(&prompts).is_empty());
+    search.edit(None);
+    assert_eq!(search.matches(&prompts), [2, 1, 0]);
+    assert_eq!(Search::new(prompts.len()).matches(&prompts), [3, 2, 1, 0]);
 }

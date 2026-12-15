@@ -95,3 +95,19 @@ fn escape_while_a_command_runs_stops_it_and_says_the_user_did() {
     running.stop();
     assert!(!running.end(), "a stop after the command ended stuck");
 }
+
+#[test]
+fn read_only_calls_do_not_trigger_a_workspace_walk() {
+    for name in ["read_file", "find_files", "search_files", "read_output"] {
+        assert!(
+            !super::may_change_files(&super::Call::new("1", name, "{}")),
+            "{name}"
+        );
+    }
+    for name in ["write_file", "edit_file", "shell", "process"] {
+        assert!(
+            super::may_change_files(&super::Call::new("1", name, "{}")),
+            "{name}"
+        );
+    }
+}

@@ -1,0 +1,156 @@
+"""A fake executable plays Axio. Nothing here runs or times the real binary."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+import terminal_latency
+
+UNIX = sys.platform in terminal_latency.PLATFORMS
+
+# Answers the device attributes query, then draws the editor and echoes
+# each printable key in raw mode. Ctrl+D exits. Modes select faults.
+FAKE = """\
+#!{python}
+import json, os, sys, termios, tty
+report = {report!r}
+mode = {mode!r}
+with open(report, "w") as out:
+    json.dump(dict(pid=os.getpid(), env=dict(os.environ), cwd=os.getcwd(),
+                   tty=os.isatty(0) and os.isatty(1)), out)
+if mode == "silent":
+    while True:
+        os.read(0, 1)
+tty.setraw(0)
+os.write(1, b"\\x1b[c")
+reply = b""
+while not reply.endswith(b"c"):
+    reply += os.read(0, 1)
+os.write(1, b"\\x1b[?2004h\\x1b[2J\\x1b[1;1H\\x1b[2mAsk \\x1b[0mAxio")
+while True:
+    key = os.read(0, 1)
+    if key == b"\\x04":
+        os.write(1, b"\\x1b[?2004l")
+        if mode == "verbose_exit":
+            for _ in range(256):
+                os.write(1, b"x" * 4096)
+        sys.exit(1 if mode == "bad_exit" else 0)
+    elif key == b"\\x7f":
+        os.write(1, b"Ask Axio")
+    elif mode == "redraw":
+        os.write(1, b"Starting a new session")
+    elif mode != "deaf":
+        os.write(1, b"\\x1b[31m" + key + b"\\x1b[0m")
+"""
+
+
+@unittest.skipUnless(UNIX, "pseudo-terminals are measured on Linux and macOS")
+class Harness(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.report = self.root / "report.json"
+
+    def fake(self, mode="normal"):
+        path = self.root / "axio"
+        path.write_text(FAKE.format(python=sys.executable, report=str(self.report), mode=mode))
+        path.chmod(0o755)
+        return path
+
+    def seen(self):
+        import json
+        return json.loads(self.report.read_text())
+
+    def test_measures_first_frame_and_echo_then_cleans_up(self):
+        result = terminal_latency.measure(self.fake(), launches=2, keys=3, timeout=5)
+        self.assertEqual(len(result["first_frame"]), 2)
+        self.assertEqual(len(result["echo"]), 6)
+        for value in result["first_frame"] + result["echo"]:
+            self.assertGreater(value, 0)
+            self.assertLess(value, 5)
+        seen = self.seen()
+        self.assertTrue(seen["tty"])
+        self.assertFalse(Path(seen["env"]["HOME"]).exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(seen["pid"], 0)
+
+    def test_session_is_isolated_offline_and_scripted(self):
+        os.environ["OPENAI_API_KEY"] = "sk-synthetic"
+        self.addCleanup(os.environ.pop, "OPENAI_API_KEY")
+        terminal_latency.measure(self.fake(), launches=1, keys=1, timeout=5)
+        env = self.seen()["env"]
+        home = Path(env["HOME"])
+        self.assertTrue(home.name.startswith("axio-latency-"))
+        self.assertEqual(Path(self.seen()["cwd"]).parent, home)
+        for name in ["AXIO_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]:
+            self.assertEqual(Path(env[name]).parent, home, name)
+        self.assertEqual(env["AXIO_DEV_SCRIPT"], str(terminal_latency.FIXTURE))
+        self.assertEqual(env["TERM"], "xterm-256color")
+        self.assertEqual(Path(env["TMPDIR"]), Path(env["HOME"]) / "tmp")
+        allowed = {"TMPDIR", "PATH", "HOME", "USERPROFILE", "TERM", "LANG", "AXIO_DIR", "AXIO_DEV_SCRIPT",
+                   "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}
+        # The interpreter running the fake may add its own, such as locale coercion.
+        extra = {name for name in env if not name.startswith(("__", "PYTHON", "LC_"))} - allowed
+        self.assertEqual(extra, set())
+
+    def test_a_session_that_never_draws_the_editor_is_killed_in_time(self):
+        start = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, "editable prompt"):
+            terminal_latency.measure(self.fake("silent"), launches=1, keys=1, timeout=1)
+        self.assertLess(time.monotonic() - start, 4)
+        seen = self.seen()
+        self.assertFalse(Path(seen["env"]["HOME"]).exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(seen["pid"], 0)
+
+    def test_a_key_that_is_never_echoed_fails(self):
+        with self.assertRaisesRegex(TimeoutError, "echo"):
+            terminal_latency.measure(self.fake("deaf"), launches=1, keys=1, timeout=1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.seen()["pid"], 0)
+
+    def test_unrelated_redraw_does_not_count_as_echo(self):
+        with self.assertRaisesRegex(TimeoutError, "echo"):
+            terminal_latency.measure(self.fake("redraw"), launches=1, keys=1, timeout=1)
+
+    def test_exit_output_is_drained(self):
+        terminal_latency.measure(self.fake("verbose_exit"), launches=1, keys=1, timeout=2)
+
+    def test_failed_shutdown_is_not_a_successful_sample(self):
+        with self.assertRaisesRegex(RuntimeError, "shutdown"):
+            terminal_latency.measure(self.fake("bad_exit"), launches=1, keys=1, timeout=2)
+
+    def test_missing_or_non_executable_binary_is_refused(self):
+        plain = self.root / "plain"
+        plain.write_text("")
+        for path in [self.root / "absent", plain]:
+            with self.assertRaisesRegex(ValueError, "executable"):
+                terminal_latency.measure(path, launches=1, keys=1, timeout=1)
+
+
+class Summary(unittest.TestCase):
+    def test_rehearsal_offers_opt_in_unix_measurements(self):
+        workflow = (terminal_latency.ROOT / ".github/workflows/rehearse.yml").read_text()
+        self.assertIn("inputs.terminal_latency && runner.os != 'Windows'", workflow)
+        self.assertLess(workflow.index("rehearse.py build"), workflow.index("terminal_latency.py target/ship/axio"))
+
+    def test_nearest_rank_percentiles_in_milliseconds(self):
+        values = [i / 1000 for i in range(1, 21)]
+        result = terminal_latency.summary(values)
+        self.assertEqual(result, dict(count=20, median=10.0, p95=19.0, max=20.0))
+
+    def test_target_check_reports_each_miss(self):
+        result = dict(first_frame=[0.005] * 18 + [0.030] * 2, echo=[0.001] * 20)
+        self.assertEqual(terminal_latency.misses(result), ["first_frame p95 30.0 ms > 20 ms"])
+
+    def test_other_platforms_are_refused(self):
+        with self.assertRaisesRegex(SystemExit, "Linux and macOS"):
+            terminal_latency.require_platform("win32")
+
+
+if __name__ == "__main__":
+    unittest.main()

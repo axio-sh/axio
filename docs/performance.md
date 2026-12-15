@@ -179,6 +179,54 @@ guards only the offline core. Values are starting / stretch.
 | Idle wakeups | Event-driven loops; animation stops when nothing changes or the terminal loses focus |
 | TLS and name lookup on every request | One keep-alive pool per session; connect while the user types |
 
+### Terminal latency of a prebuilt binary
+
+[`scripts/terminal_latency.py`](../scripts/terminal_latency.py) times
+the editable first frame and idle key press to echo of an `axio` that
+is already built, in a pseudo-terminal on Linux or macOS. Enable
+`terminal_latency` in the manual [alpha rehearsal](alpha.md) to test the
+shipping binary in the build folder. This option defaults to off. To reproduce
+the step on a hosted runner, build the shipping binary there with
+`cargo build --locked --profile ship --bin axio`, with no other
+benchmark running:
+
+```sh
+python3 -B scripts/terminal_latency.py target/ship/axio --launches 30 --keys 20 --timeout 5
+```
+
+Each launch runs `axio` with no arguments in a new 80 by 30
+pseudo-terminal and its own session, in a new private folder that holds
+its home, data, configuration, cache, temporary and working folders. The
+environment holds only those folders, `PATH=/usr/bin:/bin`,
+`TERM=xterm-256color` and `AXIO_DEV_SCRIPT` set to
+[an offline fixture](../tests/fixtures/ask/answer.json). The scripted
+provider is chosen before any key lookup, so no keys, saved credentials,
+system secret store, user settings or network are read, in any build.
+No prompt is submitted.
+
+- **First frame** runs from just before spawn until the read that
+  completes a frame with bracketed paste on and the `Ask Axio`
+  placeholder visible, outside any open synchronized update. The harness
+  answers the device attributes query as a terminal without the kitty
+  keyboard protocol would. The first launch counts, with no warm-up.
+- **Echo** waits until the session has written nothing for 100 ms, then
+  runs from writing a single `^` until the read that shows it. The probe
+  must be absent from the idle frame. Backspace must restore the empty
+  editor before the next sample. Each launch takes `--keys` samples.
+- Every wait stops after `--timeout` seconds, at most 30, and fails the
+  run. Ctrl+D must exit successfully. On failure the harness stops the
+  remaining session process group. It removes the temporary folder.
+
+It prints the count, nearest-rank median, p95 and maximum in
+milliseconds, then names each p95 above the starting targets of 20 ms
+for the first frame and 8 ms for idle echo. These are targets, not
+gates: the exit status reports only whether the measurement completed.
+Times include pseudo-terminal transport and the harness's reads, not
+paint in a real terminal. Echo is idle only; streaming echo, Windows and
+startup with skills or tool servers are not covered. Its
+[tests](../scripts/test_terminal_latency.py) use a fake executable and
+time nothing real.
+
 ## Ledger
 
 New results are rows here, not prose sections

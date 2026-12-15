@@ -1,0 +1,363 @@
+//! Assemble the live rows above and below the editor and position the cursor.
+
+use super::{
+    ADDED, BOLD, CHOSEN, DIM, Pending, Pick, Picker, REMOVED, Reply, Retrying, Session, Shade,
+    WARNING, commands, mentions, query_tail, wording,
+};
+use axio_runtime::files::mention;
+use axio_term::{Colour, Cursor, Drawn, Span, Style, Work};
+use std::io::{self, Write};
+use std::time::Instant;
+
+type Rows = Vec<Vec<(String, Style)>>;
+const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hides";
+
+impl Session {
+    /// Lays out the footer, then draws.
+    pub(super) fn draw(&mut self) -> io::Result<()> {
+        self.count_seconds();
+        let size = self.inline.size();
+        let cols = usize::from(size.cols);
+        let half = self.half();
+        let mut above = Rows::new();
+        let focus_cursor = self.panel_rows(&mut above, half, cols);
+        let status = self.menu_rows(&mut above, half, cols);
+        let reviewing = self.approval.is_some();
+        let focused = reviewing || self.picker.is_some();
+        let show_editor = !focused || !self.control.editor().is_empty();
+        let status = (status && half >= above.len() + 2).then(|| self.status_row(cols));
+        let editor_rows = half
+            .saturating_sub(above.len() + usize::from(status.is_some()))
+            .max(1);
+        let view = self.control.editor_mut().view(cols, editor_rows);
+        let mut footer: Vec<Vec<Span>> = above
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(text, style)| Span::new(text, *style))
+                    .collect()
+            })
+            .collect();
+        let offset = footer.len();
+        if show_editor {
+            footer.extend(view.rows());
+        }
+        if let Some(status) = &status {
+            footer.push(
+                status
+                    .iter()
+                    .map(|(text, style)| Span::new(text, *style))
+                    .collect(),
+            );
+        }
+        let rows: Vec<&[Span]> = footer.iter().map(Vec::as_slice).collect();
+        self.inline.set_footer(&rows);
+        let cursor = view.cursor();
+        self.inline.set_cursor(if focused {
+            focus_cursor
+        } else {
+            Some(Cursor {
+                row: offset + cursor.row,
+                column: cursor.column,
+            })
+        });
+        self.draw_frame()
+    }
+
+    fn panel_rows(&self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
+        for text in &self.queued {
+            let first = text.lines().next().unwrap_or("");
+            above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
+        }
+        let mut focus_cursor = None;
+        if self.branching {
+            above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
+        } else if let Some(Picker::Models(picker)) = &self.picker {
+            let space =
+                half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
+            let (lines, cursor) = picker.render(space, cols);
+            focus_cursor = cursor.map(|(row, column)| Cursor {
+                row: above.len() + row,
+                column,
+            });
+            above.extend(lines);
+        } else if let Some(Picker::Undo(conflict)) = &self.picker {
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(conflict.rows(space));
+        } else if let Some(Picker::Sessions(sessions)) = &self.picker {
+            // One row stays for the editor, as beside the branch picker.
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(sessions.rows(space, std::time::SystemTime::now()));
+        } else if let Some(Picker::Details(picked)) = self.picker {
+            above.push(vec![("Open which activity?".into(), BOLD)]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            let count = self.details.len();
+            for row in start..count.min(start + room) {
+                let (title, _) = &self.details[count - 1 - row];
+                let style = if row == picked { CHOSEN } else { Style::PLAIN };
+                above.push(vec![(format!("  {title}"), style)]);
+            }
+            above.push(vec![(
+                "↑ ↓ choose · Enter shows its details · Esc closes".into(),
+                DIM,
+            )]);
+        } else if let Some(Picker::Search(search)) = &self.picker {
+            let prefix = if cols >= 24 {
+                "Search prompts: "
+            } else {
+                "Find: "
+            };
+            let (visible, column) = query_tail(prefix, search.query(), cols);
+            focus_cursor = Some(Cursor {
+                row: above.len(),
+                column,
+            });
+            above.push(vec![(prefix.into(), BOLD), (visible, Style::PLAIN)]);
+            let matches = search.matches(&self.prompts);
+            if matches.is_empty() {
+                above.push(vec![("  No prompt matches.".into(), DIM)]);
+            }
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = search.picked.saturating_sub(room - 1);
+            for (row, &at) in matches.iter().enumerate().skip(start).take(room) {
+                let first = self.prompts[at].lines().next().unwrap_or("");
+                let style = if row == search.picked {
+                    CHOSEN
+                } else {
+                    Style::PLAIN
+                };
+                above.push(vec![(
+                    format!(
+                        "{}{}",
+                        if row == search.picked { "▸ " } else { "  " },
+                        first
+                    ),
+                    style,
+                )]);
+            }
+            above.push(vec![(
+                "Type to search · ↑ ↓ or Ctrl+R choose · Enter puts it in the draft · Esc cancels"
+                    .into(),
+                DIM,
+            )]);
+        } else if let Some(Picker::Branch(picked)) = self.picker {
+            above.push(vec![("Branch before which prompt?".into(), BOLD)]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            let count = self.prompts.len();
+            for row in start..count.min(start + room) {
+                let text = &self.prompts[count - 1 - row];
+                let first = text.lines().next().unwrap_or("");
+                let style = if row == picked { CHOSEN } else { Style::PLAIN };
+                above.push(vec![(format!("  {first}"), style)]);
+            }
+            above.push(vec![(
+                "↑ ↓ choose · Enter branches before it · Esc closes".into(),
+                DIM,
+            )]);
+        } else if let Some(pending) = &self.approval {
+            self.review_rows(above, pending, half, cols);
+        } else {
+            match self.control.work() {
+                Work::Idle => {}
+                Work::Responding => {
+                    let row = match &self.retrying {
+                        Some(Retrying { name, retry, until }) => {
+                            let left = until.saturating_duration_since(Instant::now());
+                            let line = crate::provider::retrying(name, retry, left, false);
+                            format!("{line} · Esc stops")
+                        }
+                        None => {
+                            let stage = if self.compacting.is_some() {
+                                "Compacting"
+                            } else if self.text.is_some() {
+                                "Receiving reply"
+                            } else {
+                                "Waiting for reply"
+                            };
+                            let secs = self.turn_started.elapsed().as_secs();
+                            format!("{stage} · {secs} s · Esc stops")
+                        }
+                    };
+                    above.push(vec![(row, DIM)]);
+                }
+                Work::Tool => above.push(vec![(
+                    "Esc stops the command · Ctrl+C stops the turn".into(),
+                    DIM,
+                )]),
+            }
+        }
+        focus_cursor
+    }
+
+    fn review_rows(&self, above: &mut Rows, pending: &Pending, half: usize, cols: usize) {
+        let guarded = self.control.guarded() && !self.control.editor().is_empty();
+        let fixed = 3 + usize::from(guarded) + 1;
+        let room = half.saturating_sub(above.len() + fixed);
+        above.push(vec![
+            ("Review  ".into(), Style::PLAIN.fg(Colour::Cyan).bold()),
+            (pending.title.clone(), BOLD),
+        ]);
+        let shown = if pending.rows.len() > room {
+            room.saturating_sub(1)
+        } else {
+            pending.rows.len()
+        };
+        for (row, shade) in &pending.rows[..shown] {
+            let (row, style) = match shade {
+                Shade::Added => (row.clone(), ADDED),
+                Shade::Removed => (row.clone(), REMOVED),
+                Shade::Context => (row.clone(), Style::PLAIN),
+                Shade::Note => (row.clone(), DIM),
+                Shade::Path => (wording::shorten(row, cols), DIM),
+            };
+            above.push(vec![(row, style)]);
+        }
+        let hidden = pending.rows.len() - shown;
+        if hidden > 0 {
+            let note = if pending.printed {
+                format!("… {hidden} more lines, shown in full above")
+            } else {
+                format!("… {hidden} more lines")
+            };
+            above.push(vec![(note, DIM)]);
+        }
+        let (yes, hint) = match (&pending.reply, &pending.session) {
+            (Reply::Call(_), Some(_)) => ("Yes, once", "y once · s session · n no · Esc declines"),
+            (Reply::Call(_), None) => ("Yes, once", "y yes · n no · Esc declines"),
+            (Reply::Trust, _) => (
+                "Yes, trust",
+                "y trusts · n keeps them off · Esc asks next time",
+            ),
+            (Reply::Elsewhere, _) => (
+                "Yes, continue here",
+                "y continues here · n or Esc keeps it closed",
+            ),
+        };
+        let mut choices = Vec::new();
+        for pick in pending.picks() {
+            let label = match pick {
+                Pick::Yes => yes,
+                Pick::Session => "Yes for this session",
+                Pick::No => "No",
+            };
+            if !choices.is_empty() {
+                choices.push(("   ".into(), Style::PLAIN));
+            }
+            let style = if *pick == pending.picked {
+                CHOSEN
+            } else {
+                Style::PLAIN
+            };
+            choices.push((label.into(), style));
+        }
+        above.push(choices);
+        if guarded {
+            above.push(vec![(
+                "Early keys went to the draft · Backspace edits draft".into(),
+                DIM,
+            )]);
+        }
+        let hint = if self.control.prompt_opening(Instant::now()) && !guarded {
+            match pending.reply {
+                Reply::Trust => "Review first · Esc asks next time",
+                Reply::Elsewhere => "Review first · Esc keeps it closed",
+                Reply::Call(_) => "Review first · Esc declines",
+            }
+        } else {
+            hint
+        };
+        above.push(vec![(hint.into(), DIM)]);
+    }
+
+    /// Returns whether the workspace line has space below the editor.
+    fn menu_rows(&self, above: &mut Rows, half: usize, cols: usize) -> bool {
+        // Reserve the editor and its workspace line before sizing the list.
+        let frame = self.approval.is_none() && self.picker.is_none();
+        let status = frame && half >= above.len() + 4 && cols >= 24;
+        let divider = status && half >= above.len() + 5 && cols >= 36;
+        let room_for_menu =
+            half.saturating_sub(above.len() + 1 + usize::from(status) + usize::from(divider));
+        if divider {
+            above.push(vec![("─".repeat(cols.saturating_sub(1)), DIM)]);
+        }
+        if let Some(specs) = self.menu() {
+            let room = room_for_menu.saturating_sub(1).max(1);
+            let picked = self.menu.picked.min(specs.len() - 1);
+            let first = picked.saturating_sub(room - 1);
+            let width = specs
+                .iter()
+                .map(|spec| commands::usage(spec).len())
+                .max()
+                .unwrap_or(0);
+            for (place, spec) in specs.iter().enumerate().skip(first).take(room) {
+                let style = if place == picked {
+                    CHOSEN
+                } else {
+                    Style::PLAIN
+                };
+                above.push(vec![
+                    (
+                        format!(
+                            "{}{:width$}",
+                            if place == picked { "▸ " } else { "  " },
+                            commands::usage(spec)
+                        ),
+                        style,
+                    ),
+                    (format!("  {}", spec.summary), DIM),
+                ]);
+            }
+            let hint = if cols >= MENU_HINT.chars().count() {
+                MENU_HINT
+            } else {
+                "↑↓ pick · Enter run · Esc hide"
+            };
+            above.push(vec![(hint.into(), DIM)]);
+        } else if self.mention_token().is_some() && !self.mentions.hidden {
+            let draft = self.control.editor().text();
+            let cursor = self.control.editor().cursor();
+            if let Some(token) = mention::token_at(draft, cursor) {
+                let hits = self.index.query(&token.query, mention::HITS);
+                let picked = self.mentions.picked.min(hits.len().saturating_sub(1));
+                let exact = hits
+                    .get(picked)
+                    .is_some_and(|path| mentions::sends(&token, path));
+                let room = room_for_menu.max(1);
+                above.extend(mentions::rows(
+                    self.mentions.picked,
+                    &hits,
+                    room,
+                    self.indexing,
+                    exact,
+                    self.index.stopped().is_some(),
+                ));
+            }
+        }
+        if self.warned.is_some_and(|warned| warned.elapsed() < WARNING) {
+            above.push(vec![("Press Ctrl+C again to exit".into(), DIM)]);
+        }
+
+        status
+    }
+
+    /// Rewrites each running row whose whole seconds have changed, so
+    /// its time moves at most once a second.
+    fn count_seconds(&mut self) {
+        for row in self.rows.values_mut() {
+            let elapsed = row.started.elapsed();
+            if elapsed.as_secs() != row.shown {
+                row.shown = elapsed.as_secs();
+                let title = wording::running_for(&row.title, elapsed);
+                self.transcript.set_title(row.id, &title);
+            }
+        }
+    }
+
+    pub(super) fn draw_frame(&mut self) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        while self.inline.draw(&mut self.transcript, &mut out)? == Drawn::Pending {}
+        out.flush()
+    }
+}

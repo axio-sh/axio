@@ -2,6 +2,11 @@ name: Alpha rehearsal
 
 on:
   workflow_dispatch:
+    inputs:
+      terminal_latency:
+        description: Measure first frame and idle echo on Linux and macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,3 +34,6 @@ jobs:
         env:
           EXPECTED_TARGET: ${{ matrix.target }}
         run: python -B scripts/rehearse.py build candidate
+      - name: Measure terminal latency offline
+        if: inputs.terminal_latency && runner.os != 'Windows'
+        run: python3 -B scripts/terminal_latency.py target/ship/axio

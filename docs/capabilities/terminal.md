@@ -13,7 +13,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-002 | Full-screen transcript mode |  | 13 | Deferred |
 | TUI-003 | Differential rendering with synchronized output |  | 05 | Partially implemented |
 | TUI-004 | Cached rendering of finished blocks |  | 05 | Partially implemented |
-| TUI-005 | Event-driven frame pacing |  | 05 | Planned |
+| TUI-005 | Event-driven frame pacing |  | 05 | Partially implemented |
 | TUI-006 | Rendering never blocks on a slow terminal |  | 05 | Partially implemented |
 | TUI-007 | Bounded in-memory transcript |  | 07 | Planned |
 | TUI-008 | Paced streaming reveal |  | 05 | Planned |
@@ -194,7 +194,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. While stalled on a network read, CPU stays under 1% of a core with
      at most one write a second (interaction scenario 4).
 - **Verification.** PTY script; hosted benchmark of idle wakeups.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Rules](../interaction.md#rules)
+- **Stage.** 05 · **Status.** Partially implemented. The static
+  editor checks for resize and resume once a second and skips unchanged
+  layouts. See `interactive::pacing` and
+  `idle_resize_redraws_the_editor_without_a_keystroke`. Process-wide
+  wakeups, CPU and write rates still need hosted measurements. · **Docs.** [Rules](../interaction.md#rules)
 
 ## TUI-006 · Rendering never blocks on a slow terminal
 
@@ -618,7 +622,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   branch, resumed ones included, and Down returns to newer prompts and
   then to the draft, whose placeholders are kept. Ctrl+R finds an earlier
   prompt by substring, ignoring case; Esc cancels and leaves the draft.
-  A recalled prompt only fills the draft. Menus, pickers and prompts keep
+  The list stays fixed as a turn finishes
+  (`finishing_a_turn_does_not_move_an_open_search`). A recalled prompt
+  only fills the draft. Menus, pickers and prompts keep
   their keys. History is not yet kept per repository or deletable, so
   statements 1 and 3 do not hold. Evidence: `src/interactive/history`
   tests and the `axio-term` control and editor tests.
@@ -755,7 +761,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   the draft already names that path. On send, `@path` or `@path:10-40`
   is read through `read_file`, so an edit of a file that changed since
   is refused as stale. A prefix or a highlighted row that was not
-  inserted is not read. A path with whitespace, a leading quote or an
+  inserted is not read. Read-only file calls leave the index alone
+  (`read_only_calls_do_not_trigger_a_workspace_walk`). After an edit,
+  write, shell or process call, or an applied `/undo`, the
+  index is refreshed after the turn or while the picker is visible.
+  Changes during a scan wait for one follow-up scan. Later writes by
+  background commands are picked up on the next refresh
+  (`tests/cli/interactive/mentions.rs`
+  `the_picker_follows_files_that_tools_commands_and_undo_create_or_delete`). A path with whitespace, a leading quote or an
   ending that reads as a line range is inserted quoted, as
   `@"my notes/a.txt":2-3`, and a quoted path is only that exact file;
   unquoted mentions keep their earlier meaning. Queries match accented

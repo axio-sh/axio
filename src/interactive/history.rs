@@ -79,26 +79,56 @@ impl History {
 }
 
 /// Ctrl+R: a substring search of earlier prompts, newest first.
-#[derive(Default)]
 pub(super) struct Search {
-    pub(super) query: String,
-    /// The picked match, 0 for the newest.
+    query: String,
+    // A turn can finish while the picker is open. Its prompt belongs
+    // in the next search, even if the current query changes.
+    end: usize,
+    matches: std::cell::OnceCell<Vec<usize>>,
     pub(super) picked: usize,
 }
 
 impl Search {
-    /// Indexes of the prompts containing the query, ignoring case,
-    /// newest first.
-    pub(super) fn matches(&self, prompts: &[String]) -> Vec<usize> {
-        let query = self.query.to_lowercase();
-        prompts
-            .iter()
-            .enumerate()
-            .rev()
-            .take(SCAN)
-            .filter(|(_, prompt)| query.is_empty() || prompt.to_lowercase().contains(&query))
-            .map(|(at, _)| at)
-            .take(MATCHES)
-            .collect()
+    pub(super) fn new(end: usize) -> Self {
+        Self {
+            query: String::new(),
+            end,
+            matches: Default::default(),
+            picked: 0,
+        }
+    }
+
+    pub(super) fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub(super) fn edit(&mut self, input: Option<char>) {
+        match input {
+            Some(c) if self.query.len() + c.len_utf8() <= 512 => self.query.push(c),
+            None if !self.query.is_empty() => {
+                self.query.pop();
+            }
+            _ => return,
+        }
+        self.matches.take();
+        self.picked = 0;
+    }
+
+    pub(super) fn matches(&self, prompts: &[String]) -> &[usize] {
+        let Some(prompts) = prompts.get(..self.end) else {
+            return &[];
+        };
+        self.matches.get_or_init(|| {
+            let query = self.query.to_lowercase();
+            prompts
+                .iter()
+                .enumerate()
+                .rev()
+                .take(SCAN)
+                .filter(|(_, prompt)| query.is_empty() || prompt.to_lowercase().contains(&query))
+                .map(|(at, _)| at)
+                .take(MATCHES)
+                .collect()
+        })
     }
 }

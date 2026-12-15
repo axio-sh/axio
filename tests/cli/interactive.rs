@@ -319,15 +319,16 @@ impl Session {
     /// The visible screen and the scrollback above it.
     fn contents(&mut self) -> String {
         let screen = self.screen.screen_mut();
+        let cols = screen.size().1.get();
         screen.set_scrollback(usize::MAX);
         let back = screen.scrollback();
         let mut rows = Vec::new();
         for offset in (1..=back).rev() {
             screen.set_scrollback(offset);
-            rows.extend(screen.rows(0, COLS).next());
+            rows.extend(screen.rows(0, cols).next());
         }
         screen.set_scrollback(0);
-        rows.extend(screen.rows(0, COLS));
+        rows.extend(screen.rows(0, cols));
         rows.join("\n")
     }
 
@@ -599,7 +600,7 @@ fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
     assert!(contents.contains("1 + a final"), "{contents}");
     assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
 
-    std::thread::sleep(AFTER_GUARD);
+    session.shows("y yes · n no · Esc declines");
     session.type_until(b"y", "Done.");
     assert_eq!(workspace.get("work/notes.txt"), "a final\n");
     session.shows("Edited notes.txt");
@@ -1867,6 +1868,33 @@ fn daily_home_workspace_is_explicit() {
         screen.contains("home folder") && screen.contains(" · ~ · "),
         "{screen}"
     );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn idle_resize_redraws_the_editor_without_a_keystroke() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("New session");
+    // The existing screen is narrower than the expanded divider.
+    let wide = COLS + 30;
+    session.resize(wide, ROWS);
+    session.shows(&"─".repeat(usize::from(wide) - 1));
+    session.type_until(b"Draft", "› Draft");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn idle_exit_warning_clears_without_a_key() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("New session");
+    session.type_until(b"\x03", "Press Ctrl+C again to exit");
+    session.until("the warning to clear", |screen| {
+        !screen.contains("Press Ctrl+C again to exit") && screen.contains("Ask Axio")
+    });
     session.send(b"\x04");
     assert!(session.exit().success());
 }

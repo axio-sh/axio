@@ -11,7 +11,10 @@ tag or publish. A private candidate is separate from a public release.
 
 1. Check that the intended features are merged and all three full CI
    jobs passed on the intended commit. Run **Alpha rehearsal** manually
-   on main. Compare the workflow SHA with that commit.
+   on main. Compare the workflow SHA with that commit. Optionally enable
+   `terminal_latency` for [first frame and idle echo](performance.md#terminal-latency-of-a-prebuilt-binary)
+   on Linux and macOS. The results go to the job log. Missing a timing
+   target is advisory. Failure to complete the measurement fails the job.
 2. The pinned Rust toolchain builds the locked ship profile for each
    native target. Each job extracts the archive into a temporary folder
    and checks the version, full revision, help and a scripted offline
