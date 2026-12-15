@@ -29,10 +29,30 @@ build` embeds a short revision. Check `type -a axio` or PowerShell's
 `Get-Command axio -All` to identify older installations. Use the absolute
 path of the new executable wherever this guide says `axio`.
 
+## Keep the trial separate
+
+If you already use Axio, choose a new private folder outside the project.
+Set `AXIO_DIR` in a dedicated terminal before setting up a key or model.
+For example, in Bash or Zsh, run
+
+```sh
+export AXIO_DIR="$HOME/.local/share/axio-trial"
+```
+
+In PowerShell, run
+
+```powershell
+$env:AXIO_DIR = Join-Path $HOME 'axio-trial'
+```
+
+Use the same absolute path in each new terminal for every trial command,
+including `auth`, `config`, `doctor` and `sessions`. It selects the settings,
+saved keys and session history. Changing the executable name alone leaves
+these locations unchanged. Environment variables and project settings
+can still affect the trial.
+
 ## Choose a model
 
-For an isolated trial, point `AXIO_DIR` at a new, private, absolute
-folder outside your project. Keep using the same folder to resume.
 In a disposable project with a `notes.txt` containing the word `draft`,
 start `axio` and type `/provider`. Move with ↑ and ↓. Under **Needs a key**,
 press Enter on a built-in provider, enter your key at the hidden prompt
@@ -78,7 +98,19 @@ Use Ctrl+R to find a prompt on the current branch. Enter copies it
 into the editor for changes. Esc leaves your original draft alone.
 Check `/status` for the current workspace, model and resume command.
 Use `/usage` for costs and token counts. Exit with `/exit` or Ctrl+D
-while idle. In the same folder, `axio --continue`
-reopens the latest session. Use `/resume` to choose another or `/branch`
+while idle.
+
+## Resume the task
+
+Return to the same working folder with the same `AXIO_DIR`. Run
+`axio --continue` to reopen the latest session. The command shown by
+`/status` and on exit includes the launcher name, but omits its directory
+and `AXIO_DIR`. If you run from a build folder or use an alias, replace
+the launcher name with your absolute executable path or trial alias.
+Keep any `--model` argument to reuse your selection. To switch models,
+use `/model` before the next prompt. The new model receives the earlier
+conversation and a note about the change with that prompt.
+
+Use `/resume` to choose another or `/branch`
 to revise an earlier prompt. See [local commands](../commands.txt) and
 [troubleshooting](troubleshooting.md).

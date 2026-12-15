@@ -337,6 +337,7 @@ fn changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt() {
     let server = Server::start(vec![
         Reply::stream(TEXT),
         Reply::stream(super::MESSAGES_TEXT),
+        Reply::stream(super::MESSAGES_TEXT),
     ]);
     let url = server.url();
     let messages = url.replace("/v1/responses", "/v1/messages");
@@ -348,7 +349,7 @@ fn changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt() {
         (super::ANTHROPIC_ENDPOINT, messages.as_str()),
         (MODELS, models.to_str().unwrap()),
     ];
-    let mut session = Session::launch(&workspace, None, &[], &vars);
+    let mut session = Session::launch_as("axio-alpha", &workspace, None, &[], &vars);
     session.type_until(b"First question\r", "Hello, world.");
     session.idle();
     assert!(
@@ -376,8 +377,50 @@ fn changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt() {
     server.closed();
     session.send(b"\x04");
     assert!(session.exit().success());
+    let ids = logs(&workspace);
+    assert_eq!(ids.len(), 1);
+    let screen = session.contents().replace('\n', "");
+    let hint = screen.split_once("Resume this session with: ").unwrap().1;
+    let args: Vec<_> = hint.split_whitespace().collect();
+    assert_eq!(
+        args,
+        [
+            "axio-alpha",
+            "--session",
+            &ids[0],
+            "--model",
+            "anthropic:fixture-model"
+        ]
+    );
+
+    // The old default is still set. The printed command must override it.
+    let mut resumed = Session::launch_as(args[0], &workspace, None, &args[1..], &vars);
+    resumed.shows("Resumed session");
+    resumed.send(b"Third question\r");
+    resumed.until("the answer after resuming", |contents| {
+        contents.contains("Third question") && contents.matches("Hello, world.").count() >= 2
+    });
+    resumed.idle();
+    let (head, body) = request_parts(&server.request());
+    assert!(head.starts_with("post /v1/messages "));
+    let history = body["messages"].to_string();
+    assert_eq!(
+        history
+            .matches("Current model: anthropic:fixture-model")
+            .count(),
+        1,
+        "{history}"
+    );
+    assert!(history.contains("Third question"), "{history}");
+    server.closed();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
     assert!(server.finish().is_empty());
-    assert_eq!(logs(&workspace).len(), 1);
+    assert_eq!(logs(&workspace), ids);
+    assert_eq!(
+        prompts(&workspace, &ids[0]),
+        ["First question", "Second question", "Third question"]
+    );
 }
 
 #[test]

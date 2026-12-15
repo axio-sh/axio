@@ -400,7 +400,16 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check.
 - **Stage.** 12 · **Status.** Partially implemented. The manual
   [rehearsal](../alpha.md) packages and checks unsigned builds on three
-  hosted runners. The renamed candidate must continue one scripted
+  hosted runners. The renamed candidate must name its launcher in help.
+  `the_alpha_launcher_keeps_help_and_setup_on_that_channel` and
+  `setup_uses_the_alpha_launcher_in_the_terminal` cover command hints.
+  `changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt`
+  uses the printed alpha resume command to check the selected provider,
+  the original session and a single model update across both runs.
+  It must select the user model from each of two isolated settings
+  folders and preserve both files through recovery. See
+  `test_rehearsal_detects_wrong_or_modified_user_settings`.
+  The renamed candidate must continue one scripted
   session without changing synthetic command files or legacy fixtures. A fresh copy from the verified
   archive must resume that log after the renamed executable is removed.
   The job compares both copies with the build and logs the size and

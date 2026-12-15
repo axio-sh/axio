@@ -56,8 +56,12 @@ struct Options {
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
-    let unsupported =
-        || "Unsupported arguments for axio ask. Run axio ask --help for its options.".to_string();
+    let unsupported = || {
+        crate::launcher::hint(
+            "Unsupported arguments for axio ask. Run axio ask --help for its options.",
+        )
+        .into_owned()
+    };
     let mut options = Options {
         help: false,
         json: false,
@@ -177,7 +181,7 @@ pub(crate) fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8 {
     let options = match parse(args) {
-        Ok(options) if options.help => return crate::print(crate::help::ASK),
+        Ok(options) if options.help => return crate::print_help(crate::help::ASK),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
@@ -263,7 +267,16 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
-            }) => return abandon(turn, 1, &format!("{reason} axio ask cannot continue it.")),
+            }) => {
+                return abandon(
+                    turn,
+                    1,
+                    &format!(
+                        "{reason} {} ask cannot continue it.",
+                        crate::launcher::name()
+                    ),
+                );
+            }
             Err(message) => return abandon(turn, 1, &message),
         },
         Found::New(id) => {

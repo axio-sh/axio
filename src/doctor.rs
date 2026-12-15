@@ -80,7 +80,7 @@ const CHOOSE: &str = "Choose one with axio --model ID or /model in a session, wh
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let options = match crate::models::parse(args, "doctor") {
-        Ok(options) if options.help => return crate::print(crate::help::DOCTOR),
+        Ok(options) if options.help => return crate::print_help(crate::help::DOCTOR),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
@@ -200,8 +200,10 @@ pub(crate) fn settings_files(loaded: &Loaded) -> Vec<Finding> {
         found.push(Finding::warning(
             "trust",
             untrusted,
-            "Run axio in this folder to review the project's settings and trust it, or remove \
+            crate::launcher::hint(
+                "Run axio in this folder to review the project's settings and trust it, or remove \
              the settings you do not want.",
+            ),
         ));
     } else if loaded.trusted() {
         found.push(Finding::pass(
@@ -217,6 +219,7 @@ pub(crate) fn settings_files(loaded: &Loaded) -> Vec<Finding> {
 /// also warns, since its window and prices are unknown.
 pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<Finding> {
     const CHECK: &str = "model";
+    let launcher = crate::launcher::name();
     if provider::scripted() {
         return vec![Finding::warning(
             CHECK,
@@ -228,7 +231,11 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
         )];
     }
     let Some(entry) = settings.model() else {
-        return vec![Finding::failure(CHECK, "No model is configured.", CHOOSE)];
+        return vec![Finding::failure(
+            CHECK,
+            "No model is configured.",
+            crate::launcher::hint(CHOOSE),
+        )];
     };
     let source = provider::source(entry);
     let given = entry.value.as_str().unwrap_or("");
@@ -236,7 +243,7 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
         return vec![Finding::failure(
             CHECK,
             format!("Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."),
-            format!("Correct {source}. {CHOOSE}"),
+            format!("Correct {source}. {}", crate::launcher::hint(CHOOSE)),
         )];
     }
     // Checked before the catalogue, so an unknown provider is not reported
@@ -278,7 +285,7 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
                     ),
                     format!(
                         "Add {id} to the models of endpoint {name}, or choose one it lists with \
-                         axio models {name}."
+                         {launcher} models {name}."
                     ),
                 )];
             }
@@ -294,7 +301,9 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
                          window and prices are unknown, and Axio neither compacts near its \
                          limit nor estimates its cost."
                     ),
-                    "Check the id against axio models. Keep it if your provider serves it.",
+                    crate::launcher::hint(
+                        "Check the id against axio models. Keep it if your provider serves it.",
+                    ),
                 ));
             }
             provider::key_variable(name).map(str::to_owned)
@@ -313,11 +322,11 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
                 // Only a built-in provider's key can be saved.
                 match settings.endpoint(name) {
                     None => format!(
-                        "Run axio auth set {name} to save a key at a hidden prompt, or set \
-                         {variable} in the environment axio starts from. Axio never prints it."
+                        "Run {launcher} auth set {name} to save a key at a hidden prompt, or set \
+                         {variable} in the environment {launcher} starts from. Axio never prints it."
                     ),
                     Some(_) => format!(
-                        "Set {variable} in the environment axio starts from. Axio \
+                        "Set {variable} in the environment {launcher} starts from. Axio \
                          never prints it."
                     ),
                 },
@@ -333,7 +342,9 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
             Finding::failure(
                 CHECK,
                 problem,
-                "Correct what the message names, then run axio doctor again.",
+                crate::launcher::hint(
+                    "Correct what the message names, then run axio doctor again.",
+                ),
             ),
         );
         return found;

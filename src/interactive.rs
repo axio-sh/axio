@@ -278,7 +278,7 @@ enum Reply {
 pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let caps = Capabilities::from_env(|name| std::env::var_os(name), false);
     if caps.plain {
-        return report(2, DUMB);
+        return report(2, &crate::launcher::hint(DUMB));
     }
     let places = match Places::from_env() {
         Ok(places) => places,
@@ -420,16 +420,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
 /// Only suggest known launchers and arguments safe to copy into a shell.
 /// A model chosen with a flag or the picker might not be the next default.
 fn resume_command(id: &str, settings: &Settings) -> String {
-    let program = std::env::args_os().next();
-    let name = program
-        .as_deref()
-        .and_then(|arg| Path::new(arg).file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or("axio");
-    let launcher = match name.strip_suffix(".exe").unwrap_or(name) {
-        channel @ ("axio-alpha" | "axio-beta" | "axio-dev") => channel,
-        _ => "axio",
-    };
+    let launcher = crate::launcher::name();
     let mut command = format!("{launcher} --session {id}");
     if let Some(entry) = settings.model()
         && entry.layer == Layer::Flag
@@ -1099,8 +1090,10 @@ impl Session {
             let mut closed = format!("Session {} stays closed and unchanged.", elsewhere.id);
             if !elsewhere.gone() {
                 closed.push_str(&format!(
-                    " To continue it, run axio --session {} in {}.",
-                    elsewhere.id, elsewhere.recorded
+                    " To continue it, run {} --session {} in {}.",
+                    crate::launcher::name(),
+                    elsewhere.id,
+                    elsewhere.recorded
                 ));
             }
             self.transcript.notice(Notice::Info, &closed);
@@ -1149,7 +1142,7 @@ impl Session {
                 "{key} is missing. Enter opens /provider to add a key or choose another model. Ctrl+G keeps your draft."
             );
         }
-        NO_MODEL.into()
+        crate::launcher::hint(NO_MODEL).into_owned()
     }
 
     /// The notices of a session that is set up: no model, or the
@@ -1482,7 +1475,8 @@ impl Session {
         self.transcript.append(id, &commands::help_within(cols));
         if matches!(self.backend, Backend::None) {
             self.transcript.append(id, "\n\n");
-            self.transcript.append(id, SETUP_HELP);
+            self.transcript
+                .append(id, &crate::launcher::hint(SETUP_HELP));
         }
         self.transcript.finish(id, Outcome::Done);
     }
@@ -1697,7 +1691,7 @@ impl Session {
         let Some(view) = self.view() else {
             let problem = match &self.backend {
                 Backend::Broken(problem) => problem.clone(),
-                _ => NO_MODEL.to_owned(),
+                _ => crate::launcher::hint(NO_MODEL).into_owned(),
             };
             self.control.editor_mut().set_text(text);
             self.transcript.notice(Notice::Info, &problem);
@@ -2051,7 +2045,7 @@ impl Session {
                 };
                 return true;
             }
-            Backend::None => Err(NO_MODEL.to_owned()),
+            Backend::None => Err(crate::launcher::hint(NO_MODEL).into_owned()),
             Backend::Broken(problem) => Err(problem),
         };
         let problem = match started {
@@ -2065,13 +2059,14 @@ impl Session {
             }
             Err(problem) => problem,
         };
-        let notice = if problem == NO_MODEL {
+        let no_model = problem == crate::launcher::hint(NO_MODEL);
+        let notice = if no_model {
             Notice::Info
         } else {
             Notice::Failure
         };
         self.transcript.notice(notice, &problem);
-        self.backend = if problem == NO_MODEL {
+        self.backend = if no_model {
             Backend::None
         } else {
             Backend::Broken(problem)

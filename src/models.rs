@@ -36,8 +36,9 @@ pub(crate) fn parse(
 ) -> Result<Options, String> {
     let filters = command == "models";
     let unsupported = || {
+        let launcher = crate::launcher::name();
         format!(
-            "Unsupported arguments for axio {command}. Run axio {command} --help for its options."
+            "Unsupported arguments for {launcher} {command}. Run {launcher} {command} --help for its options."
         )
     };
     let mut options = Options {
@@ -57,9 +58,10 @@ pub(crate) fn parse(
             "--ready" if filters => options.ready = true,
             _ if filters && (arg == "--provider" || arg.starts_with("--provider=")) => {
                 if options.provider.is_some() {
-                    return Err(
-                        "Give --provider once. Run axio models --help for its options.".into(),
-                    );
+                    return Err(crate::launcher::hint(
+                        "Give --provider once. Run axio models --help for its options.",
+                    )
+                    .into_owned());
                 }
                 let name = match arg.strip_prefix("--provider=") {
                     Some(name) => Some(name.to_owned()),
@@ -68,11 +70,11 @@ pub(crate) fn parse(
                 match name.filter(|name| !name.is_empty() && !name.starts_with('-')) {
                     Some(name) => options.provider = Some(name),
                     None => {
-                        return Err(
+                        return Err(crate::launcher::hint(
                             "--provider needs a provider name, such as openai. Run axio \
-                                    providers to list them."
-                                .into(),
-                        );
+                                    providers to list them.",
+                        )
+                        .into_owned());
                     }
                 }
             }
@@ -95,7 +97,7 @@ pub(crate) fn load(places: &Places) -> Result<Loaded, String> {
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let options = match parse(args, "models") {
-        Ok(options) if options.help => return crate::print(crate::help::MODELS),
+        Ok(options) if options.help => return crate::print_help(crate::help::MODELS),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
@@ -113,7 +115,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return report(
             2,
-            "No provider has that name. Run axio providers to list them.",
+            &crate::launcher::hint("No provider has that name. Run axio providers to list them."),
         );
     }
     models::order(&mut rows, default.as_deref());
@@ -131,13 +133,17 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     if shown.is_empty() && options.ready {
         return report(
             1,
-            "No ready model matches the filter. Run axio providers to see which keys are missing.",
+            &crate::launcher::hint(
+                "No ready model matches the filter. Run axio providers to see which keys are missing.",
+            ),
         );
     }
     if shown.is_empty() {
         return report(
             1,
-            "No model matches the filter. Run axio models to list them all.",
+            &crate::launcher::hint(
+                "No model matches the filter. Run axio models to list them all.",
+            ),
         );
     }
     let mut out = Vec::new();
@@ -248,7 +254,7 @@ fn listing() -> Result<Listing, u8> {
 /// the default's provider. Reads only whether keys are set.
 pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
     let options = match parse(args, "providers") {
-        Ok(options) if options.help => return crate::print(crate::help::PROVIDERS),
+        Ok(options) if options.help => return crate::print_help(crate::help::PROVIDERS),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };

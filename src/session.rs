@@ -48,7 +48,8 @@ pub(crate) fn flag(
 pub(crate) fn parse(
     args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<(Choice, Option<String>), String> {
-    let unsupported = || "Unsupported arguments. Run axio --help for usage.".to_string();
+    let unsupported =
+        || crate::launcher::hint("Unsupported arguments. Run axio --help for usage.").into_owned();
     let mut choice = Choice::New;
     let mut model = None;
     let mut args = args;
@@ -118,15 +119,16 @@ impl Elsewhere {
         let Self {
             id, recorded, here, ..
         } = self;
+        let launcher = crate::launcher::name();
         if self.gone() {
             format!(
                 "Session {id} was recorded in {recorded}, which no longer exists; this folder is \
-                 {here}. Run axio --session {id} in a terminal to continue it here."
+                 {here}. Run {launcher} --session {id} in a terminal to continue it here."
             )
         } else {
             format!(
                 "Session {id} was recorded in {recorded}, not in {here}. Continue it from that \
-                 folder, or run axio --session {id} in a terminal to choose."
+                 folder, or run {launcher} --session {id} in a terminal to choose."
             )
         }
     }

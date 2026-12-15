@@ -12,6 +12,7 @@ mod context;
 mod doctor;
 mod help;
 mod interactive;
+mod launcher;
 mod models;
 mod provider;
 mod reasoning;
@@ -92,7 +93,7 @@ fn main() -> ExitCode {
             let args: Vec<OsString> = args.collect();
             let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
             return match help::asked("auth", &words) {
-                Some(text) => print(text),
+                Some(text) => print_help(text),
                 None => auth::main(args.into_iter()),
             }
             .into();
@@ -103,10 +104,12 @@ fn main() -> ExitCode {
             let args: Vec<OsString> = args.collect();
             let words: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
             return match words.as_deref().and_then(help::topic) {
-                Some(text) => print(text),
+                Some(text) => print_help(text),
                 None => report(
                     2,
-                    "No help for that command. Run axio help to list the commands.",
+                    &crate::launcher::hint(
+                        "No help for that command. Run axio help to list the commands.",
+                    ),
                 ),
             }
             .into();
@@ -117,7 +120,7 @@ fn main() -> ExitCode {
             let args: Vec<OsString> = args.collect();
             let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
             return match help::asked("sessions", &words) {
-                Some(text) => print(text),
+                Some(text) => print_help(text),
                 None => sessions::main(args.into_iter()),
             }
             .into();
@@ -139,8 +142,10 @@ fn main() -> ExitCode {
         if !terminal {
             return report(
                 2,
-                "An interactive session needs a terminal. To continue a session without one, \
+                &crate::launcher::hint(
+                    "An interactive session needs a terminal. To continue a session without one, \
                  use the same flag with axio ask and a prompt.",
+                ),
             )
             .into();
         }
@@ -158,13 +163,13 @@ fn main() -> ExitCode {
         _ => {
             return report(
                 2,
-                "Unsupported arguments. Run axio --help for the commands, axio help COMMAND for one, or \
-                 axio ask PROMPT to run one task.",
+                &crate::launcher::hint("Unsupported arguments. Run axio --help for the commands, axio help COMMAND for one, or \
+                 axio ask PROMPT to run one task."),
             )
             .into();
         }
     };
-    print(text).into()
+    print_help(text).into()
 }
 
 /// The version line, naming the commit when the build was stamped with
@@ -175,6 +180,10 @@ fn version(revision: Option<&str>) -> String {
         Some(revision) => format!("{plain} ({revision})"),
         None => plain.to_owned(),
     }
+}
+
+fn print_help(text: &'static str) -> u8 {
+    print(&launcher::hint(text))
 }
 
 fn print(text: &str) -> u8 {

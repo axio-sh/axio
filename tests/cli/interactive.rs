@@ -943,6 +943,22 @@ fn a_retry_wait_counts_down_and_escape_stops_the_turn() {
 }
 
 #[test]
+fn setup_uses_the_alpha_launcher_in_the_terminal() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch_as("/example/bin/axio-alpha", &workspace, None, &[], &[]);
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    session.until("alpha setup", |text| {
+        compact(text).contains("axio-alphaauthsetPROVIDER")
+    });
+    session.send(b"/help\r");
+    session.until("alpha help", |text| {
+        compact(text).contains("axio-alphaauthsetopenai")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);

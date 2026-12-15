@@ -154,7 +154,10 @@ pub(crate) fn rows(
 /// provider's official key can also be saved with `axio auth`.
 pub(crate) fn needs(variable: &str, provider: &str) -> String {
     if BUILT_IN.contains(&provider) && variable != crate::provider::DEV_KEY_VARIABLE {
-        format!("needs {variable} or axio auth set {provider}")
+        format!(
+            "needs {variable} or {} auth set {provider}",
+            crate::launcher::name()
+        )
     } else {
         format!("needs {variable}")
     }
@@ -743,7 +746,7 @@ impl Picker {
         if self.hidden() {
             let lines = if let Some(message) = self.blocked {
                 vec![
-                    (message.into(), BOLD),
+                    (crate::launcher::hint(message).into_owned(), BOLD),
                     ("Esc back to providers".into(), DIM),
                 ]
             } else {
