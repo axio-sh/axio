@@ -18,10 +18,9 @@ mod usage;
 
 const HELP: &str = "Axio
 
-Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT]
+Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
        axio sessions [--search TEXT] [--limit N] [--json]
        axio sessions export (ID | --latest) [--full] [--output FILE]
-       axio [--help | --version]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
