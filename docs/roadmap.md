@@ -4,7 +4,8 @@
 
 The [alpha candidate](alpha.md) can be built from source. The
 [publication checklist](alpha.md#before-publication) covers what remains
-before a public prerelease. Stage 07 has scripted coverage. Its
+before a public prerelease. Stage 07 has scripted coverage and one
+passing [live run](#07--first-usable). Its
 [two-week evaluation](#07--first-usable) still needs evidence.
 
 | Work | Implemented | Still open |
@@ -241,13 +242,19 @@ they start.
     scenario in a real repository. The scripted provider supplies
     the diagnosis and edits, so the fixture cannot measure whether
     a model finds the right files or fixes the bug.
-  - **Live run, harness in place.**
+  - **Live run, first pass.**
     [`just live --task first-usable`](../CONTRIBUTING.md#live-checks)
     runs the task on OpenCode Go with `deepseek-v4.1-flash` in an
     invented project. It stops Axio during the tests, continues the
     session and judges the result itself. Offline tests drive it against
-    a scripted loopback provider. Real-model evidence is pending until
-    the owner's first run.
+    a scripted loopback provider. On 15 December 2026 UTC its first live
+    run passed at `42b5a02`, the commit `axio --version` reported, in 2
+    turns, 8 replies and 14 tool calls, with 39,040 input and 871 output
+    tokens. Axio was stopped while its tests ran and continued the same
+    session. The check's own test run then passed with only
+    `shelf/dates.py` changed. One run shows that the task can be done
+    from start to finish, not how reliably, and the invented project is
+    not a real repository.
   - **Acceptance, pending.** Maintainers record two weeks of use of an
     [evaluation build](../README.md#try-it-on-real-work), with an issue
     filed for each defect and each point of friction, naming the commit
@@ -315,7 +322,8 @@ scenario as a fixture, and retired the temporary `demo` command.
   [`just live`](../CONTRIBUTING.md#live-checks) estimates, limits and
   records what each run spends, and `just live --task first-usable` runs
   the Stage 07 task on OpenCode Go within its token bound and the
-  subscription's usage, so it waits only for the owner's first run.
+  subscription's usage. Its first run passed on 15 December 2026 UTC
+  ([Stage 07](#07--first-usable)).
 - **Acceptance.** Stage 07's acceptance still needs the two weeks of use.
 
 | # | Merged as | Outcome |

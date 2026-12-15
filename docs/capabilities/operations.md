@@ -823,9 +823,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      refuses a rate-limited window, rolling usage at or above its
      threshold, or usage it cannot read.
 - **Verification.** Unit test; scripted provider fixture; live run.
-- **Stage.** 08 · **Status.** Implemented, not yet accepted: the owner's
-  first live runs, of both tasks, are still to come
+- **Stage.** 08 · **Status.** Implemented, not yet accepted
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
+  The Stage 07 task's first live run passed on 15 December 2026 UTC at
+  `42b5a02`. It read the subscription's usage before and after, stopped
+  Axio during its tests, continued the session and judged the result.
+  The edit task's first live run is still to come.
   Statements 1 to 8 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
