@@ -207,12 +207,18 @@ they start.
   [performance](performance.md) for every capability the stage includes.
 - **Completion evidence.** Recorded separately
   ([decision 20](decisions.md#20--implementation-and-acceptance)).
-  - **Implementation, complete.** The fixture passes on three platforms.
+  - **Scripted scenario, complete.** The fixture passes on three platforms.
     [`axio ask`](../tests/cli/scenario.rs) runs the whole task on Linux,
     macOS and Windows, killed during its tests and continued. The
     [interactive session](../tests/cli/interactive/scenario.rs) runs it
     on Linux and macOS with key approvals, Ctrl+C and `axio --continue`.
     Both use the loopback Responses server.
+  - **Before real-repository acceptance.** Finish recovery from a
+    context overflow (33) and local model selection (34). Choose an
+    evaluation build and an authorised provider, then exercise the
+    scenario in a real repository. The scripted provider supplies
+    the diagnosis and edits, so the fixture cannot measure whether
+    a model finds the right files or fixes the bug.
   - **Acceptance, pending.** Maintainers record two weeks of use of an
     [evaluation build](../README.md#try-it-on-real-work), with an issue
     filed for each defect and each point of friction, naming the commit
@@ -268,8 +274,8 @@ result, isolated parallel work, editable context and replayable sessions.
 
 ## Next pull requests
 
-All sixteen planned pull requests are merged, completing Stage 07's
-implementation. They brought the engine, tools, transport, session log,
+The first sixteen pull requests are merged, completing Stage 07's
+scripted scenario. They brought the engine, tools, transport, session log,
 headless `axio ask`, the Responses provider, the interactive session,
 resume and fork, instruction files and compaction, the Messages
 provider, layered settings with project trust and the first usable
@@ -320,12 +326,39 @@ work does not overlap.
 
 The first Stage 08 pull requests follow
 [decisions 18 and 19](decisions.md#18--live-check-budget). Later ones
-are refined when they start: reasoning levels, file mentions, skills and
+are refined when they start: file mentions, skills and
 prompt templates, images, the context view and Gemini.
 
 | # | Pull request | Outcome | After |
 | ---: | --- | --- | --- |
 | 21 | `feat(provider): stream from Chat Completions endpoints`, merged as [#46](https://github.com/axio-sh/axio/pull/46) | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
 | 22 | `feat(provider): show usage and cost from a model registry`, merged as [#49](https://github.com/axio-sh/axio/pull/49) | Context windows and prices for known models. Usage and cost per turn and per session, in the terminal and in JSON events | 21 |
-| 23 | `test(live): check real providers within the spending cap` | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
-| 24 | `feat(context): compact automatically near the context limit` | Compaction starts before a request would exceed the model's context window | 22 |
+| 23 | `test(live): check real providers within the spending cap`, merged as [#53](https://github.com/axio-sh/axio/pull/53) | A manually started check runs a synthetic task against each paid provider. It estimates its cost before starting, refuses to exceed the month's remaining budget and records what it spent | 22 |
+| 24 | `feat(context): compact automatically near the context limit`, merged as [#54](https://github.com/axio-sh/axio/pull/54) | Compaction starts before a request would exceed the model's context window | 22 |
+
+### Everyday coding
+
+Axio can find files, search their contents and retry a busy provider.
+Users can approve a command for the session. The remaining work includes
+recovering from context overflow and choosing a model in the session.
+The last column lists the work each change depends on.
+
+| # | Pull request | Outcome | After |
+| ---: | --- | --- | --- |
+| 25 | `feat(provider): choose a reasoning level`, merged as [#64](https://github.com/axio-sh/axio/pull/64) | Choose a level from off to max, mapped to the provider's settings. Automatic compaction reserves extra reply space at xhigh and max | 22 |
+| 26 | `feat(files): find files with an ignore-aware walker`, merged as [#63](https://github.com/axio-sh/axio/pull/63) | `find_files` lists files by glob without a process or approval. It follows `.gitignore` and withholds paths covered by `read_file` or `find_files` deny rules. Content search shares its walker | — |
+| 27 | `docs: reconcile capability statuses with the code` | Capability statuses, Stage 07's remaining prerequisites and the README match what the code does | 24 |
+| 28 | `fix(ask): strip terminal controls from model text`, merged as [#60](https://github.com/axio-sh/axio/pull/60) | `axio ask` removes escape sequences and control characters from model text bound for a terminal, as the interactive session does. `--json` escapes them | — |
+| 29 | `feat(context): tell the model where the session started`, merged as [#66](https://github.com/axio-sh/axio/pull/66) | Each session records the system, shell, date, model, workspace and branch. Only trusted projects run Git for a working tree summary, with fsmonitor and filters off | — |
+| 30 | `feat(permission): approve commands for the session`, merged as [#61](https://github.com/axio-sh/axio/pull/61) | `s` approves a command for the rest of the session, exactly as written, and `/permissions` lists every rule that applies and where it comes from | 28 |
+| 31 | `feat(tools): search file contents`, merged as [#65](https://github.com/axio-sh/axio/pull/65) | `search_files` searches by literal text or regular expression on 26's walker, with paging, totals and cancellation. `regex-lite` is its one new dependency | 26 |
+| 32 | `feat(provider): retry rate limits and transient failures`, merged as [#67](https://github.com/axio-sh/axio/pull/67) | Bounded backoff that honours `Retry-After`, only before any output streams, with a visible countdown that can be cancelled | 25 |
+| 33 | `feat(context): recover from an overflow and show context use` | A request rejected as too long compacts and retries once, and the usage line shows context used against the window | 24, 32 |
+| 34 | `feat(interactive): run slash commands locally` | A menu on `/`, with local `/help`, `/model`, `/new` and `--model`. An unknown command never reaches the model | 25, 30 |
+| 35 | `feat(interactive): show command output live` | Show bounded output and elapsed time while a command runs. Open an activity row for details and report activity on stderr in `ask` text mode | 34 |
+| 36 | `feat(tools): keep full tool output retrievable` | Keep the head and tail inline. Save full output for reading by range or search across resume and fork | 31 |
+| 37 | `feat(tools): make several edits in one call` | Apply multiple replacements or replace all matches. Refuse placeholders, preserve untouched bytes and return a compact result | 30 |
+| 38 | `feat(tools): run commands in the background` | Start, poll, read and stop commands by handle. Clean up process groups on exit | 36 |
+| 39 | `feat(interactive): render markdown and wrap words` | Render Markdown, wrap at word boundaries and let users expand a summary of an applied diff | 35 |
+| 40 | `feat(session): undo a turn's file changes` | Check recorded hashes before restoring edited files. Identify changes made by commands and summarise changed files on resume | 37 |
+| 41 | `feat(interactive): mention files with @` | Pick from 100,000 indexed paths within 16 ms at p95. Attach the file as a read so stale edits are refused | 26, 34 |

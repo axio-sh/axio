@@ -18,7 +18,7 @@ I/O thread carries it out. See the
 | RUN-007 | Separate turn-ended and settled signals |  | 04 | Planned |
 | RUN-008 | Parallel tool calls within a reply |  | 04 | Planned |
 | RUN-009 | Safe ordering of mutating tool calls | ✓ | 04 | Partially implemented |
-| RUN-010 | Truncated tool calls are never run | ✓ | 04 | Partially implemented |
+| RUN-010 | Truncated tool calls are never run | ✓ | 04 | Implemented |
 | RUN-011 | Tool argument validation | ✓ | 04 | Partially implemented |
 | RUN-012 | Repair of near-miss tool arguments |  | 08 | Planned |
 | RUN-013 | Structured tool results |  | 13 | Deferred |
@@ -201,7 +201,11 @@ I/O thread carries it out. See the
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 and 2
   hold for the offline Responses codec. Statement 4 holds for partial
   text: Core completes an open item with the text accepted before the
-  stop. Usage is not reported yet. Evidence:
+  stop. Completed replies record usage when available, as covered by
+  `each_reply_records_its_usage_after_its_items_and_every_branch_counts`
+  in `crates/axio-runtime/src/session/tests.rs`. Retaining usage on
+  failed or cancelled replies and a shared set of ending cases across
+  all formats remain open. Evidence for partial text:
   `crates/axio-openai/src/tests.rs`
   `preserves_a_flushed_prefix_on_unsuccessful_endings` and
   `refuses_early_completion_and_malformed_content`;
@@ -329,11 +333,17 @@ I/O thread carries it out. See the
   2. The failure result names the cut and suggests a smaller call.
   3. The session records the cut call and its failure result.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
-  hold in Core, where a tool call still open when its reply ends was
-  cut off. The turn's transcript records the cut call and its result;
-  storing it in a session waits for sessions, and mapping each wire
-  format's output-limit ending waits for the runtime. Evidence:
+- **Stage.** 04 · **Status.** Implemented at `b5c325a`. Core answers
+  an unfinished call without invoking it and suggests a smaller call.
+  The session log preserves the call and its `not_run` result with
+  reason `truncated` (`records_of_every_kind_survive_a_reopen` in
+  `crates/axio-runtime/src/session/tests.rs`). Responses and Messages
+  each exercise `a_reply_cut_off_mid_call_never_runs_the_call` in
+  `crates/axio-runtime/src/provider/tests.rs` and
+  `crates/axio-runtime/src/provider/tests/anthropic.rs`. Chat's
+  `classifies_failures_without_bodies_or_the_key` checks the length
+  ending with text only. A mid-call Chat fixture would extend that
+  coverage. Core evidence:
   `crates/axio-core/src/tests/steps.rs`
   `a_call_cut_off_with_its_reply_is_answered_without_running`;
   `crates/axio-core/src/tests/tools.rs`
@@ -683,15 +693,19 @@ I/O thread carries it out. See the
   `src/interrupt.rs`
   `interrupt_after_first_fragment`; `src/interrupt/stdio.rs`
   `partial_input`, `full_stdout` and
-  `interrupt_terminal_without_another_key_or_mode_change`. The HTTPS
-  part of statement 3 holds for the standalone transport, which no turn
-  uses yet: `crates/axio-runtime/src/tests.rs`
+  `interrupt_terminal_without_another_key_or_mode_change`. The CLI cancels
+  a streaming loopback reply in
+  `tests/cli.rs` (`interrupting_a_streaming_reply_exits_130_with_a_result`)
+  and the transport tests cover the HTTPS phases of statement 3 in
+  `crates/axio-runtime/src/tests.rs`
   `cancellation_during_lookup_leaves_only_the_resolver_call`,
   `cancellation_during_connect`, `cancellation_during_the_tls_handshake`,
   `cancellation_while_waiting_for_the_response_head`,
   `cancellation_after_a_partial_frame` and
   `cancellation_while_the_reader_stops_reading`. The child process part
-  of statement 3 holds for shell commands, which no CLI turn runs yet:
+  of statement 3 is covered by `tests/cli.rs`
+  (`interrupting_a_command_stops_its_process_tree_and_still_reports`
+  and `killing_ask_ends_the_command_tree_it_started`) and
   `crates/axio-runtime/tests/children/shell.rs`
   `cancelling_the_turn_stops_the_command_and_its_tree` ·
   **Docs.** [Interruption](../architecture.md#interruption)

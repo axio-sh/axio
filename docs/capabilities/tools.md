@@ -9,7 +9,7 @@ the target architecture.
 
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
-| TOOL-001 | Read files with line ranges | ✓ | 04 | Partially implemented |
+| TOOL-001 | Read files with line ranges | ✓ | 04 | Implemented |
 | TOOL-002 | Read image files for vision |  | 08 | Planned |
 | TOOL-003 | Image normalisation for models |  | 08 | Planned |
 | TOOL-004 | List directory contents |  | 13 | Deferred |
@@ -78,11 +78,14 @@ the target architecture.
   4. A read outside the workspace passes the permission gate before
      the file is opened.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statements 1 to 3
-  hold for the `read_file` tool in `axio-runtime`, which caps a read at
-  2,000 lines and 64 KiB. Nothing past the caps is kept yet, and the
-  hint says so. Statement 4 waits for the permission gate, and the CLI
-  does not run tools yet. Evidence:
+- **Stage.** 04 · **Status.** Implemented at `b5c325a`. Both hosts
+  check permissions before opening a file. An outside read needs
+  approval by default. See `tests/cli.rs`
+  (`reads_outside_ask_and_version_control_internals_stay_protected`)
+  and `crates/axio-core/src/tests/permission.rs`
+  (`defaults_allow_reads_inside_the_workspace_and_ask_for_the_rest`).
+  Reads stop at 2,000 lines or 64 KiB and give a continuation hint.
+  Evidence for statements 1 to 3 in
   `crates/axio-runtime/src/files/tests.rs`
   `a_read_returns_exactly_the_requested_lines_numbered_from_the_offset`,
   `a_long_file_stops_at_the_line_cap_with_a_hint_to_continue`,
@@ -668,9 +671,8 @@ the target architecture.
   3. No credential appears in the variables Axio adds.
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Partially implemented: statement 3 holds,
-  and statement 1 holds without the session id, which waits for
-  sessions. The shell tool sets `AXIO=1` (a working name) in every
-  command's environment and adds nothing else. Evidence:
+  and the shell tool sets `AXIO=1` in each command's environment.
+  It does not pass a session id or a parent session id. Evidence:
   `crates/axio-runtime/tests/children/shell.rs`
   `commands_see_the_marker_but_not_withheld_credentials` ·
   **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
@@ -1065,7 +1067,9 @@ the target architecture.
 - **Stage.** 04 · **Status.** Partially implemented: statement 2 holds,
   and statement 1 holds for every class except overlapping, which needs
   several replacements per edit. Each failure starts with its class,
-  such as `not-found` or `stale`. Statement 3 waits for session logs.
+  such as `not-found` or `stale`. Session logs preserve the
+  failure text as tool output. A test that checks the recorded class for each
+  failure remains open for statement 3.
   Evidence: `crates/axio-runtime/src/files/tests.rs`
   `a_missing_old_text_fails_with_the_closest_current_text`,
   `several_matches_fail_and_name_their_lines`,

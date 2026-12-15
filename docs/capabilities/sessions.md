@@ -130,8 +130,11 @@ Compaction content and the model's view of history are shared with
   3. Repair never changes a record before the torn one.
 - **Verification.** Unit test; fault injection.
 - **Stage.** 06 · **Status.** Partially implemented: statements 1 to 3
-  hold for the session store's open and read. Listing and export, also
-  in scope, do not exist yet. Evidence: `crates/axio-runtime/src/session/tests.rs`
+  hold for the session store's open and read. Listing reports damage
+  and reads a bounded prefix (`a_newer_format_and_damage_are_reported`
+  and `each_log_is_read_only_up_to_a_bound` in
+  `crates/axio-runtime/src/session/tests/listing.rs`). Export remains
+  open. Evidence: `crates/axio-runtime/src/session/tests.rs`
   (`a_torn_final_record_is_removed_at_every_byte_offset`,
   `damage_before_the_tail_is_reported_and_changes_nothing`,
   `a_fault_at_every_write_and_byte_leaves_exactly_the_written_records`).
@@ -152,9 +155,12 @@ Compaction content and the model's view of history are shared with
 - **Verification.** Unit test; Command test with two processes.
 - **Stage.** 06 · **Status.** Partially implemented: statement 1, and
   reading the session from statement 2, hold. The lock is the operating
-  system's, so it ends with the process that held it, but no test kills
-  a writer yet. The second writer is told the session is open elsewhere,
-  not which process holds it. Branching is a later pull request.
+  system's and ends when its owner dies. Statement 3 is exercised by
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`
+  in `tests/cli/resume.rs`. The picker marks busy sessions. The writer
+  can branch its own session (`branching_sends_the_earlier_turns_and_the_revised_prompt`
+  in `tests/cli/interactive/resume.rs`). Showing the lock owner's
+  process id and branching from a second process remain open.
   Evidence: `crates/axio-runtime/src/session/tests.rs` (`a_second_writer_is_refused_until_the_first_is_dropped`).
   · **Docs.** [Session log](../architecture.md#session-log)
 
