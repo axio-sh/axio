@@ -202,11 +202,22 @@ impl Session {
         args: &[&str],
         vars: &[(&str, &str)],
     ) -> Session {
+        Self::launch_as("axio", workspace, script, args, vars)
+    }
+
+    fn launch_as(
+        name: &str,
+        workspace: &Workspace,
+        script: Option<&Path>,
+        args: &[&str],
+        vars: &[(&str, &str)],
+    ) -> Session {
         let (master, slave) = open();
         let before = settings(&slave);
         let io = || Stdio::from(slave.try_clone().unwrap());
         let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
         command
+            .arg0(name)
             .args(args)
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())

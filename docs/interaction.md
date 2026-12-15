@@ -329,6 +329,11 @@ unreviewed changes; files changed outside Axio, found by comparing
 hashes in the change ledger; new commits; checks and whether files
 changed after them; and pending approvals, withdrawn if stale.
 
+**Resume hints.** Use the same workspace and data directory. The exit
+and `/new` hints retain a recognised channel launcher and a temporary
+model when the id can be copied safely into a shell command. A wrapper
+needs to preserve the executable name for Axio to recognise it.
+
 **Branching.** `/branch` lists your earlier messages. Choosing one
 starts a branch just before it, with the message ready to revise. The
 old branch stays resumable. Files change only if you also choose to

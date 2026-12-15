@@ -355,6 +355,9 @@ Compaction content and the model's view of history are shared with
   for `axio --continue` and `axio ask --continue`, which continue the
   session of this folder written last (`tests/cli/interactive/resume.rs`
   `the_exit_line_resumes_the_session_without_reprinting_it`,
+  `tests/cli/interactive/commands.rs`
+  `the_model_flag_chooses_the_interactive_model` for the launcher and
+  temporary model in the resume hint,
   `tests/cli/resume.rs`
   `continue_resumes_the_latest_session_in_this_folder_with_its_turns`,
   `crates/axio-runtime/src/session/tests/history.rs`

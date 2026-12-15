@@ -179,7 +179,7 @@ fn refusal(summary: &Summary) -> Option<&'static str> {
     } else if summary.locked {
         Some("That session is open in another Axio. Close it there, or choose another.")
     } else if summary.damaged {
-        Some("That session's log is damaged. axio --session with its id opens it read-only.")
+        Some("That session's log is damaged. Start with --session and its id to open it read-only.")
     } else {
         None
     }

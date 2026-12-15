@@ -372,6 +372,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let Session {
         terminal,
         closed,
+        settings,
         session_id,
         ..
     } = session;
@@ -396,10 +397,38 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     if let Some(id) = session_id {
         let _ = writeln!(
             io::stdout().lock(),
-            "Resume this session with: axio --session {id}"
+            "Resume this session with: {}",
+            resume_command(&id, &settings)
         );
     }
     code
+}
+
+/// Only suggest known launchers and arguments safe to copy into a shell.
+/// A model chosen with a flag or the picker might not be the next default.
+fn resume_command(id: &str, settings: &Settings) -> String {
+    let program = std::env::args_os().next();
+    let name = program
+        .as_deref()
+        .and_then(|arg| Path::new(arg).file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("axio");
+    let launcher = match name.strip_suffix(".exe").unwrap_or(name) {
+        channel @ ("axio-alpha" | "axio-beta" | "axio-dev") => channel,
+        _ => "axio",
+    };
+    let mut command = format!("{launcher} --session {id}");
+    if let Some(entry) = settings.model()
+        && entry.layer == Layer::Flag
+        && let Some(model) = entry.value.as_str()
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/".contains(&b))
+    {
+        command.push_str(" --model ");
+        command.push_str(model);
+    }
+    command
 }
 
 /// Chooses the provider and finds the session to record into, as `axio
@@ -1733,8 +1762,8 @@ impl Session {
         };
         let said = match self.session_id.take() {
             Some(id) => format!(
-                "Started a new session. Continue the previous one with /resume or axio \
-                 --session {id}."
+                "Started a new session. Continue the previous one with /resume or {}.",
+                resume_command(&id, &self.settings)
             ),
             None => "Started a new session.".to_owned(),
         };
