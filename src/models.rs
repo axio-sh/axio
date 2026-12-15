@@ -53,7 +53,7 @@ pub(crate) fn load(places: &Places) -> Result<Loaded, String> {
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let options = match parse(args, true) {
-        Ok(options) if options.help => return crate::usage(),
+        Ok(options) if options.help => return crate::print(crate::help::MODELS),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
@@ -73,13 +73,31 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(catalogue) => catalogue,
         Err(message) => return report(1, &message),
     };
-    let rows = models::rows(
+    let mut rows = models::rows(
         &catalogue.models,
         &settings.endpoints(),
         &provider::key_variable,
         &provider::is_set,
         &provider::has_saved_key,
     );
+    let default = settings
+        .model()
+        .and_then(|entry| entry.value.as_str())
+        .map(|given| provider::spec_of(given, &settings));
+    if let Some(spec) = &default {
+        models::with_active(&mut rows, spec);
+        // No other row gave it a key state, so it is read here.
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| &row.spec == spec && row.key.is_none())
+            && let Some(variable) = provider::key_variable(&row.provider)
+        {
+            row.key_set = provider::is_set(variable) || provider::has_saved_key(&row.provider);
+            row.key = Some(variable.to_owned());
+            row.note = (!row.key_set).then(|| models::needs(variable, &row.provider));
+        }
+    }
+    models::order(&mut rows, default.as_deref());
     let shown: Vec<&Row> = models::filter(&rows, &options.words.join(" "))
         .into_iter()
         .map(|index| &rows[index])
@@ -90,10 +108,6 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             "No model matches the filter. Run axio models to list them all.",
         );
     }
-    let default = settings
-        .model()
-        .and_then(|entry| entry.value.as_str())
-        .map(|given| provider::spec_of(given, &settings));
     let mut out = Vec::new();
     let width = shown
         .iter()

@@ -167,6 +167,8 @@ pub(crate) mod theme {
     pub const PROMPT: Style = Style::PLAIN.bold();
     pub const TEXT: Style = Style::PLAIN;
     pub const MARK: Style = Style::PLAIN.dim();
+    /// The mark of an activity still running, which finished ones dim.
+    pub const RUNNING_MARK: Style = Style::PLAIN.fg(Colour::Cyan);
     pub const RUNNING: Style = Style::PLAIN;
     pub const DONE: Style = Style::PLAIN.dim();
     pub const FAILED: Style = Style::PLAIN.fg(Colour::Red).bold();

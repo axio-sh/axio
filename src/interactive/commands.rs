@@ -234,3 +234,27 @@ pub(super) fn unknown(word: &str, closest: Option<&str>) -> String {
     let guess = closest.map_or(String::new(), |closest| format!(" Did you mean {closest}?"));
     format!("Unknown command {word}, so nothing was sent.{guess} /help lists the commands.")
 }
+
+/// Keep the aligned list when it fits. At smaller widths use a hanging
+/// indent and wrap the description independently of the command.
+pub(super) fn help_within(cols: usize) -> String {
+    let full = help();
+    if full.lines().all(|line| axio_term::width(line) <= cols) {
+        return full;
+    }
+    let mut lines = Vec::new();
+    for spec in &COMMANDS {
+        let mut line = usage(spec);
+        line.push(' ');
+        for word in spec.summary.split_whitespace() {
+            if axio_term::width(&line) + 1 + axio_term::width(word) > cols {
+                lines.push(line.trim_end().to_owned());
+                line = " ".to_owned();
+            }
+            line.push(' ');
+            line.push_str(word);
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}

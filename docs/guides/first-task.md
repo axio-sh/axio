@@ -39,7 +39,7 @@ run `axio models`. Pick a model your provider allows. For example:
 ```sh
 axio auth set opencode-go
 axio auth list
-axio --model opencode-go:kimi-k3
+axio --model opencode-go:deepseek-v4.1-flash
 ```
 
 Enter the key only at the hidden prompt. Use the [provider table](../../README.md)
@@ -47,7 +47,7 @@ for other providers, environment overrides and storage details.
 `axio doctor` checks local configuration without validating a key online.
 A launch flag lasts for that session. To save a default, use Ctrl+S in
 `/model`. To try a single task on Windows, use
-`axio ask --model opencode-go:kimi-k3 "Summarise notes.txt"`.
+`axio ask --model opencode-go:deepseek-v4.1-flash "Summarise notes.txt"`.
 
 ## Review the work
 

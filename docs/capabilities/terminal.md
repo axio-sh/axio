@@ -53,7 +53,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-042 | Jump between prompts |  | 13 | Planned |
 | TUI-043 | Terminal hyperlinks |  | 07 | Planned |
 | TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
-| TUI-045 | Status line | ✓ | 05 | Planned |
+| TUI-045 | Status line | ✓ | 05 | Partially implemented |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
 | TUI-047 | Session status summary |  | 13 | Planned |
 | TUI-048 | Settings picker | ✓ | 07 | Planned |
@@ -106,7 +106,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `crates/axio-term/tests/replay.rs` (`streaming`, `tools`,
   `resize`, which check every fixture's earlier shell output and the
   sequences written), `crates/axio-term/src/inline/tests.rs`
-  (`finished_lines_are_committed_once_in_order`,
+  (`a_blank_line_separates_prompts_answers_and_activity`,
+  `notices_commit_wrapped_between_words_in_a_narrow_window`,
+  `finished_lines_are_committed_once_in_order`,
   `the_live_region_folds_to_half_the_window`,
   `resizing_redraws_only_the_live_region`). · **Docs.** [Surfaces](../interaction.md#surfaces),
   [Inline renderer](../architecture.md#inline-renderer)
@@ -1126,8 +1128,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   test · 12 s`, rewritten only when the count changes, and a command
   shows at most its last five lines (statement 3). A retry wait names
   its reason and counts down once a second. Statements 1 and 2 hold for
-  those; waiting for the model still says `Working`, without a reason
-  or time. Evidence: `tests/cli/interactive.rs`
+  those. The footer times waiting for a reply, receiving a reply and
+  compacting (`slow_turn_shows_elapsed_time_and_returns_to_idle`). Evidence: `tests/cli/interactive.rs`
   (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`
   and `a_retry_wait_counts_down_and_escape_stops_the_turn`),
   `src/interactive/wording/tests.rs`
@@ -1155,7 +1157,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. Hiding a field removes it; the mode and needs-you count cannot be
      hidden.
 - **Verification.** Unit test of layout; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Status line](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented. The editor fits
+  the model, context, spend, folder, turn count and details hint. Reviews
+  and pickers take focus. Permission mode, sandbox status, pending count
+  and field preferences remain open. See `src/interactive/status.rs` and
+  `tests/cli/interactive.rs` (`first_frame_shows_active_model_and_folder_without_a_request`,
+  `focused_reviews_and_pickers_replace_the_empty_composer`).
+  · **Docs.** [Status line](../interaction.md#showing-work)
 
 ## TUI-046 · Startup header and hints
 
@@ -1494,8 +1502,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   only auxiliary request so far, ends in a row with its time, tokens and
   estimated cost, such as `Compacted 3 items · ~4,210 → ~1,050 tokens ·
   2.1 s · used 3,900 tokens · ~$0.0083`, and the session total counts
-  it. The row does not name the model. Titles do not exist yet, and the
-  status line (TUI-045) is not built, so the session total shows in a
-  turn's usage line and on exit instead. Evidence: `tests/cli/interactive.rs`
+  it. The row does not name the model. Titles do not exist yet.
+  The usage line and exit report show the total. The editor can
+  also show estimated spend after a turn. Evidence: `tests/cli/interactive.rs`
   `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it` · **Docs.** [Directions beyond the baseline](../vision.md#directions-beyond-the-baseline),
   [Interactive session](../architecture.md#interactive-session)

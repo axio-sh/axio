@@ -99,3 +99,15 @@ fn the_usage_and_the_documentation_name_every_command() {
         assert!(crate::HELP.contains(spec.word), "usage lacks {}", spec.word);
     }
 }
+
+#[test]
+fn narrow_help_keeps_each_word_whole_and_preserves_every_summary() {
+    for cols in [32, 48, 62, 80] {
+        let lines = super::help_within(cols);
+        assert!(
+            lines.lines().all(|line| axio_term::width(line) <= cols),
+            "{lines}"
+        );
+        assert!(lines.split_whitespace().eq(help().split_whitespace()));
+    }
+}

@@ -184,6 +184,11 @@ impl Control {
         self.guarded = false;
     }
 
+    /// While a prompt opens, typed answers still belong to the draft.
+    pub fn prompt_opening(&self, now: Instant) -> bool {
+        matches!(self.layer, Layer::Prompt { opened } if now < opened + GUARD)
+    }
+
     /// Whether keys typed just before or after the open prompt appeared
     /// went to the draft, which the prompt should say.
     pub fn guarded(&self) -> bool {
@@ -222,14 +227,14 @@ impl Control {
                 }
                 return;
             }
-            Layer::Prompt { opened } => {
+            Layer::Prompt { .. } => {
                 if key == ESC || key == CTRL_C {
                     self.close();
                     out.push(Command::Decline);
                     if key == CTRL_C {
                         out.push(Command::StopTurn);
                     }
-                } else if now < opened + GUARD {
+                } else if self.prompt_opening(now) {
                     self.guarded = true;
                     if key != ENTER && key != ALT_ENTER {
                         self.draft_key(key, now, out);

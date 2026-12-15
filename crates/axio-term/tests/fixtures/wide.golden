@@ -1,7 +1,6 @@
 == snapshot 1
-screen 40x12, cursor 8,0
-|$ axio
-|› 東京の天気と café のメモをまとめて
+screen 40x12, cursor 7,0
+|
 |漢字かな交じり文は一文字が二つ分の幅を取
 |ります。
 |Combining marks: été, ñ, å and ö each
@@ -11,11 +10,11 @@ screen 40x12, cursor 8,0
 |Still streaming:
 |漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字
 |and ééé
+|
 |• Reading src/a/very/long/path/that/doe…
 == snapshot 2
-screen 40x12, cursor 11,0
-|$ axio
-|› 東京の天気と café のメモをまとめて
+screen 40x12, cursor 10,0
+|
 |漢字かな交じり文は一文字が二つ分の幅を取
 |ります。
 |Combining marks: été, ñ, å and ö each
@@ -25,13 +24,15 @@ screen 40x12, cursor 11,0
 |Still streaming:
 |漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字
 |and ééé done.
+|
 |• Reading src/a/very/long/path/that/doe…
 == final
-scrollback 2
+scrollback 4
 |$ axio
 |› 東京の天気と café のメモをまとめて
-screen 40x12, cursor 11,0
+|
 |漢字かな交じり文は一文字が二つ分の幅を取
+screen 40x12, cursor 11,0
 |ります。
 |Combining marks: été, ñ, å and ö each
 |take one cell.
@@ -40,6 +41,7 @@ screen 40x12, cursor 11,0
 |Still streaming:
 |漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字
 |and ééé done.
+|
 |• Read src/a/very/long/path/that/does/no
 |t/fit/in/forty/columns/main.rs
 |

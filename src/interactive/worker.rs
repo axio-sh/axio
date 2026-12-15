@@ -114,6 +114,7 @@ pub(super) enum UndoUpdate {
 
 /// What the worker tells the interface.
 pub(super) enum Update {
+    Meter(super::status::Status),
     /// Assistant text arrived; it starts a text block if none is open.
     Text(String),
     /// The assistant message ended.
@@ -121,9 +122,15 @@ pub(super) enum Update {
     /// The provider sends its request again after a wait.
     Retrying(Retrying),
     /// A command started; Esc stops it.
-    Started { key: u64, title: String },
+    Started {
+        key: u64,
+        title: String,
+    },
     /// A running command's latest lines, which replace those shown.
-    Progress { key: u64, lines: String },
+    Progress {
+        key: u64,
+        lines: String,
+    },
     /// A call ended, or was refused or declined, with text below its row
     /// and the details its row opens to.
     Finished {
@@ -587,6 +594,10 @@ impl Worker {
         };
         spent.merge(&replies);
         let line = crate::usage::line(&replies, spent, used.as_ref());
+        tools.send(Update::Meter(super::status::Status {
+            context: used,
+            cost: spent.cost(),
+        }));
         (result.outcome, failure, line)
     }
 

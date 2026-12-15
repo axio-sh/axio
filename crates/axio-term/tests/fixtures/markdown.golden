@@ -27,9 +27,10 @@ screen 40x12, cursor 11,0
 |────────────────────────────────────────
 |Done.
 == final
-scrollback 19
+scrollback 20
 |$ axio
 |› Summarise the change
+|
 |Summary
 |
 |The renderer now wraps between words and

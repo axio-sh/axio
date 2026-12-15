@@ -80,7 +80,7 @@ const CHOOSE: &str = "Choose one with axio --model ID or /model in a session, wh
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let options = match crate::models::parse(args, false) {
-        Ok(options) if options.help => return crate::usage(),
+        Ok(options) if options.help => return crate::print(crate::help::DOCTOR),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
@@ -299,10 +299,17 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
             Finding::failure(
                 CHECK,
                 format!("The default model {spec} needs a key in {variable}, which is not set."),
-                format!(
-                    "Set {variable} in the environment axio starts from. Axio \
-                     never prints it."
-                ),
+                // Only a built-in provider's key can be saved.
+                match settings.endpoint(name) {
+                    None => format!(
+                        "Run axio auth set {name} to save a key at a hidden prompt, or set \
+                         {variable} in the environment axio starts from. Axio never prints it."
+                    ),
+                    Some(_) => format!(
+                        "Set {variable} in the environment axio starts from. Axio \
+                         never prints it."
+                    ),
+                },
             ),
         );
         return found;

@@ -70,16 +70,56 @@ fn models_lists_the_catalogue_and_endpoints_with_their_keys() {
     let stdout = text(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 5, "{stdout}");
-    assert!(lines[0].starts_with("far:far-1 "), "{stdout}");
-    assert!(lines[0].contains(&format!("needs {ENDPOINT_VARIABLE}")));
-    assert!(lines[0].contains("32K window"));
-    assert!(lines[1].starts_with("openai:fixture-model "), "{stdout}");
-    assert!(lines[1].contains("default"));
-    assert!(lines[1].contains("2K window"));
-    assert!(!lines[1].contains("needs"));
-    assert!(lines[2].starts_with("anthropic:fixture-model "), "{stdout}");
-    assert!(lines[2].contains("needs ANTHROPIC_API_KEY"));
-    assert!(!lines[2].contains("default"));
+    // The default comes first, then the models whose keys are set.
+    assert!(lines[0].starts_with("openai:fixture-model "), "{stdout}");
+    assert!(lines[0].contains("default"));
+    assert!(lines[0].contains("2K window"));
+    assert!(!lines[0].contains("needs"));
+    assert!(
+        lines[1].starts_with("openai:small-window-model "),
+        "{stdout}"
+    );
+    assert!(lines[2].starts_with("openai:unpriced-model"), "{stdout}");
+    assert!(lines[3].starts_with("far:far-1 "), "{stdout}");
+    assert!(lines[3].contains(&format!("needs {ENDPOINT_VARIABLE}")));
+    assert!(!lines[3].contains("axio auth"));
+    assert!(lines[3].contains("32K window"));
+    assert!(lines[4].starts_with("anthropic:fixture-model "), "{stdout}");
+    assert!(lines[4].contains("needs ANTHROPIC_API_KEY or axio auth set anthropic"));
+    assert!(!lines[4].contains("default"));
+}
+
+#[test]
+fn models_lists_a_default_outside_the_catalogue() {
+    let workspace = Workspace::new();
+    let output = run(
+        &workspace,
+        &["models"],
+        &[(MODEL, "opencode-go:unlisted-go-model")],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let first = stdout.lines().next().unwrap();
+    assert!(
+        first.starts_with("opencode-go:unlisted-go-model "),
+        "{stdout}"
+    );
+    assert!(
+        first.contains("default · needs OPENCODE_GO_API_KEY or axio auth set opencode-go"),
+        "{stdout}"
+    );
+    assert!(first.ends_with("unlisted"), "{stdout}");
+    let json = run(
+        &workspace,
+        &["models", "--json", "unlisted-go"],
+        &[(MODEL, "opencode-go:unlisted-go-model")],
+    );
+    let listed = events(&json);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["default"], true);
+    assert_eq!(listed[0]["credentials"], "missing");
+    assert_eq!(listed[0]["key_variable"], "OPENCODE_GO_API_KEY");
+    assert_eq!(listed[0]["context_window"], Value::Null);
 }
 
 #[test]
@@ -148,8 +188,12 @@ fn models_and_doctor_refuse_unknown_options_without_echoing_them() {
         assert!(!error.contains("sample"), "{error}");
     }
     let help = run(&workspace, &["--help"], &[]);
-    assert_eq!(run(&workspace, &["models", "--help"], &[]), help);
-    assert_eq!(run(&workspace, &["doctor", "-h"], &[]), help);
+    let topic = run(&workspace, &["models", "--help"], &[]);
+    assert!(topic.status.success() && topic.stderr.is_empty());
+    assert!(text(&topic.stdout).starts_with("Usage: axio models"));
+    let topic = run(&workspace, &["doctor", "-h"], &[]);
+    assert!(topic.status.success() && topic.stderr.is_empty());
+    assert!(text(&topic.stdout).starts_with("Usage: axio doctor"));
     assert!(text(&help.stdout).contains("axio models"));
     assert!(text(&help.stdout).contains("axio doctor"));
 }

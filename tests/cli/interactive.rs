@@ -256,7 +256,9 @@ impl Session {
             before,
             status: None,
         };
-        session.until("the editor", |screen| screen.contains("Ask Axio"));
+        session.until("the editor or initial trust review", |screen| {
+            screen.contains("Ask Axio") || screen.contains("Trust the settings in this folder?")
+        });
         assert_ne!(settings(&session.slave), session.before, "raw mode");
         assert_eq!(session.model.mode(2004), Some(true), "bracketed paste");
         session
@@ -931,7 +933,8 @@ fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);
     session.shows("No model is configured");
-    // It names how to choose a model, both providers' keys and user
+    session.type_until(b"/help\r", "OPENCODE_GO_API_KEY");
+    // Help names how to choose a model, the providers' keys and user
     // endpoints. Rows wrap
     // anywhere, so whitespace is left out of the comparison.
     let squeeze = |text: &str| text.split_whitespace().collect::<String>();
@@ -1639,4 +1642,109 @@ fn switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation() {
     session.send(b"\x04");
     assert!(session.exit().success());
     assert!(server.finish().is_empty());
+}
+
+#[test]
+fn first_frame_shows_active_model_and_folder_without_a_request() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(
+        &workspace,
+        None,
+        &["--model", "opencode-go:deepseek-v4.1-flash"],
+        &[("OPENCODE_GO_API_KEY", "synthetic-go")],
+    );
+    let screen = session.contents();
+    assert!(
+        screen.contains("opencode-go:deepseek-v4.1-flash"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("work") && screen.contains("New session"),
+        "{screen}"
+    );
+    assert!(!screen.contains("synthetic-go"));
+    session.type_until(b"draft", "› draft");
+    session.shows("opencode-go:deepseek-v4.1-flash");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
+fn first_run_leads_with_model_selection_and_hidden_key_setup() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, None);
+    let screen = session.contents();
+    assert!(
+        screen.lines().next().unwrap().contains("/model"),
+        "{screen}"
+    );
+    assert!(screen.contains("axio auth set"), "{screen}");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn slow_turn_shows_elapsed_time_and_returns_to_idle() {
+    let workspace = Workspace::new();
+    workspace.put("wait.json", r#"{"replies":[[{"pause_ms":20000}]]}"#);
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("wait.json")));
+    session.type_until(b"Wait\r", "Waiting for reply · 1 s");
+    session.type_until(b"\x03", "Stopped.");
+    session.idle();
+    assert!(!session.contents().contains("Waiting for reply"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn approval_focus_is_clear_and_a_guarded_key_can_be_removed() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    session.type_until(b"n", "went to the draft");
+    session.shows("› n");
+    std::thread::sleep(AFTER_GUARD);
+    session.shows("Backspace edits draft");
+    session.send(b"\x7f");
+    session.until("empty draft with review still open", |s| {
+        s.contains(PROPOSAL) && !s.contains("› n")
+    });
+    session.type_until(b"n", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn focused_reviews_and_pickers_replace_the_empty_composer() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Review\r", PROPOSAL);
+    assert!(!session.contents().contains("Ask Axio"));
+    session.send(b"\x1b");
+    session.shows("Done.");
+    session.shows("Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut session = Session::launch(
+        &workspace,
+        None,
+        &["--model", "opencode-go:deepseek-v4.1-flash"],
+        &[("OPENCODE_GO_API_KEY", "synthetic-go")],
+    );
+    session.type_until(b"/model\r", "Choose a model");
+    let screen = session.contents();
+    assert!(!screen.contains("Ask Axio"), "{screen}");
+    assert!(screen.find("deepseek-v4.1-flash").unwrap() < screen.find("kimi-k3").unwrap());
+    session.type_until(b"flash", "Choose a model · flash");
+    session.shows("deepseek-v4.1-flash");
+    session.type_until(b"\x1b", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }

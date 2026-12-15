@@ -1980,9 +1980,10 @@ compare the request's context use with the model's threshold, and
   unknown, which shows no share. The line shows only after a reply
   reported usage, so a turn that fails first still says why in one
   line; the JSON result always carries the value, estimated if need be.
-  The script has no model and reports none. A persistent status line
-  ([TUI-045](capabilities/terminal.md#tui-045--status-line)) waits for
-  later work.
+  The script has no model and reports none. The worker passes context and session cost to
+  [the status row](../src/interactive/status.rs) after a turn. It shows
+  the percentage or a token count for an unknown window. Switching
+  models, changing branches or compacting clears stale context.
 - **Reporting.** The interactive session shows a row,
   `Compacting automatically: ~7,972 tokens, over the threshold of
   6,300`, that ends as `Compacted 3 items automatically · ~7,972 →
@@ -2456,7 +2457,7 @@ last line says that reads inside the workspace run and the rest asks
 when no rule matches.
 
 **Waiting to retry.** While the provider waits to send a request
-again, the footer row that says `Working · Esc stops` names the wait
+again, the footer replaces elapsed time with the reason for the wait
 instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
 of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
 the wait at once and the turn stops as any other. A compaction's

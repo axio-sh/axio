@@ -1,7 +1,6 @@
 == snapshot 1
-screen 60x20, cursor 18,0
-|shell line 30: earlier output
-|› Watch the log while I resize
+screen 60x20, cursor 17,0
+|
 |Streamed line 1 at 80 columns
 |Streamed line 2 at 80 columns
 |Streamed line 3 at 80 columns
@@ -19,10 +18,10 @@ screen 60x20, cursor 18,0
 |Streamed line 14 at 60 columns
 |Streamed line 15 at 60 columns
 |Streamed line 16 at 60 columns
+|
 |• Running the log watcher over every file in the workspace
 == snapshot 2
-screen 40x20, cursor 18,0
-|Streamed line 14 at 60 columns
+screen 40x20, cursor 17,0
 |Streamed line 15 at 60 columns
 |Streamed line 16 at 60 columns
 |Streamed line 17 at 200 columns
@@ -41,10 +40,10 @@ screen 40x20, cursor 18,0
 |Streamed line 30 at 40 columns
 |Streamed line 31 at 40 columns
 |Streamed line 32 at 40 columns
+|
 |• Running the log watcher over every fi…
 == snapshot 3
-screen 40x10, cursor 8,0
-|Streamed line 25 at 40 columns
+screen 40x10, cursor 7,0
 |Streamed line 26 at 40 columns
 |Streamed line 27 at 40 columns
 |Streamed line 28 at 40 columns
@@ -53,9 +52,10 @@ screen 40x10, cursor 8,0
 |Streamed line 31 at 40 columns
 |Streamed line 32 at 40 columns
 |The window is now shorter
+|
 |• Running the log watcher over every fi…
 == final
-scrollback 57
+scrollback 59
 |shell line 1: earlier output
 |shell line 2: earlier output
 |shell line 3: earlier output
@@ -87,6 +87,7 @@ scrollback 57
 |shell line 29: earlier output
 |shell line 30: earlier output
 |› Watch the log while I resize
+|
 |Streamed line 1 at 80 columns
 |Streamed line 2 at 80 columns
 |Streamed line 3 at 80 columns
@@ -113,8 +114,8 @@ scrollback 57
 |Streamed line 23 at 200 columns
 |Streamed line 24 at 200 columns
 |Streamed line 25 at 40 columns
-screen 40x10, cursor 9,0
 |Streamed line 26 at 40 columns
+screen 40x10, cursor 9,0
 |Streamed line 27 at 40 columns
 |Streamed line 28 at 40 columns
 |Streamed line 29 at 40 columns
@@ -122,5 +123,6 @@ screen 40x10, cursor 9,0
 |Streamed line 31 at 40 columns
 |Streamed line 32 at 40 columns
 |The window is now shorter
+|
 |• Ran the log watcher
 |

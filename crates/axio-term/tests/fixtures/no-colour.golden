@@ -1,8 +1,9 @@
 == final
-scrollback 0
-screen 60x12, cursor 10,0
+scrollback 1
 |$ NO_COLOR=1 axio
+screen 60x12, cursor 11,0
 |› Run the tests
+|
 |✗ Ran cargo test · failed in 4.2 s
 |  test case_1 ... ok
 |  test case_2 ... ok
@@ -10,6 +11,6 @@ screen 60x12, cursor 10,0
 |  test result: FAILED. 3 passed; 1 failed
 |✗ 1 test failed.
 |Retrying in 8 s (2nd try): rate limited
-|The failing test expects a trailing line feed.
 |
+|The failing test expects a trailing line feed.
 |

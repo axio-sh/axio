@@ -24,6 +24,8 @@ mod endpoints;
 mod environment;
 #[path = "cli/find.rs"]
 mod find;
+#[path = "cli/help.rs"]
+mod help;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
@@ -102,8 +104,6 @@ fn no_arguments_without_a_terminal_and_help_show_the_same_usage() {
     assert!(usage.contains("0 success, 1 failure, 2 usage or input error, 130 interrupted"));
     assert_eq!(axio(&[]), help);
     assert_eq!(axio(&["-h"]), help);
-    assert_eq!(axio(&["ask", "--help"]), help);
-    assert_eq!(axio(&["ask", "-h", "--json"]), help);
 }
 
 #[test]

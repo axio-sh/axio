@@ -23,7 +23,7 @@ live is part of the open data-location decision under
 | CFG-012 | Settings stored per session |  | 06 | Planned |
 | CFG-013 | Additional workspace directories |  | 09 | Planned |
 | CFG-014 | Offline mode and disclosed network activity |  | 08 | Planned |
-| CFG-015 | Guided first-run setup | ✓ | 07 | Planned |
+| CFG-015 | Guided first-run setup | ✓ | 07 | Partially implemented |
 | CFG-016 | Health checks | ✓ | 12 | Partially implemented |
 | CFG-017 | Declared project checks |  | 14 | Planned |
 | CFG-018 | One project identity across worktrees and links |  | 09 | Planned |
@@ -431,7 +431,11 @@ live is part of the open data-location decision under
      command and exits with status 2.
   4. A command reopens the setup later.
 - **Verification.** PTY script; unit test
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented. The first frame
+  points to model selection and hidden key entry in the shell
+  (`tests/cli/interactive.rs`, `first_run_leads_with_model_selection_and_hidden_key_setup`).
+  A resumable setup flow and its headless behaviour remain open.
+  · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## CFG-016 · Health checks
 
@@ -453,8 +457,9 @@ live is part of the open data-location decision under
 - **Stage.** 12 · **Status.** Partially implemented: `axio doctor`
   checks the settings and data folders, the model catalogue, the
   settings files, the project's trust, the default model, whether its
-  endpoint lists it and its key variable is set, and each endpoint's
-  key variable. Statements 1 to 4 hold for these checks: each passes,
+  endpoint lists it and a key is available, and each endpoint's key
+  variable. Missing built-in keys get an `auth set` hint
+  (`tests/cli/help.rs`, `doctor_suggests_saving_a_missing_key`). Statements 1 to 4 hold for these checks: each passes,
   warns or fails with a fix, no key value or endpoint URL is printed,
   `--json` writes one object per finding and nothing is contacted or
   written ([setup tests](../../tests/cli/setup.rs)). Installation,

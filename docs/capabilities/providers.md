@@ -177,7 +177,8 @@ router is set out in
   inline picker of the registry's models for the built-in providers and
   the models of the user's endpoints, with the context window, prices
   and reasoning levels where known and `local` or the key variable a
-  model still needs. Typing filters it. Statement 2 holds: the choice
+  model still needs. The current model leads even if unlisted, then
+  usable models, then models needing keys. Typing filters the list. Statement 2 holds: the choice
   applies from the next request, for the session only, keeping the
   conversation, and requests and usage records name the new model
   (`tests/cli/interactive/commands.rs`
@@ -294,8 +295,9 @@ router is set out in
   the rows of the `/model` picker, the registry's models for the
   built-in providers and the models of the user's endpoints, with the
   context window, prices and reasoning levels where known and whether
-  each one's key variable is set. Statements 1 and 2 hold: it reads only
-  settings and the environment, words narrow the list, and `--json`
+  a key is available. The default leads even when unlisted. Statements
+  1 and 2 hold. Local checks include saved keys. Words narrow the list,
+  and `--json`
   writes one object per model
   ([setup tests](../../tests/cli/setup.rs)). Statement 3 has no hosted
   benchmark yet. · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
@@ -1375,7 +1377,8 @@ router is set out in
   1. Each preset needs only a key to answer a scripted turn.
   2. Its model list comes from the vendor's list endpoint.
 - **Verification.** Scripted provider fixture
-- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. Live model discovery remains open. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. The picker includes `deepseek-v4.1-flash`, `deepseek-v4-pro` and `kimi-k3`
+  (`the_picker_offers_the_checked_go_models_once`). Live model discovery remains open. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-061 · Subscription usage limits
 

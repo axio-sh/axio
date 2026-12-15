@@ -1,7 +1,8 @@
 == snapshot 1
-screen 80x24, cursor 14,0
+screen 80x24, cursor 15,0
 |$ axio
 |› Explain how the build works
+|
 |How the build works
 |
 |The workspace has three steps:
@@ -13,7 +14,6 @@ screen 80x24, cursor 14,0
 |```sh
 |cargo build --locked --profile ship
 |```
-|
 |
 |
 |
@@ -51,9 +51,10 @@ screen 80x24, cursor 23,0
 |Line 120: crate number 120 compiles after the crates it depends on.
 |The last line has no line feed until the answer ends
 == final
-scrollback 112
+scrollback 113
 |$ axio
 |› Explain how the build works
+|
 |How the build works
 |
 |The workspace has three steps:

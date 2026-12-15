@@ -150,9 +150,11 @@ fn finished_lines_are_committed_once_in_order() {
         emulate(&out, inline.size()),
         [
             "› Fix the build",
+            "",
             "First line",
             "Second line",
             "Third line",
+            "",
             "• Read 6 files"
         ]
     );
@@ -172,14 +174,14 @@ fn the_live_region_folds_to_half_the_window() {
     let screen = emulate(&out, inline.size());
     assert_eq!(
         screen,
-        ["… 9 more lines", "line 9", "line 10", "line 11", "line 12"]
+        ["… 10 more lines", "line 9", "line 10", "line 11", "line 12"]
     );
 
     // The rows fold back in once the activity finishes and the text commits.
     transcript.finish(first, Outcome::Done);
     let mut all = out;
     all.extend(draw(&mut inline, &mut transcript));
-    let mut expected = vec!["• Running cargo test".to_owned()];
+    let mut expected = vec!["• Running cargo test".to_owned(), String::new()];
     expected.extend((1..=12).map(|n| format!("line {n}")));
     assert_eq!(emulate(&all, inline.size()), expected);
 }
@@ -342,11 +344,13 @@ fn plain_mode_prints_each_change_once_without_escape_sequences() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "› Fix the build\n\
+         \n\
          • Reading 6 files\n\
          • Read 6 files\n\
          • Running cargo test\n\
          ✗ Ran cargo test · failed in 4.2 s\n  \
          test result: FAILED\n\
+         \n\
          The test fails.\n\
          I will look\n"
     );
@@ -521,20 +525,21 @@ fn the_cursor_rests_at_the_edit_point_between_frames() {
         (
             vec![
                 "• Reading 7 files".into(),
+                "".into(),
                 "one".into(),
                 "two".into(),
                 "thr".into(),
                 "› 漢字 ok".into(),
                 "idle".into()
             ],
-            (4, 2)
+            (5, 2)
         )
     );
 
     // Without a cursor it rests at the start of the live region again.
     inline.set_cursor(None);
     out.extend(draw(&mut inline, &mut transcript));
-    assert_eq!(screen(&out, inline.size()).1, (3, 0));
+    assert_eq!(screen(&out, inline.size()).1, (4, 0));
 }
 
 #[test]
@@ -624,10 +629,11 @@ fn leaving_erases_the_live_region_and_the_next_draw_starts_again() {
                 "› committed".into(),
                 "[1]+ Stopped".into(),
                 "$ fg".into(),
+                "".into(),
                 "• Reading 7 files".into(),
                 "› draft".into()
             ],
-            (4, 7)
+            (5, 7)
         )
     );
 }
@@ -872,5 +878,94 @@ fn plain_mode_renders_markdown_without_wrapping_or_escapes() {
          fn main() {}\n\
          ```\n\
          After\n"
+    );
+}
+
+#[test]
+fn a_blank_line_separates_prompts_answers_and_activity() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 20), Capabilities::default());
+    let mut out = Vec::new();
+    transcript.prompt("Fix the build");
+    let read = transcript.activity("Reading 6 files");
+    let test = transcript.output("Running cargo test");
+    let text = transcript.text();
+    transcript.append(text, "It builds.");
+    out.extend(draw(&mut inline, &mut transcript));
+    // The live region shows the same separators it will commit.
+    assert_eq!(
+        emulate(&out, inline.size()),
+        [
+            "› Fix the build",
+            "",
+            "• Reading 6 files",
+            "• Running cargo test",
+            "",
+            "It builds."
+        ]
+    );
+    transcript.finish(read, Outcome::Done);
+    transcript.append(test, "ok\n");
+    transcript.finish(test, Outcome::Done);
+    transcript.finish(text, Outcome::Done);
+    let empty = transcript.text();
+    transcript.finish(empty, Outcome::Done);
+    transcript.prompt("Thanks");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert!(transcript.is_empty());
+    assert_eq!(
+        emulate(&out, inline.size()),
+        [
+            "› Fix the build",
+            "",
+            "• Reading 6 files",
+            "• Running cargo test",
+            "  ok",
+            "",
+            "It builds.",
+            "",
+            "› Thanks"
+        ]
+    );
+}
+
+#[test]
+fn plain_mode_separates_turns_with_a_blank_line() {
+    let caps = Capabilities {
+        plain: true,
+        ..Capabilities::default()
+    };
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 10), caps);
+    transcript.prompt("Fix the build");
+    let text = transcript.text();
+    transcript.append(text, "Done.");
+    transcript.finish(text, Outcome::Done);
+    transcript.prompt("Thanks");
+    let out = draw(&mut inline, &mut transcript);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "› Fix the build\n\nDone.\n\n› Thanks\n"
+    );
+}
+
+#[test]
+fn notices_commit_wrapped_between_words_in_a_narrow_window() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(20, 10), Capabilities::default());
+    transcript.notice(Notice::Failure, "The network is unreachable right now.");
+    transcript.notice(Notice::Info, "Retrying in 2 seconds with backoff.");
+    let out = draw(&mut inline, &mut transcript);
+    assert!(transcript.is_empty());
+    assert_eq!(
+        emulate(&out, inline.size()),
+        [
+            "✗ The network is",
+            "  unreachable right",
+            "  now.",
+            "Retrying in 2",
+            "seconds with",
+            "backoff."
+        ]
     );
 }
