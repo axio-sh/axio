@@ -398,7 +398,18 @@ see [target architecture](../target-architecture.md#distribution).
   1. The rehearsal produces every release artefact and publishes none.
   2. A failure opens one issue with a link to the run.
 - **Verification.** Manual check.
-- **Stage.** 12 · **Status.** Partially implemented. The manual [rehearsal](../alpha.md) packages and checks unsigned builds on three hosted runners. It has no nightly schedule, signing step or issue writer. See `scripts/test_rehearse.py`. · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
+- **Stage.** 12 · **Status.** Partially implemented. The manual
+  [rehearsal](../alpha.md) packages and checks unsigned builds on three
+  hosted runners. The renamed candidate must continue one scripted
+  session without changing synthetic command files or legacy fixtures. A fresh copy from the verified
+  archive must resume that log after the renamed executable is removed.
+  The job compares both copies with the build and logs the size and
+  SHA-256 of the executable and archive.
+  See `test_interrupted_extraction_is_left_alone_and_a_fresh_retry_works`,
+  `test_renamed_candidate_continues_beside_existing_commands` and
+  `test_rehearsal_rejects_replacement_data_changes_and_split_sessions`
+  in `scripts/test_rehearse.py`. It has no nightly schedule, signing step
+  or issue writer. · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
 
 ## DST-022 · One version for all packages
 

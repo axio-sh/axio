@@ -28,6 +28,11 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- The private alpha rehearsal checks session recovery after renaming
+  and reinstalling the executable. Each job records the executable
+  and archive sizes and SHA-256 digests
+  ([#85](https://github.com/axio-sh/axio/pull/85)).
+
 - The file picker refreshes after edits, commands and undo. Idle terminal
   sessions skip unchanged layouts and check for resize once a second.
   Ctrl+R keeps the selected prompt when a turn finishes

@@ -87,22 +87,83 @@ def unpack(archive, folder, target):
     return path
 
 
-def smoke(archive, target, sha):
+def snapshot(folders):
+    return {path: digest(path) if path.is_file() else None
+            for folder in folders for path in folder.rglob("*")}
+
+
+def smoke(archive, target, sha, built):
     with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
+        verify(archive.parent, target, sha)
         binary = unpack(archive, root / "bin", target)
+        expected = digest(built)
+        if digest(binary) != expected:
+            raise ValueError("packaged executable differs from build output")
+        work = root / "project"
+        commands = root / ".cargo" / "bin"
+        old = [commands, root / ".axio", root / "old-home", work / ".axio"]
+        for folder in old:
+            folder.mkdir(parents=True)
+        for name in ("axio", "ax"):
+            (commands / (name + binary.suffix)).write_bytes(b"previous command")
+        for folder in old[1:]:
+            (folder / "settings.json").write_bytes(b"{}")
+        (root / ".axio" / "sessions").mkdir()
+        (root / ".axio" / "sessions" / "old.jsonl").write_bytes(b"previous session")
+        before = snapshot(old)
+        data = root / "data"
         env = {k: v for k, v in os.environ.items()
-               if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR", "COMSPEC"}}
-        env.update(HOME=temp, USERPROFILE=temp, AXIO_DIR=str(root / "data"),
+               if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC"}}
+        env.update(HOME=str(root), USERPROFILE=str(root), AXIO_DIR=str(data),
+                   AXIO_HOME=str(root / "old-home"), TMP=str(root), TEMP=str(root),
+                   TMPDIR=str(root), PATH=os.pathsep.join([str(commands), os.defpath]),
                    AXIO_DEV_SCRIPT=str(ROOT / "tests/fixtures/ask/answer.json"))
-        def run(*args):
-            return subprocess.run([binary, *args], cwd=root, env=env, check=True,
+
+        def run(executable, *args):
+            return subprocess.run([executable, *args], cwd=work, env=env, check=True,
                                   timeout=30, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, encoding="utf-8").stdout
-        if run("--version").strip() != f"axio {VERSION} ({sha})":
+
+        if run(binary, "--version").strip() != f"axio {VERSION} ({sha})":
             raise ValueError("wrong version or revision")
-        if "Usage: axio" not in run("--help") or run("ask", "hello") != "Hello from the script.\n":
+        reply = "Hello from the script.\n"
+        if "Usage: axio" not in run(binary, "--help") or run(binary, "ask", "hello") != reply:
             raise ValueError("offline smoke test failed")
+        logs = list((data / "sessions").glob("*.jsonl"))
+        if len(logs) != 1:
+            raise ValueError("expected one isolated session")
+        log = logs[0]
+
+        def resume(executable, prompt):
+            previous = log.read_bytes()
+            if run(executable, "ask", "--continue", prompt) != reply:
+                raise ValueError("offline continuation failed")
+            if list(log.parent.glob("*.jsonl")) != logs or not log.read_bytes().startswith(previous):
+                raise ValueError("continuation did not preserve the original session")
+
+        alpha = commands / ("axio-alpha" + binary.suffix)
+        binary.rename(alpha)
+        resume(alpha, "again")
+        alpha.unlink()
+
+        # Reinstall from the same archive without reusing an extraction.
+        verify(archive.parent, target, sha)
+        recovered = unpack(archive, root / "recovered", target)
+        if digest(recovered) != expected:
+            raise ValueError("recovered executable differs from build output")
+        if run(recovered, "--version").strip() != f"axio {VERSION} ({sha})":
+            raise ValueError("wrong recovered version or revision")
+        resume(recovered, "recovered")
+        if snapshot(old) != before:
+            raise ValueError("existing commands or data changed")
+        records = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+        prompts = [r["body"]["text"] for r in records if r["kind"] == "prompt"]
+        if prompts != ["hello", "again", "recovered"]:
+            raise ValueError("unexpected prompt history")
+        return dict(status="unsigned-rehearsal", version=VERSION,
+                    archive=verify(archive.parent, target, sha),
+                    executable=dict(bytes=recovered.stat().st_size, sha256=expected))
 
 
 def verify(out, target, sha):
@@ -143,7 +204,8 @@ if __name__ == "__main__":
             raise SystemExit("unexpected runner architecture")
         subprocess.run(["cargo", "build", "--locked", "--profile", "ship", "--bin", "axio"],
                        check=True, env=dict(os.environ, AXIO_REVISION=revision))
-        archive = package(ROOT / "target/ship" / TARGETS[host], args.out, host, revision)
-        smoke(archive, host, revision)
-        verify(args.out, host, revision)
-        print(f"Verified {host} at {revision}: version, help, offline task and archive digest")
+        built = ROOT / "target/ship" / TARGETS[host]
+        archive = package(built, args.out, host, revision)
+        evidence = smoke(archive, host, revision, built)
+        print("Verified version, help, offline task, side-by-side continuation and recovery")
+        print(json.dumps(evidence, sort_keys=True))

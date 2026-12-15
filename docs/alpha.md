@@ -18,9 +18,27 @@ tag or publish. A private candidate is separate from a public release.
 2. The pinned Rust toolchain builds the locked ship profile for each
    native target. Each job extracts the archive into a temporary folder
    and checks the version, full revision, help and a scripted offline
-   task with isolated settings. It makes no provider requests.
+   task with isolated settings. It then moves that executable to
+   `axio-alpha` (with `.exe` on Windows) beside synthetic `axio` and
+   `ax` files in the temporary home. A second process runs
+   `ask --continue` in the same project. The check removes the renamed
+   binary, verifies the original archive again and extracts a fresh copy.
+   That copy must report the same revision and continue the same session.
+   All three prompts must appear in order in one log under `AXIO_DIR`.
+   Each continuation must preserve all previous log bytes. It
+   checks that the synthetic command files and legacy fixtures in
+   `~/.axio`, `AXIO_HOME` and the project's `.axio` stay byte-identical.
+   This checks for changes on disk only. It cannot detect reads.
+   All requests use a local script.
+   No provider is contacted.
 3. Each build job recomputes its archive digest and size after the
-   smoke test and checks them against the packaging record. Confirm
+   smoke test and checks them against the packaging record. Both
+   extracted executables must match the build output by SHA-256.
+   The final JSON line of the packaging step records `status`
+   (`unsigned-rehearsal`), `version`, `archive` and `executable`.
+   Both objects include `bytes` and `sha256`. The archive also records
+   its name, binary name, target and full commit. These measurements
+   describe only that run and cannot authenticate downloads. Confirm
    all three jobs succeeded for the same commit and attempt. On
    failure, fix the cause and rerun all jobs on the intended commit.
    The runners discard the files. The optional local index command
@@ -35,7 +53,12 @@ tag or publish. A private candidate is separate from a public release.
 Windows interactive use remains tier 2. The archived binary runs on the
 build host during rehearsal. Clean-machine compatibility, installation,
 uninstallation and recovery from an interrupted update need separate
-evidence. The rehearsal does not install a shortcut or modify PATH.
+evidence. The rehearsal changes PATH only for the temporary child processes.
+It tests explicit executable paths and synthetic files. A separate
+archive test checks that retrying an interrupted extraction leaves the
+partial folder alone and succeeds in a fresh folder. These checks cover
+same-version recovery only. They do not exercise a system installer,
+cross-version rollback, a real earlier executable or shell aliases.
 
 ## Before publication
 
