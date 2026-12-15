@@ -11,8 +11,7 @@ use super::{
 };
 use crate::{Config, Runtime};
 
-/// A private folder removed on drop. Its path is canonical, as a
-/// workspace's is.
+/// A private folder removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -25,7 +24,11 @@ impl Scratch {
         ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
-        Scratch(fs::canonicalize(path).unwrap())
+        // Git for Windows needs ordinary paths for GIT_CONFIG_GLOBAL
+        // and worktree arguments. Canonicalization adds a verbatim prefix.
+        #[cfg(unix)]
+        let path = fs::canonicalize(path).unwrap();
+        Scratch(path)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -75,7 +78,8 @@ impl Scratch {
             runtime,
             timeout: Duration::from_secs(60),
         };
-        gather_with(workspace, git, &self.vars(std::env::var_os("PATH")))
+        let workspace = fs::canonicalize(workspace).unwrap();
+        gather_with(&workspace, git, &self.vars(std::env::var_os("PATH")))
     }
 }
 
