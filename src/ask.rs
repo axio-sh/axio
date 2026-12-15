@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
@@ -97,6 +98,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--reasoning" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => return Err("--reasoning needs a level, such as high.".into()),
+                        },
+                    };
+                    // The value is not repeated, in case it was meant as the
+                    // prompt.
+                    let level = reasoning::parse(&value).ok_or_else(|| {
+                        format!(
+                            "Invalid --reasoning: a level is one of {}.",
+                            reasoning::choices()
+                        )
+                    })?;
+                    options.flags.push(Entry::reasoning(level, Layer::Flag));
+                    continue;
+                }
                 "--allow" => Some(Decision::Allow),
                 "--ask" => Some(Decision::Ask),
                 "--deny" => Some(Decision::Deny),
@@ -178,6 +199,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
+    if let Some(notice) = View::of(&provider).notice() {
+        stdio::diagnostic(&notice);
+    }
     let store = match Store::locate() {
         Ok(store) => store,
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -269,7 +293,10 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    let seq = match session.prompt(&prompt) {
+    let mut latest = branch.reasoning;
+    let recorded = reasoning::record(&provider, &mut session, &mut latest)
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
         Ok(seq) => seq,
         Err(error) => {
             return abandon(turn, 1, &format!("Could not record the session: {error}."));
@@ -280,7 +307,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let run = Run {
-        threshold: provider.threshold(&applied),
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
         shell: Shell::new(files.root(), provider::environment(&applied)),
@@ -911,6 +938,7 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
+            "reasoning": View::of(provider).json(),
             "usage": json::usage(self.turn.usage),
             "cost": json::cost(self.turn.cost()),
             "session_usage": json::usage(self.spent.usage),

@@ -17,6 +17,11 @@
 //! is chosen, so its prices are at hand for every reply. An endpoint from
 //! the user's settings has no registry entry: what its model costs is
 //! unknown, as it may be any model.
+//!
+//! The reasoning level the settings choose is applied as the provider is
+//! chosen, and again whenever the interactive session changes it. A level
+//! is sent only to a model whose levels the registry records, or an
+//! endpoint that lists them, clamped to the nearest it has.
 
 use std::fs::File;
 use std::io::Read;
@@ -26,7 +31,10 @@ use axio_runtime::Runtime;
 use axio_runtime::models::{self, Catalogue, Model};
 use axio_runtime::provider::anthropic::{self, Messages};
 use axio_runtime::provider::chat::Chat;
-use axio_runtime::provider::{Class, Failure, KEY_VARIABLE, Key, Responses, check_endpoint};
+use axio_runtime::provider::{
+    Class, Failure, KEY_VARIABLE, Key, MAX_OUTPUT_TOKENS, Responses, check_endpoint,
+};
+use axio_runtime::reasoning::{self, Applied, Level};
 use axio_runtime::settings::{self, Endpoint, Layer, MODEL_LIMIT, Settings};
 use axio_runtime::shell::Environment;
 use axio_runtime::usage::{Spent, Usage};
@@ -74,12 +82,14 @@ pub(crate) enum Provider {
         variable: &'static str,
         /// The model's registry entry, if it has one.
         known: Option<Model>,
+        applied: Applied,
     },
     Messages {
         provider: Messages,
         model: String,
         variable: &'static str,
         known: Option<Model>,
+        applied: Applied,
     },
     Chat {
         provider: Chat,
@@ -88,14 +98,33 @@ pub(crate) enum Provider {
         endpoint: String,
         /// The variable the key came from, if the endpoint has one.
         variable: Option<String>,
+        /// The reasoning levels the endpoint lists, if it lists them.
+        levels: Option<Vec<Level>>,
+        applied: Applied,
     },
 }
 
+/// No level asked for and none sent.
+const UNSET: Applied = Applied {
+    requested: None,
+    sent: None,
+};
+/// The output limit at the two highest levels, where reasoning can take
+/// much of the reply, when the model allows that many.
+const REASONING_OUTPUT: u32 = 65_536;
+
 /// The provider for a turn, for the model setting that applies, from the
-/// highest layer that sets one. The script named by its variable wins over
-/// any model. Every error is one line for stderr and means exit code 2: no
-/// model, an invalid setting or no usable key.
+/// highest layer that sets one, at the reasoning level the settings
+/// choose. The script named by its variable wins over any model. Every
+/// error is one line for stderr and means exit code 2: no model, an
+/// invalid setting or no usable key.
 pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
+    let mut provider = pick(settings)?;
+    provider.set_reasoning(settings.reasoning());
+    Ok(provider)
+}
+
+fn pick(settings: &Settings) -> Result<Provider, String> {
     if let Some(replies) = script::load()? {
         return Ok(Provider::Script {
             replies,
@@ -135,6 +164,7 @@ pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
             provider,
             model,
             variable,
+            applied: UNSET,
         });
     }
     if !given.starts_with(OPENAI)
@@ -156,6 +186,7 @@ pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
         provider,
         model,
         variable,
+        applied: UNSET,
     })
 }
 
@@ -230,6 +261,8 @@ fn chat(
         model: id.to_owned(),
         endpoint: endpoint.name,
         variable: endpoint.key_variable,
+        levels: endpoint.reasoning,
+        applied: UNSET,
     })
 }
 
@@ -267,11 +300,13 @@ impl Provider {
                 model,
                 variable,
                 known,
+                applied,
             } => Provider::Responses {
                 provider: provider.cache_key(id),
                 model,
                 variable,
                 known,
+                applied,
             },
             // The Messages and Chat Completions APIs have no cache key;
             // a cache follows the request prefix alone.
@@ -337,25 +372,140 @@ impl Provider {
         }
     }
 
-    /// The context use over which a turn compacts before its next
-    /// request: the user's threshold for the model, from the highest layer
-    /// that sets one, or else the registry's for the most output a request
-    /// asks for. `None` for a model with neither, which never compacts on
-    /// its own.
-    pub(crate) fn threshold(&self, settings: &Settings) -> Option<u64> {
-        let set = settings
+    /// The reasoning levels the model accepts, in increasing order, as the
+    /// registry records them for a built-in provider's model or the
+    /// endpoint lists them. `None` when they are unknown, as they are for
+    /// an Anthropic model whose way of thinking the registry lacks.
+    pub(crate) fn levels(&self) -> Option<&[Level]> {
+        match self {
+            Provider::Script { .. } => None,
+            Provider::Responses { known, .. } => Some(&known.as_ref()?.reasoning.as_ref()?.levels),
+            Provider::Messages { known, .. } => {
+                let recorded = known.as_ref()?.reasoning.as_ref()?;
+                (recorded.levels.is_empty() || recorded.thinking.is_some())
+                    .then_some(&recorded.levels)
+            }
+            Provider::Chat { levels, .. } => levels.as_deref(),
+        }
+    }
+
+    /// The level the model uses when a request sends none, where the
+    /// registry records it.
+    pub(crate) fn default_level(&self) -> Option<Level> {
+        self.levels()?;
+        self.known()?.reasoning.as_ref()?.default
+    }
+
+    /// The level asked for and the level requests carry.
+    pub(crate) fn applied(&self) -> Applied {
+        match self {
+            Provider::Script { .. } => UNSET,
+            Provider::Responses { applied, .. }
+            | Provider::Messages { applied, .. }
+            | Provider::Chat { applied, .. } => *applied,
+        }
+    }
+
+    /// Asks for `requested` from the next request on, or the model's own
+    /// level with `None`, and returns what applies.
+    pub(crate) fn set_reasoning(&mut self, requested: Option<Level>) -> Applied {
+        let applied = reasoning::apply(requested, self.levels());
+        self.send(applied.sent);
+        match self {
+            Provider::Script { .. } => {}
+            Provider::Responses { applied: slot, .. }
+            | Provider::Messages { applied: slot, .. }
+            | Provider::Chat { applied: slot, .. } => *slot = applied,
+        }
+        applied
+    }
+
+    /// Sends later requests at `sent`, a level the model accepts, or at
+    /// the model's own with `None`. At the two highest levels the output
+    /// limit grows, since reasoning counts toward it.
+    fn send(&mut self, sent: Option<Level>) {
+        let raised = sent >= Some(Level::Xhigh);
+        let limit = |default: u32, known: &Option<Model>| match known {
+            Some(known) if raised => {
+                let most = known
+                    .max_output
+                    .map_or(u64::from(REASONING_OUTPUT), |most| {
+                        most.min(u64::from(REASONING_OUTPUT))
+                    });
+                default.max(most as u32)
+            }
+            _ => default,
+        };
+        match self {
+            Provider::Script { .. } => {}
+            Provider::Responses {
+                provider, known, ..
+            } => {
+                provider.set_effort(sent);
+                provider.set_max_output_tokens(limit(MAX_OUTPUT_TOKENS, known));
+            }
+            Provider::Messages {
+                provider, known, ..
+            } => {
+                let thinking = known
+                    .as_ref()
+                    .and_then(|known| known.reasoning.as_ref()?.thinking);
+                provider.set_level(sent.zip(thinking));
+                provider.set_max_tokens(limit(anthropic::MAX_TOKENS, known));
+            }
+            Provider::Chat { provider, .. } => provider.set_effort(sent),
+        }
+    }
+
+    /// Sends the next requests as a compaction's summary request with
+    /// `true`, and as the turn's again with `false`. A summary request
+    /// reasons at the turn's level up to high: the highest level the model
+    /// has at or below both. A summary is bounded writing, so the two
+    /// highest levels, and the larger output limit they bring, would make
+    /// every compaction dearer for little gain.
+    pub(crate) fn summarising(&mut self, on: bool) {
+        let sent = self.applied().sent;
+        let level = match (on, self.levels()) {
+            (true, Some(levels)) => sent.and_then(|sent| {
+                let most = sent.min(Level::High);
+                levels.iter().copied().filter(|level| *level <= most).max()
+            }),
+            _ => sent,
+        };
+        self.send(level);
+    }
+
+    /// The most output tokens the next request asks for, or `None` where
+    /// the server decides.
+    fn output_limit(&self) -> Option<u32> {
+        match self {
+            Provider::Responses { provider, .. } => Some(provider.output_limit()),
+            Provider::Messages { provider, .. } => Some(provider.output_limit()),
+            Provider::Script { .. } | Provider::Chat { .. } => None,
+        }
+    }
+
+    /// The user's compaction threshold for the model, from the highest
+    /// layer that sets one.
+    pub(crate) fn threshold_setting(&self, settings: &Settings) -> Option<u64> {
+        settings
             .thresholds()
             .into_iter()
             .rev()
-            .find(|(id, _)| self.named(id));
-        if let Some((_, tokens)) = set {
-            return Some(tokens);
+            .find(|(id, _)| self.named(id))
+            .map(|(_, tokens)| tokens)
+    }
+
+    /// The context use over which a turn compacts before its next
+    /// request: `setting`, the user's threshold for the model, or else the
+    /// registry's for the output limit the turn's requests ask for at their
+    /// reasoning level. A summary request asks for no more. `None` for a
+    /// model with neither, which never compacts on its own.
+    pub(crate) fn threshold(&self, setting: Option<u64>) -> Option<u64> {
+        if setting.is_some() {
+            return setting;
         }
-        let reply = match self {
-            Provider::Responses { .. } => axio_runtime::provider::MAX_OUTPUT_TOKENS,
-            Provider::Messages { .. } => anthropic::MAX_TOKENS,
-            Provider::Script { .. } | Provider::Chat { .. } => return None,
-        };
+        let reply = self.output_limit()?;
         self.known()?.threshold(u64::from(reply))
     }
 

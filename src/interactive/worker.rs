@@ -17,6 +17,7 @@ use axio_core::{
 };
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Files, Preview};
+use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::usage::{self, Totals};
@@ -27,7 +28,7 @@ use super::permissions::Approved;
 use super::wording::{self, Call, Shade};
 use crate::compaction::{self, Automatic, Progress, Uncompacted};
 use crate::provider::Provider;
-use crate::{ask, context};
+use crate::{ask, context, reasoning};
 
 /// What the model is told when the user declines a call.
 const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
@@ -45,6 +46,9 @@ pub(super) enum Job {
     /// Go back to just before the prompt at this position of the active
     /// branch. The next prompt starts a branch there.
     Branch(usize),
+    /// Reason at this level, or the model's own with `None`, from the next
+    /// request on.
+    Reasoning(Option<Level>),
 }
 
 /// What the worker tells the interface.
@@ -158,8 +162,9 @@ pub(super) struct Worker {
     pub(super) instructions: String,
     /// What every reply of the session used and cost, earlier runs too.
     pub(super) spent: Totals,
-    /// The context use over which a turn compacts first, if any.
-    pub(super) threshold: Option<u64>,
+    /// The user's compaction threshold for the model, if any. Without one
+    /// the threshold follows the output limit of the turn's level.
+    pub(super) threshold_setting: Option<u64>,
     /// The context use the latest turn ended with, as its replies counted
     /// it. `None` until a turn ends, and after a compaction or a branch,
     /// when the next turn's first request is estimated whole.
@@ -201,6 +206,10 @@ impl Worker {
                     }
                     continue;
                 }
+                Job::Reasoning(level) => {
+                    self.provider.set_reasoning(level);
+                    continue;
+                }
             };
             self.tools.send(Update::Ended {
                 outcome,
@@ -229,6 +238,19 @@ impl Worker {
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>, Option<String>) {
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+                None,
+            );
+        }
         let parent = self.session.head();
         let seq = match self.session.prompt(&prompt) {
             Ok(seq) => seq,
@@ -249,7 +271,7 @@ impl Worker {
             tools,
             instructions,
             spent,
-            threshold,
+            threshold_setting,
             context,
             ..
         } = self;
@@ -264,7 +286,8 @@ impl Worker {
                 Measure::estimated(instructions, declared, branch.history.entries(), &prompt, 0)
             }
         };
-        let mut automatic = Automatic::new(*threshold, &branch.history, runtime, measure, seq);
+        let threshold = provider.threshold(*threshold_setting);
+        let mut automatic = Automatic::new(threshold, &branch.history, runtime, measure, seq);
         // The executor notes what each file call saw, and the events write
         // it with the call's result, so both need the writer.
         let recorder = RefCell::new(&mut *session);
@@ -366,6 +389,25 @@ impl Worker {
     /// model writes, and records the checkpoint. The summary request has
     /// no tools and no part in the conversation.
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
+        // A level chosen since the last request is recorded before the
+        // summary request, which carries it, at most high.
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            self.tools.send(Update::Compacted {
+                title: "Did not compact the conversation".into(),
+                body: String::new(),
+                failed: true,
+            });
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+            );
+        }
         let compaction = compaction::compact(
             &self.branch.history,
             note,

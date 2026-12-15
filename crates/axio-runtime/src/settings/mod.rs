@@ -33,6 +33,7 @@ use sha2::{Digest as _, Sha256};
 use crate::instructions::Limits;
 use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
+use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
 use crate::{files, shell};
 
@@ -72,7 +73,7 @@ const VARIABLE_LIMIT: usize = 128;
 /// The largest compaction threshold, in tokens.
 const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
-const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
+const FIELDS: [&str; 5] = ["base_url", "models", "key_variable", "local", "reasoning"];
 /// The tools a rule may name.
 pub const TOOLS: [&str; 5] = [
     files::READ,
@@ -96,6 +97,7 @@ pub enum Layer {
 #[derive(Clone, Copy)]
 enum Kind {
     Model,
+    Level,
     Rules(Decision),
     Bytes,
     Endpoints,
@@ -112,6 +114,7 @@ struct Key {
 }
 
 const MODEL: &str = "model";
+const REASONING: &str = "reasoning";
 const ENDPOINTS: &str = "endpoints";
 const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
@@ -123,11 +126,18 @@ const THRESHOLDS: &str = "compaction.thresholds";
 /// instruction file and set what every request costs. Endpoints say where
 /// requests and keys go, so they are the user's alone. So are compaction
 /// thresholds: a low one would compact before every request, which costs
-/// a summary request each time and loses detail.
-const SCHEMA: [Key; 8] = [
+/// a summary request each time and loses detail. A project may choose the
+/// reasoning level, as it may choose the model: neither widens what Axio
+/// may do or where a request goes.
+const SCHEMA: [Key; 9] = [
     Key {
         name: MODEL,
         kind: Kind::Model,
+        shared: true,
+    },
+    Key {
+        name: REASONING,
+        kind: Kind::Level,
         shared: true,
     },
     Key {
@@ -219,6 +229,17 @@ impl Entry {
         Entry {
             key: MODEL,
             value: id.into(),
+            layer,
+            file: None,
+        }
+    }
+
+    /// A reasoning level chosen outside a file, or `None` to leave it to
+    /// the model whatever a lower layer chose.
+    pub fn reasoning(level: Option<Level>, layer: Layer) -> Entry {
+        Entry {
+            key: REASONING,
+            value: level.map_or(Value::Null, |level| level.name().into()),
             layer,
             file: None,
         }
@@ -350,6 +371,11 @@ impl File {
             Kind::Model => problem(format!(
                 "{name} in {place}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters, \
                  after an optional anthropic: or openai: prefix"
+            )),
+            Kind::Level if value.as_str().and_then(Level::parse).is_some() => keep(value),
+            Kind::Level => problem(format!(
+                "{name} in {place}: it is one of {}",
+                reasoning::listed(&Level::ALL)
             )),
             Kind::Bytes
                 if value
@@ -509,7 +535,8 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
     };
     if let Some(field) = spec.keys().find(|field| !FIELDS.contains(&field.as_str())) {
         return Err(format!(
-            "there is no field {}; an endpoint has base_url, models, key_variable and local",
+            "there is no field {}; an endpoint has base_url, models, key_variable, local and \
+             reasoning",
             shown(field)
         ));
     }
@@ -573,13 +600,33 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
             ));
         }
     }
+    let levels = match spec.get("reasoning") {
+        None => None,
+        Some(levels) => Some(endpoint_levels(levels).ok_or(format!(
+            "reasoning is a list of the levels the endpoint accepts, from {}",
+            reasoning::listed(&Level::ALL)
+        ))?),
+    };
     Ok(json!({
         "name": name,
         "base_url": base,
         "models": models,
         "key_variable": variable,
         "local": local,
+        "reasoning": levels,
     }))
+}
+
+/// The level names of a list, in increasing order and each once.
+fn endpoint_levels(value: &Value) -> Option<Vec<&'static str>> {
+    let mut levels = value
+        .as_array()?
+        .iter()
+        .map(|name| Level::parse(name.as_str()?))
+        .collect::<Option<Vec<Level>>>()?;
+    levels.sort_unstable();
+    levels.dedup();
+    Some(levels.into_iter().map(Level::name).collect())
 }
 
 /// Whether `name` can name an environment variable: a letter or `_`, then
@@ -903,6 +950,9 @@ pub struct Endpoint {
     /// A model server on this machine, which may use plain HTTP and is
     /// reached only on loopback addresses.
     pub local: bool,
+    /// The reasoning levels its models accept, in increasing order, or
+    /// `None` when the user's settings do not say.
+    pub reasoning: Option<Vec<Level>>,
     /// The file it came from, named as people read it.
     pub file: Option<String>,
 }
@@ -925,6 +975,16 @@ impl Endpoint {
                 _ => Some(text("key_variable")?),
             },
             local: value.get("local")?.as_bool()?,
+            reasoning: match value.get("reasoning") {
+                None | Some(Value::Null) => None,
+                Some(levels) => Some(
+                    levels
+                        .as_array()?
+                        .iter()
+                        .map(|name| Level::parse(name.as_str()?))
+                        .collect::<Option<_>>()?,
+                ),
+            },
             file: entry.file.clone(),
         })
     }
@@ -975,6 +1035,12 @@ impl Settings {
 
     pub fn model(&self) -> Option<&Entry> {
         self.get(MODEL)
+    }
+
+    /// The reasoning level the highest layer chose, or `None` for the
+    /// model's own.
+    pub fn reasoning(&self) -> Option<Level> {
+        Level::parse(self.get(REASONING)?.value.as_str()?)
     }
 
     /// The endpoint the user's settings define under `name`, or the file

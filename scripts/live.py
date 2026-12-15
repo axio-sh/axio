@@ -48,7 +48,10 @@ CAP = 10 * DOLLAR
 ALLOWANCE = DOLLAR // 20
 # Axio's own limit, which bounds every request: at most OUTPUT_LIMIT output
 # tokens (MAX_OUTPUT_TOKENS for Responses, MAX_TOKENS for Messages). The
-# tests check that it still matches the Rust sources.
+# tests check that it still matches the Rust sources. A reasoning level of
+# xhigh or max raises it, so the check chooses no level, and its private
+# settings folder and workspace leave no setting that could. A compaction's
+# summary request never asks for more than the usual limit.
 OUTPUT_LIMIT = 32_768
 TIMEOUT = 600.0
 DRAIN = 10.0

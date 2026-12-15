@@ -3,7 +3,8 @@
 //! use is over the model's threshold, [`Automatic`] compacts the
 //! conversation, the turn's items included, first. Either way a summary
 //! request goes to the session's model with no tools and no part in the
-//! conversation, and the session records its checkpoint and what it used.
+//! conversation, at the turn's reasoning level up to high and the usual
+//! output limit, and the session records its checkpoint and what it used.
 
 use std::cell::RefMut;
 use std::time::{Duration, Instant};
@@ -89,6 +90,7 @@ pub(crate) fn compact(
     });
     let request = summary::request(entries, note);
     let mut used = None;
+    provider.summarising(true);
     let ended = turn.run_steps(
         Prompt {
             instructions: summary::INSTRUCTIONS,
@@ -105,6 +107,7 @@ pub(crate) fn compact(
         |_| Err(Stop::Tool),
         |_| Ok(()),
     );
+    provider.summarising(false);
     // A summary request costs the same whether or not it is kept.
     if let Some(used) = &used {
         session.usage(used);

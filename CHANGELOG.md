@@ -130,6 +130,19 @@ names, such as `AXIO_DIR`, may change before the first release.
   workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
   the commands after it are judged as usual
   ([#61](https://github.com/axio-sh/axio/pull/61)).
+- Reasoning levels from off to max, chosen with `axio ask --reasoning
+  LEVEL`, the `reasoning` setting, which a trusted project may set, or
+  `/reasoning LEVEL` in a session, where `/reasoning` shows the
+  model's levels and the one in effect. OpenAI models get
+  `reasoning.effort`, Anthropic models adaptive thinking with an effort
+  or a thinking budget, and endpoints that list their levels
+  `reasoning_effort`. A level the model lacks becomes the nearest it
+  has, with a notice, and none is sent where the bundled catalogue or
+  the endpoint does not list the model's levels. xhigh and max raise
+  the output limit, and automatic compaction starts earlier to leave
+  room for it, while a summary request reasons at high at most. The
+  JSON result gains `reasoning`, and session logs record each change
+  ([#64](https://github.com/axio-sh/axio/pull/64)).
 
 ### Removed
 

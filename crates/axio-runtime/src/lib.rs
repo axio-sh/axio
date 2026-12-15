@@ -52,6 +52,7 @@ pub mod models;
 pub mod places;
 pub mod process;
 pub mod provider;
+pub mod reasoning;
 pub mod session;
 pub mod settings;
 pub mod shell;

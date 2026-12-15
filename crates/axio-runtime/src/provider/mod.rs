@@ -16,6 +16,7 @@ use std::net::IpAddr;
 use axio_core::{Entry, Item, Registration, Stop, StopToken, Stream};
 use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
 
+use crate::reasoning::Level;
 use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
 
 pub mod anthropic;
@@ -195,6 +196,7 @@ pub struct Responses {
     model: String,
     cache_key: Option<String>,
     reasoning: bool,
+    effort: Option<Level>,
     max_output_tokens: u32,
     /// Reasoning decoded in this turn, in transcript order.
     replay: Vec<Reasoning>,
@@ -218,6 +220,7 @@ impl Responses {
             model: model.into(),
             cache_key: None,
             reasoning: false,
+            effort: None,
             max_output_tokens: MAX_OUTPUT_TOKENS,
             replay: Vec::new(),
             usage: Vec::new(),
@@ -248,6 +251,21 @@ impl Responses {
     pub fn max_output_tokens(mut self, tokens: u32) -> Responses {
         self.max_output_tokens = tokens;
         self
+    }
+
+    /// The reasoning level of later requests, or `None` for the model's
+    /// own. Only a level the model accepts.
+    pub fn set_effort(&mut self, level: Option<Level>) {
+        self.effort = level;
+    }
+
+    pub fn set_max_output_tokens(&mut self, tokens: u32) {
+        self.max_output_tokens = tokens;
+    }
+
+    /// The most output tokens later requests ask for.
+    pub fn output_limit(&self) -> u32 {
+        self.max_output_tokens
     }
 
     /// Usage reported by each reply of the latest turn, in order. `None`
@@ -323,9 +341,18 @@ impl Responses {
             cache_key: self.cache_key.as_deref(),
             max_output_tokens: self.max_output_tokens,
             reasoning: self.reasoning,
+            effort: self.effort.map(effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// A level as the OpenAI APIs name it.
+fn effort(level: Level) -> &'static str {
+    match level {
+        Level::Off => "none",
+        other => other.name(),
     }
 }
 
