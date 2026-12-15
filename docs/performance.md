@@ -490,7 +490,7 @@ From the reviewed checkout, dispatch once with the full expected head.
 ```sh
 branch=$(git branch --show-current)
 sha=$(git rev-parse HEAD)
-gh workflow run ci.yml --repo axio-sh/axio --ref "$branch" -f baseline_sha="$sha"
+gh workflow run ci.yml --repo umbral-au/axio --ref "$branch" -f baseline_sha="$sha"
 ```
 
 Verify the run's head and attempt. An empty input runs ordinary CI.

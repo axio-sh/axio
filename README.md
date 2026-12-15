@@ -293,7 +293,7 @@ The [development setup](CONTRIBUTING.md#development-setup) covers
 prerequisites, the optional `just` helpers, local checks, worktrees and
 T3 Code.
 
-Contributions are welcome. Start with a [bug report](https://github.com/axio-sh/axio/issues/new/choose),
+Contributions are welcome. Start with a [bug report](https://github.com/umbral-au/axio/issues/new/choose),
 a documentation improvement or a small fix. For larger changes, discuss
 the idea in an issue first. See [Contributing](CONTRIBUTING.md) for how
 we review and merge changes.

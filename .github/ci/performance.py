@@ -229,7 +229,7 @@ def main():
     env = os.environ
     date = datetime.now(timezone.utc).date()
     run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
-    url = f"https://github.com/axio-sh/axio/actions/runs/{run}/attempts/{attempt}"
+    url = f"https://github.com/{env['GITHUB_REPOSITORY']}/actions/runs/{run}/attempts/{attempt}"
     runner = " ".join(env[k] for k in ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion"))
     summary = f"""### Offline baseline / {date} UTC / [Run {run}, attempt {attempt}]({url})
 
