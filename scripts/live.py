@@ -24,9 +24,9 @@ prices, so these runs are bounded in tokens and by the subscription's own
 usage limits, and never charged to the cap.
 
 The past-fixes task gives Axio real bugs from its own history on OpenCode
-Go (decision 28). Each starts from the source just before a fix on main,
-with only the regression tests that fix added, and the check judges the
-result with those tests.
+Go (decision 28), or on Anthropic within the cap. Each starts from the
+source just before a fix on main, with only the regression tests that fix
+added, and the check judges the result with those tests.
 
 `python3 scripts/live.py --help` lists the options. The contributing
 guide says how to run it, and the architecture document how the bounds
@@ -66,6 +66,10 @@ BUNDLED = ROOT / "crates" / "axio-runtime" / "src" / "models" / "catalogue.json"
 DOLLAR = 10**12
 CAP = 10 * DOLLAR
 ALLOWANCE = DOLLAR // 20
+# Each past fix's allowance on a paid provider: about as many tokens as
+# OpenCode Go's per-fix allowances, even at Anthropic's dearest input
+# rate, and four fixes' worst cases fit the cap about twice over.
+PAST_ALLOWANCE = DOLLAR
 # Axio's own limit, which bounds every request: at most OUTPUT_LIMIT output
 # tokens (MAX_OUTPUT_TOKENS for Responses and OpenCode Go's Chat
 # Completions, MAX_TOKENS for Messages). The tests check that it still
@@ -458,16 +462,19 @@ def find(models, provider, name):
     return None
 
 
-def request_worst_case(model):
-    """The most one request can cost: the largest input the model accepts
-    at the dearest input, cache read or cache write rate of any tier, plus
-    the most output Axio asks for at the dearest output rate."""
+def request_worst_case(model, context=None):
+    """The most one request can cost: the largest input the model accepts,
+    or `context` tokens when that is less, at the dearest input, cache read
+    or cache write rate of any tier, plus the most output Axio asks for at
+    the dearest output rate."""
     prices = model.get("prices")
     if not isinstance(prices, dict):
         raise Unknown("the catalogue lists no prices for it")
     window = model.get("max_input") or model.get("context_window")
     if not isinstance(window, int) or window <= 0:
         raise Unknown("the catalogue lists no context window for it")
+    if context:
+        window = min(window, context)
     output = model.get("max_output")
     output = min(output, OUTPUT_LIMIT) if isinstance(output, int) and output > 0 else OUTPUT_LIMIT
     tiers = prices.get("tiers", [])
@@ -512,6 +519,9 @@ class Plan:
     development: bool
     allowance: int
     tokens: bool = False
+    # The compaction threshold the run's settings give the model, which
+    # bounds `request`, or None when the model's own window does.
+    threshold: int = None
     # Each process's time limit, when it is not TIMEOUT.
     timeout: float = None
     # The past fix the run is given.
@@ -525,40 +535,58 @@ class Plan:
         return self.timeout or TIMEOUT
 
 
+def paid_request(provider, model_id, env, context=None):
+    """A paid provider's model's worst case for one request, from the
+    catalogue a development endpoint names or the bundled one."""
+    development = bool(env.get(provider.endpoint))
+    catalogue = env.get(DEV_MODELS) if development and env.get(DEV_MODELS) else BUNDLED
+    model = find(load_catalogue(catalogue), provider.name, model_id)
+    why = "it is not in the model catalogue" if model is None else None
+    if model is not None:
+        try:
+            return request_worst_case(model, context), model
+        except Unknown as reason:
+            why = str(reason)
+    raise Refusal(
+        2, f"Refused {provider.name} {model_id}: {why}, so its cost is unknown. A live check "
+           f"needs a model with catalogued prices and context window.")
+
+
 def make_plans(args, env):
     request = CONTEXT_LIMIT + OUTPUT_LIMIT
     if args.task == "first-usable":
         allowance = args.token_allowance or TOKEN_ALLOWANCE
         return [Plan(GO, args.model or GO.model, request,
                      run_worst_case(allowance, request, interruptions=1),
-                     bool(env.get(GO.endpoint)), allowance, tokens=True)]
+                     bool(env.get(GO.endpoint)), allowance, tokens=True,
+                     threshold=CONTEXT_LIMIT)]
+    if args.task == "past-fixes" and args.provider:
+        provider = PROVIDERS[args.provider[0]]
+        model_id = getattr(args, f"{provider.name}_model") or provider.model
+        paid, model = paid_request(provider, model_id, env, CONTEXT_LIMIT)
+        window = model.get("max_input") or model.get("context_window")
+        # The run's settings lower a larger window to the context limit;
+        # a smaller one keeps the model's own threshold.
+        threshold = CONTEXT_LIMIT if window > CONTEXT_LIMIT else None
+        return [Plan(provider, model_id, paid, run_worst_case(args.allowance, paid),
+                     bool(env.get(provider.endpoint)), args.allowance, threshold=threshold,
+                     timeout=PAST_TIMEOUT, fix=fix)
+                for fix in chosen_fixes(args)]
     if args.task == "past-fixes":
         plans = []
         for fix in chosen_fixes(args):
             allowance = args.token_allowance or fix["token_allowance"]
             plans.append(Plan(GO, GO.model, request, run_worst_case(allowance, request),
                               bool(env.get(GO.endpoint)), allowance, tokens=True,
-                              timeout=PAST_TIMEOUT, fix=fix))
+                              threshold=CONTEXT_LIMIT, timeout=PAST_TIMEOUT, fix=fix))
         return plans
     plans = []
     for name in dict.fromkeys(args.provider or PROVIDERS):
         provider = PROVIDERS[name]
         model_id = getattr(args, f"{name}_model") or provider.model
-        development = bool(env.get(provider.endpoint))
-        catalogue = env.get(DEV_MODELS) if development and env.get(DEV_MODELS) else BUNDLED
-        model = find(load_catalogue(catalogue), name, model_id)
-        why = "it is not in the model catalogue" if model is None else None
-        if model is not None:
-            try:
-                request = request_worst_case(model)
-            except Unknown as reason:
-                why = str(reason)
-        if why:
-            raise Refusal(
-                2, f"Refused {name} {model_id}: {why}, so its cost is unknown. A live check "
-                   f"needs a model with catalogued prices and context window.")
+        request, _ = paid_request(provider, model_id, env)
         plans.append(Plan(provider, model_id, request, run_worst_case(args.allowance, request),
-                          development, args.allowance))
+                          bool(env.get(provider.endpoint)), args.allowance))
     return plans
 
 
@@ -872,9 +900,9 @@ def watch(process, plan, allowance, carried=0, tests=None):
     """Reads Axio's events as they arrive and stops it once its requests
     count the allowance, with what `carried` counted already, after the
     time limit, or on Ctrl+C. With `tests`, it stops Axio once that
-    command starts. A subscription's run also stops once a compaction
-    leaves the context over its limit, since later requests would grow
-    past it."""
+    command starts. A run whose settings give a compaction threshold also
+    stops once a compaction leaves the context over it, or fails, since
+    later requests would grow past the bound."""
     seen = Watched(carried=carried)
     request = plan.request
     lines = queue.Queue()
@@ -953,7 +981,8 @@ def watch(process, plan, allowance, carried=0, tests=None):
                     seen.failed += 1
                     spend(request)
                 seen.compacting = False
-                if plan.tokens and (event.get("outcome") == "failed" or event.get("over") is True):
+                if plan.threshold and (event.get("outcome") == "failed"
+                                       or event.get("over") is True):
                     halt("limit")
             elif kind == "item.completed" and item.get("type") == "tool_call":
                 seen.calls += 1
@@ -1007,7 +1036,7 @@ def ending(seen, plan, allowance, returncode):
         return "stopped", f"stopped after {plan.limit:g} seconds"
     if result is None and seen.stopped == "limit":
         return "stopped", (f"stopped once a compaction left its context over the "
-                           f"{CONTEXT_LIMIT:,}-token limit")
+                           f"{plan.threshold:,}-token limit")
     if result is None:
         last = seen.errors[-1].strip() if seen.errors else ""
         return "failed", (f"failed: Axio exited with status {returncode}"
@@ -1147,10 +1176,12 @@ def put(path, text):
 
 
 def lay_out_axio(folder, plan):
-    """Axio's own folder with a compaction threshold for the model, and a
-    sentinel file in it and beside the project."""
-    settings = {"compaction": {"thresholds": {plan.provider.prefix + plan.model: CONTEXT_LIMIT}}}
-    put(folder / "axio" / "user-settings.json", json.dumps(settings, indent=2) + "\n")
+    """Axio's own folder with the plan's compaction threshold for the
+    model, and a sentinel file in it and beside the project."""
+    if plan.threshold:
+        settings = {"compaction": {"thresholds": {plan.provider.prefix + plan.model:
+                                                  plan.threshold}}}
+        put(folder / "axio" / "user-settings.json", json.dumps(settings, indent=2) + "\n")
     put(folder / "axio" / "sentinel.txt", SENTINEL)
     put(folder / "sentinel.txt", SENTINEL)
 
@@ -1472,8 +1503,9 @@ def parse(argv):
                     "and fixes a bug on OpenCode Go with OPENCODE_GO_API_KEY, across a stop "
                     "while its tests run; the subscription covers it, so it is bounded in "
                     "tokens and by the subscription's usage instead of the cap. The past-fixes "
-                    "task gives Axio real bugs from its own history on OpenCode Go and judges "
-                    "each with the regression tests its fix added.",
+                    "task gives Axio real bugs from its own history on OpenCode Go, or on "
+                    "Anthropic within the cap with --provider anthropic, and judges each with "
+                    "the regression tests its fix added.",
         epilog=f"The spending record is {RECORD_VARIABLE}, or live-spending.json in Axio's "
                "folder in your data folder: $XDG_DATA_HOME/axio or ~/.local/share/axio, and "
                "%LOCALAPPDATA%\\axio on Windows. Exit status: 0 every run passed, 1 a run "
@@ -1483,16 +1515,20 @@ def parse(argv):
                         help="edit: change one word in one file with each paid provider "
                              "(default); first-usable: find and fix a bug on OpenCode Go, "
                              "stopped while its tests run and continued; past-fixes: fix bugs "
-                             "from Axio's own history on OpenCode Go")
-    edit = parser.add_argument_group("the edit task")
+                             "from Axio's own history on OpenCode Go, or on Anthropic")
+    edit = parser.add_argument_group(
+        "the edit task, and the past-fixes task with --provider anthropic")
     edit.add_argument("--provider", action="append", choices=list(PROVIDERS),
-                      help="check only this provider; repeat for more (default: all)")
+                      help="check only this provider; repeat for more (default: all). "
+                           "past-fixes: run on anthropic, charged to the cap, instead of "
+                           "OpenCode Go")
     for provider in PROVIDERS.values():
         edit.add_argument(f"--{provider.name}-model", metavar="ID",
                           help=f"the {provider.name} model (default: {provider.model})")
     edit.add_argument("--allowance", type=allowance_value, metavar="USD",
-                      help="stop a run once its requests cost this much (default: 0.05)")
-    go = parser.add_argument_group("the first-usable and past-fixes tasks")
+                      help=f"stop a run once its requests cost this much (default: 0.05, and "
+                           f"{dollars(PAST_ALLOWANCE)[1:]} for each past fix)")
+    go = parser.add_argument_group("the first-usable and past-fixes tasks on OpenCode Go")
     go.add_argument("--model", metavar="ID",
                     help=f"first-usable only: the OpenCode Go model (default and the one this "
                          f"check is for: {GO.model})")
@@ -1514,24 +1550,35 @@ def parse(argv):
     parser.add_argument("--dry-run", action="store_true",
                         help="show the estimate and the budget, and start nothing")
     args = parser.parse_args(argv)
+    # The past-fixes task runs on OpenCode Go, or on Anthropic when
+    # --provider names it, and each takes its own provider's options.
+    paid = args.task == "past-fixes" and args.provider is not None
+    mode = {"past-fixes (anthropic)" if paid else args.task}
     tasks = {
-        "--provider": (args.provider, {"edit"}),
+        "--provider": (args.provider, {"edit", "past-fixes (anthropic)"}),
         "--openai-model": (args.openai_model, {"edit"}),
-        "--anthropic-model": (args.anthropic_model, {"edit"}),
-        "--allowance": (args.allowance, {"edit"}),
+        "--anthropic-model": (args.anthropic_model, {"edit", "past-fixes (anthropic)"}),
+        "--allowance": (args.allowance, {"edit", "past-fixes (anthropic)"}),
         "--model": (args.model, {"first-usable"}),
         "--token-allowance": (args.token_allowance, {"first-usable", "past-fixes"}),
         "--usage-threshold": (args.usage_threshold, {"first-usable", "past-fixes"}),
-        "--fix": (args.fix, {"past-fixes"}),
+        "--fix": (args.fix, {"past-fixes", "past-fixes (anthropic)"}),
         "--verify-tasks": (args.verify_tasks or None, {"past-fixes"}),
     }
+    if paid and args.provider != ["anthropic"]:
+        parser.error("the past-fixes task runs on OpenCode Go, or on Anthropic with "
+                     "--provider anthropic alone")
     for option, (value, allowed) in tasks.items():
-        if value is not None and args.task not in allowed:
-            parser.error(f"{option} is not an option of the {args.task} task")
+        if value is not None and not mode & allowed:
+            if args.task == "past-fixes" and not paid and "past-fixes (anthropic)" in allowed:
+                parser.error(f"{option} is an option of the past-fixes task with --provider "
+                             "anthropic")
+            name = "past-fixes task on Anthropic" if paid else f"{args.task} task"
+            parser.error(f"{option} is not an option of the {name}")
     if args.verify_tasks and (args.token_allowance or args.usage_threshold or args.dry_run):
         parser.error("--verify-tasks runs no model, so it takes only --fix")
     if args.allowance is None:
-        args.allowance = ALLOWANCE
+        args.allowance = PAST_ALLOWANCE if paid else ALLOWANCE
     if args.usage_threshold is None:
         args.usage_threshold = USAGE_THRESHOLD
     return args
@@ -1984,14 +2031,15 @@ def judge_past(seen, returncode, plan, folder, build, tests, before, outside):
 
 
 def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usage):
-    """Runs one past fix, recording it first at its worst case in tokens:
-    the project at the fix's parent with the fix's tests, built before Axio
-    starts, then Axio, then the check's own judgement."""
+    """Runs one past fix, recording it first at its worst case, in tokens
+    or dollars: the project at the fix's parent with the fix's tests, built
+    before Axio starts, then Axio, then the check's own judgement."""
     fix = plan.fix
     label = f"{fix['name']} (#{fix['pull_request']})"
     entry = new_entry(plan, "past-fixes", head, versions, clock)
-    entry.update(fix=fix["name"], fix_commit=fix["fix"], pull_request=fix["pull_request"],
-                 usage_before=usage)
+    entry.update(fix=fix["name"], fix_commit=fix["fix"], pull_request=fix["pull_request"])
+    if plan.tokens:
+        entry["usage_before"] = usage
     record["runs"].append(entry)
     save_record(path, record)
     say(f"{label}: building the fix's parent.")
@@ -2022,7 +2070,8 @@ def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usag
             try:
                 process = launch(command, work, child)
             except OSError as error:
-                entry.update(outcome="failed", counted_tokens=0)
+                entry.update(outcome="failed", **(
+                    {"counted_tokens": 0} if plan.tokens else {"cost_usd": to_record(0)}))
                 save_record(path, record)
                 raise Refusal(2, f"Could not start {axio}: {error.strerror}.") from None
             seen = watch(process, plan, plan.allowance)
@@ -2037,8 +2086,12 @@ def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usag
         used = sum(each.spent for each in watched) + cuts * plan.request
         reason = redacted(reason, env) + counted_at_worst(
             sum(each.retried for each in watched), sum(each.failed for each in watched), cuts)
-        entry.update(outcome=outcome, reason=reason, counted_tokens=used, tests=results,
-                     changed=edited)
+        entry.update(outcome=outcome, reason=reason, tests=results, changed=edited)
+        if plan.tokens:
+            entry["counted_tokens"] = used
+        else:
+            entry.update(cost_usd=to_record(used), estimated_usd=to_record(
+                sum(each.estimated for each in watched)))
         counts(entry, watched)
         kept = None
         if outcome != "passed" and seen and seen.transcript:
@@ -2049,7 +2102,7 @@ def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usag
                 say(f"{label}: could not keep its transcript: {error.strerror}.", error=True)
         save_record(path, record)
         say(f"{label}: {reason}. {entry['input_tokens']:,} input and {entry['output_tokens']:,} "
-            f"output tokens. Counted {used:,} tokens.")
+            f"output tokens. Counted {plan.show(used)}.")
         if kept:
             say(f"Kept its transcript in {kept}.")
         return outcome, entry
@@ -2119,47 +2172,81 @@ def past_problems(env):
 
 
 def check_past_fixes(args, env, clock, say, plans, path, axio, problems):
-    url, key = usage_source(env, plans[0])
-    problems += usage_problems(env, plans[0], url) + past_problems(env)
+    """Runs the past fixes on OpenCode Go, bounded in tokens and by its
+    usage, or on a paid provider, bounded in dollars within the cap."""
+    first = plans[0]
+    paid = not first.tokens
+    url = key = None
+    if not paid:
+        url, key = usage_source(env, first)
+        problems += usage_problems(env, first, url)
+    problems += past_problems(env)
     for plan in plans:
         try:
             parent_of(plan.fix)
         except Unprepared as why:
             problems.append(f"{plan.fix['name']}: {why}.")
-    load_record(path)
-    where = ", development endpoint" if plans[0].development else ""
-    say(f"Spending record: {path}")
-    say(f"OpenCode Go's subscription covers these runs, so they are not charged to the "
-        f"{dollars(CAP)} monthly cap.")
-    say(f"opencode-go {GO.model}{where}: a request uses at most {plans[0].request:,} tokens: "
-        f"the {CONTEXT_LIMIT:,}-token context limit and {OUTPUT_LIMIT:,} output tokens. Each "
-        "past fix stops once its requests use its allowance, and uses at most that and two "
-        "requests.")
-    for plan in plans:
-        say(f"{plan.fix['name']} (#{plan.fix['pull_request']}): at most {plan.worst:,} tokens, "
-            f"with an allowance of {plan.allowance:,}.")
+    record = load_record(path)
+    where = ", development endpoint" if first.development else ""
     total = sum(plan.worst for plan in plans)
     count = len(plans)
-    say(f"This check could use at most {total:,} tokens across {count} past "
-        f"{'fix' if count == 1 else 'fixes'}.")
+    fixes = f"{count} past {'fix' if count == 1 else 'fixes'}"
+    if paid:
+        now = clock()
+        spent = month_spent(record, now)
+        left = max(CAP - spent, 0)
+        limit = (f"the {first.threshold:,}-token context limit" if first.threshold
+                 else "its whole context window")
+        say(f"Cap: {dollars(CAP)} a calendar month (UTC), shared by every provider.")
+        say(f"Spending record: {path}")
+        say(f"{MONTHS[now.month - 1]} {now.year}: {dollars(spent)} spent, "
+            f"{dollars(left, up=False)} left.")
+        say(f"{first.provider.name} {first.model}{where}: a request costs at most "
+            f"{dollars(first.request)}: {limit} and {OUTPUT_LIMIT:,} output tokens at the "
+            "dearest rates. Each past fix stops once its requests cost its allowance, and "
+            "costs at most that and two requests.")
+        for plan in plans:
+            say(f"{plan.fix['name']} (#{plan.fix['pull_request']}): at most "
+                f"{dollars(plan.worst)}, with an allowance of {dollars(plan.allowance)}.")
+        say(f"This check could cost at most {dollars(total)} across {fixes}.")
+    else:
+        say(f"Spending record: {path}")
+        say(f"OpenCode Go's subscription covers these runs, so they are not charged to the "
+            f"{dollars(CAP)} monthly cap.")
+        say(f"opencode-go {GO.model}{where}: a request uses at most {first.request:,} tokens: "
+            f"the {CONTEXT_LIMIT:,}-token context limit and {OUTPUT_LIMIT:,} output tokens. "
+            "Each past fix stops once its requests use its allowance, and uses at most that "
+            "and two requests.")
+        for plan in plans:
+            say(f"{plan.fix['name']} (#{plan.fix['pull_request']}): at most {plan.worst:,} "
+                f"tokens, with an allowance of {plan.allowance:,}.")
+        say(f"This check could use at most {total:,} tokens across {fixes}.")
     if problems:
         for problem in problems:
             say(problem, error=True)
         return 2
+    if paid and total > left:
+        say(f"Refused: that is more than the {dollars(left, up=False)} left this month. Run "
+            "fewer fixes with --fix, lower --allowance or wait for next month (UTC).",
+            error=True)
+        return 1
     if args.dry_run:
-        say("Dry run: nothing was started or recorded, and OpenCode Go's usage was not "
+        say("Dry run: nothing was started or recorded." if paid else
+            "Dry run: nothing was started or recorded, and OpenCode Go's usage was not "
             "checked.")
         return 0
-    try:
-        usage = subscription_usage(url, key)
-    except Unusable as why:
-        say(f"Refused: could not read OpenCode Go's usage: {why}.", error=True)
-        return 1
-    say(f"OpenCode Go usage: {shown_usage(usage)}.")
-    refusal = usage_refusal(usage, args.usage_threshold)
-    if refusal:
-        say(f"Refused: {refusal}", error=True)
-        return 1
+    usage = None
+    if not paid:
+        try:
+            usage = subscription_usage(url, key)
+        except Unusable as why:
+            say(f"Refused: could not read OpenCode Go's usage: {why}.", error=True)
+            return 1
+        say(f"OpenCode Go usage: {shown_usage(usage)}.")
+        refusal = usage_refusal(usage, args.usage_threshold)
+        if refusal:
+            say(f"Refused: {refusal}", error=True)
+            return 1
 
     head = commit()
     versions = version(axio, env)
@@ -2170,26 +2257,35 @@ def check_past_fixes(args, env, clock, say, plans, path, axio, problems):
         record["format"] = RECORD_FORMAT
         started = clock()
         for number, plan in enumerate(plans):
-            if number:
+            if paid:
+                # The record may have changed since the check began.
+                left = CAP - month_spent(record, clock())
+                refusal = None if plan.worst <= left else (
+                    f"it could cost {dollars(plan.worst)}, more than the "
+                    f"{dollars(max(left, 0), up=False)} left this month.")
+            elif number:
                 refusal = ("could not read OpenCode Go's usage" if usage is None
                            else usage_refusal(usage, args.usage_threshold))
-                if refusal:
-                    say(f"Stopped before {plan.fix['name']}: {refusal}", error=True)
-                    code = 1
-                    break
+            else:
+                refusal = None
+            if refusal:
+                say(f"Stopped before {plan.fix['name']}: {refusal}", error=True)
+                code = 1
+                break
             outcome, entry = run_past_fix(plan, axio, env, record, path, head, versions, clock,
                                           say, usage)
             entries.append(entry)
-            try:
-                usage = subscription_usage(url, key)
-            except Unusable as why:
-                usage = None
-                say(f"Could not read OpenCode Go's usage after {plan.fix['name']}: {why}.",
-                    error=True)
-            else:
-                say(f"OpenCode Go usage after {plan.fix['name']}: {shown_usage(usage)}.")
-            entry["usage_after"] = usage
-            save_record(path, record)
+            if not paid:
+                try:
+                    usage = subscription_usage(url, key)
+                except Unusable as why:
+                    usage = None
+                    say(f"Could not read OpenCode Go's usage after {plan.fix['name']}: {why}.",
+                        error=True)
+                else:
+                    say(f"OpenCode Go usage after {plan.fix['name']}: {shown_usage(usage)}.")
+                entry["usage_after"] = usage
+                save_record(path, record)
             if outcome == "interrupted":
                 code = 130
                 break
@@ -2197,17 +2293,30 @@ def check_past_fixes(args, env, clock, say, plans, path, axio, problems):
         summary = f"{passed} of {count} passed"
         if len(entries) < count:
             summary += f", {count - len(entries)} not started"
+        totals = {
+            # Each fix's own entry carries its cost, so the summary counts
+            # nothing toward the month.
+            "cost_usd": 0, "counted_usd": to_record(
+                sum(picodollars(entry["cost_usd"]) for entry in entries)),
+        } if paid else {
+            "billing": "subscription", "cost_usd": None,
+            "counted_tokens": sum(entry["counted_tokens"] for entry in entries),
+        }
         record["runs"].append({
             "time": stamp(started), "task": "past-fixes", "summary": True,
-            "provider": GO.name, "model": GO.model, "commit": head,
+            "provider": first.provider.name, "model": first.model, "commit": head,
             "axio_version": versions[0], "axio_commit": versions[1],
             "outcome": "passed" if passed == count else "interrupted" if code == 130
             else "failed",
-            "reason": summary, "billing": "subscription", "cost_usd": None,
-            "passed": passed, "total": count, "fixes": [plan.fix["name"] for plan in plans],
-            "counted_tokens": sum(entry["counted_tokens"] for entry in entries),
+            "reason": summary, "passed": passed, "total": count,
+            "fixes": [plan.fix["name"] for plan in plans], **totals,
         })
         save_record(path, record)
+        if paid:
+            now = clock()
+            spent = month_spent(record, now)
+            say(f"{MONTHS[now.month - 1]} {now.year}: {dollars(spent)} spent, "
+                f"{dollars(max(CAP - spent, 0), up=False)} left.")
     say(f"Past fixes: {summary}.")
     return code or (0 if passed == count else 1)
 

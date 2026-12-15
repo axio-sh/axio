@@ -30,6 +30,13 @@ adds its entry under Unreleased.
   not pass keeps Axio's events beside the record, keys redacted, so its
   run can be read afterwards
   ([#103](https://github.com/umbral-au/axio/pull/103)).
+  `--provider anthropic` runs the same fixes on Anthropic,
+  `claude-haiku-5-5` by default, charged to the US$10 monthly cap. Each
+  fix stops at US$1.00 unless `--allowance` sets another, its requests
+  are compacted below 128,000 tokens, and the check refuses to start
+  when the fixes' worst cases, US$5.30 for all four by default, pass
+  what the month has left
+  ([#107](https://github.com/umbral-au/axio/pull/107)).
 
 - The manual **Alpha release** workflow builds and tests the archives
   on all three platforms exactly as the rehearsal does, checks each

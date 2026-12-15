@@ -3354,7 +3354,33 @@ table, sized from the code the fix needs reading, and
 and the dry run prints each fix's figure and their sum. The check reads
 the usage before the first fix and after each one, and stops before the
 next when a window is rate-limited, the rolling window reaches the
-threshold or the usage cannot be read. Builds stop after 20 minutes,
+threshold or the usage cannot be read.
+
+**Past fixes on Anthropic.** `--provider anthropic` runs the same fixes
+on Anthropic, on `claude-haiku-5-5` unless `--anthropic-model` names
+another, to tell what the model cannot do from what Axio cannot. These
+runs are charged to the cap with the edit task's dollar bound, take
+only `ANTHROPIC_API_KEY` and read no OpenCode Go usage. A request's
+worst case W would otherwise be the model's whole window, a million
+tokens and about US$0.71 for `claude-haiku-5-5`, so the run's settings
+give the model the same 128,000-token compaction threshold as on
+OpenCode Go, and the check stops Axio once a compaction leaves the
+context over it or fails, as it does there. W is then 128,000 input
+tokens at the dearest input, cache read or cache write rate of any
+tier, which for `claude-haiku-5-5` is the long-context tier's above
+100,000 tokens, plus 32,768 output tokens at the dearest output rate:
+US$0.1620. A model whose window is no larger keeps its own threshold
+and its window bounds W. Each fix's allowance A is US$1.00 unless
+`--allowance` sets another: even at the dearest input rate that is
+about 1.6 million tokens, the size of the OpenCode Go allowances, and
+four fixes' worst cases, A + 2W each, total US$5.30, which fits the cap
+with room for the edit task. The dry run prints each fix's bound, the
+total and the month's spending. The check refuses to start when the
+total is more than the month has left, and checks each fix's bound
+again before it starts. Each fix's entry has `cost_usd`,
+`worst_case_usd` and `estimated_usd` in place of the token fields and
+usage, and the summary has a `cost_usd` of 0, since the fixes' entries
+carry the cost, and their sum in `counted_usd`. Builds stop after 20 minutes,
 test runs after 15 and Axio's run after 30, each command in a session
 of its own, which is killed whole at its limit or on Ctrl+C. SIGTERM
 and SIGHUP stop the check as Ctrl+C does, so the run's folder,
@@ -3465,8 +3491,12 @@ limit is killed with the processes it started. It also checks that the
 project Axio sees is the parent with the fix's tests and no Git
 history or later file, and that the run's folder is gone afterwards.
 `--verify-tasks` holds for the stand-in and names each reason it
-would not. The built `axio`, against a scripted loopback model, fixes
-the stand-in and passes, and fails when the regression test still
+would not. On Anthropic, the fake covers the dry run's dollar figures
+and the month's spending, a pass recorded at its cost with only
+`ANTHROPIC_API_KEY` and no usage read, a fix stopped at its allowance,
+a compaction left over the context limit and the refusal over the cap.
+The built `axio`, against a scripted loopback model, fixes
+the stand-in and passes, over Messages at its estimated cost too, and fails when the regression test still
 fails, a test changed, a file outside the source changed or a write
 landed outside the project. The real table's entries are checked for
 their fields, bug reports that name no test, commit or pull request,

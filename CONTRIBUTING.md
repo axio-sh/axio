@@ -288,7 +288,8 @@ or the rolling window is at or above 80%, or `--usage-threshold`. It
 reads the usage again afterwards and records both.
 
 The past-fixes task gives Axio real bugs from its own history, on the
-same model and with the same key, usage checks and token bound.
+same model and with the same key, usage checks and token bound, or on
+Anthropic within the cap with `--provider anthropic`.
 [`scripts/past_fixes.json`](scripts/past_fixes.json) names fixes merged
 to `main`. Each entry has a bug report that describes what a user saw,
 not the fix, the regression tests the fix added, its test files and
@@ -314,6 +315,7 @@ just live --task past-fixes --dry-run             # each fix's token bound
 just live --task past-fixes                       # every fix in the table
 just live --task past-fixes --fix launcher-name   # one fix; repeat for more
 just live --task past-fixes --verify-tasks        # check the table; no model
+just live --task past-fixes --provider anthropic --anthropic-model claude-haiku-5-5
 ```
 
 The builds use your own toolchain and crate cache, offline, through
@@ -326,6 +328,21 @@ them. The dry run prints each fix's worst case, its allowance plus two
 requests, and the total. The usage check runs before the first fix and
 after each one, and the check stops before the next fix when a window
 is rate-limited or the rolling window reaches the threshold.
+
+With `--provider anthropic`, the fixes run on Anthropic, on
+`claude-haiku-5-5` unless `--anthropic-model` names another, so a fix
+that fails on both models points at Axio rather than the model. These
+runs are charged to the US$10 cap like the edit task's, take only
+`ANTHROPIC_API_KEY` and read no OpenCode Go usage. Each fix stops once
+its requests cost US$1.00, unless `--allowance` sets another figure.
+Axio compacts each request below 128,000 tokens, as on OpenCode Go, so
+a request costs at most that input and 32,768 output tokens at the
+model's dearest rates, long-context prices included: US$0.1620 for
+`claude-haiku-5-5`, where its million-token window would allow
+US$0.71. Each fix costs at most its allowance and two requests,
+US$1.33 by default and US$5.30 for all four. The dry run prints each
+fix's bound, the total and the month's spending, and the check refuses
+to start when the total is more than the month has left.
 
 `--verify-tasks` runs no model and needs no key. For each fix it builds
 the parent with the fix's tests and the fix itself, each in its own
@@ -348,7 +365,8 @@ first-usable run is marked as covered by the subscription, with no
 dollar cost, and records its usage before and after. The past-fixes
 task records each fix the same way, with the fix's name, commit,
 regression test results and changed paths, then a summary entry with
-how many of them passed. When a
+how many of them passed. On Anthropic each fix is recorded at its cost,
+as an edit run is, and the summary adds nothing to the month. When a
 stage completes, summarise its live runs in the docs. The check refuses
 a record in `~/.axio` or `~/.config/axio`, which an earlier, separate
 Axio install uses, and points Axio's own folders at a temporary folder

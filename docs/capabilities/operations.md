@@ -787,12 +787,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   stops a run whose replies reach its allowance, and records what each
   run spent in a local spending record. A second task runs the Stage 07
   task on a subscription provider, bounded in tokens and by the
-  subscription's usage instead of the cap. A third gives that provider
-  bugs from Axio's own history and judges each with the regression
-  tests its fix added
+  subscription's usage instead of the cap. A third gives that provider,
+  or a paid one within the cap, bugs from Axio's own history and judges
+  each with the regression tests its fix added
   ([decision 28](../decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
 - **Scope.** OpenAI and Anthropic, each with its own key, and OpenCode
-  Go with `deepseek-v4.1-flash` for the Stage 07 tasks, run from a
+  Go with `deepseek-v4.1-flash` for the Stage 07 tasks, whose past
+  fixes also run on Anthropic, run from a
   maintainer's terminal. Never in CI and never from a workflow
   ([decision 18](../decisions.md#18--live-check-budget)). Not part of the
   shipped executable. Measuring model quality is OPS-013.
@@ -847,6 +848,14 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
       that each past fix's regression tests fail at its parent with its
       test files and pass at the fix, and that its report names no code
       the fix changed.
+  12. The past fixes can run on Anthropic instead, charged to the cap.
+      Each fix's worst case is its dollar allowance and two requests,
+      each request bounded by the run's compaction threshold at the
+      model's dearest rates, long-context prices included. The check
+      shows each fix's bound, the total and the month's spending, and
+      refuses to start over what the month has left. Each fix receives
+      only the Anthropic key, reads no subscription usage and is
+      recorded at its cost.
 - **Verification.** Unit test; scripted provider fixture; live run.
 - **Stage.** 08 · **Status.** Implemented, not yet accepted
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
@@ -861,7 +870,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `--verify-tasks` held for all four of its fixes on macOS on
   16 December 2026, and again that day once each fix's changed command
   tests were added to its test files.
-  Statements 1 to 11 hold offline, against a fake `axio` that plays
+  Statements 1 to 12 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
   compaction too: a summary request's usage counts toward the allowance
@@ -926,7 +935,15 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_changed_tests_fail_the_run`,
   `test_a_change_outside_the_rust_source_fails_the_run`,
   `test_a_fix_in_a_new_source_file_passes`,
-  `test_a_new_test_or_document_fails_the_run` and
-  `test_a_past_fix_that_writes_outside_its_project_fails` ·
+  `test_a_new_test_or_document_fails_the_run`,
+  `test_a_past_fix_that_writes_outside_its_project_fails`,
+  `test_an_anthropic_fixs_bound_is_its_dollar_allowance_and_two_requests`,
+  `test_a_dry_run_shows_each_fixs_dollar_bound_and_the_months_spending`,
+  `test_a_fix_passes_charged_to_the_cap_with_only_the_anthropic_key`,
+  `test_a_fix_stopped_at_its_allowance_counts_the_request_it_cut_off`,
+  `test_a_compaction_left_over_the_context_limit_stops_the_fix`,
+  `test_a_check_that_could_pass_the_cap_is_refused_before_anything_starts`,
+  `test_a_missing_anthropic_key_is_reported_and_the_go_key_is_not_needed` and
+  `test_a_past_fix_is_found_and_fixed_at_its_estimated_cost` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)
