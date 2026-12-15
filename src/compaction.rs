@@ -701,21 +701,37 @@ impl Context {
     /// As the usage line shows it, such as `context 529 of 2,000 tokens
     /// (26%)`, with `~` and `estimated` for an estimate.
     pub(crate) fn shown(&self) -> String {
-        let about = if self.estimated { "~" } else { "" };
+        format!("context {}", self.amount())
+    }
+
+    /// The count and share of the window, saying what is unknown, such as
+    /// `529 tokens (window unknown)`.
+    pub(crate) fn amount(&self) -> String {
         let tokens = grouped(self.tokens);
         match (self.window, self.percent(), self.estimated) {
             (Some(window), Some(percent), false) => {
-                format!(
-                    "context {tokens} of {} tokens ({percent}%)",
-                    grouped(window)
-                )
+                format!("{tokens} of {} tokens ({percent}%)", grouped(window))
             }
             (Some(window), Some(percent), true) => format!(
-                "context ~{tokens} of {} tokens ({percent}%, estimated)",
+                "~{tokens} of {} tokens ({percent}%, estimated)",
                 grouped(window)
             ),
-            (_, _, false) => format!("context {tokens} tokens (window unknown)"),
-            (_, _, true) => format!("context {about}{tokens} tokens (estimated, window unknown)"),
+            (_, _, false) => format!("{tokens} tokens (window unknown)"),
+            (_, _, true) => format!("~{tokens} tokens (estimated, window unknown)"),
+        }
+    }
+
+    /// Only what is known, such as `context ~529 tokens`: `~` marks an
+    /// estimate, and an unknown window is left out.
+    pub(crate) fn brief(&self) -> String {
+        let about = if self.estimated { "~" } else { "" };
+        let tokens = grouped(self.tokens);
+        match (self.window, self.percent()) {
+            (Some(window), Some(percent)) => format!(
+                "context {about}{tokens} of {} tokens ({percent}%)",
+                grouped(window)
+            ),
+            _ => format!("context {about}{tokens} tokens"),
         }
     }
 }

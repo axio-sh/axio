@@ -1130,9 +1130,9 @@ fn an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows(
     session.type_until(b"Change one to two\r", "notes.txt now says two.");
     session.shows("Compacted 3 items automatically · ~");
     session.idle();
-    // The latest reply's 520 in and 9 out, not the turn's sum, and no
-    // share of a window the model does not have.
-    shows_wrapped(&mut session, "context 529 tokens (window unknown)");
+    // The latest reply's 520 in and 9 out, not the turn's sum, and
+    // neither the unknown cost nor the unknown window: `/usage` says so.
+    shows_wrapped(&mut session, "out · context 529 tokens");
     session.send(b"\x04");
     assert!(session.exit().success());
     let mut requests = Vec::new();
