@@ -168,6 +168,7 @@ are explicit here and omitted from the short turn line.
 **History today.** Up and Down move between lines before recalling
 prompts on this branch. Down past the newest returns to the draft.
 Ctrl+R searches the last 10,000 prompts, keeping up to 200 matches.
+If a turn finishes during search, reopen Ctrl+R to include its prompt.
 Enter fills the editor. Esc or Ctrl+C restores the original draft.
 
 **Choosing a model.** Open `/provider [NAME]` to browse providers or

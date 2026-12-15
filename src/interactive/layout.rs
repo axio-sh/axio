@@ -108,7 +108,7 @@ impl Session {
             } else {
                 "Find: "
             };
-            let (visible, column) = query_tail(prefix, &search.query, cols);
+            let (visible, column) = query_tail(prefix, search.query(), cols);
             focus_cursor = Some(Cursor {
                 row: above.len(),
                 column,

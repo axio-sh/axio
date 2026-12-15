@@ -622,7 +622,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   branch, resumed ones included, and Down returns to newer prompts and
   then to the draft, whose placeholders are kept. Ctrl+R finds an earlier
   prompt by substring, ignoring case; Esc cancels and leaves the draft.
-  A recalled prompt only fills the draft. Menus, pickers and prompts keep
+  The list stays fixed as a turn finishes
+  (`finishing_a_turn_does_not_move_an_open_search`). A recalled prompt
+  only fills the draft. Menus, pickers and prompts keep
   their keys. History is not yet kept per repository or deletable, so
   statements 1 and 3 do not hold. Evidence: `src/interactive/history`
   tests and the `axio-term` control and editor tests.

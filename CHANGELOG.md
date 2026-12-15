@@ -29,7 +29,8 @@ adds its entry under Unreleased.
 ### Changed
 
 - The file picker refreshes after edits, commands and undo. Idle terminal
-  sessions skip unchanged layouts and check for resize once a second
+  sessions skip unchanged layouts and check for resize once a second.
+  Ctrl+R keeps the selected prompt when a turn finishes
   ([#84](https://github.com/axio-sh/axio/pull/84)).
 
 - The model picker shows where typing goes and which pane has focus.

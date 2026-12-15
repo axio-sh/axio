@@ -997,7 +997,7 @@ impl Session {
             }
             Command::Search if self.branching => {}
             Command::Search => {
-                self.picker = Some(Picker::Search(history::Search::default()));
+                self.picker = Some(Picker::Search(history::Search::new(self.prompts.len())));
                 self.control.open_picker();
             }
             Command::Suspend => {
@@ -2226,16 +2226,8 @@ impl Session {
                         search.picked = (search.picked + 1).min(count.saturating_sub(1));
                     }
                     (KeyCode::Up, _) => search.picked = search.picked.saturating_sub(1),
-                    (KeyCode::Backspace, _) => {
-                        search.query.pop();
-                        search.picked = 0;
-                    }
-                    (KeyCode::Char(c), Modifiers::NONE | Modifiers::SHIFT) => {
-                        if search.query.len() + c.len_utf8() <= 512 {
-                            search.query.push(c);
-                            search.picked = 0;
-                        }
-                    }
+                    (KeyCode::Backspace, _) => search.edit(None),
+                    (KeyCode::Char(c), Modifiers::NONE | Modifiers::SHIFT) => search.edit(Some(c)),
                     (KeyCode::Enter, _) => {
                         let found = search.matches(&self.prompts).get(search.picked).copied();
                         self.picker = None;
