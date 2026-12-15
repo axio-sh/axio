@@ -41,7 +41,7 @@ I/O thread carries it out. See the
 | RUN-030 | No blind rerun of tools with unknown outcome | ✓ | 06 | Partially implemented |
 | RUN-031 | Guard against crash loops |  | 06 | Planned |
 | RUN-032 | Ask when automatic recovery stops |  | 05 | Planned |
-| RUN-033 | Retry transient provider errors | ✓ | 03 | Planned |
+| RUN-033 | Retry transient provider errors | ✓ | 03 | Implemented |
 | RUN-034 | Request deadlines and stall detection | ✓ | 03 | Partially implemented |
 | RUN-035 | Resend after a content-filter block |  | 13 | Deferred |
 | RUN-036 | Nudge after an empty reply |  | 13 | Deferred |
@@ -789,15 +789,18 @@ I/O thread carries it out. See the
   2. A provider retry never re-executes a tool call.
   3. A replay-safe read reruns; a command does not.
 - **Verification.** Unit test; PTY script
-- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds.
-  A call without a recorded result is answered as interrupted on
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 and 2
+  hold. A call without a recorded result is answered as interrupted on
   resume, reported as possibly partly run and never executed
   (`crates/axio-runtime/src/session/tests/history.rs`
   `a_call_without_a_result_may_have_partly_run_and_is_settled_once`,
   `tests/cli/resume.rs`
   `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
-  There are no provider retries yet, and no tool reruns, not even a
-  replay-safe read. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+  A provider sends a request again only within its step and before any
+  of the reply reached Core (RUN-033), so no tool call is run again
+  (`tests/cli/retry.rs`
+  `a_request_sent_again_after_tool_calls_runs_no_tool_again`). There
+  are no tool reruns, not even a replay-safe read. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## RUN-031 · Guard against crash loops
 
@@ -835,8 +838,8 @@ I/O thread carries it out. See the
 
 ## RUN-033 · Retry transient provider errors
 
-- **Need.** Overloads, rate limits and dropped connections are common and
-  usually pass.
+- **Need.** Overloads, rate limits, server and gateway errors and dropped
+  connections are common and usually pass.
 - **Behaviour.** Transient failures before any output are retried with
   capped exponential backoff and jitter, honouring server retry hints up
   to the cap. Quota, plan, authentication and invalid-request errors are
@@ -845,16 +848,70 @@ I/O thread carries it out. See the
 - **Scope.** Model requests. Tool calls are never retried (RUN-030).
 - **Depends on.** RUN-005
 - **Acceptance.**
-  1. Scripted 429, 503 and dropped-connection failures are retried; 401,
-     400 and quota failures are not.
+  1. Scripted 429, 500, 502, 503, 504 and dropped-connection failures
+     are retried; 401, 400, quota failures and a 500 whose error blames
+     the request are not.
   2. A retry hint is honoured up to the cap.
-  3. Each wait is shown, such as `Retrying in 8 s (2nd try): rate
-     limited`, and Ctrl+C ends it at once.
+  3. Each wait is shown, such as `Rate limited by openai · retrying in
+     8 s (attempt 2 of 4)` or `openai had a server error (status 502) ·
+     retrying in 3 s (attempt 2 of 4)`, and Ctrl+C ends it at once.
   4. When the window is exhausted, the turn ends with the last error
      class.
   5. The retry planner is pure and tested with a controllable clock.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 03 · **Status.** Planned · **Docs.** [03 · Live turn](../roadmap.md#03--live-turn)
+- **Stage.** 03 · **Status.** Implemented. One policy in the runtime's
+  provider layer sends a request again for every provider: status 408,
+  a 429 that is not a used-up quota, 503 and 529, a server or gateway
+  error with status 500, 502 or 504, a rate limit or overload the
+  stream reports before any output, and a connection that fails or
+  times out before the response head. Nothing is sent again once any
+  part of the reply has reached Core, nor after an authentication,
+  quota, context-length or other 4xx failure, a 5xx whose error code or
+  type blames the request, such as `invalid_request_error`, or another
+  5xx such as 501. A
+  `Retry-After` hint, in seconds or as an HTTP date, is waited for as
+  given up to 60 s, and a longer one ends the turn at once. Otherwise
+  the wait is exponential backoff with full jitter from 2 s up to 30 s.
+  A request is sent at most four times with at most 120 s of waiting.
+  `axio ask` writes each wait to stderr and, with `--json`, as a
+  `step.retrying` event; the interactive session counts it down in the
+  footer. A compaction's summary request is sent again the same way,
+  and its event's `purpose` is `compaction`. Ctrl+C, and Esc in the interactive session, ends a wait at
+  once with the usual interrupted outcome. When the attempts or the
+  window run out, the turn fails with the last failure's class and the
+  number of attempts. Evidence: in
+  `crates/axio-runtime/src/provider/retry/tests.rs`,
+  `every_failure_has_one_decision`,
+  `server_and_gateway_errors_are_transient`,
+  `a_hint_is_waited_for_exactly_up_to_its_cap`,
+  `backoff_doubles_from_the_first_wait_up_to_the_most`,
+  `the_attempts_are_bounded`, `the_waits_are_bounded_in_all`,
+  `the_same_inputs_give_the_same_plan` and
+  `retry_after_reads_an_http_date_against_the_clock` (statements 2 and
+  5); in `crates/axio-runtime/src/provider/tests/retry.rs`, against
+  each wire format, `a_rate_limit_is_sent_again_after_its_hint_and_completes`,
+  `overloads_are_sent_again_after_a_backoff`,
+  `server_and_gateway_errors_are_sent_again_after_a_backoff`,
+  `a_dropped_connection_is_sent_again_and_may_have_been_sent`,
+  `a_stream_that_reports_a_limit_before_any_output_is_sent_again`,
+  `rejections_quotas_and_keys_are_never_sent_again`,
+  `a_failure_after_the_reply_began_is_never_sent_again`,
+  `the_last_attempt_ends_the_turn_with_its_failure_and_the_count` and
+  `stopping_the_turn_during_a_wait_ends_it_at_once` (1, 3 and 4); in
+  `tests/cli/retry.rs`,
+  `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`,
+  `server_and_gateway_errors_are_sent_again`,
+  `when_the_attempts_run_out_the_failure_says_how_many`,
+  `a_rejected_request_is_not_sent_again` and, on Unix,
+  `ctrl_c_during_a_wait_ends_the_run_at_once`; in
+  `tests/cli/compaction.rs`,
+  `a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions`;
+  in `tests/cli/interactive.rs`,
+  `a_retry_wait_counts_down_and_escape_stops_the_turn` and
+  `a_retry_wait_in_an_automatic_compaction_counts_down_and_escape_stops_the_turn`
+  (3) ·
+  **Docs.** [Responses provider](../architecture.md#responses-provider),
+  [Headless tasks](../architecture.md#headless-tasks)
 
 ## RUN-034 · Request deadlines and stall detection
 
@@ -968,7 +1025,8 @@ I/O thread carries it out. See the
   as `compaction.started` and `compaction.completed` events (statement
   1). Context use is the latest reply's reported input and output plus
   an estimate for what followed, and the default threshold is nine
-  tenths of the registry's input room. The planner never cuts between a
+  tenths of the registry's input room, less the output limit of the
+  turn's reasoning level (PRV-012). The planner never cuts between a
   call and its result, and a request compacted inside a turn keeps each
   call with its result (statement 2). The user's
   `compaction.thresholds` changes a model's threshold, and gives one to
@@ -981,8 +1039,11 @@ I/O thread carries it out. See the
   `a_compaction_that_leaves_the_context_over_the_threshold_is_not_repeated`,
   `a_failed_compaction_still_sends_the_request_and_says_why` and
   `interrupting_a_compaction_ends_the_run_and_the_session_continues`;
+  `tests/cli/reasoning.rs`
+  `the_compaction_threshold_leaves_room_for_the_reply_the_level_allows`;
   `tests/cli/interactive.rs`
-  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`;
+  `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`
+  and `a_level_chosen_mid_session_moves_the_compaction_threshold`;
   `crates/axio-core/src/tests/context.rs`
   `a_turn_compacted_in_progress_keeps_each_call_with_its_result`,
   `context_use_is_the_last_reported_count_plus_an_estimate_for_what_followed`
@@ -1013,8 +1074,10 @@ I/O thread carries it out. See the
   provider reported them, in a `usage` record of the session log, and
   summed per turn and per session. A count no reply reported stays null.
   Compaction is the only side request so far and is labelled
-  `compaction`; titles and retries do not exist yet. A reply cut off by
-  an interruption or a failure reports no usage, so it is not counted.
+  `compaction`; titles do not exist yet. A reply cut off by an
+  interruption or a failure reports no usage, so it is not counted, and
+  neither is an attempt the provider sent again (`tests/cli/retry.rs`
+  `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`).
   Evidence: `crates/axio-runtime/src/usage/tests.rs`
   `totals_sum_each_count_and_keep_unreported_ones_unknown` and
   `codec_usage_keeps_what_each_provider_reported` (statement 1);

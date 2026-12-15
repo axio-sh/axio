@@ -12,6 +12,7 @@ fn options(system: Option<&str>) -> Options<'_> {
         model: "fixture-model",
         system,
         max_tokens: 1024,
+        reasoning: None,
     }
 }
 
@@ -112,6 +113,59 @@ fn the_system_prompt_ends_the_stable_prefix() {
                "cache_control":{"type":"ephemeral"},
                "messages":[{"role":"user", "content":[{"type":"text", "text":"Hi"}]}]})
     );
+}
+
+#[test]
+fn sends_the_thinking_settings_after_the_output_limit() {
+    let cases = [
+        (Reasoning::Off, r#""thinking":{"type":"disabled"},"#),
+        (
+            Reasoning::Adaptive { effort: "low" },
+            r#""thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"#,
+        ),
+        (
+            Reasoning::Adaptive { effort: "max" },
+            r#""thinking":{"type":"adaptive"},"output_config":{"effort":"max"},"#,
+        ),
+        (
+            Reasoning::Budget { tokens: 1024 },
+            r#""thinking":{"type":"enabled","budget_tokens":1024},"#,
+        ),
+    ];
+    for (reasoning, expected) in cases {
+        let options = Options {
+            max_tokens: 2048,
+            reasoning: Some(reasoning),
+            ..options(Some("Be brief."))
+        };
+        let body = encode(&options, &[], &[Input::User("Hi")]).unwrap();
+        let text = text(&body);
+        assert!(
+            text.starts_with(&format!(
+                r#"{{"model":"fixture-model","max_tokens":2048,{expected}"stream":true,"cache_control":{{"type":"ephemeral"}},"system":["#
+            )),
+            "{text}"
+        );
+    }
+    // A budget is at least 1,024 tokens and below the output limit, and an
+    // effort is one lowercase word.
+    for reasoning in [
+        Reasoning::Budget { tokens: 1023 },
+        Reasoning::Budget { tokens: 2048 },
+        Reasoning::Adaptive { effort: "" },
+        Reasoning::Adaptive { effort: "High" },
+    ] {
+        let options = Options {
+            max_tokens: 2048,
+            reasoning: Some(reasoning),
+            ..options(None)
+        };
+        assert_eq!(
+            encode(&options, &[], &[Input::User("Hi")]),
+            Err(Error::Input),
+            "{reasoning:?}"
+        );
+    }
 }
 
 #[test]

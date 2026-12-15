@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
@@ -449,14 +449,22 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/environment.rs"]
+mod environment;
+#[path = "interactive/find.rs"]
+mod find;
 #[path = "interactive/permissions.rs"]
 mod permissions;
 #[path = "interactive/resume.rs"]
 mod resume;
 #[path = "interactive/scenario.rs"]
 mod scenario;
+#[path = "interactive/search.rs"]
+mod search;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/withheld.rs"]
+mod withheld;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
@@ -812,6 +820,47 @@ fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_retry_wait_counts_down_and_escape_stops_the_turn() {
+    let workspace = Workspace::new();
+    let limited = Reply::status(
+        429,
+        "application/json",
+        r#"{"error":{"message":"synthetic","type":"requests","code":"rate_limit_exceeded"}}"#,
+    )
+    .header("retry-after", "30");
+    let server = Server::start(vec![limited, Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Say hello\r", "› Say hello");
+    session.shows("Rate limited by openai · retrying in 30 s (attempt 2 of 4) · Esc stops");
+    // The row counts down once a second.
+    session.shows("Rate limited by openai · retrying in 28 s (attempt 2 of 4)");
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    assert!(!session.contents().contains("Rate limited"));
+    server.request();
+    server.closed();
+    // The next prompt is the next request: nothing was sent again.
+    session.type_until(b"Again\r", "Hello, world. 雪🌱");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(
+        body["input"].as_array().unwrap().last().unwrap()["content"],
+        "Again"
+    );
+    server.closed();
+    assert!(server.finish().is_empty());
+
+    let records = session_log(&workspace);
+    let stopped = records
+        .iter()
+        .find(|record| record["kind"] == "interrupted")
+        .expect("the stopped turn is recorded");
+    assert_eq!(stopped["body"]["stop"], "cancelled");
+}
+
+#[test]
 fn without_a_model_the_session_says_so_and_keeps_the_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, None);
@@ -1048,6 +1097,54 @@ fn a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_retry_wait_in_an_automatic_compaction_counts_down_and_escape_stops_the_turn() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let limited = Reply::status(
+        429,
+        "application/json",
+        r#"{"error":{"message":"synthetic","type":"requests","code":"rate_limit_exceeded"}}"#,
+    )
+    .header("retry-after", "30");
+    let server = Server::start(vec![Reply::stream(READ), limited]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    let vars = [
+        (MODEL, "small-window-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "Compacting automatically");
+    // The summary request's wait shows as a turn's request's would.
+    session.shows("Rate limited by openai · retrying in 30 s (attempt 2 of 4) · Esc stops");
+    session.shows("Rate limited by openai · retrying in 28 s (attempt 2 of 4)");
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    assert!(!session.contents().contains("Rate limited"));
+    session.shows("Did not compact the conversation");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    // The read and the summary request, which was not sent again.
+    for _ in 0..2 {
+        server.request();
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    let records = session_log(&workspace);
+    assert!(!records.iter().any(|record| record["kind"] == "compaction"));
+    let stopped = records
+        .iter()
+        .find(|record| record["kind"] == "interrupted")
+        .expect("the stopped turn is recorded");
+    assert_eq!(stopped["body"]["stop"], "cancelled");
+}
+
+#[test]
 fn compact_waits_for_something_to_compact_and_is_refused_mid_turn() {
     let workspace = Workspace::new();
     workspace.put(
@@ -1208,4 +1305,151 @@ fn a_scripted_summary_replaces_the_older_items_with_its_ledger() {
             .iter()
             .any(|record| record["body"]["type"] == "tool_result")
     );
+}
+
+/// Waits until the contents hold `text`, wherever its rows wrapped.
+fn shows_wrapped(session: &mut Session, text: &str) {
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let wanted = squeeze(text);
+    session.until(text, |contents| squeeze(contents).contains(&wanted));
+}
+
+#[test]
+fn reasoning_shows_the_levels_and_a_change_applies_from_the_next_request() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reasoning.json");
+    let vars = [
+        (MODEL, "effort-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.send(b"/reasoning\r");
+    shows_wrapped(
+        &mut session,
+        "Reasoning: medium, the model's default. effort-model has off, low, medium, high and \
+         xhigh.",
+    );
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body.get("reasoning"), None);
+    server.closed();
+    // A level the model lacks becomes the nearest it has; one that is not
+    // a level changes nothing.
+    session.send(b"/reasoning max\r");
+    shows_wrapped(
+        &mut session,
+        "effort-model has no reasoning level max, so it uses xhigh, the nearest it has.",
+    );
+    session.send(b"/reasoning loud\r");
+    shows_wrapped(&mut session, "/reasoning takes a level: off, minimal, low");
+    // The draft stays to correct, as for other refused commands.
+    session.shows("› /reasoning loud");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"/reasoning\r");
+    shows_wrapped(&mut session, "Reasoning: xhigh, the nearest to max.");
+    session.send(b"Again\r");
+    session.until("the second answer", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["reasoning"]["effort"], "xhigh");
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+
+    // The change is recorded before the prompt it first applies to.
+    let records = session_log(&workspace);
+    let shown: Vec<String> = records
+        .iter()
+        .filter(|record| ["prompt", "reasoning"].contains(&record["kind"].as_str().unwrap()))
+        .map(|record| format!("{} {}", record["kind"], record["body"]))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            r#""prompt" {"text":"Say hello"}"#,
+            r#""reasoning" {"level":"xhigh","requested":"max"}"#,
+            r#""prompt" {"text":"Again"}"#,
+        ]
+    );
+}
+
+#[test]
+fn a_level_chosen_mid_session_moves_the_compaction_threshold() {
+    let workspace = Workspace::new();
+    // About 23,000 bytes to read. window-model's threshold is 33,508
+    // tokens at its default level and 4,017 at max, whose replies may
+    // take 65,536 of its 70,000.
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(1_200)),
+    );
+    let server = Server::start(vec![
+        Reply::stream(TEXT),
+        Reply::stream(READ),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reasoning.json");
+    let vars = [
+        (MODEL, "window-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    // The first turn starts the worker at the default level.
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    session.send(b"/reasoning max\r");
+    shows_wrapped(&mut session, "Reasoning: max from the next request.");
+    // At the default level the read would stay under the threshold.
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.shows("Compacted 3 items automatically");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1);
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert_eq!(requests[0]["max_output_tokens"], 32_768);
+    assert_eq!(requests[1]["max_output_tokens"], 65_536);
+    // The summary request reasons at high at most, with the usual limit.
+    assert!(requests[2].get("tools").is_none(), "{}", requests[2]);
+    assert_eq!(requests[2]["reasoning"], json!({"effort": "high"}));
+    assert_eq!(requests[2]["max_output_tokens"], 32_768);
+    assert_eq!(requests[3]["reasoning"], json!({"effort": "max"}));
+}
+
+#[test]
+fn reasoning_waits_for_the_turn_to_end() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies": [[{"text": "Working."}, {"pause_ms": 20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"Wait\r", "Working.");
+    session.send(b"/reasoning high\r");
+    shows_wrapped(
+        &mut session,
+        "The reasoning level changes once the turn ends. Send /reasoning again when it has.",
+    );
+    session.shows("› /reasoning high");
+    session.type_until(b"\x03", "Stopped.");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }

@@ -155,7 +155,16 @@ fn runs_a_file_task_across_three_requests() {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["read_file", "edit_file", "write_file"]);
+        assert_eq!(
+            names,
+            [
+                "read_file",
+                "edit_file",
+                "write_file",
+                "find_files",
+                "search_files"
+            ]
+        );
     }
     let messages = |n: usize| bodies[n]["messages"].as_array().unwrap().clone();
     assert_eq!(
@@ -389,6 +398,11 @@ fn classifies_failures_without_bodies_or_the_key() {
             Reply::status(500, "application/json", &error("api_error")),
             status(500, Class::Server),
         ),
+        // A server error that blames the request would fail again.
+        (
+            Reply::status(500, "application/json", &error("invalid_request_error")),
+            status(500, Class::Invalid),
+        ),
         (
             Reply::status(529, "application/json", &error("overloaded_error")),
             status(529, Class::Overloaded),
@@ -406,7 +420,7 @@ fn classifies_failures_without_bodies_or_the_key() {
     let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     let server = Server::start(replies);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = provider(&server);
+    let mut provider = provider(&server).retries(ONCE);
     for failure in expected {
         let ended = ask(&runtime, &mut provider);
         assert_eq!(ended.outcome, Err(Stop::Provider));

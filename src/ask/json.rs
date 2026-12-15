@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
 use axio_runtime::instructions::Instructions;
+use axio_runtime::provider::{self, Retry};
 use axio_runtime::settings::Entry;
 use axio_runtime::usage::{Spent, Usage};
 use serde_json::{Value, json};
@@ -144,6 +145,30 @@ pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
         "purpose": spent.purpose,
         "usage": usage(spent.usage),
         "cost": cost(spent.cost),
+    })
+}
+
+/// A request sent again after a wait: whether it is the step's own or an
+/// automatic compaction's summary request, as in `step.usage`, the attempt
+/// that comes next and the most there can be, why, the failed attempt's
+/// status, or null when no response came, and whether that attempt may
+/// have been sent, and so billed.
+pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry) -> Value {
+    json!({
+        "type": "step.retrying",
+        "step": step,
+        "purpose": purpose,
+        "attempt": retry.attempt,
+        "attempts": retry.attempts,
+        "delay_ms": u64::try_from(retry.delay.as_millis()).unwrap_or(u64::MAX),
+        "reason": match retry.reason {
+            provider::Reason::RateLimit => "rate_limit",
+            provider::Reason::Overloaded => "overloaded",
+            provider::Reason::Server => "server_error",
+            provider::Reason::Network => "network",
+        },
+        "status": retry.status,
+        "sent": retry.sent,
     })
 }
 

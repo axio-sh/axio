@@ -42,6 +42,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 mod cancel;
+pub mod environment;
 mod error;
 mod exchange;
 pub mod files;
@@ -52,6 +53,7 @@ pub mod models;
 pub mod places;
 pub mod process;
 pub mod provider;
+pub mod reasoning;
 pub mod session;
 pub mod settings;
 pub mod shell;

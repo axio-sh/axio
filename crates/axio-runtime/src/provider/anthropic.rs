@@ -2,14 +2,22 @@
 //!
 //! [`Messages::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
-//! Core items as the body arrives, like the Responses provider. The key
-//! travels only in the `x-api-key` header of this provider's own requests.
+//! Core items as the body arrives, like the Responses provider, and sends a
+//! request again as it does. The key travels only in the `x-api-key`
+//! header of this provider's own requests.
 
-use axio_anthropic::{Decoder, Error as Wire, Input, Options, Thinking, Tool, encode};
+use axio_anthropic::{
+    Busy, Decoder, Error as Wire, Input, MIN_BUDGET, Options, Reasoning, Thinking, Tool, encode,
+};
 use axio_core::{Entry, Item, Status, Stop, Stream};
 
-use super::{Failure, Key, Outcome, checked_endpoint, open, post, settle, settled};
-use crate::Runtime;
+use super::{
+    Class, Failure, Key, Outcome, Policy, Retry, checked_endpoint, open, post, retry, settle,
+    settled,
+};
+use crate::models;
+use crate::reasoning::Level;
+use crate::{Bytes, Runtime};
 
 pub use axio_anthropic::Usage;
 
@@ -37,10 +45,15 @@ pub struct Messages {
     key: Key,
     model: String,
     max_tokens: u32,
+    /// The reasoning level of later requests and how the model thinks.
+    level: Option<(Level, models::Thinking)>,
     /// Thinking decoded in this turn, in transcript order.
     replay: Vec<Thinking>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
+    retry: Policy,
+    /// The attempts the latest step made.
+    attempts: u32,
 }
 
 impl Messages {
@@ -53,9 +66,12 @@ impl Messages {
             key,
             model: model.into(),
             max_tokens: MAX_TOKENS,
+            level: None,
             replay: Vec::new(),
             usage: Vec::new(),
             failure: None,
+            retry: Policy::DEFAULT,
+            attempts: 0,
         }
     }
 
@@ -68,6 +84,34 @@ impl Messages {
     pub fn max_tokens(mut self, tokens: u32) -> Messages {
         self.max_tokens = tokens;
         self
+    }
+
+    /// How a failed request is sent again; [`Policy::DEFAULT`] unless set.
+    pub fn retries(mut self, policy: Policy) -> Messages {
+        self.retry = policy;
+        self
+    }
+
+    /// The attempts the latest step made: 1 unless it was sent again.
+    pub fn attempts(&self) -> u32 {
+        self.attempts
+    }
+
+    /// The reasoning level of later requests and how the model thinks, or
+    /// `None` for the model's own. Only a level the model accepts: off
+    /// turns thinking off, and any other level is an effort for adaptive
+    /// thinking or a [token budget](budget).
+    pub fn set_level(&mut self, level: Option<(Level, models::Thinking)>) {
+        self.level = level;
+    }
+
+    pub fn set_max_tokens(&mut self, tokens: u32) {
+        self.max_tokens = tokens;
+    }
+
+    /// The most output tokens later requests ask for, thinking included.
+    pub fn output_limit(&self) -> u32 {
+        self.max_tokens
     }
 
     /// Usage reported by each reply of the latest turn, in order. `None`
@@ -91,27 +135,45 @@ impl Messages {
         request: &axio_core::Request<'_>,
         stream: &mut Stream<'_>,
     ) -> Result<(), Stop> {
+        self.step_with(runtime, request, stream, &mut |_| {})
+    }
+
+    /// [`Messages::step`], telling `notice` before each wait to send the
+    /// request again.
+    pub fn step_with(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+        notice: &mut dyn FnMut(&Retry),
+    ) -> Result<(), Stop> {
         if request.step == 1 {
             self.replay.clear();
             self.usage.clear();
         }
-        let outcome = self.exchange(runtime, request, stream);
+        let outcome = self.body(request).map(Bytes::from).map_err(Outcome::Failed);
+        let (policy, mut made) = (self.retry, 0);
+        let outcome = outcome.and_then(|body| {
+            retry::retried(&policy, &mut made, stream, notice, |stream| {
+                self.exchange(runtime, &body, stream)
+            })
+        });
+        self.attempts = made;
         settle(outcome, &mut self.failure)
     }
 
     fn exchange(
         &mut self,
         runtime: &Runtime,
-        request: &axio_core::Request<'_>,
+        body: &Bytes,
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
-        let body = self.body(request).map_err(Outcome::Failed)?;
         let http = post(&self.endpoint, self.loopback)?
             .header("anthropic-version", VERSION)
             .map_err(|_| Outcome::Failed(Failure::Endpoint))?
             .header("x-api-key", &self.key.0)
             .map_err(|_| Outcome::Failed(Failure::Key))?
-            .body(body);
+            .body(body.clone());
 
         let (bridge, mut response) = open(runtime, http, stream)?;
         let mut decoder = Decoder::new();
@@ -166,8 +228,29 @@ impl Messages {
             model: &self.model,
             system: Some(request.instructions).filter(|text| !text.trim().is_empty()),
             max_tokens: self.max_tokens,
+            reasoning: self.level.map(|(level, thinking)| match (level, thinking) {
+                (Level::Off, _) => Reasoning::Off,
+                (level, models::Thinking::Adaptive) => Reasoning::Adaptive {
+                    effort: level.name(),
+                },
+                (level, models::Thinking::Budget) => Reasoning::Budget {
+                    tokens: budget(level).min(self.max_tokens.saturating_sub(1)),
+                },
+            }),
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// The thinking budget for a level, below the output limit in use.
+pub fn budget(level: Level) -> u32 {
+    match level {
+        Level::Off | Level::Minimal => MIN_BUDGET,
+        Level::Low => 2_048,
+        Level::Medium => 8_192,
+        Level::High => 16_384,
+        Level::Xhigh => 24_576,
+        Level::Max => 32_000,
     }
 }
 
@@ -215,6 +298,12 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Refusal => Failure::Refusal,
         Wire::Incomplete => Failure::Incomplete,
         Wire::Failed => Failure::Failed,
+        Wire::Busy(Busy::RateLimit) => Failure::Busy {
+            class: Class::RateLimit,
+        },
+        Wire::Busy(Busy::Overloaded) => Failure::Busy {
+            class: Class::Overloaded,
+        },
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,

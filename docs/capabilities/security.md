@@ -485,7 +485,15 @@ in the target architecture. The user-facing behaviour is in
   or when `HOME` is unset. Outstanding for Windows parity: access
   control lists on the trust record, data folder, sessions folder and
   settings files are not checked; Unix permission checks cover them.
-  Hooks and tool servers do not exist yet (statement 1). Evidence: `tests/cli/interactive/trust.rs`
+  The environment section (CTX-002) runs Git only in a trusted folder,
+  with no optional locks and with the fsmonitor and every configured
+  filter switched off, so a repository's Git configuration starts no
+  program in either case, and the trust question says that trusting
+  lets Git run. Hooks and tool servers do not exist yet (statement 1).
+  Evidence: `crates/axio-runtime/src/environment/tests.rs`
+  `the_branch_comes_from_head_and_an_untrusted_project_runs_no_git`,
+  `a_configured_fsmonitor_never_runs` and
+  `configured_filter_drivers_never_run`; `tests/cli/interactive/trust.rs`
   `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`,
   `declining_keeps_the_settings_off_and_is_not_asked_again`,
   `escape_leaves_the_question_for_the_next_session`,

@@ -24,6 +24,9 @@ pub struct Options<'a> {
     /// applies, which suits servers whose context is smaller than any
     /// default Axio could pick.
     pub max_tokens: Option<u32>,
+    /// Sent as `reasoning_effort`, such as `none`, `low` or `high`, for an
+    /// endpoint that accepts it. One lowercase word.
+    pub reasoning_effort: Option<&'a str>,
     /// Standing instructions, sent as the first message so every request
     /// of a session shares them as a prefix. Not blank.
     pub instructions: Option<&'a str>,
@@ -49,6 +52,8 @@ pub fn encode(
         stream_options: StreamOptions,
         #[serde(skip_serializing_if = "Option::is_none")]
         max_tokens: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<&'a str>,
         #[serde(skip_serializing_if = "Tools::is_empty")]
         tools: Tools<'a>,
         messages: Messages<'a>,
@@ -66,6 +71,7 @@ pub fn encode(
             include_usage: true,
         },
         max_tokens: options.max_tokens,
+        reasoning_effort: options.reasoning_effort,
         tools: Tools(tools),
         messages: Messages {
             instructions: options.instructions,
@@ -88,6 +94,7 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
     let fine = !model.is_empty()
         && model.bytes().all(|b| b.is_ascii_graphic())
         && options.max_tokens.is_none_or(|tokens| tokens > 0)
+        && options.reasoning_effort.is_none_or(crate::request::word)
         && options
             .instructions
             .is_none_or(|text| !text.trim().is_empty())
