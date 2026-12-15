@@ -257,10 +257,13 @@ impl Outputs {
         }
         let limit = left.min(budget.output);
         let number = state.next;
+        let next = number
+            .checked_add(1)
+            .ok_or("saved output handles are exhausted")?;
         let partial = self.0.dir.join(format!("{PREFIX}{number}{PARTIAL}"));
         let file = storage::open(&partial, Access::New)
             .map_err(|error| format!("it could not be written ({error})"))?;
-        state.next += 1;
+        state.next = next;
         state.used += limit;
         Ok(Open {
             number,
@@ -281,11 +284,11 @@ impl Outputs {
                 continue;
             };
             if let Some(number) = name.strip_suffix(PARTIAL).and_then(number) {
-                state.next = state.next.max(number + 1);
+                state.next = state.next.max(number.saturating_add(1));
                 fs::remove_file(entry.path())?;
             } else if let Some(number) = number(&name) {
-                state.next = state.next.max(number + 1);
-                state.used += entry.metadata()?.len();
+                state.next = state.next.max(number.saturating_add(1));
+                state.used = state.used.saturating_add(entry.metadata()?.len());
             }
         }
         Ok(())

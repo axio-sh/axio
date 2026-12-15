@@ -351,3 +351,16 @@ fn saved_output_is_private_and_links_are_refused() {
     assert!(call(&outputs, json!({"handle": "out-1"})).is_err());
     assert!(matches!(save(&outputs, b"x\n"), Kept::Failed(_)));
 }
+
+#[test]
+fn exhausted_handles_fail_without_overwriting_saved_output() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    assert!(matches!(save(&outputs, b"one"), Kept::Saved { .. }));
+    for n in [u64::MAX - 1, u64::MAX] {
+        let path = outputs.dir().join(format!("out-{n}"));
+        fs::write(&path, "old").unwrap();
+        assert!(matches!(save(&scratch.outputs(), b"new"), Kept::Failed(_)));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+}
