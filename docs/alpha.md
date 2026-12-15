@@ -123,8 +123,12 @@ Publish `v0.1.0-alpha.1` only when all of these hold:
   heading still says unreleased.
 - The README, command help and migration notes match the release
   commit, including [Install the alpha](../README.md#install-the-alpha).
-- Clean-machine results are recorded, including a pre-existing `axio`
-  and `ax`. Follow [decisions 8 and 15](decisions.md). Leave earlier
+- Clean-machine results are recorded. For alpha.1 these are the
+  release run's own build jobs: each starts on a fresh hosted runner
+  and tests the extracted executable as `axio-alpha` beside synthetic
+  `axio` and `ax` files, which stay byte-identical. Installation on a
+  physical machine, upgrades and removal are tested before a later
+  release. Follow [decisions 8 and 15](decisions.md). Leave earlier
   data alone. The alpha installs as `axio-alpha` and replaces nothing.
 - [Stage 07](roadmap.md#07--first-usable) acceptance is recorded on the
   evidence [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
