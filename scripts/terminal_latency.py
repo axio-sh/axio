@@ -4,7 +4,7 @@ and idle key press to echo. Offline and opt-in; it never builds.
 Each launch gets a new private home, data folder and working folder, a
 minimal environment with no keys and the scripted provider, so no settings,
 credentials, secret store or network are read. Every wait is bounded, and
-the session's process group and folders are removed on every exit path.
+a failed session is stopped before its temporary folder is removed.
 """
 import argparse
 import math
@@ -32,7 +32,8 @@ ROWS, COLS = 30, 80
 # work; they are not gates.
 TARGETS = dict(first_frame=20, echo=8)
 QUIET = 0.1
-KEYS = b"abcdefghijklmnopqrstuvwxyz"
+# A printable character absent from the fresh scripted editor and status row.
+PROBE = b"^"
 
 ESCAPES = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.|[\x00-\x1f\x7f]")
 DEVICE_ATTRIBUTES = re.compile(rb"\x1b\[0?c")
@@ -139,32 +140,42 @@ class Terminal:
             raise TimeoutError("no editable prompt before the timeout")
         return ready - self.start
 
-    def echo(self, key):
+    def echo(self):
         self.quiet()
-        mark = len(self.data)
+        if PROBE.decode() in visible(self.data):
+            raise RuntimeError("echo probe appears in the idle frame")
+        self.data = b""
+        self.answered = 0
         sent = time.perf_counter()
-        self.write(key)
-        shown = self.read(lambda data: key.decode() in visible(data[mark:]) and framed(data[mark:]))
+        self.write(PROBE)
+        shown = self.read(lambda data: PROBE.decode() in visible(data) and framed(data))
         if shown is None:
             raise TimeoutError("no echo before the timeout")
+        self.data = b""
+        self.answered = 0
         self.write(b"\x7f")
+        if self.read(lambda data: "AskAxio" in visible(data) and framed(data)) is None:
+            raise TimeoutError("Backspace did not restore the empty editor")
         return shown - sent
+
+    def finish(self):
+        self.write(b"\x04")
+        try:
+            status = self.child.wait(self.timeout)
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError("session shutdown timed out") from error
+        if status != 0:
+            raise RuntimeError(f"session shutdown failed with status {status}")
 
     def close(self):
         try:
             if self.child.poll() is None:
-                for _ in range(2):
-                    self.quiet()
-                    self.write(b"\x03")
+                try:
+                    os.killpg(self.child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 self.child.wait(self.timeout)
-        except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired):
-            pass
         finally:
-            try:
-                os.killpg(self.child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            self.child.wait()
             os.close(self.master)
 
 
@@ -182,12 +193,13 @@ def measure(binary, launches, keys, timeout):
             terminal = Terminal(binary, home, timeout)
             try:
                 result["first_frame"].append(terminal.first_frame())
-                for index in range(keys):
-                    result["echo"].append(terminal.echo(KEYS[index % len(KEYS):][:1]))
+                for _ in range(keys):
+                    result["echo"].append(terminal.echo())
+                terminal.finish()
             finally:
                 terminal.close()
         finally:
-            shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(home)
     return result
 
 

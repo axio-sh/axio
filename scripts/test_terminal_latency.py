@@ -12,7 +12,7 @@ import terminal_latency
 UNIX = sys.platform in terminal_latency.PLATFORMS
 
 # Answers the device attributes query, then draws the editor and echoes
-# each printable key in raw mode. Ctrl+C twice exits. Modes select faults.
+# each printable key in raw mode. Ctrl+D exits. Modes select faults.
 FAKE = """\
 #!{python}
 import json, os, sys, termios, tty
@@ -30,16 +30,15 @@ reply = b""
 while not reply.endswith(b"c"):
     reply += os.read(0, 1)
 os.write(1, b"\\x1b[?2004h\\x1b[2J\\x1b[1;1H\\x1b[2mAsk \\x1b[0mAxio")
-presses = 0
 while True:
     key = os.read(0, 1)
-    if key == b"\\x03":
-        presses += 1
-        if presses == 2:
-            os.write(1, b"\\x1b[?2004l")
-            sys.exit(0)
+    if key == b"\\x04":
+        os.write(1, b"\\x1b[?2004l")
+        sys.exit(1 if mode == "bad_exit" else 0)
     elif key == b"\\x7f":
-        os.write(1, b"\\x08 \\x08")
+        os.write(1, b"Ask Axio")
+    elif mode == "redraw":
+        os.write(1, b"Starting a new session")
     elif mode != "deaf":
         os.write(1, b"\\x1b[31m" + key + b"\\x1b[0m")
 """
@@ -110,6 +109,14 @@ class Harness(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(self.seen()["pid"], 0)
 
+    def test_unrelated_redraw_does_not_count_as_echo(self):
+        with self.assertRaisesRegex(TimeoutError, "echo"):
+            terminal_latency.measure(self.fake("redraw"), launches=1, keys=1, timeout=1)
+
+    def test_failed_shutdown_is_not_a_successful_sample(self):
+        with self.assertRaisesRegex(RuntimeError, "shutdown"):
+            terminal_latency.measure(self.fake("bad_exit"), launches=1, keys=1, timeout=2)
+
     def test_missing_or_non_executable_binary_is_refused(self):
         plain = self.root / "plain"
         plain.write_text("")
@@ -119,6 +126,11 @@ class Harness(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_rehearsal_offers_opt_in_unix_measurements(self):
+        workflow = (terminal_latency.ROOT / ".github/workflows/rehearse.yml").read_text()
+        self.assertIn("inputs.terminal_latency && runner.os != 'Windows'", workflow)
+        self.assertLess(workflow.index("rehearse.py build"), workflow.index("terminal_latency.py target/ship/axio"))
+
     def test_nearest_rank_percentiles_in_milliseconds(self):
         values = [i / 1000 for i in range(1, 21)]
         result = terminal_latency.summary(values)

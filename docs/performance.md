@@ -183,9 +183,10 @@ guards only the offline core. Values are starting / stretch.
 
 [`scripts/terminal_latency.py`](../scripts/terminal_latency.py) times
 the editable first frame and idle key press to echo of an `axio` that
-is already built, in a pseudo-terminal on Linux or macOS. It is opt-in:
-no workflow runs it, and it never builds. Run it on a hosted runner
-against a shipping binary built there beforehand with
+is already built, in a pseudo-terminal on Linux or macOS. Enable
+`terminal_latency` in the manual [alpha rehearsal](alpha.md) to test the
+same binary after packaging. This option defaults to off. To reproduce
+the step on a hosted runner, build the shipping binary there with
 `cargo build --locked --profile ship --bin axio`, with no other
 benchmark running:
 
@@ -209,11 +210,12 @@ No prompt is submitted.
   answers the device attributes query as a terminal without the kitty
   keyboard protocol would.
 - **Echo** waits until the session has written nothing for 100 ms, then
-  runs from writing one lowercase letter until the read that shows it,
-  and erases it with Backspace. Each launch types `--keys` letters.
+  runs from writing a single `^` until the read that shows it. The probe
+  must be absent from the idle frame. Backspace must restore the empty
+  editor before the next sample. Each launch takes `--keys` samples.
 - Every wait stops after `--timeout` seconds, at most 30, and fails the
-  run. Ctrl+C twice ends the session; its process group is then killed
-  and its folder removed on every exit path.
+  run. Ctrl+D must exit successfully. On failure the harness stops the
+  remaining session process group. It removes the temporary folder.
 
 It prints the count, nearest-rank median, p95 and maximum in
 milliseconds, then names each p95 above the starting targets of 20 ms
