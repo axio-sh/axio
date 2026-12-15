@@ -814,6 +814,12 @@ temporary write and the rename, and run scripted turns that read and
 edit a file, including one where the file changes between the two, and
 one that finds a file and reads it by the path it was given.
 
+The file picker refreshes its index in the background after edits, writes,
+shell or process calls and applied undo operations. A turn batches changes
+until it ends unless the picker is open. The previous index stays visible
+during a refresh. External changes, including changes made later by a
+background command, can stay absent until another refresh.
+
 Each distinct file mention contributes its selected text once. A prompt
 record keeps the typed `text` separate from the optional `attachments`
 suffix. Model history uses both. The session list, resumed transcript
@@ -2332,7 +2338,7 @@ with the same engine, tools, default approval rules and session log as
 `axio ask`, and draws with `axio-term`. `TERM=dumb` is refused with a
 message pointing to `axio ask`, since plain mode has no editor yet.
 
-**Threads.** The interface thread owns the `Terminal`, renderer,
+**Threads.** The interface thread owns the `Terminal`, [layout](../src/interactive/layout.rs), renderer,
 transcript, `Control` and `Decoder`, and waits on one channel. An input
 thread reads standard input into that channel, so the 50 ms Esc timer
 and the 500 ms paste pause work the same on every platform. The loop

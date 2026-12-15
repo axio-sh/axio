@@ -28,6 +28,10 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- The file picker refreshes after edits, commands and undo. Idle terminal
+  sessions skip unchanged layouts and check for resize once a second
+  ([#84](https://github.com/axio-sh/axio/pull/84)).
+
 - The model picker shows where typing goes and which pane has focus.
   Command and file menus keep the workspace visible when space allows.
   Starting at home or the filesystem root explains the scope of reads

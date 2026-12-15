@@ -386,8 +386,9 @@ remains open. It never establishes readiness for public distribution.
 
 The [first changes](https://github.com/axio-sh/axio/pull/81) cover
 workspace confirmation, provider names, paste and file completion,
-command preparation, branch confirmation and resume hints. Index
-refresh, attachment compaction and automation outcomes remain open.
+command preparation, branch confirmation and resume hints. The picker now refreshes after workspace changes made through tools.
+External change detection, attachment compaction and automation outcomes
+remain open.
 
 - Bind resume to the recorded workspace (SES-015). Check before repair,
   settlement or execution. Exercise two projects with identical file
@@ -457,6 +458,11 @@ boundaries and ensure a read-only mode cannot perform writes. Keep
 plain output and the machine interface predictable.
 
 ### 48 · Measure the experience
+
+The manual rehearsal can measure first frame and idle echo on Linux
+and macOS. Static editors skip unchanged layout and menu searches.
+Terminal layout now lives separately from event handling. Hosted results
+and process-wide idle wakeups still need verification.
 
 Use the [performance targets](performance.md) on hosted shipping builds.
 Record editable launch and resume, first-submit feedback, streaming key
