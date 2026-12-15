@@ -73,7 +73,14 @@ const VARIABLE_LIMIT: usize = 128;
 /// The largest compaction threshold, in tokens.
 const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
-const FIELDS: [&str; 5] = ["base_url", "models", "key_variable", "local", "reasoning"];
+const FIELDS: [&str; 6] = [
+    "base_url",
+    "models",
+    "key_variable",
+    "local",
+    "reasoning",
+    "context_windows",
+];
 /// The tools a rule may name.
 pub const TOOLS: [&str; 6] = [
     files::READ,
@@ -538,8 +545,8 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
     };
     if let Some(field) = spec.keys().find(|field| !FIELDS.contains(&field.as_str())) {
         return Err(format!(
-            "there is no field {}; an endpoint has base_url, models, key_variable, local and \
-             reasoning",
+            "there is no field {}; an endpoint has base_url, models, key_variable, local, \
+             reasoning and context_windows",
             shown(field)
         ));
     }
@@ -610,6 +617,13 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
             reasoning::listed(&Level::ALL)
         ))?),
     };
+    let windows = match spec.get("context_windows") {
+        None => serde_json::Map::new(),
+        Some(windows) => endpoint_windows(windows, &models).ok_or(
+            "context_windows is an object of the endpoint's model ids and each one's context \
+             window, a whole number of tokens from 1 to 100,000,000",
+        )?,
+    };
     Ok(json!({
         "name": name,
         "base_url": base,
@@ -617,7 +631,21 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
         "key_variable": variable,
         "local": local,
         "reasoning": levels,
+        "context_windows": windows,
     }))
+}
+
+/// The context windows of an endpoint's `models`, each 1 to
+/// [`THRESHOLD_LIMIT`] tokens, for models it lists.
+fn endpoint_windows(value: &Value, models: &[&str]) -> Option<serde_json::Map<String, Value>> {
+    let windows = value.as_object()?;
+    let valid = windows.iter().all(|(model, tokens)| {
+        models.contains(&model.as_str())
+            && tokens
+                .as_u64()
+                .is_some_and(|tokens| (1..=THRESHOLD_LIMIT).contains(&tokens))
+    });
+    valid.then(|| windows.clone())
 }
 
 /// The level names of a list, in increasing order and each once.
@@ -956,11 +984,22 @@ pub struct Endpoint {
     /// The reasoning levels its models accept, in increasing order, or
     /// `None` when the user's settings do not say.
     pub reasoning: Option<Vec<Level>>,
+    /// The context window, in tokens, the user gave each model that has
+    /// one.
+    pub context_windows: Vec<(String, u64)>,
     /// The file it came from, named as people read it.
     pub file: Option<String>,
 }
 
 impl Endpoint {
+    /// The context window the user gave `model`, in tokens, if any.
+    pub fn window(&self, model: &str) -> Option<u64> {
+        self.context_windows
+            .iter()
+            .find(|(id, _)| id == model)
+            .map(|(_, tokens)| *tokens)
+    }
+
     fn stored(entry: &Entry) -> Option<Endpoint> {
         let value = &entry.value;
         let text = |field: &str| value.get(field)?.as_str().map(str::to_owned);
@@ -987,6 +1026,14 @@ impl Endpoint {
                         .map(|name| Level::parse(name.as_str()?))
                         .collect::<Option<_>>()?,
                 ),
+            },
+            context_windows: match value.get("context_windows") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(windows) => windows
+                    .as_object()?
+                    .iter()
+                    .map(|(model, tokens)| Some((model.clone(), tokens.as_u64()?)))
+                    .collect::<Option<_>>()?,
             },
             file: entry.file.clone(),
         })

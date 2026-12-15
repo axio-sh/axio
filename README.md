@@ -44,6 +44,9 @@ endpoint may use plain HTTP, connects only to loopback addresses and
 never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
 endpoint's key. Without `key_variable` it sends no key. A project's
 settings can choose one of these models but cannot define an endpoint.
+Give a model its context window with `"context_windows": {"coder":
+32768}` in its endpoint, so Axio can show how full the context is and
+compact it before it overflows.
 
 ### Reasoning level
 
@@ -125,6 +128,15 @@ checked; your provider's bill is authoritative. A model without bundled
 prices, such as one at your own endpoint, shows `cost unknown`, never
 `$0`.
 
+The line ends with how much of the model's context window the
+conversation fills, from the latest reply's count, such as `context
+529 of 2,000 tokens (26%)`. An estimate starts with `~` and says
+`estimated`, and a model whose window Axio does not know shows
+`window unknown`. With `--json` the result's `context` carries the same
+value. When a provider refuses a request as too long for the model
+before replying, Axio compacts the conversation once, says so, and
+sends the request again; if it is still too long, the turn ends.
+
 ## Sessions
 
 Every run is recorded as a session in Axio's data folder. `--continue`
@@ -144,7 +156,8 @@ apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model
 and reasoning level and add ask and deny rules, never allow rules or
 endpoints. Your own settings can also set `compaction.thresholds`, the
-context use in tokens at which a model's turns compact on their own.
+context use in tokens at which a model's turns compact on their own,
+which wins over the threshold a model's window gives.
 `AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
 files, from the repository root to the working directory, and a short

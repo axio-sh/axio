@@ -103,6 +103,8 @@ pub(crate) enum Provider {
         variable: Option<String>,
         /// The reasoning levels the endpoint lists, if it lists them.
         levels: Option<Vec<Level>>,
+        /// The context window the user gave the model, if any.
+        window: Option<u64>,
         applied: Applied,
     },
 }
@@ -262,6 +264,7 @@ fn chat(
     Ok(Provider::Chat {
         provider,
         model: id.to_owned(),
+        window: endpoint.window(id),
         endpoint: endpoint.name,
         variable: endpoint.key_variable,
         levels: endpoint.reasoning,
@@ -508,14 +511,43 @@ impl Provider {
     /// The context use over which a turn compacts before its next
     /// request: `setting`, the user's threshold for the model, or else the
     /// registry's for the output limit the turn's requests ask for at their
-    /// reasoning level. A summary request asks for no more. `None` for a
-    /// model with neither, which never compacts on its own.
+    /// reasoning level, or for an endpoint's model the one its window
+    /// gives. A summary request asks for no more. `None` for a model with
+    /// none of these, which never compacts on its own.
     pub(crate) fn threshold(&self, setting: Option<u64>) -> Option<u64> {
         if setting.is_some() {
             return setting;
         }
+        if let Provider::Chat { window, .. } = self {
+            return window_threshold((*window)?);
+        }
         let reply = self.output_limit()?;
         self.known()?.threshold(u64::from(reply))
+    }
+
+    /// The model's context window in tokens: the registry's for a
+    /// built-in provider's model, or the one the user gave an endpoint's
+    /// model. `None` when neither knows it.
+    pub(crate) fn window(&self) -> Option<u64> {
+        match self {
+            Provider::Script { .. } => None,
+            Provider::Responses { known, .. } | Provider::Messages { known, .. } => {
+                known.as_ref()?.context_window
+            }
+            Provider::Chat { window, .. } => *window,
+        }
+    }
+
+    /// The latest step's failure when the provider refused its request as
+    /// too long for the model before any of the reply arrived.
+    pub(crate) fn too_long(&self) -> Option<Failure> {
+        let failure = match self {
+            Provider::Script { .. } => None,
+            Provider::Responses { provider, .. } => provider.failure(),
+            Provider::Messages { provider, .. } => provider.failure(),
+            Provider::Chat { provider, .. } => provider.failure(),
+        };
+        failure.filter(|failure| failure.is_context_length())
     }
 
     /// Whether `id`, as the model setting takes it, names this model.
@@ -586,6 +618,16 @@ impl Provider {
     }
 }
 
+/// The threshold for an endpoint's model with a `window` the user gave:
+/// nine tenths of the window less room for a reply. The endpoint's server
+/// decides how long a reply may be, so the room is a quarter of the
+/// window, at most the output limit the built-in providers ask for.
+fn window_threshold(window: u64) -> Option<u64> {
+    let reply = (window / 4).min(u64::from(MAX_OUTPUT_TOKENS));
+    let threshold = (u128::from(window - reply) * 9 / 10) as u64;
+    (threshold > 0).then_some(threshold)
+}
+
 /// One line for a failure. `variable` holds the provider's key, if any,
 /// and `attempts` how often the request was sent.
 fn explain(failure: Failure, variable: Option<&str>, attempts: u32) -> String {
@@ -601,6 +643,9 @@ fn explain(failure: Failure, variable: Option<&str>, attempts: u32) -> String {
         } => return format!("The provider's rate limit was reached{after}. Try again later."),
         Failure::Busy { .. } => {
             return format!("The provider is overloaded{after}. Try again later.");
+        }
+        Failure::ContextLength => {
+            return "The conversation is too long for the model.".into();
         }
         _ => return format!("The provider failed{after}: {failure}."),
     };

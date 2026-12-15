@@ -16,6 +16,7 @@ pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) 
         Reason::Overloaded => format!("{name} is overloaded"),
         Reason::Server => format!("{name} had a server error"),
         Reason::Network => format!("Connection to {name} failed"),
+        Reason::ContextLength => format!("The request was too long for {name}"),
     };
     // A stream that reported the failure came with status 200, which says
     // nothing about it.

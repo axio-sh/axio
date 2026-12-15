@@ -1016,6 +1016,81 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
 }
 
 #[test]
+fn an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(200)),
+    );
+    let overflow = || {
+        Reply::status(
+            400,
+            "application/json",
+            r#"{"error":{"message":"synthetic","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+        )
+    };
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        overflow(),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    // A model without a window: only the overflow compacts.
+    let vars = [
+        (MODEL, "unpriced-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.shows("Compacted 3 items automatically · ~");
+    session.idle();
+    // The latest reply's 520 in and 9 out, not the turn's sum, and no
+    // share of a window the model does not have.
+    shows_wrapped(&mut session, "context 529 tokens (window unknown)");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1.to_string());
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert!(requests[1].contains("filler line"));
+    assert!(requests[3].contains("Summary of earlier work in this session."));
+    assert!(!requests[3].contains("filler line"));
+}
+
+#[test]
+fn the_turn_line_shows_context_use_against_the_window() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![Reply::stream(READ), Reply::stream(ANSWER)]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    shows_wrapped(&mut session, "· context 529 of 2,000 tokens (26%)");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..2 {
+        server.request();
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+}
+
+#[test]
 fn a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on() {
     let workspace = Workspace::new();
     // About 23,000 bytes to read: over the threshold of 6,300 tokens the

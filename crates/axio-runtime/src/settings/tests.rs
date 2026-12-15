@@ -1156,6 +1156,49 @@ fn an_endpoint_may_list_the_reasoning_levels_it_accepts() {
 }
 
 #[test]
+fn an_endpoint_may_give_each_of_its_models_a_context_window() {
+    let file = File::parse(
+        r#"{"endpoints": {
+  "sized": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder", "small"], "local": true,
+            "context_windows": {"coder": 32768, "small": 8000}},
+  "plain": {"base_url": "http://127.0.0.1:8081/v1", "models": ["coder"], "local": true},
+  "unlisted": {"base_url": "http://127.0.0.1:8082/v1", "models": ["coder"], "local": true,
+               "context_windows": {"other": 8000}},
+  "zero": {"base_url": "http://127.0.0.1:8083/v1", "models": ["coder"], "local": true,
+           "context_windows": {"coder": 0}},
+  "huge": {"base_url": "http://127.0.0.1:8084/v1", "models": ["coder"], "local": true,
+           "context_windows": {"coder": 100000001}},
+  "list": {"base_url": "http://127.0.0.1:8085/v1", "models": ["coder"], "local": true,
+           "context_windows": [32768]}
+}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert_eq!(file.problems.len(), 4, "{:#?}", file.problems);
+    for problem in &file.problems {
+        assert!(
+            problem.contains(
+                "context_windows is an object of the endpoint's model ids and each one's \
+                 context window, a whole number of tokens from 1 to 100,000,000"
+            ),
+            "{problem}"
+        );
+    }
+    let settings = Settings::new(file.entries);
+    let endpoint = settings.endpoint("sized").unwrap().unwrap();
+    assert_eq!(endpoint.window("coder"), Some(32_768));
+    assert_eq!(endpoint.window("small"), Some(8_000));
+    assert_eq!(endpoint.window("other"), None);
+    assert_eq!(
+        settings.endpoint("plain").unwrap().unwrap().window("coder"),
+        None
+    );
+    for name in ["unlisted", "zero", "huge", "list"] {
+        assert!(settings.endpoint(name).unwrap().is_err(), "{name}");
+    }
+}
+
+#[test]
 fn an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name() {
     let text = r#"{
   "endpoints": {
