@@ -11,7 +11,9 @@ mod interactive;
 mod models;
 mod provider;
 mod reasoning;
+mod redact;
 mod session;
+mod sessions;
 mod settings;
 mod stdio;
 mod usage;
@@ -20,6 +22,8 @@ const HELP: &str = "Axio
 
 Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
        axio models [--json] [WORD...] | axio doctor [--json]
+       axio sessions [--search TEXT] [--limit N] [--json]
+       axio sessions export (ID | --latest) [--full] [--output FILE]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
@@ -86,6 +90,22 @@ SESSION chooses the session to record into, for axio and axio ask:
                    model, its key and the endpoints, with a fix for each
                    problem. Exits 1 when a check fails
     --json         For models and doctor, one JSON object per line
+  sessions         List this folder's sessions, newest first: id, when
+                   each was last written in UTC, turns and first prompt.
+                   Reads the logs only and opens no connection
+    --search TEXT  Only sessions with a prompt that contains TEXT,
+                   ignoring case
+    --limit N      List at most N sessions (default 50)
+    --json         One JSON object per line: id, modified, turns,
+                   partial, state and first
+  sessions export  Write a session as Markdown to stdout: each prompt,
+                   reply and tool call of its active branch. Credentials
+                   are redacted; reasoning and settings are left out
+    ID | --latest  The session by id, unique start or log path, or the
+                   latest in this folder
+    --full         Add each call's arguments and output
+    -o, --output FILE
+                   Write a new file instead; an existing one is kept
   -h, --help       Show this help
   -V, --version    Print the version, and the commit of a stamped build
 
@@ -114,6 +134,7 @@ fn main() -> ExitCode {
         Some("-p" | "--print") => return ask::main(args, true).into(),
         Some("models") => return models::main(args).into(),
         Some("doctor") => return doctor::main(args).into(),
+        Some("sessions") => return sessions::main(args).into(),
         _ => {}
     }
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();

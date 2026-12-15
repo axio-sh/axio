@@ -35,7 +35,7 @@ Compaction content and the model's view of history are shared with
 | SES-023 | Labels on session entries |  | 13 | Planned |
 | SES-024 | Hand off to a focused session |  | 13 | Deferred |
 | SES-025 | Session titles |  | 06 | Planned |
-| SES-026 | List and search sessions | ✓ | 06 | Planned |
+| SES-026 | List and search sessions | ✓ | 06 | Partially implemented |
 | SES-027 | List live sessions |  | 13 | Deferred |
 | SES-028 | Print a session transcript |  | 06 | Planned |
 | SES-029 | Session statistics |  | 13 | Planned |
@@ -53,7 +53,7 @@ Compaction content and the model's view of history are shared with
 | SES-041 | Append-only context edits |  | 08 | Planned |
 | SES-042 | Prompt and tools recorded in the session |  | 06 | Planned |
 | SES-043 | Stable provider session identity |  | 08 | Planned |
-| SES-044 | Readable transcript export |  | 06 | Planned |
+| SES-044 | Readable transcript export |  | 06 | Partially implemented |
 | SES-045 | Raw export and import |  | 13 | Planned |
 | SES-046 | Share a session by link |  | 13 | Deferred |
 | SES-047 | Read sessions written by other tools |  | 13 | Deferred |
@@ -657,7 +657,18 @@ Compaction content and the model's view of history are shared with
   2. Search finds a session by a phrase in its prompts.
   3. JSON output is one object per session with documented fields.
 - **Verification.** Command test; hosted benchmark.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
+- **Stage.** 06 · **Status.** Partially implemented: `axio sessions`
+  lists the current folder's sessions newest first, with `--search`,
+  `--limit` and `--json`, from the logs themselves and without a
+  connection. Statements 2 and 3 hold. Statement 1 has no benchmark yet,
+  and listing every workspace, paging past the limit and the index wait
+  for SES-051. Evidence: `tests/cli/sessions.rs`
+  (`sessions_lists_this_folders_sessions_newest_first`,
+  `sessions_finds_a_phrase_in_any_prompt_of_this_folder`,
+  `sessions_json_is_one_object_per_session`,
+  `sessions_says_when_this_folder_has_none_and_refuses_bad_options`) ·
+  **Docs.** [Listing and export](../architecture.md#listing-and-export),
+  [Performance targets](../performance.md#targets-for-the-agent)
 
 ## SES-027 · List live sessions
 
@@ -987,7 +998,18 @@ Compaction content and the model's view of history are shared with
   2. A synthetic credential in tool output is redacted.
   3. Exporting opens no connection.
 - **Verification.** Command test.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Roadmap 06](../roadmap.md#06--sessions)
+- **Stage.** 06 · **Status.** Partially implemented:
+  `axio sessions export` writes a session's active branch as Markdown,
+  chosen by id or `--latest`, to stdout or a new file, with `--full`
+  for tool inputs and outputs. Statements 1 to 3 hold; the redaction
+  is the export's own pattern and environment matcher until SEC-019
+  provides a credential store. Evidence: `tests/cli/sessions.rs`
+  (`export_writes_the_active_branch_as_markdown_without_internals`,
+  `a_full_export_shows_calls_with_credentials_redacted`,
+  `export_chooses_the_latest_session_here_or_refuses`,
+  `export_to_a_file_never_replaces_one`) and `src/redact/tests.rs` ·
+  **Docs.** [Listing and export](../architecture.md#listing-and-export),
+  [Roadmap 06](../roadmap.md#06--sessions)
 
 ## SES-045 · Raw export and import
 

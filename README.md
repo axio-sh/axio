@@ -161,6 +161,17 @@ continues a session by its id, a unique start of it or its log path,
 and `--new-session ID` starts one with an unused id. Each works with
 `axio` and `axio ask`.
 
+`axio sessions` lists the current folder's sessions, newest first, with
+their ids, when each was last written, their turns and first prompts.
+`--search TEXT` keeps those with a prompt that contains the text,
+`--limit N` lists more or fewer than 50, and `--json` writes one object
+per session. `axio sessions export ID` writes a session as Markdown to
+stdout, or `--latest` the latest one here; `--full` adds each tool
+call's arguments and output, and `--output FILE` writes a new file
+without replacing one. An export leaves out reasoning, settings and the
+session's environment and redacts credentials. Neither command opens a
+connection.
+
 ## Settings and project trust
 
 Settings are JSON files. `user-settings.json` sits in `~/.config/axio`

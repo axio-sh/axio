@@ -75,7 +75,7 @@ use crate::{context, report, stdio};
 mod commands;
 pub(crate) mod models;
 mod permissions;
-mod sessions;
+pub(crate) mod sessions;
 pub(crate) mod wording;
 mod worker;
 

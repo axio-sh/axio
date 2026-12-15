@@ -37,6 +37,8 @@ mod retry;
 mod scenario;
 #[path = "cli/search.rs"]
 mod search;
+#[path = "cli/sessions.rs"]
+mod sessions;
 #[path = "cli/settings.rs"]
 mod settings;
 #[path = "cli/setup.rs"]

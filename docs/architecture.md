@@ -1181,6 +1181,32 @@ started by hand. It reports the median in the job summary and fails
 past 50 ms. Pull requests skip it, since wall time on shared runners is
 too noisy to gate them.
 
+### Listing and export
+
+`axio sessions` reads the headers of the logs in the data folder and
+lists those created in the current folder, newest first, as
+`Store::sessions` summarises them: id, last write time in UTC,
+turns and first prompt, with `in use`, `newer format` or `damaged`
+where that applies. `--search` reads each of them in full and keeps the
+sessions with a prompt on any branch that contains the phrase, ignoring
+case; `--limit` bounds the rows, 50 by default, and an older remainder
+is counted on stderr. `--json` writes one object per line with the
+fields `id`, `modified` (RFC 3339, UTC), `turns`, `partial` (the log
+goes on past the 128 KiB read, so `turns` may be low), `state`
+(`ready`, `in_use`, `newer_format` or `damaged`) and `first` (the first
+prompt or `null`). `axio sessions export` finds a session as
+`--session` and `--continue` do and reads it without the lock. It writes
+the active branch as Markdown: each prompt under `## You` and the
+replies and tool calls that answered it under `## Axio`, each call as
+its tool, main argument and outcome; `--full` adds arguments and output
+in fences longer than any backtick run inside them. Reasoning, the
+header's environment and workspace, instruction files, usage and
+compaction summaries stay out. Text is made terminal-safe, then
+redacted: values of environment variables named like `*_KEY`,
+`*_TOKEN`, `*_SECRET` or `*_PASSWORD`, private-key blocks and common key
+and token shapes become `[redacted]`. `--output` creates a new file,
+private to its owner on Unix, and refuses with exit 2 to replace one.
+
 ## Process door and shell tool
 
 Every child process starts through the
