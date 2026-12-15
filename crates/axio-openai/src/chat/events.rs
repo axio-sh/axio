@@ -205,8 +205,9 @@ impl State {
     }
 
     /// An error chunk. A rate limit or an overload before any delta left
-    /// nothing in Core, so the request can be sent again; anything else is
-    /// a failure. The error's string code is read, or else its type, and
+    /// nothing in Core, so the request can be sent again, and an overflow
+    /// of the context then can be sent once compacted; anything else is a
+    /// failure. The error's string code is read, or else its type, and
     /// a numeric code as the status some servers give; never its message.
     fn fault(&self, data: &str) -> Error {
         #[derive(Deserialize)]
@@ -229,6 +230,15 @@ impl State {
             .as_ref()
             .and_then(serde_json::Value::as_str)
             .or(kind.as_ref().and_then(serde_json::Value::as_str));
+        let begun = self.reasoning.is_some() || self.message.is_some() || !self.calls.is_empty();
+        if !begun
+            && matches!(
+                name,
+                Some("context_length_exceeded" | "exceed_context_size_error")
+            )
+        {
+            return Error::ContextLength;
+        }
         let busy = match (status, name) {
             (Some(429), _) | (_, Some("rate_limit_exceeded" | "rate_limit_error")) => {
                 Busy::RateLimit
@@ -236,7 +246,6 @@ impl State {
             (Some(503 | 529), _) | (_, Some("overloaded_error")) => Busy::Overloaded,
             _ => return Error::Failed,
         };
-        let begun = self.reasoning.is_some() || self.message.is_some() || !self.calls.is_empty();
         if begun {
             Error::Failed
         } else {

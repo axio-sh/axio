@@ -16,7 +16,8 @@ use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Value, json};
 
 use crate::cancel::Wake;
-use crate::process::{self, Cleanup, End, Limits, Outcome, Spec};
+use crate::outputs::{self, Outputs};
+use crate::process::{self, Cleanup, End, Kept, Limits, Outcome, Progress, Spec};
 use crate::{Cancel, Runtime};
 
 /// The tool's name in declarations and calls.
@@ -25,6 +26,10 @@ pub const NAME: &str = "shell";
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest timeout a call may set.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+/// The most lines [`Shell::run_watched`] shows of a running command.
+pub const LATEST_LINES: usize = 5;
+/// The shortest time between two showings of a running command's lines.
+pub const PROGRESS: Duration = Duration::from_millis(200);
 /// Set to `1` in every command's environment, so scripts can tell that
 /// Axio started them. A working name.
 pub const MARKER: &str = "AXIO";
@@ -82,6 +87,7 @@ pub struct Shell {
     max_timeout: Duration,
     limits: Limits,
     grace: Duration,
+    outputs: Option<Outputs>,
 }
 
 impl Shell {
@@ -96,7 +102,15 @@ impl Shell {
             max_timeout: MAX_TIMEOUT,
             limits: Limits::default(),
             grace: process::GRACE,
+            outputs: None,
         }
+    }
+
+    /// Saves the whole output of each command whose result is cut in
+    /// `outputs`, so the model can read it back by handle.
+    pub fn outputs(mut self, outputs: Outputs) -> Shell {
+        self.outputs = Some(outputs);
+        self
     }
 
     /// The timeout of a call that sets none, and the most a call may set.
@@ -131,7 +145,9 @@ impl Shell {
         let description = format!(
             "Runs a command line with {} in the session's working directory and returns its \
              exit status, how long it ran and its combined standard output and error. \
-             Standard input is empty. Long output keeps its start and end. The command and \
+             Standard input is empty. Long output keeps its start and end, and when the \
+             session can save it, the result names a handle to read the whole output with \
+             read_output. The command and \
              every process it started are stopped when it exits, when it runs past its \
              timeout and when the turn is cancelled, so nothing keeps running afterwards.",
             program.display()
@@ -168,6 +184,30 @@ impl Shell {
         arguments: &str,
         cancel: &Cancel,
     ) -> Result<String, String> {
+        self.execute(runtime, arguments, cancel, None)
+    }
+
+    /// Runs a call as [`run`](Self::run) does, and shows `watch` the
+    /// command's latest lines, at most [`LATEST_LINES`] of them, whenever
+    /// it has written more, at most once each [`PROGRESS`]. They are for
+    /// people: the result the model receives is unchanged.
+    pub fn run_watched(
+        &self,
+        runtime: &Runtime,
+        arguments: &str,
+        cancel: &Cancel,
+        watch: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        self.execute(runtime, arguments, cancel, Some(watch))
+    }
+
+    fn execute(
+        &self,
+        runtime: &Runtime,
+        arguments: &str,
+        cancel: &Cancel,
+        watch: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<String, String> {
         let (command, timeout) = self.arguments(arguments)?;
         let spec = Spec::new(&self.program, &self.dir)
             .envs(self.env.iter().cloned())
@@ -178,9 +218,18 @@ impl Shell {
         let spec = spec.arg("-c").arg(command);
         #[cfg(windows)]
         let spec = spec.raw_arg(format!("/d /s /c \"{command}\""));
-        let outcome = runtime
-            .run_process(spec, cancel)
-            .map_err(|error| format!("The command could not start: {error}."))?;
+        let keep = self.outputs.as_ref().map(Outputs::keeper);
+        let outcome = match watch {
+            None => runtime.run_child(spec, keep, cancel, None),
+            Some(watch) => {
+                let mut show = |progress: Progress<'_>| {
+                    let whole = progress.written == progress.recent.len() as u64;
+                    watch(&latest(progress.recent, whole, LATEST_LINES));
+                };
+                runtime.run_child(spec, keep, cancel, Some((PROGRESS, &mut show)))
+            }
+        };
+        let outcome = outcome.map_err(|error| format!("The command could not start: {error}."))?;
         let text = describe(&outcome);
         match outcome.end {
             End::Exited(0) => Ok(text),
@@ -219,6 +268,20 @@ impl Shell {
         index: usize,
         scope: &Cancel,
     ) -> Result<(), Stop> {
+        self.answer_shown(runtime, batch, index, scope, &mut |_, _| {})
+    }
+
+    /// Answers the call as [`answer`](Self::answer) does, and shows `seen`
+    /// the result before the model receives it, and whether the turn has
+    /// stopped.
+    pub fn answer_shown(
+        &self,
+        runtime: &Runtime,
+        batch: &mut Batch<'_>,
+        index: usize,
+        scope: &Cancel,
+        seen: &mut dyn FnMut(&Result<String, String>, bool),
+    ) -> Result<(), Stop> {
         let arguments = batch
             .calls()
             .get(index)
@@ -239,6 +302,7 @@ impl Shell {
         })?;
         let result = self.run(runtime, &arguments, &cancel);
         drop(registration);
+        seen(&result, batch.check().is_err());
         batch.report(index, result)
     }
 }
@@ -268,15 +332,66 @@ fn describe(outcome: &Outcome) -> String {
         if !text.ends_with('\n') {
             text.push('\n');
         }
+        const NARROW: &str = "run the command again with its output narrowed, for example \
+                              with grep, head or tail";
+        let hint = match &outcome.kept {
+            Some(Kept::Saved {
+                handle,
+                complete: true,
+                ..
+            }) => format!(
+                "The whole output is saved as {handle}: read it with {} by line range, or \
+                 search it with a pattern.",
+                outputs::NAME
+            ),
+            Some(Kept::Saved { handle, bytes, .. }) => format!(
+                "The first {bytes} bytes of the output are saved as {handle}: read them with \
+                 {} by line range, or search them with a pattern. To see the rest, {NARROW}.",
+                outputs::NAME
+            ),
+            Some(Kept::Failed(reason)) => {
+                format!("The whole output could not be saved: {reason}. To see them, {NARROW}.")
+            }
+            None => format!("To see them, {NARROW}."),
+        };
         text.push_str(&format!(
-            "[{} lines ({} bytes) cut from the middle. To see them, run the command again \
-             with its output narrowed, for example with grep, head or tail.]\n",
+            "[{} lines ({} bytes) cut from the middle. {hint}]\n",
             output.omitted_lines(),
             output.omitted_bytes()
         ));
         text.push_str(&String::from_utf8_lossy(output.tail()));
     }
     text
+}
+
+/// At most the last `count` lines of `recent`, the end of a command's
+/// output, as a terminal would show them: a carriage return starts its
+/// line again, and invalid UTF-8 is replaced. Unless `whole`, the output
+/// before `recent` is gone, so a first line cut short is left out, as is
+/// a character cut short at the start.
+fn latest(recent: &[u8], whole: bool, count: usize) -> String {
+    let mut recent = recent;
+    if !whole {
+        let continuing = recent
+            .iter()
+            .take(3)
+            .take_while(|byte| **byte & 0xC0 == 0x80)
+            .count();
+        recent = &recent[continuing..];
+        if let Some(end) = recent.iter().position(|byte| *byte == b'\n') {
+            recent = &recent[end + 1..];
+        }
+    }
+    let text = String::from_utf8_lossy(recent);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.rsplit('\r').next().unwrap_or(line)
+        })
+        .collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
 #[cfg(unix)]
@@ -306,3 +421,6 @@ fn same_name(name: &OsStr, other: &str) -> bool {
         name == other
     }
 }
+
+#[cfg(test)]
+mod tests;

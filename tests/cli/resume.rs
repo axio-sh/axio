@@ -447,3 +447,23 @@ fn continuing_interactively_needs_a_terminal() {
     refused(&super::axio(&["--continue", "now"]), 2, "--help");
     refused(&super::axio(&["--session"]), 2, "needs a session id");
 }
+
+#[test]
+fn batch_edit_applies_three_replacements_in_one_call() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one two three");
+    workspace.put("batch.json",&json!({"replies":[
+ [{"tool_call":{"id":"read","name":"read_file","arguments":{"path":"notes.txt"}}}],
+ [{"tool_call":{"id":"batch","name":"edit_file","arguments":{"path":"notes.txt","edits":[
+ {"old_text":"one","new_text":"two"},{"old_text":"two","new_text":"three"},{"old_text":"three","new_text":"one"}
+ ]}}}],
+ [{"text":"Done."}]
+ ]}).to_string());
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("batch.json")),
+        &["--json", "--allow", "edit_file", "Rotate"],
+    );
+    assert!(statuses(&output).contains(&("batch".into(), "done".into())));
+    assert_eq!(workspace.get("work/notes.txt"), "two three one");
+}

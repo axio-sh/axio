@@ -44,6 +44,9 @@ endpoint may use plain HTTP, connects only to loopback addresses and
 never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
 endpoint's key. Without `key_variable` it sends no key. A project's
 settings can choose one of these models but cannot define an endpoint.
+Give a model its context window with `"context_windows": {"coder":
+32768}` in its endpoint, so Axio can show how full the context is and
+compact it before it overflows.
 
 ### Reasoning level
 
@@ -61,8 +64,11 @@ and a notice says so.
 
 Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Axio asks before changing files or running commands,
-showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
-stops the turn, and Ctrl+D or Ctrl+C twice exits. Type `/` for the
+showing each edit as a diff and each command it would run. A running
+command shows its latest lines and how long it has run. Esc stops a
+running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
+finished call, such as a command's whole output, and Ctrl+D or Ctrl+C
+twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read. `/model` picks the model for the session from a searchable list
@@ -106,7 +112,8 @@ install's data. To move to a newer commit, run `git fetch` and
 
 `axio ask "Fix the failing test"` runs one task without a terminal. The
 prompt can also be the first line of stdin. Answer text goes to stdout
-and diagnostics to stderr. By default, reads inside the working
+and diagnostics to stderr, including a line for each call, such as
+`Ran cargo test · done in 4.2 s`, unless `--json` is given. By default, reads inside the working
 directory run and every other call needs approval, which a headless run
 cannot give, so it refuses them. Rules widen or narrow that:
 
@@ -132,6 +139,15 @@ checked; your provider's bill is authoritative. A model without bundled
 prices, such as one at your own endpoint, shows `cost unknown`, never
 `$0`.
 
+The line ends with how much of the model's context window the
+conversation fills, from the latest reply's count, such as `context
+529 of 2,000 tokens (26%)`. An estimate starts with `~` and says
+`estimated`, and a model whose window Axio does not know shows
+`window unknown`. With `--json` the result's `context` carries the same
+value. When a provider refuses a request as too long for the model
+before replying, Axio compacts the conversation once, says so, and
+sends the request again; if it is still too long, the turn ends.
+
 ## Sessions
 
 Every run is recorded as a session in Axio's data folder. `--continue`
@@ -151,7 +167,8 @@ apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model
 and reasoning level and add ask and deny rules, never allow rules or
 endpoints. Your own settings can also set `compaction.thresholds`, the
-context use in tokens at which a model's turns compact on their own.
+context use in tokens at which a model's turns compact on their own,
+which wins over the threshold a model's window gives.
 `AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
 files, from the repository root to the working directory, and a short

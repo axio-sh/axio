@@ -39,7 +39,7 @@ use super::{
 };
 use crate::Cancel;
 
-mod matcher;
+pub(crate) mod matcher;
 
 use matcher::{Line, Matcher, Scan};
 

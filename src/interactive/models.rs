@@ -54,8 +54,6 @@ pub(super) fn rows(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for endpoint in endpoints {
-        let mut details = vec!["endpoint".to_owned()];
-        details.extend(endpoint.reasoning.as_deref().map(reasoning));
         let note = if endpoint.local {
             Some("local".to_owned())
         } else {
@@ -66,6 +64,11 @@ pub(super) fn rows(
                 .map(|variable| format!("needs {variable}"))
         };
         for id in &endpoint.models {
+            let mut details = vec!["endpoint".to_owned()];
+            if let Some(window) = endpoint.window(id) {
+                details.push(format!("{} window", tokens(window)));
+            }
+            details.extend(endpoint.reasoning.as_deref().map(reasoning));
             rows.push(Row {
                 spec: format!("{}:{id}", endpoint.name),
                 id: id.clone(),

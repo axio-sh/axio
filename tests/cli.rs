@@ -10,6 +10,8 @@ use serde_json::Value;
 
 #[path = "cli/compaction.rs"]
 mod compaction;
+#[path = "cli/context_use.rs"]
+mod context_use;
 #[path = "cli/controls.rs"]
 mod controls;
 #[path = "cli/endpoints.rs"]
@@ -21,6 +23,10 @@ mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/outputs.rs"]
+mod outputs;
+#[path = "cli/overflow.rs"]
+mod overflow;
 #[path = "cli/reasoning.rs"]
 mod reasoning;
 #[path = "cli/resume.rs"]
@@ -433,7 +439,70 @@ fn ask_runs_a_task_that_its_rules_allow() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(workspace.get("work/notes.txt"), "a final\n");
     assert_eq!(text(&output.stdout), "Reading notes.txt.\nDone.\n");
+    // Each call is reported on stderr as the interactive session words it.
+    let report = text(&output.stderr);
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 4, "{report}");
+    assert_eq!(
+        lines[..3],
+        [
+            "Read notes.txt",
+            "Edited notes.txt +1 −1",
+            "Running echo checked"
+        ]
+    );
+    assert!(
+        lines[3].starts_with("Ran echo checked · done in "),
+        "{report}"
+    );
+    assert!(lines[3].ends_with(" s"), "{report}");
+
+    // The event stream is unchanged and stderr stays quiet.
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &[
+            "--json",
+            "--allow",
+            "edit_file",
+            "--allow=shell:echo *",
+            "Finish the notes",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+}
+
+#[test]
+fn ask_reports_a_failed_call_with_the_end_of_its_output() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "fail.json",
+        r#"{"replies": [
+            [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "missing.txt"}}}],
+            [{"tool_call": {"id": "shell-1", "name": "shell", "arguments": {"command": "exit 3"}}}],
+            [{"text": "Done.\n"}]
+        ]}"#,
+    );
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("fail.json")),
+        &["--allow=shell:exit *", "Check"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Done.\n");
+    let report = text(&output.stderr);
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 5, "{report}");
+    assert_eq!(lines[0], "Could not read missing.txt", "{report}");
+    assert!(lines[1].starts_with("  ") && lines[1].len() > 2, "{report}");
+    assert_eq!(lines[2], "Running exit 3", "{report}");
+    assert!(
+        lines[3].starts_with("Ran exit 3 · failed after "),
+        "{report}"
+    );
+    assert!(lines[4].starts_with("  Exit code 3 after "), "{report}");
 }
 
 #[test]
@@ -450,17 +519,19 @@ fn ask_refuses_actions_outside_the_rules_and_says_why() {
     assert_eq!(text(&output.stdout), "Reading notes.txt.\nDone.\n");
     let error = text(&output.stderr);
     let lines: Vec<&str> = error.lines().collect();
-    assert_eq!(lines.len(), 2, "{error}");
+    // The read runs and is reported; each refusal has its own line only.
+    assert_eq!(lines.len(), 3, "{error}");
+    assert_eq!(lines[0], "Read notes.txt", "{error}");
     assert!(
-        lines[0].starts_with("Refused edit_file (edit-1): "),
+        lines[1].starts_with("Refused edit_file (edit-1): "),
         "{error}"
     );
     assert!(
-        lines[0].contains("changing files needs approval"),
+        lines[1].contains("changing files needs approval"),
         "{error}"
     );
-    assert!(lines[1].starts_with("Refused shell (shell-1): "), "{error}");
-    assert!(lines[1].contains("cannot ask"), "{error}");
+    assert!(lines[2].starts_with("Refused shell (shell-1): "), "{error}");
+    assert!(lines[2].contains("cannot ask"), "{error}");
 
     let output = ask(
         &workspace,
@@ -1136,7 +1207,9 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
     // The bundled catalogue has no price for the fixture's model.
     assert_eq!(
         text(&output.stderr),
-        "1,250 tokens in (730 cached) · 101 out · cost unknown\n"
+        "Read notes.txt\nEdited notes.txt +1 −1\n\
+         1,250 tokens in (730 cached) · 101 out · cost unknown · context 529 tokens (window \
+         unknown)\n"
     );
     for step in 0..3 {
         let (head, body) = request_parts(&server.request());
@@ -1176,12 +1249,16 @@ fn ask_edits_a_file_through_the_responses_provider_under_its_rules() {
     assert_eq!(workspace.get("work/notes.txt"), "one\n");
     let error = text(&output.stderr);
     let lines: Vec<&str> = error.lines().collect();
-    assert_eq!(lines.len(), 2, "{error}");
+    assert_eq!(lines.len(), 3, "{error}");
+    assert_eq!(lines[0], "Read notes.txt", "{error}");
     assert!(
-        lines[0].starts_with("Refused edit_file (call_edit): "),
+        lines[1].starts_with("Refused edit_file (call_edit): "),
         "{error}"
     );
-    assert!(lines[1].ends_with(" · cost unknown"), "{error}");
+    assert!(
+        lines[2].ends_with(" · cost unknown · context 529 tokens (window unknown)"),
+        "{error}"
+    );
 }
 
 #[test]

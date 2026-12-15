@@ -1,7 +1,9 @@
 //! Capture tests: what the door keeps of a child's output.
 
+use std::sync::{Arc, Mutex};
+
 use super::capture::Capture;
-use super::{Limits, Output};
+use super::{Keep, Kept, Limits, Output};
 
 fn captured(limits: Limits, pieces: &[&[u8]]) -> Output {
     let mut capture = Capture::new(limits);
@@ -78,4 +80,129 @@ fn a_cut_never_splits_a_character() {
     assert_eq!(output.head(), "é".as_bytes());
     assert_eq!(output.tail(), "éé".as_bytes());
     assert_eq!(output.omitted_bytes(), 200 - 6);
+}
+
+#[test]
+fn the_latest_output_is_kept_across_the_start_and_the_end() {
+    let limits = Limits {
+        bytes: 8,
+        lines: 100,
+    };
+    let mut capture = Capture::new(limits);
+    let mut recent = Vec::new();
+    capture.push(b"ab");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (2, &b"ab"[..]));
+    capture.push(b"cdefgh");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (8, &b"fgh"[..]));
+    capture.push(b"0123456789");
+    capture.recent(6, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (18, &b"6789"[..]));
+}
+
+/// A keeper that records what it is given.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<u8>>>);
+
+impl Recorder {
+    fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Keep for Recorder {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+    }
+
+    fn finish(self: Box<Self>) -> Kept {
+        Kept::Saved {
+            handle: "recorded".into(),
+            bytes: self.bytes().len() as u64,
+            complete: true,
+        }
+    }
+}
+
+#[test]
+fn output_within_the_limits_is_never_kept() {
+    let recorder = Recorder::default();
+    let limits = Limits {
+        bytes: 64,
+        lines: 10,
+    };
+    let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+    capture.push(b"short\n");
+    assert!(!capture.output().is_cut());
+    assert!(capture.take_keep().is_none());
+    assert!(recorder.bytes().is_empty());
+}
+
+#[test]
+fn cut_output_is_kept_whole_while_memory_stays_bounded() {
+    let recorder = Recorder::default();
+    let limits = Limits {
+        bytes: 1024,
+        lines: usize::MAX,
+    };
+    let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+    let chunk: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+    let mut written = Vec::new();
+    for _ in 0..256 {
+        capture.push(&chunk);
+        written.extend_from_slice(&chunk);
+        // The keeper takes the output as it arrives, so memory holds only
+        // the two ends and at most one early stretch.
+        assert!(capture.retained() <= 2 * limits.bytes + chunk.len());
+    }
+    assert!(capture.output().is_cut());
+    let keep = capture.take_keep().expect("a keeper for cut output");
+    assert_eq!(recorder.bytes(), written);
+    // Output after the keeper is taken, as after a cancellation, is not
+    // kept.
+    capture.push(b"later");
+    assert_eq!(recorder.bytes(), written);
+    assert!(matches!(keep.finish(), Kept::Saved { bytes, .. } if bytes == written.len() as u64));
+}
+
+#[test]
+fn output_cut_by_the_line_cap_alone_is_kept_too() {
+    let recorder = Recorder::default();
+    let limits = Limits {
+        bytes: 1000,
+        lines: 4,
+    };
+    let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+    let lines: Vec<u8> = (1..=10)
+        .flat_map(|n| format!("{n}\n").into_bytes())
+        .collect();
+    capture.push(&lines);
+    assert!(recorder.bytes().is_empty(), "nothing is written early");
+    assert!(capture.take_keep().is_some());
+    assert_eq!(recorder.bytes(), lines);
+}
+
+#[test]
+fn saved_regression_cancelled_capture_freezes_inline_and_kept_bytes_together() {
+    for prefix in [&b"abc"[..], &b"abcdefghi"[..]] {
+        let recorder = Recorder::default();
+        let limits = Limits {
+            bytes: 8,
+            lines: 10,
+        };
+        let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+        capture.push(prefix);
+        let handoff = super::Handoff::new(capture);
+        let (output, keeper) = handoff.cancelled_output();
+        handoff.capture.lock().unwrap().push(b"drained later");
+        assert_eq!(output.is_cut(), keeper.is_some());
+        if let Some(keeper) = keeper {
+            keeper.finish();
+            assert_eq!(recorder.bytes(), prefix);
+        } else {
+            assert_eq!(output.head(), prefix);
+            assert!(recorder.bytes().is_empty());
+        }
+    }
 }

@@ -33,6 +33,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   that changed since is refused as stale. A name that was not selected
   is not read
   ([#75](https://github.com/axio-sh/axio/pull/75)).
+- `edit_file` can apply several replacements to one file in a single
+  approval and write. Set `replace_all` on a replacement to change every
+  occurrence. The model receives counts and the first changed line,
+  while the approval still shows the diff
+  ([#72](https://github.com/axio-sh/axio/pull/72)).
+
 - `axio` with no arguments opens an interactive session: an inline
   transcript, a multi-line prompt editor, approvals that show an edit's
   diff, Esc to stop a running command, Ctrl+C to stop the turn, and
@@ -68,6 +74,16 @@ names, such as `AXIO_DIR`, may change before the first release.
   ask rule keeps the matching files unread. Regular
   expressions use `regex-lite`, which adds about 50 KB
   ([#65](https://github.com/axio-sh/axio/pull/65)).
+- A shell result whose output is too long to return whole still shows
+  its start and end, and now names a handle such as `out-1` for the
+  whole output, which the session saves. `read_output` reads it back
+  by line range or lists the lines that match a pattern, in the same
+  run, after `--continue` or `--session` and on every branch. It runs
+  without approval, and `read_output` rules can ask for or deny it.
+  Saved output is private to you, beside the session's log, and is
+  capped at 128 MiB per command and 1 GiB per session; a cancelled
+  command keeps what it printed
+  ([#73](https://github.com/axio-sh/axio/pull/73)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),
@@ -196,6 +212,30 @@ names, such as `AXIO_DIR`, may change before the first release.
   other settings but rewriting the formatting. Use `/model ID` to
   switch directly or `axio --model ID` to choose at launch
   ([#70](https://github.com/axio-sh/axio/pull/70)).
+- If the provider rejects a request as too long before returning
+  output, Axio tries to compact older work and resend the request
+  once per turn. It keeps completed tool results. If there is no
+  older work to summarise or the retry still overflows, the turn
+  stops. Compaction events now name the trigger, and
+  `step.retrying` reports `context_length`
+  ([#71](https://github.com/axio-sh/axio/pull/71)).
+- The usage line shows how much context the latest reply used, such
+  as `context 529 of 2,000 tokens (26%)`. It marks estimates and
+  unknown windows. `axio ask --json` includes `context` in turn
+  `step.usage` events and the result. Set `context_windows` for
+  models at a configured endpoint to show their sizes in `/model`
+  and enable automatic compaction. Explicit `compaction.thresholds`
+  still take precedence ([#71](https://github.com/axio-sh/axio/pull/71)).
+- A running command shows its latest five lines below its row and how
+  long it has run, such as `Running cargo test · 12 s`, and folds the
+  lines away when it succeeds. Searches count their seconds too.
+  Ctrl+O lists the session's finished call rows, newest first, and
+  Enter shows the chosen row's details: the command or file, any diff
+  it applied and the result the model received. Without `--json`,
+  `axio ask` reports each call on stderr in the same words, such as
+  `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
+  of a failed command's output below it. JSON events are unchanged
+  ([#74](https://github.com/axio-sh/axio/pull/74)).
 
 ### Removed
 

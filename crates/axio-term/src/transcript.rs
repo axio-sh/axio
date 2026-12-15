@@ -146,6 +146,21 @@ impl Transcript {
         }
     }
 
+    /// Replaces what running tool output shows so far, such as with a
+    /// command's latest lines. What is appended afterwards starts afresh.
+    /// Returns false, changing nothing, for any other block or one that
+    /// has finished.
+    pub fn replace(&mut self, id: BlockId, text: &str) -> bool {
+        match self.get(id) {
+            Some(block) if block.outcome.is_none() && block.kind == Kind::Output => {
+                block.sanitizer = Sanitizer::new();
+                block.body = sanitize(text);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Replaces the sentence of a running activity or tool result, such
     /// as with its past tense before it finishes. Line breaks become
     /// spaces. Returns false for any other block or one that has finished.
@@ -319,6 +334,24 @@ mod tests {
         assert_eq!(blocks[0].2, "pasted text");
         assert_eq!(blocks[1].1, "Ran <U+202E>make");
         assert_eq!(blocks[2].2, "split end\n");
+    }
+
+    #[test]
+    fn running_output_can_be_replaced_until_it_finishes() {
+        let mut transcript = Transcript::new();
+        let text = transcript.text();
+        let tool = transcript.output("Running make");
+        assert!(transcript.append(tool, "partial \x1b]0;"));
+        assert!(transcript.replace(tool, "line 4\nline 5\x1b[2J\r\n"));
+        assert_eq!(bodies(&transcript)[1].2, "line 4\nline 5\n");
+        // What follows a replacement starts afresh.
+        assert!(transcript.append(tool, "line 6"));
+        assert_eq!(bodies(&transcript)[1].2, "line 4\nline 5\nline 6");
+        assert!(transcript.replace(tool, ""));
+        assert!(transcript.finish(tool, Outcome::Done));
+        assert_eq!(bodies(&transcript)[1].2, "");
+        assert!(!transcript.replace(tool, "late"), "finished output stays");
+        assert!(!transcript.replace(text, "text"), "only tool output");
     }
 
     #[test]

@@ -457,6 +457,8 @@ mod environment;
 mod find;
 #[path = "interactive/mentions.rs"]
 mod mentions;
+#[path = "interactive/outputs.rs"]
+mod outputs;
 #[path = "interactive/permissions.rs"]
 mod permissions;
 #[path = "interactive/resume.rs"]
@@ -585,12 +587,9 @@ fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
         .iter()
         .find(|record| record["body"]["call_id"] == "edit-1" && record["body"]["status"] == "done")
         .expect("the edit's result");
-    assert!(
-        result["body"]["output"]
-            .as_str()
-            .unwrap()
-            .contains("+a final"),
-        "{result}"
+    assert_eq!(
+        result["body"]["output"],
+        "Edited notes.txt: +1 -1, first changed line 1."
     );
 }
 
@@ -757,6 +756,57 @@ fn escape_stops_a_running_command_and_the_turn_goes_on() {
             .starts_with("Stopped by the user"),
         "{result}"
     );
+}
+
+#[test]
+fn a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/live.sh",
+        "i=1\nwhile [ $i -le 8 ]; do echo line-$i; i=$((i+1)); done\n\
+         while [ ! -f go ]; do sleep 0.05; done\necho finished\n",
+    );
+    workspace.put(
+        "live.json",
+        r#"{"replies": [
+            [{"tool_call": {"id": "live", "name": "shell", "arguments": {"command": "sh live.sh"}}}],
+            [{"text": "All done.\n"}]
+        ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("live.json")));
+    session.type_until(b"Go\r", "Run sh live.sh");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    // While it runs, the command shows its last five lines and its time.
+    session.until("the latest lines", |contents| {
+        contents.contains("line-4") && contents.contains("line-8")
+    });
+    assert!(
+        !session.contents().contains("line-3"),
+        "{}",
+        session.contents()
+    );
+    session.shows("Running sh live.sh · 1 s");
+    workspace.put("work/go", "");
+    session.shows("All done.");
+    session.shows("Ran sh live.sh · done in ");
+    // A command that succeeds folds its output away.
+    assert!(
+        !session.contents().contains("line-8"),
+        "{}",
+        session.contents()
+    );
+
+    // Ctrl+O lists the activity rows, and Enter shows one's details.
+    session.type_until(b"\x0f", "Enter shows its details");
+    session.send(b"\r");
+    session.until("the details", |contents| {
+        contents.contains("$ sh live.sh")
+            && contents.contains("line-1")
+            && contents.contains("finished")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }
 
 const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
@@ -1017,6 +1067,81 @@ fn compaction_keeps_prompts_and_answers_and_the_next_request_carries_it() {
             .unwrap()
             .contains("## Ledger")
     );
+}
+
+#[test]
+fn an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/notes.txt",
+        &format!("one\n{}", "filler line\n".repeat(200)),
+    );
+    let overflow = || {
+        Reply::status(
+            400,
+            "application/json",
+            r#"{"error":{"message":"synthetic","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+        )
+    };
+    let server = Server::start(vec![
+        Reply::stream(READ),
+        overflow(),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    // A model without a window: only the overflow compacts.
+    let vars = [
+        (MODEL, "unpriced-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.shows("Compacted 3 items automatically · ~");
+    session.idle();
+    // The latest reply's 520 in and 9 out, not the turn's sum, and no
+    // share of a window the model does not have.
+    shows_wrapped(&mut session, "context 529 tokens (window unknown)");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.push(request_parts(&server.request()).1.to_string());
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+    assert!(requests[1].contains("filler line"));
+    assert!(requests[3].contains("Summary of earlier work in this session."));
+    assert!(!requests[3].contains("filler line"));
+}
+
+#[test]
+fn the_turn_line_shows_context_use_against_the_window() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![Reply::stream(READ), Reply::stream(ANSWER)]);
+    let url = server.url();
+    let models = super::usage::catalogue();
+    let vars = [
+        (MODEL, "fixture-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"Change one to two\r", "notes.txt now says two.");
+    session.idle();
+    shows_wrapped(&mut session, "· context 529 of 2,000 tokens (26%)");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..2 {
+        server.request();
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
 }
 
 #[test]
@@ -1456,4 +1581,50 @@ fn reasoning_waits_for_the_turn_to_end() {
     session.type_until(b"\x03", "Ask Axio");
     session.send(b"\x04");
     assert!(session.exit().success());
+}
+
+#[test]
+fn switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation() {
+    let workspace = Workspace::new();
+    // This count would trigger compaction on the new model. Its actual
+    // conversation is short, so the new estimate should fit easily.
+    let first = std::str::from_utf8(TEXT)
+        .unwrap()
+        .replace("\"input_tokens\":12", "\"input_tokens\":6000")
+        .replace("\"total_tokens\":18", "\"total_tokens\":6006");
+    let chat = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
+    let server = Server::start(vec![Reply::stream(first.as_bytes()), Reply::stream(chat)]);
+    super::compaction::user_settings(
+        &workspace,
+        json!({"endpoints":{"lab":{
+            "base_url": server.base(), "local": true, "models": ["local-text"],
+            "context_windows": {"local-text": 7000}
+        }}}),
+    );
+    let mut session = Session::responses(&workspace, &server, &["--model", "small-window-model"]);
+    session.type_until(b"First question\r", "Hello, world.");
+    session.idle();
+    shows_wrapped(&mut session, "context 6,006 of 8,000 tokens (75%)");
+    server.request();
+    server.closed();
+    session.send(b"/model\r");
+    session.shows("Choose a model");
+    session.shows("lab:local-text");
+    session.shows("endpoint · 7K window");
+    session.send(b"local-text\r");
+    session.shows("Model: lab:local-text");
+    session.send(b"Second question\r");
+    session.until("the second reply", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    shows_wrapped(&mut session, "context 18 of 7,000 tokens (0%)");
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "local-text");
+    let history = body["messages"].to_string();
+    assert!(history.contains("First question") && history.contains("Second question"));
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
 }

@@ -103,10 +103,10 @@ const GIT_TIMEOUT: Duration = Duration::from_millis(500);
 const ENVIRONMENT_HEADING: &str = "# Environment\nAxio recorded this when the session started. \
                                    It is not updated during the session.\n";
 /// What may run without asking, in a session someone can answer.
-const PERMISSIONS: &str = "by default, reads inside the working directory run and every other \
+const PERMISSIONS: &str = "by default, reads inside the working directory and reads of saved session output run and every other \
                            call needs the user's approval. The user's rules can change that.";
 /// The same in a headless run, which refuses what needs approval.
-const HEADLESS_PERMISSIONS: &str = "by default, reads inside the working directory run. Every \
+const HEADLESS_PERMISSIONS: &str = "by default, reads inside the working directory and reads of saved session output run. Every \
                                     other call needs approval, which this run cannot ask for, \
                                     so it is refused. The user's rules can change that.";
 
@@ -531,7 +531,7 @@ mod tests {
              - Shell: bash\n\
              - Date: 2026-12-15\n\
              - Model: example-model from openai\n\
-             - Permissions: by default, reads inside the working directory run and every \
+             - Permissions: by default, reads inside the working directory and reads of saved session output run and every \
              other call needs the user's approval. The user's rules can change that.\n\
              - Git: repository at .., on branch main.\n\
              - Working tree: 1 staged, 2 modified, 1 untracked.\n\

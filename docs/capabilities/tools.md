@@ -14,7 +14,7 @@ the target architecture.
 | TOOL-003 | Image normalisation for models |  | 08 | Planned |
 | TOOL-004 | List directory contents |  | 13 | Deferred |
 | TOOL-005 | Write whole files | ✓ | 04 | Partially implemented |
-| TOOL-006 | Exact text replacement edit | ✓ | 04 | Partially implemented |
+| TOOL-006 | Exact text replacement edit | ✓ | 04 | Implemented |
 | TOOL-007 | Tolerant edit matching |  | 13 | Planned |
 | TOOL-008 | Line-ending and byte-order mark preservation | ✓ | 04 | Implemented |
 | TOOL-009 | Edit results with diffs | ✓ | 04 | Partially implemented |
@@ -22,7 +22,7 @@ the target architecture.
 | TOOL-011 | File search by glob | ✓ | 04 | Implemented |
 | TOOL-012 | Search file contents | ✓ | 04 | Implemented |
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
-| TOOL-014 | Shell command execution | ✓ | 04 | Partially implemented |
+| TOOL-014 | Shell command execution | ✓ | 04 | Implemented |
 | TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Implemented |
 | TOOL-016 | Background and long-running processes | ✓ | 07 | Planned |
 | TOOL-017 | Notices for silent long commands |  | 13 | Planned |
@@ -184,7 +184,8 @@ the target architecture.
 - **Need.** Most edits change a few lines, and the model must be able to
   change exactly those lines.
 - **Behaviour.** An edit carries one or more replacements. Each old text
-  must match exactly once and must not overlap another. All apply
+  must match exactly once unless it requests all occurrences with
+  `replace_all`. Matches must not overlap. All apply
   together or none do. On a miss, the result gives the closest current
   text and its line numbers.
 - **Scope.** Exact matching is the baseline edit format. Not included:
@@ -193,17 +194,19 @@ the target architecture.
 - **Acceptance.**
   1. Three non-overlapping unique replacements apply in one atomic
      write.
-  2. If any replacement has zero or several matches, the file is
+  2. If a replacement misses or has several matches without
+     `replace_all`, the file is
      unchanged and the result names that replacement and the reason.
   3. A miss returns the closest current text with its line range.
   4. Overlapping replacements are refused before the file is read for
      writing.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statements 2 and 3
-  hold for the `edit_file` tool, which carries one replacement per call.
-  Several replacements in one edit, and so statements 1 and 4, are not
-  built. Evidence: `crates/axio-runtime/src/files/tests.rs`
-  `an_exact_unique_edit_applies_and_reports_a_diff`,
+- **Stage.** 04 · **Status.** Implemented. Evidence in
+  `tests/cli/resume.rs` covers
+  `batch_edit_applies_three_replacements_in_one_call`. See also
+  `crates/axio-runtime/src/files/tests.rs` for
+  `batch_edit_matches_original_bytes_and_previews_one_atomic_change`,
+  `batch_edit_refuses_overlap_misses_ambiguity_and_omissions_before_writing`,
   `a_missing_old_text_fails_with_the_closest_current_text` and
   `several_matches_fail_and_name_their_lines` · **Docs.**
   [Tools](../target-architecture.md#tools)
@@ -271,9 +274,9 @@ the target architecture.
   3. A binary target shows size and content hash instead of a diff.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
-  hold for the results of `edit_file` and `write_file`, which show one
-  hunk around the changed lines and at most 80 changed lines. They also
-  hold for the interactive approval, which shows the proposed diff as
+  hold for previews. The result of `edit_file` gives counts and the first
+  changed line. A whole-file replacement also gives one hunk with at
+  most 80 changed lines. Interactive approval shows the proposed diff as
   numbered rows with its `+N −M` counts before anything is written, and
   applies the edit only if the file still gives the same diff when the
   user approves it. A binary file is refused instead of shown by size and
@@ -500,19 +503,24 @@ the target architecture.
   4. The command starts in the session's working directory.
 - **Verification.** Unit test; scripted provider fixture; hosted
   benchmark
-- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 4
-  hold, statement 3 holds in a test on each CI platform, and statement 2
-  holds without the handle. The tool in `crates/axio-runtime/src/shell`
-  runs through `Turn::run_steps` and returns the exit code, signal,
-  timeout or cancellation, the elapsed time and the output's head and
-  tail with a hint on what was cut. Its full output is not kept.
-  `axio ask` offers the tool behind its approval rules (`tests/cli.rs`
+- **Stage.** 04 · **Status.** Implemented: statements 1, 2 and 4
+  hold, and statement 3 holds in a test on each CI platform. The tool in
+  `crates/axio-runtime/src/shell` runs through `Turn::run_steps` and
+  returns the exit code, signal, timeout or cancellation, the elapsed
+  time and the output's head and tail with a hint on what was cut. When
+  the host gives it the session's saved output, as both hosts do, a cut
+  result names a handle to the whole output, which `read_output` reads
+  by line range or searches (RUN-018). The saved copy is a file of the
+  session, not yet a content-addressed blob (SES-005). `axio ask`
+  offers the tool behind its approval rules (`tests/cli.rs`
   `ask_runs_a_task_that_its_rules_allow`). Evidence:
   `crates/axio-runtime/tests/children/shell.rs`
   `a_turn_sees_the_exit_status_duration_and_output`,
   `commands_start_in_the_session_directory`,
-  `long_output_keeps_its_start_and_end_with_a_hint` and
-  `shell_overhead_stays_within_budget` ·
+  `long_output_keeps_its_start_and_end_with_a_hint`,
+  `cut_output_is_saved_whole_behind_a_handle` and
+  `shell_overhead_stays_within_budget`; `tests/cli/outputs.rs`
+  `cut_output_is_read_back_by_range_and_search_and_after_a_resume` ·
   **Docs.** [Targets for the agent](../performance.md#targets-for-the-agent),
   [Process door and shell tool](../architecture.md#process-door-and-shell-tool)
 

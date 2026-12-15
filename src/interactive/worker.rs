@@ -19,6 +19,7 @@ use axio_core::{
 use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Files, Preview, Seen};
+use axio_runtime::outputs::Outputs;
 use axio_runtime::provider::Retry;
 use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
@@ -29,7 +30,7 @@ use axio_runtime::{Cancel, Runtime};
 use super::Message;
 use super::permissions::Approved;
 use super::wording::{self, Call, Shade};
-use crate::compaction::{self, Automatic, Progress, Uncompacted};
+use crate::compaction::{self, Automatic, Hooks, Progress, Trigger, Uncompacted};
 use crate::provider::Provider;
 use crate::{ask, context, reasoning};
 
@@ -121,12 +122,16 @@ pub(super) enum Update {
     Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
-    /// A call ended, or was refused or declined, with text below its row.
+    /// A running command's latest lines, which replace those shown.
+    Progress { key: u64, lines: String },
+    /// A call ended, or was refused or declined, with text below its row
+    /// and the details its row opens to.
     Finished {
         key: u64,
         title: String,
         failed: bool,
         body: String,
+        details: String,
     },
     /// A call waits for the user.
     Approval(Approval),
@@ -257,6 +262,8 @@ pub(super) struct Tools {
     pub(super) approved: Arc<Approved>,
     pub(super) files: Files,
     pub(super) shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    pub(super) outputs: Outputs,
     pub(super) running: Arc<Running>,
     pub(super) out: Sender<Message>,
     /// The key of the latest call's row.
@@ -267,7 +274,11 @@ impl Worker {
     /// Runs jobs until the interface closes the channel, then stops the
     /// runtime's commands and commits the session.
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
-        let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
+        let declared = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         for job in jobs {
             let (outcome, failure, usage) = match job {
                 Job::Prompt {
@@ -474,17 +485,19 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(
+                automatic.step(
                     request,
                     stream,
                     provider,
                     &writer,
-                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
-                    &mut |retry| retrying(&out, &name, retry),
+                    &mut Hooks {
+                        progress: &mut |progress| {
+                            compacting(&out, progress, &mut replies, &problem);
+                        },
+                        retry: &mut |retry| retrying(&out, &name, retry),
+                        summary_retry: &mut |retry| retrying(&out, &name, retry),
+                    },
                 )?;
-                provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
-                    retrying(&out, &name, retry)
-                })?;
                 let reply = provider.spent(usage::TURN);
                 automatic.replied(request.items, reply.as_ref());
                 if let Some(reply) = reply {
@@ -525,6 +538,10 @@ impl Worker {
         // The next turn continues from what the log holds, with what the
         // turn compacted.
         *context = Some(automatic.tokens(&result.items));
+        // The script has no model, so no context to fill.
+        let used = (provider.model().is_some())
+            .then(|| automatic.context(&result.items, provider.window()));
+        let overflow = automatic.failure().map(str::to_owned);
         let synced = match automatic.into_compacted() {
             Some((history, synced)) => {
                 branch.history = history;
@@ -546,10 +563,12 @@ impl Worker {
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
+            (None, Err(Stop::Provider)) if overflow.is_some() => overflow,
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
         spent.merge(&replies);
-        (result.outcome, failure, crate::usage::line(&replies, spent))
+        let line = crate::usage::line(&replies, spent, used.as_ref());
+        (result.outcome, failure, line)
     }
 
     /// Goes back to just before the prompt at `index` of the active branch.
@@ -656,12 +675,21 @@ fn compacting(
 ) {
     let update = match progress {
         Progress::Started {
-            tokens, threshold, ..
-        } => Update::Compacting(format!(
-            "Compacting automatically: ~{} tokens, over the threshold of {}",
-            context::grouped(tokens),
-            context::grouped(threshold)
-        )),
+            tokens,
+            threshold,
+            trigger,
+            ..
+        } => Update::Compacting(match (trigger, threshold) {
+            (Trigger::Threshold, Some(threshold)) => format!(
+                "Compacting automatically: ~{} tokens, over the threshold of {}",
+                context::grouped(tokens),
+                context::grouped(threshold)
+            ),
+            _ => format!(
+                "Compacting automatically: the request was too long for the model at ~{} tokens",
+                context::grouped(tokens)
+            ),
+        }),
         Progress::Ended(report) => {
             if let Some(used) = &report.used {
                 replies.add(used);
@@ -714,12 +742,13 @@ impl Tools {
         let _ = self.out.send(Message::Worker(update));
     }
 
-    fn finish(&self, key: u64, title: String, failed: bool, body: String) {
+    fn finish(&self, key: u64, title: String, failed: bool, body: String, details: String) {
         self.send(Update::Finished {
             key,
             title,
             failed,
             body,
+            details,
         });
     }
 
@@ -742,7 +771,8 @@ impl Tools {
                 Ok(verdict) => verdict,
                 // The path is unusable; the tool would fail the same way.
                 Err(failure) => {
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -750,7 +780,8 @@ impl Tools {
             if verdict.decision == Decision::Deny {
                 let (_, model) = ask::refusal(&call.id, &call.name, &verdict);
                 let title = format!("Refused: {} · {}", wording::action(&call), verdict.reason);
-                self.finish(key, title, false, String::new());
+                let details = wording::details(&call, &model, None);
+                self.finish(key, title, false, String::new(), details);
                 batch.refuse(index, model)?;
                 continue;
             }
@@ -760,7 +791,8 @@ impl Tools {
                 Some(Ok(preview)) => Some(preview),
                 Some(Err(failure)) => {
                     let failure = failure.to_string();
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -771,7 +803,8 @@ impl Tools {
                     Answer::Yes => {}
                     Answer::No => {
                         let title = format!("Declined: {}", wording::action(&call));
-                        self.finish(key, title, false, String::new());
+                        let details = wording::details(&call, DECLINED, None);
+                        self.finish(key, title, false, String::new(), details);
                         batch.refuse(index, DECLINED.into())?;
                         continue;
                     }
@@ -784,18 +817,21 @@ impl Tools {
                 if let Some(shown) = &preview
                     && self.files.preview(&call.name, &call.arguments) != Some(Ok(shown.clone()))
                 {
-                    self.finish(key, wording::withdrawn(&call), true, String::new());
                     let message = format!(
                         "{} changed after the user was shown this change, so nothing was \
                          written. Read it again before changing it.",
                         call.path()
                     );
+                    let details = wording::details(&call, &message, None);
+                    self.finish(key, wording::withdrawn(&call), true, String::new(), details);
                     batch.report(index, Err(message))?;
                     continue;
                 }
             }
             if call.is_shell() {
                 self.command(batch, index, key, &call, runtime)?;
+            } else if call.is_saved_output() {
+                self.saved(batch, index, key, &call)?;
             } else {
                 self.file(batch, index, key, &call, preview.as_ref(), session)?;
             }
@@ -878,12 +914,20 @@ impl Tools {
             Ok(registration) => registration,
             Err(stop) => {
                 let title = wording::ran(call, started.elapsed(), false, true);
-                self.finish(key, title, false, String::new());
+                self.finish(key, title, false, String::new(), String::new());
                 return Err(stop);
             }
         };
         self.running.begin(cancel.clone());
-        let result = self.shell.run(runtime, &call.arguments, &cancel);
+        let mut show = |lines: &str| {
+            self.send(Update::Progress {
+                key,
+                lines: lines.to_owned(),
+            });
+        };
+        let result = self
+            .shell
+            .run_watched(runtime, &call.arguments, &cancel, &mut show);
         let by_user = self.running.end();
         drop(registration);
         let elapsed = started.elapsed();
@@ -895,11 +939,43 @@ impl Tools {
                 wording::tail(text, RESULT_TAIL),
             ),
         };
-        self.finish(key, title, result.is_err() && !stopped, body);
+        let failed = result.is_err() && !stopped;
         let result = match result {
             Err(text) if stopped && by_user => Err(format!("Stopped by the user. {text}")),
             result => result,
         };
+        let (Ok(text) | Err(text)) = &result;
+        self.finish(key, title, failed, body, wording::details(call, text, None));
+        batch.report(index, result)
+    }
+
+    /// Reads saved output. Stopping the turn stops a search of it.
+    fn saved(
+        &self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+    ) -> Result<(), Stop> {
+        let cancel = Cancel::new();
+        let registration = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        })?;
+        let result = self.outputs.call(&call.arguments, &cancel);
+        drop(registration);
+        let (Ok(text) | Err(text)) = &result;
+        let details = wording::details(call, text, None);
+        match &result {
+            Ok(_) => self.finish(
+                key,
+                wording::done(call, None),
+                false,
+                String::new(),
+                details,
+            ),
+            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone(), details),
+        }
         batch.report(index, result)
     }
 
@@ -944,9 +1020,9 @@ impl Tools {
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
-        let mut stopped = false;
-        match &result {
+        let (title, failed, body, result) = match result {
             Ok(done) => {
+                let mut stopped = false;
                 let title = match &done.found {
                     Some(found) => {
                         stopped = by_user && found.stopped == Some(Stopped::Cancelled);
@@ -957,14 +1033,19 @@ impl Tools {
                 let body = preview
                     .map(|preview| fold(&preview.diff))
                     .unwrap_or_default();
-                self.finish(key, title, false, body);
+                let output = match stopped {
+                    true => format!("Stopped by the user.\n{}", done.output),
+                    false => done.output,
+                };
+                (title, false, body, Ok(output))
             }
-            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
-        }
-        let result = result.map(|done| match stopped {
-            true => format!("Stopped by the user.\n{}", done.output),
-            false => done.output,
-        });
+            Err(failure) => (wording::failed(call), true, failure.clone(), Err(failure)),
+        };
+        let (Ok(text) | Err(text)) = &result;
+        let diff = preview
+            .filter(|_| !failed)
+            .map(|preview| preview.diff.as_str());
+        self.finish(key, title, failed, body, wording::details(call, text, diff));
         batch.report(index, result)
     }
 }

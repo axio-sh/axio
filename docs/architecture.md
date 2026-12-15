@@ -375,8 +375,21 @@ describes.
   such as `invalid_request_error`, `not_found_error` or
   `request_too_large` in any of the three formats, is an invalid
   request. A `rate_limit_exceeded` error event before any output item is
-  a rate limit. The message text is never read, and nothing reported holds the
-  body or the key.
+  a rate limit. A request too long for the model is known from the
+  status and structured fields first: the code `context_length_exceeded`,
+  or a local server's type `exceed_context_size_error`, at any 4xx or
+  5xx status. Only a 400 or 413 with no structured code and at most a
+  generic type, `invalid_request_error` or `BadRequestError`, is judged
+  by its message, and then only as too long for the model: when it says
+  `prompt is too long`, `context length`, `context window` or `context
+  size`, in any case. The error may sit under `error` or, as some
+  compatible servers send it, at the top of the body. The message is
+  read for nothing else, and nothing reported holds it, the body or the
+  key. A `response.failed` event or error event whose code is
+  `context_length_exceeded`, before any output item, is a too-long
+  request the stream reported, `Failure::ContextLength`.
+  `Failure::is_context_length` covers both, and the
+  [hosts](#instructions-and-compaction) recover from either.
 - **Retries.** A transient failure before any of the reply reached Core
   sends the same request again: status 408, a 429 that is not a used-up
   quota, 503 and 529, a server or gateway error with status 500, 502 or
@@ -400,8 +413,9 @@ describes.
   certainly not sent. When the attempts or the window run out, the turn
   fails with the last failure, and `failure` adds how many attempts were
   made. Nothing is sent again once any part of the reply has reached
-  Core, nor after an authentication, quota, context-length or other
-  4xx failure, a 5xx that blames the request, or any other 5xx, such as
+  Core, nor after an authentication, quota or other 4xx failure, a
+  request the stream reported as too long, which the hosts compact
+  before sending once more, a 5xx that blames the request, or any other 5xx, such as
   501. A failed attempt reports no usage and Core sees
   only the attempt that succeeded, so the session log and the usage
   totals count the step once, and a retry never runs a tool again.
@@ -422,6 +436,10 @@ the format's own 500, a gateway's 502 page and an empty 504, then a
 reply; four overloads that end the turn with the count; a bad request,
 a refused key, a used-up quota, a too-long conversation, a 500 that
 blames the request, a 501 and a hint past the cap, each sent once; a failure after output began;
+a too-long request known in each format from its message alone, from
+its code, from a local server's type and from the stream before any
+output, never from a message when a structured field says more, and
+one the stream reported after output began, which is a failure;
 a limit the stream reported first; a connection dropped after the
 request and one refused before it; and stopping during a 30-second
 wait. The [planner's tests](../crates/axio-runtime/src/provider/retry/tests.rs)
@@ -464,8 +482,9 @@ cancellation and failure handling.
   `billing_error` is a used-up quota, 529 an overload. An
   `overloaded_error` or `rate_limit_error` event before any content
   block is an overload or rate limit the stream reported. The API
-  reports a too-long conversation only in message text, which is never
-  read, so it counts as an invalid request.
+  reports a too-long conversation only in its message, a 400
+  `invalid_request_error` that says `prompt is too long`, so that
+  message is read, as above, and nothing else in it.
 
 The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
 replay the Messages fixtures from the same loopback server: the file
@@ -507,7 +526,11 @@ cancellation and failure handling.
   elsewhere. Some servers send a numeric `code`; the error's `type`
   classifies it then. An error chunk before any delta whose code is
   429, 503 or 529, or names a rate limit or an overload, is one the
-  stream reported.
+  stream reported. One whose code or type is `context_length_exceeded`
+  or `exceed_context_size_error` is a too-long request the stream
+  reported. A server that puts the error at the top of the body, with
+  a numeric `code` and a generic type, is judged by its message, as
+  above.
 
 The [tests](../crates/axio-runtime/src/provider/tests/chat.rs) replay
 the Chat fixtures from the loopback server: a keyless file task across
@@ -587,6 +610,16 @@ left over absorbs the error of the measure and the step that crosses
 the threshold, so the summary request, which is no larger than the
 conversation it replaces, fits too. A model without a context window,
 or with no room left, has no threshold.
+
+An endpoint's model has no registry entry, so its window is the one
+the user gives it in the endpoint's `context_windows`
+([below](#settings-and-trust)), or unknown. The endpoint's server
+decides how long a reply may be, so the room for one is a quarter of
+the window, at most 32,768 tokens, and the threshold is nine tenths of
+what is left: 5,400 for a window of 8,000. `Provider::window` gives the
+window either way, for [context use](#instructions-and-compaction), and
+`Provider::threshold` the threshold, with the user's
+`compaction.thresholds` still first.
 
 **Accounting.** After each step, the host takes the reply's usage from
 its provider as a `Spent`: its purpose, `turn` or `compaction`, the
@@ -706,8 +739,15 @@ first; the [interactive session](#interactive-session) also asks.
   and the offset to continue from. Nothing past the caps is kept, since
   there are no sessions to hold it, and the hint says so. Other files
   are refused with their size, without content.
-- **Edit.** One exact replacement. The old text must occur exactly once,
-  counting overlapping occurrences. A miss returns the closest run of
+- **Edit.** Give `old_text` and `new_text` for one replacement or an
+  `edits` array of 1 to 100 objects with those fields. Each pair may
+  set `replace_all` to true to replace every match. Otherwise its old
+  text must occur exactly once, counting overlapping occurrences.
+  All pairs match the original file. Overlapping matches, more than
+  100,000 matches in total or a standalone omission marker such as
+  `// ... rest of code ...` in the replacement cancel the whole call.
+  Approval covers one preview and the ledger records one atomic write.
+  A miss returns the closest run of
   current lines, scored by shared character pairs, with its line range.
   Old text that does not match as given is tried again with the file's
   line endings, and the new text takes the endings of the text it
@@ -740,7 +780,8 @@ first; the [interactive session](#interactive-session) also asks.
   lists at most `limit` lines or files, 100 by default and 500 at most,
   and 64 KiB, from `offset`, and says how many lines and files matched
   in all and how to see the rest.
-- **Results.** A change returns `+N -M`, the first changed line and one
+- **Results.** An edit returns `+N -M` and the first changed line.
+  The approval preview and whole-file replacement result include one
   unified hunk around the changed lines, with three lines of context and
   at most 80 changed lines. A failure starts with its class, such as
   `not-found`, `several-matches`, `stale`, `unread`, `protected` or
@@ -894,7 +935,9 @@ The runtime's [session store](../crates/axio-runtime/src/session/mod.rs)
 keeps one append-only log per session, `<id>.jsonl`, with a lock file
 `<id>.lock` beside it. `axio ask` and the interactive session record
 every turn, and both can [continue a session](#resuming-and-branching).
-Blobs and the session index are later work.
+Content-addressed blobs and the session index are later work; the
+whole output of a cut command result is [saved](#saved-output) beside
+the log.
 
 **Location.** When `AXIO_DIR` (a working name) is set, sessions live in
 `$AXIO_DIR/sessions`, and a relative value is an error. Otherwise they
@@ -1149,6 +1192,14 @@ error as they arrive into one capture, and enforces a timeout of
 120 seconds unless the caller sets another. The capture keeps the
 first and last half of a byte cap and a line cap, so memory stays
 bounded however much a child writes, and never splits a character.
+`Runtime::watch_process` also shows its caller the latest output while
+the child runs: at most 4 KiB of what the capture kept, and how many
+bytes the child has written, on the caller's own thread and at most
+once an interval, only when the child has written more. The caller
+waits on the handoff with a deadline instead of without one, so how
+often it is told depends on the interval and never on how fast the
+child writes, and a slow caller delays only its next report. What it
+sees changes nothing about the outcome.
 
 - [Unix](../crates/axio-runtime/src/process/unix.rs): the child calls
   `setsid` before it executes, so it and everything it starts share a
@@ -1244,13 +1295,21 @@ elsewhere, and `cmd.exe /d /s /c "…"` from `ComSpec` on Windows. Neither
 reads startup files. Turn cancellation, through the batch's stop token,
 and the host's `Cancel` both stop the command. The result gives the
 exit code, signal, timeout or cancellation, the elapsed time and the
-output, with the number of lines and bytes cut from the middle and how
-to narrow the command. Any exit code but 0 makes a failed result.
+output, with the number of lines and bytes cut from the middle and,
+when the host gives the tool the session's [saved output](#saved-output),
+the handle that reads all of it, or otherwise how to narrow the
+command. Any exit code but 0 makes a failed result.
+`Shell::run_watched` runs a call the same way and shows its host the
+command's latest lines while it runs, at most five and at most every
+200 ms, as a terminal would show them: a carriage return starts its
+line again, invalid UTF-8 is replaced, and a line or character cut off
+at the start of what was kept is left out. They are for people; the
+result the model receives is the same as without them.
 Commands get Axio's environment without its provider credentials
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
 by name, and with `AXIO=1`. The CLI also withholds `AXIO_DEV_KEY` and
-the key variable of every endpoint in the user's settings. The full output is not kept yet. `axio ask`
-offers the tool.
+the key variable of every endpoint in the user's settings. Both hosts
+offer the tool.
 
 The [door tests](../crates/axio-runtime/tests/children/door.rs) build
 process trees from the test binary itself, whose helper records its
@@ -1266,10 +1325,80 @@ down. They also check that a command holds no socket and that the
 watcher, found by the host's command line, exits once the command ends.
 The [shell tests](../crates/axio-runtime/tests/children/shell.rs)
 drive the tool through `Turn::run_steps` with Core's scripted provider.
+A helper of the test binary writes a line every 100 ms: watched through
+the door, its output arrives while it runs, each report at least an
+interval after the one before and within 4 KiB, and through the shell
+tool at most five lines show while the result keeps the whole output.
 Tests that start children run in their own binary: on Unix a child
 holds copies of the parent's open files until it runs its program, and
 a copy of a locked session log would make the session tests see the
 log as locked.
+
+## Saved output
+
+A cut command result keeps its start and end in memory, and the
+[saved output](../crates/axio-runtime/src/outputs/mod.rs) of its
+session keeps all of it, so the model can read the middle without
+running the command again.
+
+- **Capture.** A caller of the process door can hand it a `Keep`, a
+  keeper of the whole output. The capture holds the output's start
+  until the output passes the byte cap, then gives the keeper that start
+  and every later read as it arrives, on the I/O thread. Output that
+  fits the caps is never kept, and output that only the line cap cuts
+  goes to the keeper once the child ends. The caller finishes the copy
+  on its own thread and the outcome says where it went. A cancelled
+  caller finishes it with what was read so far, and later output is not
+  kept. Memory stays within the caps, the held start and a 64 KiB
+  write buffer, however much the child writes.
+- **Storage.** `Store::outputs` names the folder `<id>.outputs` beside
+  the session's log, which is created as the log's folder is, 0700 on
+  Unix with 0600 files, and refused when it is a link or others can
+  change it. Only the holder of the session's lock saves there, so
+  every run and every branch of a session share one sequence of
+  handles: `out-1`, `out-2` and so on. A copy is written to
+  `out-N.partial`, synced, closed and renamed to `out-N` before the
+  result names it, so a handle never names part of a copy; the first
+  save of a run removes partial files a killed run left. A saved file
+  is never changed afterwards. One output saves at most 128 MiB and a
+  session 1 GiB, counting earlier runs; past either the result says
+  how much was kept or why nothing was. A copy that cannot be written
+  leaves nothing behind, and the result says why and how to narrow the
+  command instead. A session's saved output stays as long as its log.
+- **Reading.** The read-only `read_output` tool takes a handle, which
+  must be `out-` and a number, so it can name nothing outside the
+  folder, and a link in the folder is refused. Without a pattern it
+  returns numbered lines from `offset`, at most 2,000 and 64 KiB, with
+  a line over 2,000 bytes shortened, and says where to continue. With a
+  pattern, matched as `search_files` matches by the same
+  [matcher](#content-search), it lists matching lines from `offset` as
+  `N:line`, 100 by default and at most 500, and says where to continue.
+  A search reads the file a line at a time and looks at the first
+  64 KiB of each line, so memory stays bounded, and stopping the turn
+  stops it. A handle the session never saved is `missing`.
+- **Approval.** A call is judged as `Action::SavedOutput`: rules
+  without a pattern decide it, and by default it runs, since the
+  command that saved the output was allowed and the model saw its start
+  and end. A `read_output` rule can ask for or deny it. Command-line flags
+  reject patterns on this rule. In settings, a pattern produces a
+  warning. An ask or deny rule then covers all saved output, and an
+  allow rule with a pattern is ignored. The tool's search pattern
+  selects lines and has no bearing on approval.
+
+The [saved output tests](../crates/axio-runtime/src/outputs/tests.rs)
+save through a keeper and read back by range and search, check the
+bytes saved, handles after a reopen, partial files, both budgets, a
+folder that cannot be written, refused handles, privacy and links. The
+[capture tests](../crates/axio-runtime/src/process/tests.rs) check what
+reaches a keeper and the memory bound, the
+[session tests](../crates/axio-runtime/src/session/tests.rs) read saved
+output after a resume and on a branch, and the
+[shell tests](../crates/axio-runtime/tests/children/shell.rs) save a real
+command's output, a capped copy, a failed save and a cancelled
+command's output. The command tests run it through
+[`axio ask`](../tests/cli/outputs.rs), across `--continue` and under a
+deny rule, and through the
+[interactive session](../tests/cli/interactive/outputs.rs).
 
 ## Inline renderer
 
@@ -1283,7 +1412,9 @@ for console modes on Windows, and on no other Axio package. The
 translates its events into a `Transcript`: the
 user's prompt, assistant text as it streams, activity rows, tool results
 and notices. Text is made terminal-safe as it arrives, so the transcript
-holds nothing untrusted.
+holds nothing untrusted. A running tool result's output can be replaced
+whole, as a command's latest lines are, since it is not committed until
+the result ends.
 
 **Scrollback first.** `Inline::draw` writes finished lines once, in
 transcript order, as logical lines with autowrap on, so the terminal
@@ -1608,10 +1739,12 @@ compare the request's context use with the model's threshold, and
   reasoning, which later turns do not send back, so a count carried to
   the next turn errs high, toward compacting early.
 - **Threshold.** The registry's, [above](#model-registry-and-usage),
-  or the user's `compaction.thresholds` for the model
-  ([below](#settings-and-trust)), which may lower or raise it. A model
-  without a registry entry, such as an endpoint's, compacts on its own
-  only when the user sets a threshold for it. Only the user's file sets
+  or the one an endpoint's model's `context_windows` entry gives, or
+  the user's `compaction.thresholds` for the model
+  ([below](#settings-and-trust)), which may lower or raise either and
+  always wins. A model without a registry entry or a window, such as
+  an endpoint's model by default, compacts before a request only when
+  the user sets a threshold for it. Only the user's file sets
   thresholds, because a low one compacts before every request, which
   costs a summary request each time and loses detail.
 - **Compacting.** The conversation compacts as `/compact` does, with
@@ -1644,6 +1777,46 @@ compare the request's context use with the model's threshold, and
   the log has the request's usage and no checkpoint, and the next turn
   compacts first if it is still over. A compaction the session cannot
   record stops the turn, as any record does.
+- **Overflow.** A request the provider refuses as too long for the
+  model before any of its reply, by status or by the stream
+  ([Responses provider](#responses-provider)), compacts the
+  conversation as above, whatever the threshold and even for a model
+  without one, and is sent once more. Nothing of the refused attempt
+  reached Core: it has no items, no usage and no record, so it is
+  neither sent again nor shown, and no tool runs again. A turn recovers
+  once. A second refusal, in the same request or a later one, ends the
+  turn with the provider's context-length failure, `The conversation is
+  too long for the model (status 400).` So does a refusal with nothing
+  older than the newest work to compact, which sends no summary request,
+  and a compaction that does not happen; then the turn names the
+  refusal, not the summary request's own failure. A refusal after any
+  of the reply reached Core is a failure like any other and is never
+  sent again. Before sending once more the host is told, as for a wait
+  to send a request again, with the reason `context_length`, the
+  refusal's status, or 200 when the stream reported it, attempt 2 of 2
+  and no wait: a `step.retrying` event, a stderr line such as `The
+  request was too long for openai (status 400) · retrying now (attempt
+  2 of 2)`, or the interactive footer. The summary request counts as
+  any compaction's does, and a [live check](#live-checks) counts the
+  refused attempt at its worst case only when the stream reported it
+  with status 200, since a refusal with an error status was not
+  billed.
+- **Context use.** At the end of each turn, and in `axio ask`'s events
+  after each reply, the host reports how much of the model's window the
+  context fills: the measure above, the latest reply's reported input
+  and output rather than the turn's sum, with the window from
+  `Provider::window`. It is estimated, and says so, before any reply,
+  after a reply that reported no usage, and once tool results follow
+  the latest count. The usage line ends with it, such as `830 tokens in
+  (420 cached) · 49 out · ~$0.0016 · context 529 of 2,000 tokens
+  (26%)`, `context ~1,204 of 2,000 tokens (60%, estimated)`, or
+  `context 529 tokens (window unknown)` for a model whose window is
+  unknown, which shows no share. The line shows only after a reply
+  reported usage, so a turn that fails first still says why in one
+  line; the JSON result always carries the value, estimated if need be.
+  The script has no model and reports none. A persistent status line
+  ([TUI-045](capabilities/terminal.md#tui-045--status-line)) waits for
+  later work.
 - **Reporting.** The interactive session shows a row,
   `Compacting automatically: ~7,972 tokens, over the threshold of
   6,300`, that ends as `Compacted 3 items automatically · ~7,972 →
@@ -1651,7 +1824,11 @@ compare the request's context use with the model's threshold, and
   nothing changed, with a line below it when the turn will not compact
   on its own again. `axio ask` writes the same lines to stderr, or with
   `--json` the `compaction.started` and `compaction.completed` events
-  ([below](#event-stream)). A wait to send the summary request again
+  ([below](#event-stream)), whose `trigger` says whether the threshold
+  or an overflow started it. After an overflow the row starts as
+  `Compacting automatically: the request was too long for the model at
+  ~9,120 tokens`, and one that does not happen says the turn stops. A
+  wait to send the summary request again
   shows as a turn's request's does, as the footer's countdown, the
   stderr line or a `step.retrying` event with `purpose` `compaction`
   between those two. The summary request's usage counts toward
@@ -1685,6 +1862,27 @@ again with its stderr line and its `step.retrying` event within the
 compaction's and its usage recorded once, and, on Unix, Ctrl+C during
 the summary request stops the run without a checkpoint, after which
 the continued session compacts before its first request.
+The [overflow tests](../tests/cli/overflow.rs) refuse a request as too
+long in each wire format, by the OpenAI code for Responses and Chat
+Completions and by Anthropic's message for Messages, after a call has
+run: the conversation compacts once, with `trigger` `overflow` and no
+threshold, the request goes once more after a `step.retrying` with
+reason `context_length`, the read runs once, the resent request carries
+the summary and nothing of the refused attempt, and the log has one
+checkpoint and the three replies' usage. A second refusal ends the turn
+with the context-length failure after four requests, as do a refusal
+with nothing to compact, after one, and a summary request that fails,
+after three. A refusal the stream reported after output began is never
+sent again. The [context use tests](../tests/cli/context_use.rs) check
+each reply's own count against `fixture-model`'s window in
+`step.usage` and the result, and the same value at the end of the
+stderr line; an estimate, marked as one, before any reply and after a
+reply that reported no usage, with an unknown window shown as unknown
+and a failure still one line; and an endpoint's window that gives its
+model a threshold of 5,400 and a share, while the user's threshold for
+it still wins. [Pseudo-terminal tests](../tests/cli/interactive.rs)
+recover from a refusal in the interactive session and show context use
+on the turn's line.
 [Environment tests](../crates/axio-runtime/src/environment/tests.rs)
 read `HEAD` in a repository, a linked worktree, a submodule-style
 `gitdir:` file, both object formats and a folder outside Git, and check
@@ -1787,7 +1985,12 @@ Chat Completions, each named by its key in `endpoints`:
 ```json
 {
   "endpoints": {
-    "local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true},
+    "local": {
+      "base_url": "http://127.0.0.1:8080/v1",
+      "models": ["coder"],
+      "local": true,
+      "context_windows": {"coder": 32768}
+    },
     "gateway": {
       "base_url": "https://gateway.example.test/v1",
       "models": ["model-a"],
@@ -1803,7 +2006,11 @@ model ids the endpoint serves. `key_variable` names the environment
 variable that holds the endpoint's key; without it no key is sent.
 `reasoning` lists the [reasoning levels](#reasoning-levels) the
 endpoint accepts as `reasoning_effort`, such as `["low", "medium",
-"high"]`, for all its models; without it none is sent. An
+"high"]`, for all its models; without it none is sent.
+`context_windows` gives models it lists a context window, from 1 to
+100,000,000 tokens, for automatic compaction's
+[threshold](#model-registry-and-usage) and context use; a model
+without one has an unknown window. An
 endpoint must use HTTPS unless `local` is true. A local endpoint may not
 take its key from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or the variable
 of an endpoint that is not local, so a cloud credential never reaches
@@ -1950,8 +2157,8 @@ also wakes every 250 ms to notice a resize, a resume after a stop and
 the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
 lasts the whole session and starts from the log's when it resumes one,
-the shell tool, the runtime and the session
-writer, the standing instructions and the conversation, runs one turn
+the shell tool and the session's [saved output](#saved-output), the
+runtime and the session writer, the standing instructions and the conversation, runs one turn
 or compaction at a time and sends owned updates back: text as it
 streams, call rows, approvals, compactions and the turn's end.
 
@@ -2023,6 +2230,30 @@ written. A decline is recorded as a refused call whose output starts
 with `Declined`. A diff that does not fit beside the editor goes to the
 transcript whole before the approval opens. The project approval
 scope, typed reasons for a decline and the full-screen review are not
+built.
+
+**Running commands.** While a command runs, its row shows its latest
+lines below it, at most five, as the shell tool offers them every
+200 ms at most, and the time it has run once a second has passed, such
+as `Running cargo test · 12 s` or `· 1 min 5 s`. A search's row counts
+its seconds the same way. The interface rewrites a row only when its
+whole seconds change, so the time moves at most once a second. Only
+the latest lines cross from the worker, at most 4 KiB each time, so a
+command's output never piles up in the interface. When the command
+succeeds the lines fold away and the row says `Ran cargo test · done in
+4.2 s`; a failed or stopped command keeps the last five lines of its
+result below the row instead.
+
+**Details.** Ctrl+O, between turns or while one runs, lists the
+session's finished call rows, newest first. Arrows choose, Enter writes
+the chosen row's details to the transcript and Esc closes, keeping the
+draft. The details name the call: a command's full command line, or
+the tool and the file or search. Then come the rows of a diff it
+applied and the result exactly as the model received it, so a folded
+command's whole output, as far as its result kept it, can be read
+again. The interface keeps the latest 32 rows' details, each cut at
+64 KiB, so the list is bounded. An approval that opens closes the list.
+Earlier sessions' rows, a full-screen view and searching it are not
 built.
 
 **Session rules.** A command's approval also offers `Yes for this
@@ -2144,7 +2375,9 @@ pseudo-terminal, with scripted replies, a private workspace and
 `AXIO_DIR` in a temporary folder. They type a prompt and read the
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
-command with Esc and check that its child is gone, and exit with Ctrl+D
+command with Esc and check that its child is gone, watch a command show
+its last five lines and its seconds while it runs and fold them once it
+succeeds, open its details with Ctrl+O and Enter, and exit with Ctrl+D
 and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
 approve a command for the session and check that it runs again in that
 turn and the next without asking, that a chain with a denied command is
@@ -2233,8 +2466,8 @@ one stderr line, such as `gpt-5.1 has no reasoning level xhigh, so it
 uses high, the nearest it has.` Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
-current directory with the three file tools, the shell tool and Core's
-limit of 50 requests. A file that was cut or left out gets one stderr
+current directory with the file tools, the shell tool, `read_output`
+and Core's limit of 50 requests. A file that was cut or left out gets one stderr
 line, such as `Skipped AGENTS.md: it links outside its folder, which an
 instruction file may not.`
 
@@ -2298,9 +2531,10 @@ layer and from `--allow`, `--ask` and `--deny`, each naming a tool and
 an optional pattern, such as `edit_file`, `edit_file:src/**` or
 `"shell:cargo test *"`. Deny wins over ask and ask over allow, whatever
 their order or layer. A
-call no rule matches gets the default: reads inside the workspace run,
-and reads outside it, edits, writes and commands need approval. A
-headless run cannot ask, so it refuses those calls.
+call no rule matches gets the default: reads inside the workspace and
+reads of the session's [saved output](#saved-output) run, and reads
+outside it, edits, writes and commands need approval. A headless run
+cannot ask, so it refuses those calls.
 
 - **Paths.** A file call's path is resolved as the tools resolve it and
   through a final symbolic link, so `..`, absolute paths and links that
@@ -2365,7 +2599,15 @@ headless run cannot ask, so it refuses those calls.
 **Output.** Without `--json`, assistant text streams to stdout as it
 arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
-are not shown. With `--json`, stdout carries only the event stream. In
+are not shown. Each call is reported on stderr in the interactive
+session's words: a command or search when it starts, such as `Running
+cargo test`, and every call when it ends, such as `Read notes.txt`,
+`Edited notes.txt +1 −1` or `Ran cargo test · done in 4.2 s`. A call
+that fails has its message, or a command the last five lines of its
+result, indented below. A refused call has only its refusal line. When
+stdout is a terminal, an answer line still open there ends first, so a
+row never runs into it. With `--json` nothing is added and stderr stays
+as before. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
 stdout ends the run quietly with exit code 1. Text bound for a terminal
 on stdout, and every stderr line, first passes through the interactive
@@ -2447,11 +2689,11 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
-| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
+| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`, or `context_length` when the request was refused as too long and goes once more after a compaction, as attempt 2 of 2 with no wait; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
-| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
-| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
-| `compaction.completed` | `step`, `automatic`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
+| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, `cost`, and `context`, as in the result, after this reply. An automatic compaction's summary request has one too, with `purpose` `compaction` and no `context`, just before its `compaction.completed`. Not written for the script |
+| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold, or after the provider refused the request as too long, and something older than the newest work could go: `step`, `automatic` (true), `trigger`: `threshold` or `overflow`, `tokens`: the context use, and `threshold`, null for a model without one |
+| `compaction.completed` | `step`, `automatic`, `trigger`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
 | `result` | As below |
 
@@ -2484,6 +2726,7 @@ completes.
 | `cost` | This turn's [estimated cost](#model-registry-and-usage): `usd`, a number of US dollars, and `source`, `estimate`. Null for the script and when any reply's cost is unknown: the reply reported no usage or left out a count its price needs, or the model has no prices in the registry, as for an endpoint's model |
 | `session_usage` | As `usage`, over every reply the session has recorded, this turn's included |
 | `session_cost` | As `cost`, over the same replies |
+| `context` | How much of the model's context window the context fills when the turn ends: `tokens`, the latest reply's reported input and output, not the turn's sum, or an estimate; `window`, the model's context window, or null when it is unknown; `percent`, the whole percentage of the window used, rounded down, or null without a window; and `estimated`, true before any reply, after a reply that reported no usage or once tool results follow the latest count. Null for the script |
 | `reasoning` | The [reasoning level](#reasoning-levels): `requested`, the level the flag or setting asked for, or null for the model's own; `level`, the level requests carried, or else the model's default where the registry records it, or null; and `levels`, the levels the model has, empty for a model without any, or null where they are unknown, as for the script |
 
 Events are written as they happen. Once the turn has stopped, its last
@@ -2493,7 +2736,9 @@ line that Ctrl+C cut short is finished, never repeated.
 The [command tests](../tests/cli.rs) run the built executable in a
 private folder per test, with `AXIO_DIR` inside it, against the
 fixtures: a task that reads, edits, runs a command and summarises under
-rules that allow it, the same task refused by the defaults, chained and
+rules that allow it, with each call's row on stderr as text and none
+with `--json`, a failed read and command with the end of their output
+below their rows, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be

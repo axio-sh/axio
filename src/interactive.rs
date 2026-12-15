@@ -7,8 +7,9 @@
 //! answer, the session asks: the approval shows the command, or the diff
 //! of the change, and is answered with keys after a 300 ms guard. Keys
 //! mean what [`Control`] says: Esc stops a command and the turn goes on,
-//! Ctrl+C stops the turn, Ctrl+D or Ctrl+C twice exits and Ctrl+Z
-//! suspends.
+//! Ctrl+C stops the turn, Ctrl+O lists finished calls to open their
+//! details, Ctrl+D or Ctrl+C twice exits and Ctrl+Z suspends. A running
+//! command shows its latest lines and its seconds.
 //!
 //! Three threads share the work. This one owns the terminal and draws.
 //! An input thread reads standard input, so a lone Esc can time out on
@@ -46,7 +47,7 @@
 //! settings. `/new` closes the session as on exit, so it can be resumed,
 //! and starts a new one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,7 +82,7 @@ mod mentions;
 mod models;
 mod permissions;
 mod sessions;
-mod wording;
+pub(crate) mod wording;
 mod worker;
 
 use commands::{Name, Parsed, Spec};
@@ -110,6 +111,10 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Lines of the last answer a resumed session shows.
 const RESUMED_LINES: usize = 12;
 const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hides";
+/// The finished activity rows whose details Ctrl+O can open, newest last.
+const DETAILED_ROWS: usize = 32;
+/// The most of one row's details kept, cut at a character boundary.
+const DETAILS_BYTES: usize = 64 * 1024;
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -242,6 +247,8 @@ impl Pending {
 enum Picker {
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
+    /// Ctrl+O: the picked activity row, newest first.
+    Details(usize),
     Sessions(Sessions),
     Models(models::Picker),
 }
@@ -326,6 +333,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         turn: None,
         text: None,
         rows: HashMap::new(),
+        details: VecDeque::new(),
         compacting: None,
         retrying: None,
         approval: None,
@@ -577,7 +585,9 @@ struct Session {
     /// The assistant text being streamed.
     text: Option<BlockId>,
     /// The rows of running calls, by the worker's key.
-    rows: HashMap<u64, BlockId>,
+    rows: HashMap<u64, LiveRow>,
+    /// Finished activity rows and their details, oldest first.
+    details: VecDeque<(String, String)>,
     /// The row of the compaction under way.
     compacting: Option<BlockId>,
     /// The wait before the provider sends its request again.
@@ -622,6 +632,16 @@ struct Session {
     pending_prompt: Option<String>,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
+}
+
+/// The row of a running call, whose sentence counts the seconds.
+struct LiveRow {
+    id: BlockId,
+    /// The sentence without the time.
+    title: String,
+    started: Instant,
+    /// The whole seconds the row shows.
+    shown: u64,
 }
 
 /// The command menu's state beside a draft that starts with `/`.
@@ -791,6 +811,7 @@ impl Session {
             Command::ClosePicker => self.picker = None,
             Command::PickerKey(key) => self.pick(key),
             Command::MenuKey(key) => self.menu_key(key.code),
+            Command::Details => self.open_details(),
             Command::Redraw => {}
         }
         Ok(false)
@@ -1738,9 +1759,69 @@ impl Session {
         self.transcript.finish(id, Outcome::Done);
     }
 
+    /// Keeps a finished row's details for Ctrl+O, within the bounds.
+    fn keep_details(&mut self, title: &str, mut details: String) {
+        if details.is_empty() {
+            return;
+        }
+        if details.len() > DETAILS_BYTES {
+            let mut end = DETAILS_BYTES;
+            while !details.is_char_boundary(end) {
+                end -= 1;
+            }
+            details.truncate(end);
+            details.push_str("\n… cut at 64 KiB");
+        }
+        if self.details.len() == DETAILED_ROWS {
+            self.details.pop_front();
+        }
+        self.details.push_back((title.to_owned(), details));
+    }
+
+    /// Opens the list of finished activity rows, newest first.
+    fn open_details(&mut self) {
+        if self.picker.is_some() || self.approval.is_some() {
+            return;
+        }
+        if self.details.is_empty() {
+            self.transcript
+                .notice(Notice::Info, "No activity has finished yet.");
+            return;
+        }
+        self.picker = Some(Picker::Details(0));
+        self.control.open_picker();
+    }
+
+    /// Moves through the list of rows, or shows the picked row's details
+    /// in the transcript.
+    fn pick_details(&mut self, row: usize, code: KeyCode) {
+        let count = self.details.len();
+        match code {
+            KeyCode::Up => self.picker = Some(Picker::Details(row.saturating_sub(1))),
+            KeyCode::Down => {
+                self.picker = Some(Picker::Details((row + 1).min(count.saturating_sub(1))));
+            }
+            KeyCode::Enter => {
+                self.picker = None;
+                self.control.close();
+                if let Some((title, details)) = self.details.get(count - 1 - row) {
+                    let id = self.transcript.output(&format!("Details: {title}"));
+                    self.transcript.append(id, details);
+                    self.transcript.finish(id, Outcome::Done);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
+            Some(Picker::Details(row)) => {
+                let row = *row;
+                self.pick_details(row, key.code);
+                return;
+            }
             Some(Picker::Models(picker)) => {
                 let (spec, save) = match picker.key(key) {
                     models::Action::Stay => return,
@@ -1916,6 +1997,8 @@ impl Session {
             }
         };
         files.restore(&branch.seen);
+        let outputs = store.outputs(&session);
+        let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());
         let listing = context::listing(&found);
         if !listing.is_empty() {
@@ -1937,6 +2020,7 @@ impl Session {
                 rules,
                 approved: Arc::clone(&self.approved),
                 shell,
+                outputs,
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),
@@ -1970,19 +2054,34 @@ impl Session {
             }
             Update::Started { key, title } => {
                 let id = self.transcript.output(&title);
-                self.rows.insert(key, id);
+                let row = LiveRow {
+                    id,
+                    title,
+                    started: Instant::now(),
+                    shown: 0,
+                };
+                self.rows.insert(key, row);
                 self.control.set_work(Work::Tool);
+            }
+            Update::Progress { key, lines } => {
+                if let Some(row) = self.rows.get(&key) {
+                    self.transcript.replace(row.id, &lines);
+                }
             }
             Update::Finished {
                 key,
                 title,
                 failed,
                 body,
+                details,
             } => {
+                self.keep_details(&title, details);
                 let id = match self.rows.remove(&key) {
-                    Some(id) => {
-                        self.transcript.set_title(id, &title);
-                        id
+                    Some(row) => {
+                        // The latest lines go; only the result stays.
+                        self.transcript.replace(row.id, "");
+                        self.transcript.set_title(row.id, &title);
+                        row.id
                     }
                     None => self.transcript.output(&title),
                 };
@@ -2094,6 +2193,10 @@ impl Session {
             self.transcript.append(id, &text.join("\n"));
             self.transcript.finish(id, Outcome::Done);
         }
+        // An approval needs the keys, so a list of details gives way.
+        if matches!(self.picker, Some(Picker::Details(_))) {
+            self.picker = None;
+        }
         self.approval = Some(Pending {
             title,
             rows,
@@ -2133,8 +2236,9 @@ impl Session {
         if let Some(id) = self.text.take() {
             self.transcript.finish(id, Outcome::Done);
         }
-        for (_, id) in self.rows.drain() {
-            self.transcript.finish(id, Outcome::Done);
+        for (_, row) in self.rows.drain() {
+            self.transcript.replace(row.id, "");
+            self.transcript.finish(row.id, Outcome::Done);
         }
         if let Some(id) = self.compacting.take() {
             self.transcript.finish(id, Outcome::Failed);
@@ -2227,6 +2331,7 @@ impl Session {
 
     /// Lays out the footer, then draws.
     fn draw(&mut self) -> io::Result<()> {
+        self.count_seconds();
         let size = self.inline.size();
         let cols = usize::from(size.cols);
         let half = self.half();
@@ -2242,6 +2347,20 @@ impl Session {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
             above.extend(sessions.rows(space, std::time::SystemTime::now()));
+        } else if let Some(Picker::Details(picked)) = self.picker {
+            above.push(vec![("Open which activity?".into(), BOLD)]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            let count = self.details.len();
+            for row in start..count.min(start + room) {
+                let (title, _) = &self.details[count - 1 - row];
+                let style = if row == picked { CHOSEN } else { Style::PLAIN };
+                above.push(vec![(format!("  {title}"), style)]);
+            }
+            above.push(vec![(
+                "↑ ↓ choose · Enter shows its details · Esc closes".into(),
+                DIM,
+            )]);
         } else if let Some(Picker::Branch(picked)) = self.picker {
             above.push(vec![("Branch before which prompt?".into(), BOLD)]);
             let room = half.saturating_sub(above.len() + 2).max(1);
@@ -2410,6 +2529,19 @@ impl Session {
             column: cursor.column,
         }));
         self.draw_frame()
+    }
+
+    /// Rewrites each running row whose whole seconds have changed, so
+    /// its time moves at most once a second.
+    fn count_seconds(&mut self) {
+        for row in self.rows.values_mut() {
+            let elapsed = row.started.elapsed();
+            if elapsed.as_secs() != row.shown {
+                row.shown = elapsed.as_secs();
+                let title = wording::running_for(&row.title, elapsed);
+                self.transcript.set_title(row.id, &title);
+            }
+        }
     }
 
     fn draw_frame(&mut self) -> io::Result<()> {

@@ -40,6 +40,7 @@ pub(crate) mod storage;
 mod tests;
 
 use crate::files::Seen;
+use crate::outputs::{Budget, Outputs};
 use crate::reasoning::Level;
 use crate::usage::Spent;
 use format::Entry;
@@ -405,6 +406,17 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The saved tool output of the session `writer` writes, in a private
+    /// folder beside its log, `<id>.outputs`. Only the holder of the
+    /// session's lock saves there, so the session's branches and later
+    /// runs share one sequence of handles.
+    pub fn outputs(&self, writer: &Writer) -> Outputs {
+        Outputs::new(
+            self.dir.join(format!("{}.outputs", writer.id())),
+            Budget::default(),
+        )
     }
 
     fn path(&self, id: &str, extension: &str) -> Result<PathBuf, Error> {
