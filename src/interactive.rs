@@ -2468,7 +2468,13 @@ impl Session {
                 outcome,
                 failure,
                 usage,
-            } => self.ended(outcome, failure, usage),
+                details,
+            } => {
+                if details.is_some() {
+                    self.usage_details = details;
+                }
+                self.ended(outcome, failure, usage);
+            }
             Update::Closed {
                 lingering,
                 failure,

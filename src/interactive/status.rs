@@ -72,12 +72,19 @@ impl Session {
 
     pub(super) fn show_usage(&mut self) {
         let id = self.transcript.output("Usage");
-        self.transcript.append(
-            id,
-            self.usage_details
-                .as_deref()
-                .unwrap_or("No usage reported in this session yet."),
-        );
+        let resumed;
+        let text = if let Some(details) = &self.usage_details {
+            details.as_str()
+        } else if let super::Backend::Ready(model) | super::Backend::Closing { next: model, .. } =
+            &self.backend
+            && let super::Log::Continue { spent, .. } = &model.log
+        {
+            resumed = crate::usage::details(None, spent, None);
+            &resumed
+        } else {
+            "No usage reported in this session yet."
+        };
+        self.transcript.append(id, text);
         self.transcript.finish(id, axio_term::Outcome::Done);
     }
 

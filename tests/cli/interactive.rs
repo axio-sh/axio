@@ -1133,6 +1133,18 @@ fn an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows(
     // The latest reply's 520 in and 9 out, not the turn's sum, and
     // neither the unknown cost nor the unknown window: `/usage` says so.
     shows_wrapped(&mut session, "out · context 529 tokens");
+    assert!(!session.contents().contains("window unknown"));
+    session.type_until(b"/usage\r", "Usage");
+    session.idle();
+    let screen = session.contents();
+    assert!(
+        screen.contains("Turn:") && screen.contains("Session:"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Context: 529 tokens (window unknown)"),
+        "{screen}"
+    );
     session.send(b"\x04");
     assert!(session.exit().success());
     let mut requests = Vec::new();
@@ -1165,6 +1177,13 @@ fn the_turn_line_shows_context_use_against_the_window() {
     shows_wrapped(&mut session, "· context 529 of 2,000 tokens (26%)");
     session.send(b"\x04");
     assert!(session.exit().success());
+    let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
+    resumed.type_until(b"/usage\r", "Usage");
+    resumed.idle();
+    let totals = resumed.contents();
+    assert!(totals.contains("Session: 830 tokens in"), "{totals}");
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
     for _ in 0..2 {
         server.request();
         server.closed();
