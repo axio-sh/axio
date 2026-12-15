@@ -105,7 +105,7 @@ fn a_declined_read_sends_nothing() {
     let server = Server::start(Vec::new());
     let mut session = Session::responses(&workspace, &server, &[]);
     session.type_until(b"@notes/a.txt", "Enter sends");
-    session.send(b"\r");
+    session.send(b"\rfollow-up\rstill typing");
     session.shows("Read notes/a.txt");
     // Keys in the guard after a prompt opens go to the draft.
     std::thread::sleep(AFTER_GUARD);
@@ -115,6 +115,9 @@ fn a_declined_read_sends_nothing() {
         "Declined reading notes/a.txt. Nothing was sent.",
     );
     session.shows("› @notes/a.txt");
+    session.shows("follow-up");
+    session.shows("still typing");
+    assert!(!session.contents().contains("queued  follow-up"));
     session.type_until(b"\x03", "Ask Axio");
     session.send(b"\x04");
     assert!(session.exit().success());
@@ -156,4 +159,40 @@ fn an_attached_file_is_stale_after_it_changes() {
     assert_eq!(workspace.get("work/notes/a.txt"), "rewritten\n");
     let output = recorded_output(&session_log(&workspace), "edit-1");
     assert!(output.starts_with("stale: "), "{output}");
+}
+
+#[test]
+fn branching_after_resume_reattaches_the_current_file_once() {
+    let workspace = Workspace::new();
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    workspace.put("work/a.txt", "original-body\n");
+    let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let mut first = Session::responses(&workspace, &server, &[]);
+    first.type_until(b"look at @a.txt\r", "Hello, world.");
+    first.idle();
+    first.send(b"\x04");
+    assert!(first.exit().success());
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body.to_string().matches("original-body").count(), 1);
+    server.closed();
+
+    workspace.put("work/a.txt", "replacement-body\n");
+    let mut session = Session::responses(&workspace, &server, &["--continue"]);
+    session.shows("Resumed session");
+    let restored = session.contents();
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.send(b"\r");
+    session.until("the new answer", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    let (_, next) = request_parts(&server.request());
+    let sent = next.to_string();
+    assert!(!sent.contains("original-body"), "{sent}");
+    assert_eq!(sent.matches("replacement-body").count(), 1, "{sent}");
+    assert!(!restored.contains("original-body"), "{restored}");
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
 }

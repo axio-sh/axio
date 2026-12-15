@@ -94,6 +94,7 @@ fn only_an_exact_path_or_a_line_range_is_attached() {
     // `@src` is the file `src`, not a prefix of something else.
     assert_eq!(specs("@src", &index)[0].path, "src");
     assert!(specs("@notes/a", &index).is_empty());
+    assert_eq!(specs("@src @src @src:1-2 @src:1-2", &index).len(), 2);
     assert!(has_token("look @notes/a"));
     assert!(!has_token("mail me@example.test"));
 }

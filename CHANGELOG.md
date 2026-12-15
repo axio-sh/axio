@@ -47,7 +47,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   `@path:10-40` reads that file or line range, so an edit of a file
   that changed since is refused as stale. A name that was not selected
   is not read
-  ([#75](https://github.com/axio-sh/axio/pull/75)).
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 - `edit_file` can apply several replacements to one file in a single
   approval and write. Set `replace_all` on a replacement to change every
   occurrence. The model receives counts and the first changed line,
@@ -259,7 +259,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   they copy intact. Session logs, `axio ask` and JSON keep the model's
   text as written. An applied diff over 20 lines shows its first hunk,
   at most 20 rows, and says that Ctrl+O shows the whole diff
-  ([#77](https://github.com/axio-sh/axio/pull/77)).
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 
 ### Removed
 

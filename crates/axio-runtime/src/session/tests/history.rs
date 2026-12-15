@@ -95,7 +95,18 @@ fn history_rebuilds_each_turn_of_the_log() {
     assert_eq!(branch.history.marks(), [1, 2, 4, 5, 7, 8]);
     assert_eq!(
         branch.prompts,
-        [Point { seq: 1, parent: 0 }, Point { seq: 7, parent: 6 }]
+        [
+            Point {
+                seq: 1,
+                parent: 0,
+                draft_bytes: 3
+            },
+            Point {
+                seq: 7,
+                parent: 6,
+                draft_bytes: 3
+            }
+        ]
     );
     assert_eq!(branch.ending, Ending::Stopped(Stop::Cancelled));
     assert_eq!(branch.uncertain().count(), 0);

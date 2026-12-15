@@ -735,7 +735,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   Statement 3 holds
   (`a_range_reads_those_lines_and_a_changed_file_is_stale`;
   `tests/cli/interactive/mentions.rs`
-  `a_typed_range_sends_those_lines_and_not_other_files`). The same read
+  `a_typed_range_sends_those_lines_and_not_other_files` and
+  `branching_after_resume_reattaches_the_current_file_once`). The same read
   guards a later edit
   (`an_unchanged_file_can_be_edited_after_it_was_attached`;
   `an_attached_file_is_stale_after_it_changes`). Statement 1 is the

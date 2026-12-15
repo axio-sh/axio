@@ -494,9 +494,11 @@ fn prompt_texts(branch: &Branch) -> Vec<String> {
         .entries()
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Prompt(text) => Some(text.clone()),
+            Entry::Prompt(text) => Some(text),
             _ => None,
         })
+        .zip(&branch.prompts)
+        .map(|(text, point)| text[..point.draft_bytes].to_owned())
         .collect()
 }
 
@@ -519,7 +521,8 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
     if let Some(index) = last
         && let Entry::Prompt(prompt) = &entries[index]
     {
-        transcript.prompt(prompt);
+        let point = branch.prompts.last().expect("a prompt has a branch point");
+        transcript.prompt(&prompt[..point.draft_bytes]);
         // Compaction keeps the final answer, so it is still here.
         let answer = entries[index + 1..]
             .iter()
@@ -2329,8 +2332,6 @@ impl Session {
         self.control.open_prompt(Instant::now());
     }
 
-    /// Ends the turn's rows and shows what its replies used and cost, and
-    /// how it stopped.
     /// Puts a prompt back when its files could not be attached, or when the
     /// user stopped before it was sent. It was not recorded.
     fn refused(&mut self, prompt: String, message: Option<String>) {
@@ -2340,13 +2341,28 @@ impl Session {
         if self.approval.take().is_some() {
             self.control.close();
         }
-        self.control.editor_mut().set_text(&prompt);
+        self.restore_drafts(prompt);
         match message {
             Some(message) => self.transcript.notice(Notice::Failure, &message),
             None => self.transcript.notice(Notice::Info, "Stopped."),
         };
     }
 
+    fn restore_drafts(&mut self, mut text: String) {
+        for queued in self.queued.drain(..) {
+            text.push('\n');
+            text.push_str(&queued);
+        }
+        let draft = self.control.editor().text();
+        if !draft.is_empty() {
+            text.push('\n');
+            text.push_str(&draft);
+        }
+        self.control.editor_mut().set_text(&text);
+    }
+
+    /// Ends the turn's rows and shows what its replies used and cost, and
+    /// how it stopped.
     fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
         if let Some(text) = self.pending_prompt.take() {
             self.prompts.push(text);
@@ -2383,12 +2399,7 @@ impl Session {
             self.submit(queued.join("\n\n"));
         } else {
             // A stopped turn sends nothing more: the drafts come back.
-            let mut text = queued.join("\n");
-            let draft = self.control.editor().text();
-            if !draft.is_empty() {
-                text = format!("{text}\n{draft}");
-            }
-            self.control.editor_mut().set_text(&text);
+            self.restore_drafts(queued.join("\n"));
         }
     }
 
