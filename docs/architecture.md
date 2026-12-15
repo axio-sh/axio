@@ -996,7 +996,7 @@ this order:
 | Kind | Body |
 | --- | --- |
 | `session` | Only at `seq` 0: `format` (an integer), `id`, `created` (milliseconds since the Unix epoch), `workspace` and, for a session that recorded one, `environment`: the [environment section](#instructions-and-compaction) its requests send |
-| `prompt` | `text`: the user's prompt for a turn |
+| `prompt` | The typed `text`, optional `model` (provider and id), model-facing `attachments` suffix and file `reads` |
 | `instructions` | `files`: each instruction file the session found, in prompt order, then those left out, with `path` (its name as shown to the user), `source` (`personal` or `project`), `state` (`loaded`, `truncated`, or why it was left out: `link`, `total`, `text` or `unreadable`), `bytes` sent to the model and, for a file that was read, its `size` |
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
 | `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status`, `output` and, for a file call, `seen` |
@@ -1823,6 +1823,14 @@ in that host, and a Git summary. `axio ask` says that calls needing
 approval are refused, and the interactive session that the user is
 asked. No environment variable's value is in it, and no folder is
 listed.
+
+The first prompt on a branch records the qualified model. When it
+changes, the next prompt records the new choice and an update note
+before any attached files. The original environment stays unchanged.
+A continued branch without model metadata gets a note on its first
+model-backed prompt. Replaying the suffix keeps notes out of the draft
+and avoids adding them again when the same model continues. Summary
+requests keep their own instructions.
 
 - **Git without running it.** The repository is the nearest folder, from
   the working directory up, with a `.git` entry. The branch, or the

@@ -51,7 +51,7 @@ Compaction content and the model's view of history are shared with
 | SES-039 | Provider-native compaction |  | 13 | Deferred |
 | SES-040 | Compaction progress |  | 07 | Partially implemented |
 | SES-041 | Append-only context edits |  | 08 | Planned |
-| SES-042 | Prompt and tools recorded in the session |  | 06 | Planned |
+| SES-042 | Prompt and tools recorded in the session |  | 06 | Partially implemented |
 | SES-043 | Stable provider session identity |  | 08 | Planned |
 | SES-044 | Readable transcript export |  | 06 | Partially implemented |
 | SES-045 | Raw export and import |  | 13 | Planned |
@@ -989,7 +989,11 @@ Compaction content and the model's view of history are shared with
      that was sent.
   2. A mid-session tool change is recorded as one record.
 - **Verification.** Scripted provider fixture.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 06 · **Status.** Partially implemented. The first prompt
+  and changes record the qualified model. The prompt suffix records the
+  exact change note for replay. See
+  `a_model_change_belongs_to_the_prompt_on_its_branch`. Replay of all
+  system instructions and tool declarations remains planned. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## SES-043 · Stable provider session identity
 

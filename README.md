@@ -145,8 +145,10 @@ any other install:
 alias axio-eval='AXIO_DIR="$HOME/.local/share/axio-eval" /path/to/axio-eval/target/release/axio'
 ```
 
-Nothing here installs `axio`, changes your `PATH` or reads an earlier
-install's data. To move to a newer commit, run `git fetch` and
+Use `axio-eval` in place of `axio` in every example and resume command.
+The binary cannot see the shell alias. Recreate it in each new shell.
+The evaluation build leaves your installed executables and `PATH` alone.
+To move to a newer commit, run `git fetch` and
 `git switch --detach origin/main` in the evaluation checkout, then
 `just build` again.
 
@@ -200,7 +202,8 @@ sends the request again; if it is still too long, the turn ends.
 
 ## Sessions
 
-Every run is recorded as a session in Axio's data folder. `--continue`
+Sessions live in Axio's data folder. If you set `AXIO_DIR`, use the same
+value when resuming. `--continue`
 continues the latest session in the current folder, `--session ID`
 continues a session by its id, a unique start of it or its log path,
 and `--new-session ID` starts one with an unused id. Each works with

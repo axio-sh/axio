@@ -148,7 +148,8 @@ impl SelectionError {
     fn message(self) -> String {
         match self {
             Self::MissingKey(provider, variable) => format!(
-                "{variable} is not set to a usable API key. Run axio auth set {provider} in your shell."
+                "{variable} is not set to a usable API key. Run {} auth set {provider} in your shell.",
+                crate::launcher::name()
             ),
             Self::Other(message) => message,
         }

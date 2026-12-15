@@ -113,17 +113,34 @@ def smoke(archive, target, sha, built):
         (root / ".axio" / "sessions" / "old.jsonl").write_bytes(b"previous session")
         before = snapshot(old)
         data = root / "data"
+        other = root / "other data"
+        profiles = {data: "openai:trial", other: "openai:other"}
+        originals = {}
+        for folder, model in profiles.items():
+            folder.mkdir()
+            path = folder / "user-settings.json"
+            originals[path] = json.dumps({"model": model}).encode()
+            path.write_bytes(originals[path])
+        # Ship builds use native credential stores. Keep config offline and
+        # ask on the scripted provider, selected before any credential lookup.
         env = {k: v for k, v in os.environ.items()
                if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC"}}
-        env.update(HOME=str(root), USERPROFILE=str(root), AXIO_DIR=str(data),
+        env.update(HOME=str(root), USERPROFILE=str(root),
                    AXIO_HOME=str(root / "old-home"), TMP=str(root), TEMP=str(root),
                    TMPDIR=str(root), PATH=os.pathsep.join([str(commands), os.defpath]),
                    AXIO_DEV_SCRIPT=str(ROOT / "tests/fixtures/ask/answer.json"))
 
-        def run(executable, *args):
-            return subprocess.run([executable, *args], cwd=work, env=env, check=True,
+        def run(executable, *args, profile=data):
+            return subprocess.run([executable, *args], cwd=work, check=True,
+                                  env=dict(env, AXIO_DIR=str(profile)),
                                   timeout=30, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, encoding="utf-8").stdout
+
+        def check_settings(executable, profile):
+            setting = json.loads(run(executable, "config", "get", "model", "--json",
+                                     profile=profile))
+            if setting.get("layer") != "user" or setting.get("value") != profiles[profile]:
+                raise ValueError("wrong user settings for AXIO_DIR")
 
         if run(binary, "--version").strip() != f"axio {VERSION} ({sha})":
             raise ValueError("wrong version or revision")
@@ -144,6 +161,10 @@ def smoke(archive, target, sha, built):
 
         alpha = commands / ("axio-alpha" + binary.suffix)
         binary.rename(alpha)
+        if "Usage: axio-alpha " not in run(alpha, "--help"):
+            raise ValueError("wrong launcher help for renamed candidate")
+        check_settings(alpha, other)
+        check_settings(alpha, data)
         resume(alpha, "again")
         alpha.unlink()
 
@@ -155,6 +176,12 @@ def smoke(archive, target, sha, built):
         if run(recovered, "--version").strip() != f"axio {VERSION} ({sha})":
             raise ValueError("wrong recovered version or revision")
         resume(recovered, "recovered")
+        check_settings(recovered, data)
+        if any(not path.is_file() or path.read_bytes() != content
+               for path, content in originals.items()):
+            raise ValueError("user settings changed during rehearsal")
+        if set(other.iterdir()) != {other / "user-settings.json"}:
+            raise ValueError("unexpected data beside the other profile's user settings")
         if snapshot(old) != before:
             raise ValueError("existing commands or data changed")
         records = map(json.loads, log.read_text(encoding="utf-8").splitlines())

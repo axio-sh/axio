@@ -208,10 +208,10 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let mut words: Vec<String> = Vec::new();
     for arg in args {
         match arg.to_str() {
-            Some("-h" | "--help") => return crate::print(crate::help::CONFIG),
+            Some("-h" | "--help") => return crate::print_help(crate::help::CONFIG),
             Some("--json") => json = true,
             Some(word) if !word.starts_with('-') => words.push(word.to_owned()),
-            _ => return report(2, UNSUPPORTED),
+            _ => return report(2, &crate::launcher::hint(UNSUPPORTED)),
         }
     }
     let key = match words.as_slice() {
@@ -224,11 +224,14 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                     .unwrap_or_default();
                 return report(
                     2,
-                    &format!("No setting has that name.{hint} Run axio config to list them."),
+                    &format!(
+                        "No setting has that name.{hint} Run {} config to list them.",
+                        crate::launcher::name()
+                    ),
                 );
             }
         },
-        _ => return report(2, UNSUPPORTED),
+        _ => return report(2, &crate::launcher::hint(UNSUPPORTED)),
     };
     let places = match Places::from_env() {
         Ok(places) => places,

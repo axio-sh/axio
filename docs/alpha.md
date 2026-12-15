@@ -20,10 +20,21 @@ tag or publish. A private candidate is separate from a public release.
    and checks the version, full revision, help and a scripted offline
    task with isolated settings. It then moves that executable to
    `axio-alpha` (with `.exe` on Windows) beside synthetic `axio` and
-   `ax` files in the temporary home. A second process runs
-   `ask --continue` in the same project. The check removes the renamed
-   binary, verifies the original archive again and extracts a fresh copy.
+   `ax` files in the temporary home. Help must show `axio-alpha`.
+   Help, setup and recovery commands follow the launcher name for
+   `axio-alpha`, `axio-beta` and `axio-dev`. Other names use `axio`.
+   The product name in `--version` and the settings paths stay the same.
+   The renamed binary runs `config get model --json` with two different
+   `AXIO_DIR` folders. Each must return the model in that folder's
+   `user-settings.json` with the user layer as its source. A separate
+   process runs `ask --continue` with the original project and data folder.
+   The check removes the renamed binary, verifies the original archive
+   again and extracts a fresh copy.
    That copy must report the same revision and continue the same session.
+   It must still report the original model setting. Both settings files
+   must remain byte-identical, and the second folder must contain only
+   its settings file. This checks settings
+   selection without saving keys or testing the native credential store.
    All three prompts must appear in order in one log under `AXIO_DIR`.
    Each continuation must preserve all previous log bytes. It
    checks that the synthetic command files and legacy fixtures in

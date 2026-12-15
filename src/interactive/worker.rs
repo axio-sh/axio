@@ -482,7 +482,7 @@ impl Worker {
     /// asked; it is recorded on the session once the prompt is.
     fn turn(
         &mut self,
-        prompt: String,
+        mut prompt: String,
         draft_bytes: usize,
         attached: Vec<Attached>,
         turn: Turn,
@@ -509,8 +509,14 @@ impl Worker {
         }
         let parent = self.session.head();
         let reads: Vec<_> = attached.into_iter().map(|read| read.seen).collect();
-        let (draft, attachments) = prompt.split_at(draft_bytes);
-        let seq = match self.session.prompt_with_reads(draft, attachments, &reads) {
+        let seq = match context::record_prompt(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch,
+            &mut prompt,
+            draft_bytes,
+            &reads,
+        ) {
             Ok(seq) => seq,
             Err(error) => {
                 let stop = turn.reject();

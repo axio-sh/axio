@@ -449,7 +449,8 @@ Use shared definitions for help, completion, settings validation and
 the [public references](public-docs.md). Expose effective configuration,
 paths, precedence and overrides without revealing credentials. Check
 provider metadata, limits and pricing against the selected transport.
-Verify model changes in the next request. Keep absent metadata explicit.
+Both hosts record a model change with the next prompt and replay it
+on that branch. Keep absent metadata explicit.
 
 Plan status, usage, exit, configuration, permission mode, copy and export
 commands alongside bounded workspace history, reverse search, external

@@ -60,16 +60,16 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let args: Vec<OsString> = args.collect();
     let args: Vec<&str> = match args.iter().map(|arg| arg.to_str()).collect() {
         Some(args) => args,
-        None => return report(2, USAGE),
+        None => return report(2, &crate::launcher::hint(USAGE)),
     };
     match args.as_slice() {
-        ["-h" | "--help"] => crate::print(crate::help::AUTH),
+        ["-h" | "--help"] => crate::print_help(crate::help::AUTH),
         ["set", provider] => set(provider, false),
         ["set", provider, "--stdin"] | ["set", "--stdin", provider] => set(provider, true),
         ["list"] => list(),
         ["remove", provider] => remove(provider),
         // Never echo the arguments: a mistaken one may be a key.
-        _ => report(2, USAGE),
+        _ => report(2, &crate::launcher::hint(USAGE)),
     }
 }
 

@@ -140,17 +140,17 @@ impl Loaded {
             .iter()
             .map(|(file, keys)| format!("{} from {file}", keys.join(", ")))
             .collect();
-        const REVIEW: &str = "Run axio here to review them and decide";
+        let review = crate::launcher::hint("Run axio here to review them and decide");
         let why = match self.standing {
             Standing::Declined => "you chose not to trust this folder".into(),
-            Standing::Changed => format!("they changed since you last decided. {REVIEW}"),
+            Standing::Changed => format!("they changed since you last decided. {review}"),
             Standing::Unknown => format!(
                 "your decision for this folder did not record which settings it covered. \
-                 {REVIEW}"
+                 {review}"
             ),
             Standing::Unusable => "no trust decision can be used here".into(),
             Standing::Undecided | Standing::Trusted => {
-                format!("this folder is not trusted yet. {REVIEW}")
+                format!("this folder is not trusted yet. {review}")
             }
         };
         Some(format!(

@@ -145,6 +145,7 @@ fn records_of_every_kind_survive_a_reopen() {
     assert_eq!(
         log.records[0].body,
         Body::Prompt {
+            model: None,
             attachments: String::new(),
             reads: Vec::new(),
             text: "Fix the \"bug\"\n".into()
@@ -392,6 +393,7 @@ fn a_newer_format_opens_read_only_and_unchanged() {
                 seq: 1,
                 parent: Some(0),
                 body: Body::Prompt {
+                    model: None,
                     attachments: String::new(),
                     text: "hi".into(),
                     reads: Vec::new()
@@ -704,6 +706,7 @@ fn each_step_is_committed_before_the_next_starts_and_before_tools_run() {
     assert_eq!(
         log.records[0].body,
         Body::Prompt {
+            model: None,
             attachments: String::new(),
             reads: Vec::new(),
             text: "read a.txt".into()

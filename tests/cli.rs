@@ -235,7 +235,11 @@ fn ask_command(workspace: &Workspace, script: Option<&Path>, args: &[&str]) -> C
 /// `axio` in the workspace with no terminal and every variable that could
 /// reach a real user's files or keys replaced or removed.
 fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
+    axio_as(Path::new(env!("CARGO_BIN_EXE_axio")), workspace, args)
+}
+
+fn axio_as(binary: &Path, workspace: &Workspace, args: &[&str]) -> Command {
+    let mut command = Command::new(binary);
     command
         .args(args)
         .current_dir(workspace.work())

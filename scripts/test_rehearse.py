@@ -51,10 +51,25 @@ class Rehearsal(unittest.TestCase):
             self.assertNotEqual(Path(kwargs["cwd"]), home)
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertIn("AXIO_DEV_SCRIPT", env)
-            if args == ["--version"]:
+            if args == ["config", "get", "model", "--json"]:
+                settings = Path(env["AXIO_DIR"]) / "user-settings.json"
+                model = json.loads(settings.read_text(encoding="utf-8"))["model"]
+                if fault == "wrong_settings" and binary.stem == "axio-alpha":
+                    model = "openai:other"
+                if fault == "ignored_switch":
+                    model = "openai:trial"
+                if fault == "wrong_recovery" and binary.stem == "axio":
+                    model = "openai:other"
+                if fault == "extra_data" and model == "openai:other":
+                    (settings.parent / "sessions").mkdir()
+                if fault == "modified_settings":
+                    settings.write_bytes(settings.read_bytes() + b"\n")
+                layer = "environment" if fault == "wrong_layer" else "user"
+                output = json.dumps(dict(key="model", value=model, layer=layer))
+            elif args == ["--version"]:
                 output = f"axio {rehearse.VERSION} ({self.sha})"
             elif args == ["--help"]:
-                output = "Usage: axio"
+                output = "Usage: axio " if fault == "wrong_channel" else f"Usage: {binary.stem} "
             else:
                 output = "Hello from the script.\n"
                 data = Path(env["AXIO_DIR"])
@@ -103,6 +118,7 @@ class Rehearsal(unittest.TestCase):
             "sha256": rehearse.digest(self.file),
         })
         self.assertNotIn(str(self.root), json.dumps(evidence))
+        self.assertIn(("axio-alpha" + suffix, ["config", "get", "model", "--json"]), calls)
         self.assertIn(("axio-alpha" + suffix, ["ask", "--continue", "again"]), calls)
         self.assertIn(("axio" + suffix, ["ask", "--continue", "recovered"]), calls)
 
@@ -111,8 +127,15 @@ class Rehearsal(unittest.TestCase):
             with self.subTest(target=target):
                 self.smoke(target)
 
+    def test_rehearsal_detects_wrong_or_modified_user_settings(self):
+        for fault in ("wrong_settings", "modified_settings", "ignored_switch",
+                      "wrong_layer", "wrong_recovery", "extra_data"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "user settings"):
+                self.smoke(next(iter(rehearse.TARGETS)), fault)
+
     def test_rehearsal_rejects_replacement_data_changes_and_split_sessions(self):
         failures = {
+            "wrong_channel": "launcher help",
             "replace": "existing commands",
             "legacy": "existing commands",
             "split": "original session",

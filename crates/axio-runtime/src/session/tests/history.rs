@@ -604,3 +604,26 @@ fn a_resumed_branch_counts_background_handles_from_every_branch() {
     assert_eq!(prompts(&branch), ["two"]);
     assert_eq!(branch.background, 3);
 }
+
+#[test]
+fn a_model_change_belongs_to_the_prompt_on_its_branch() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    writer
+        .prompt_with_model("first", "", &[], Some("a:original"))
+        .unwrap();
+    writer.commit().unwrap();
+    let before = writer.head();
+    writer
+        .prompt_with_model("second", "\n\nnew model", &[], Some("b:next"))
+        .unwrap();
+    writer.commit().unwrap();
+    let log = store.read(writer.id()).unwrap();
+    let branch = log.branch();
+    assert_eq!(branch.model.as_deref(), Some("b:next"));
+    assert_eq!(prompts(&branch), ["first", "second\n\nnew model"]);
+    assert_eq!(branch.prompts[1].draft_bytes, "second".len());
+    assert_eq!(log.branch_from(before).model.as_deref(), Some("a:original"));
+    assert_eq!(log.branch_from(0).model.as_deref(), Some("a:original"));
+}

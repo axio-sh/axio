@@ -49,6 +49,12 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- Setup, help and recovery commands use the launcher you started, such as
+  `axio-alpha`, so you can keep two installations side by side. Switching
+  models or resuming with a different model tells the new model about
+  the change on the next prompt without editing your draft
+  ([#86](https://github.com/axio-sh/axio/pull/86)).
+
 - File completion keeps large pastes intact. Quote paths with spaces
   and Unicode as in `@"my notes/café.md":2-3`
   ([#81](https://github.com/axio-sh/axio/pull/81)).

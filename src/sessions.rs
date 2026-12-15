@@ -53,8 +53,15 @@ pub(crate) fn main(mut args: impl Iterator<Item = OsString>) -> u8 {
     let parsed = Flags::parse(first.into_iter().chain(args));
     let flags = match parsed {
         Ok(flags) => flags,
-        Err(message) if exporting && message == UNSUPPORTED => {
-            return report(2, EXPORT_UNSUPPORTED);
+        Err(message) if message == UNSUPPORTED => {
+            return report(
+                2,
+                &crate::launcher::hint(if exporting {
+                    EXPORT_UNSUPPORTED
+                } else {
+                    UNSUPPORTED
+                }),
+            );
         }
         Err(message) => return report(2, &message),
     };
@@ -168,7 +175,7 @@ impl Flags {
 
 fn list(store: &Store, workspace: &str, flags: Flags) -> u8 {
     if flags.id.is_some() || flags.latest || flags.full || flags.output.is_some() {
-        return report(2, UNSUPPORTED);
+        return report(2, &crate::launcher::hint(UNSUPPORTED));
     }
     let limit = flags.limit.unwrap_or(LIMIT);
     let failed = |error| report(1, &format!("Could not list the sessions: {error}."));
@@ -287,7 +294,7 @@ fn table(rows: &[Summary]) -> String {
 
 fn export(store: &Store, workspace: &str, flags: Flags) -> u8 {
     if flags.search.is_some() || flags.limit.is_some() || flags.json {
-        return report(2, EXPORT_UNSUPPORTED);
+        return report(2, &crate::launcher::hint(EXPORT_UNSUPPORTED));
     }
     let choice = match (flags.id, flags.latest) {
         (Some(_), true) => {

@@ -217,3 +217,68 @@ fn unknown_options_name_the_command_help_without_echoing_them() {
         assert!(!error.contains("sample"), "{args:?}: {error}");
     }
 }
+
+#[test]
+fn the_alpha_launcher_keeps_help_and_setup_on_that_channel() {
+    let workspace = Workspace::new();
+    let name = if cfg!(windows) {
+        "AXIO-ALPHA.EXE"
+    } else {
+        "axio-alpha"
+    };
+    let binary = workspace.0.join(name);
+    std::fs::copy(env!("CARGO_BIN_EXE_axio"), &binary).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = super::axio_as(&binary, &workspace, args);
+        command.env("AXIO_MODEL", "openai:sample-model");
+        start(&mut command).wait_with_output().unwrap()
+    };
+    for args in [
+        &["--help"][..],
+        &["ask", "--help"],
+        &["help", "auth", "set"],
+        &["sessions", "export", "-h"],
+        &["models", "-h"],
+        &["config", "--help"],
+    ] {
+        let output = run(args);
+        assert!(output.status.success());
+        let help = text(&output.stdout);
+        assert!(help.contains("Usage: axio-alpha "), "{args:?} {help}");
+        assert!(!help.contains(" axio "), "{args:?} {help}");
+        assert!(!help.contains(".axio-alpha/"));
+    }
+    assert!(text(&run(&["--version"]).stdout).starts_with("axio "));
+    let old = workspace.0.join("old axio project");
+    let original = super::resume::bound_log(&workspace, "alpha-1", &old);
+    let mut resume = super::axio_as(
+        &binary,
+        &workspace,
+        &["ask", "--session", "alpha-1", "hello"],
+    );
+    resume.env(super::SCRIPT, super::fixture("answer.json"));
+    let refused = start(&mut resume).wait_with_output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    let error = text(&refused.stderr);
+    assert!(error.contains("axio-alpha --session alpha-1"), "{error}");
+    assert!(error.contains("old axio project"), "{error}");
+    assert_eq!(workspace.get("data/sessions/alpha-1.jsonl"), original);
+    let report = run(&["doctor", "--json"]);
+    assert_eq!(report.status.code(), Some(1));
+    assert!(text(&report.stdout).contains("axio-alpha auth set openai"));
+    for (args, expected) in [
+        (&["ask", "hello"][..], "axio-alpha auth set openai"),
+        (&["models", "--provider", "unknown"], "axio-alpha providers"),
+        (&["config", "bad"], "axio-alpha config --help"),
+        (&["sessions", "--bad"], "axio-alpha sessions --help"),
+        (&["--bad"], "axio-alpha --help"),
+    ] {
+        let output = run(args);
+        assert!(!output.status.success());
+        assert!(
+            text(&output.stderr).contains(expected),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
+}

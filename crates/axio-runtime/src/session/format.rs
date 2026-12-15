@@ -50,7 +50,7 @@ pub(super) fn crc32c(bytes: &[u8]) -> u32 {
 /// A record to write, borrowing its content.
 pub(super) enum Entry<'a> {
     Header(&'a Header),
-    Prompt(&'a str, &'a str, &'a [Seen]),
+    Prompt(&'a str, &'a str, &'a [Seen], Option<&'a str>),
     Item(&'a Item, Option<&'a Seen>),
     Interrupted(Stop),
     Instructions(&'a [Listed]),
@@ -77,6 +77,8 @@ struct Files<T> {
 #[derive(Serialize)]
 struct Text<'a> {
     text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
     #[serde(skip_serializing_if = "str::is_empty")]
     attachments: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -407,10 +409,11 @@ pub(super) fn encode(
     )?;
     match entry {
         Entry::Header(header) => serde_json::to_writer(&mut *line, header),
-        Entry::Prompt(text, attachments, reads) => serde_json::to_writer(
+        Entry::Prompt(text, attachments, reads, model) => serde_json::to_writer(
             &mut *line,
             &Text {
                 text,
+                model: *model,
                 attachments,
                 reads: reads.iter().filter_map(seen_out).collect(),
             },
@@ -554,6 +557,7 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
             #[derive(Deserialize)]
             struct TextIn {
                 text: String,
+                model: Option<String>,
                 #[serde(default)]
                 attachments: String,
                 #[serde(default)]
@@ -561,11 +565,13 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
             }
             let TextIn {
                 text,
+                model,
                 attachments,
                 reads,
             } = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
             Body::Prompt {
                 text,
+                model,
                 attachments,
                 reads: reads
                     .iter()
