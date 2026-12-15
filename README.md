@@ -176,6 +176,13 @@ and ask over allow. `--json` writes events as JSON Lines (experimental).
 Exit codes are 0 for success, 1 for a failure, 2 for a usage or input
 error and 130 when interrupted.
 
+By default a completed turn can exit 0 even if a tool failed or was
+refused. Use `axio ask --strict` or `axio -p --strict` to exit 1 if any
+tool call did not succeed or command cleanup was incomplete. The run
+still finishes and keeps completed edits. A successful retry does not
+clear an earlier failure. In the last JSON line, compare `turn_outcome`
+with `outcome` and inspect `tool_calls`, `refusals` and `cleanup`.
+
 ## Usage and cost
 
 After each turn, Axio shows the tokens it used and an estimated cost,

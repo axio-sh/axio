@@ -1034,6 +1034,17 @@ impl Drop for Interrupt {
 #[cfg(unix)]
 #[test]
 fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
+    interrupted_command(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_preserves_the_interrupt_exit_code_and_tool_status() {
+    interrupted_command(true);
+}
+
+#[cfg(unix)]
+fn interrupted_command(strict: bool) {
     use std::io::{BufRead, BufReader};
     use std::time::{Duration, Instant};
 
@@ -1042,10 +1053,14 @@ fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
         "work/tree.sh",
         "sleep 30 &\necho $! > child.tmp\nmv child.tmp child.pid\nwait\n",
     );
+    let mut args = vec!["--json", "--allow", "shell:sh tree.sh", "Wait"];
+    if strict {
+        args.insert(0, "--strict");
+    }
     let mut child = Interrupt(Some(start(&mut ask_command(
         &workspace,
         Some(&fixture("interrupt.json")),
-        &["--json", "--allow", "shell:sh tree.sh", "Wait"],
+        &args,
     ))));
     let pid_file = workspace.work().join("child.pid");
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1074,6 +1089,8 @@ fn interrupting_a_command_stops_its_process_tree_and_still_reports() {
     assert_eq!(result["outcome"], "interrupted");
     assert_eq!(result["stop"], "cancelled");
     assert_eq!(result["exit_code"], 130);
+    assert_eq!(result["turn_outcome"], "interrupted");
+    assert_eq!(result["strict"], strict);
     assert_eq!(result["tool_calls"][0]["status"], "interrupted");
     let deadline = Instant::now() + Duration::from_secs(5);
     while unsafe { libc::kill(sleeper, 0) } == 0 {
@@ -2042,4 +2059,112 @@ fn anthropic_errors_are_reported_in_one_line_with_exit_code_1() {
         assert_no_key(&workspace, &output);
         server.request();
     }
+}
+
+#[test]
+fn strict_refusals_keep_the_answer_and_distinguish_the_turn_from_the_exit() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let script = fixture("task.json");
+    for command in ["ask", "-p", "--print"] {
+        let mut cmd = axio_in(&workspace, &[command, "--strict", "--json", "Finish"]);
+        cmd.env(SCRIPT, &script);
+        let output = start(&mut cmd).wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let rows = events(&output);
+        let last = result(&rows);
+        assert_eq!(last["strict"], true);
+        assert_eq!(last["exit_code"], 1);
+        assert_eq!(last["outcome"], "failed");
+        assert_eq!(last["turn_outcome"], "completed");
+        assert_eq!(last["cleanup"], "complete");
+        assert!(last["stop"].is_null());
+        assert_eq!(last["text"], "Done.\n");
+        assert_eq!(last["refusals"].as_array().unwrap().len(), 2);
+        assert!(last["error"].as_str().unwrap().contains("2 of 3"));
+        assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    }
+    let plain = ask(&workspace, Some(&script), &["--strict", "Finish"]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(text(&plain.stdout), "Reading notes.txt.\nDone.\n");
+    assert!(text(&plain.stderr).contains("2 of 3"));
+}
+
+#[test]
+fn strict_keeps_failed_attempts_even_after_a_successful_retry() {
+    let workspace = Workspace::new();
+    workspace.put("retry.json",r#"{"replies":[
+      [{"tool_call":{"id":"one","name":"read_file","arguments":{"path":"new.txt"}}}],
+      [{"tool_call":{"id":"two","name":"write_file","arguments":{"path":"new.txt","content":"created"}}}],
+      [{"tool_call":{"id":"three","name":"read_file","arguments":{"path":"new.txt"}}}],
+      [{"text":"Recovered."}]]}"#);
+    for strict in [false, true] {
+        let mut args = vec!["--json", "--allow", "write_file"];
+        if strict {
+            args.push("--strict");
+        }
+        args.push("Retry");
+        let output = ask(&workspace, Some(&workspace.0.join("retry.json")), &args);
+        assert_eq!(output.status.code(), Some(i32::from(strict)));
+        let rows = events(&output);
+        let last = result(&rows);
+        assert_eq!(last["strict"], strict);
+        assert_eq!(last["turn_outcome"], "completed");
+        assert_eq!(last["outcome"], if strict { "failed" } else { "completed" });
+        assert_eq!(last["tool_calls"][0]["status"], "failed");
+        assert_eq!(last["tool_calls"][2]["status"], "done");
+        assert_eq!(workspace.get("work/new.txt"), "created");
+        std::fs::remove_file(workspace.work().join("new.txt")).unwrap();
+    }
+}
+
+#[test]
+fn strict_clean_run_succeeds_and_unsupported_forms_are_usage_errors() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    let output = ask(&workspace, Some(&script), &["--strict", "--json", "Hello"]);
+    assert_eq!(output.status.code(), Some(0));
+    let rows = events(&output);
+    assert_eq!(result(&rows)["cleanup"], "complete");
+    assert_eq!(result(&rows)["outcome"], "completed");
+    assert_eq!(
+        ask(&workspace, Some(&script), &["--strict=yes", "Hello"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn strict_keeps_completed_edits_when_a_later_command_is_refused() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &["--strict", "--json", "--allow", "edit_file", "Finish"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let rows = events(&output);
+    let last = result(&rows);
+    assert_eq!(last["turn_outcome"], "completed");
+    assert_eq!(last["outcome"], "failed");
+    assert_eq!(last["tool_calls"][1]["status"], "done");
+    assert_eq!(last["tool_calls"][2]["status"], "not_run");
+    assert_eq!(last["tool_calls"][2]["reason"], "refused");
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+
+    let id = last["session"].as_str().unwrap();
+    let before = resume::records(&workspace, id);
+    assert_eq!(before.last().unwrap()["kind"], "commit");
+    let next = ask(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &["--strict", "--json", "--continue", "Continue"],
+    );
+    assert_eq!(next.status.code(), Some(0));
+    assert_eq!(result(&events(&next))["session"], id);
+    let after = resume::records(&workspace, id);
+    assert!(after.starts_with(&before));
+    assert_eq!(after[before.len()]["kind"], "prompt");
 }

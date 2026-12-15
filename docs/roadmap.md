@@ -387,8 +387,9 @@ remains open. It never establishes readiness for public distribution.
 The [first changes](https://github.com/axio-sh/axio/pull/81) cover
 workspace confirmation, provider names, paste and file completion,
 command preparation, branch confirmation and resume hints. The picker now refreshes after workspace changes made through tools.
-External change detection, attachment compaction and automation outcomes
-remain open.
+Headless runs distinguish the model turn from the process result.
+Use `--strict` to fail on any unsuccessful tool attempt or incomplete
+cleanup. External change detection and attachment compaction remain open.
 
 - Bind resume to the recorded workspace (SES-015). Check before repair,
   settlement or execution. Exercise two projects with identical file

@@ -684,3 +684,36 @@ fn monochrome_review_keeps_removal_count_and_returns_the_cursor_to_the_editor() 
     assert_eq!(workspace.get("work/b.txt"), "b");
     assert_eq!(workspace.get("work/c.txt"), "c");
 }
+
+#[test]
+fn strict_partial_edits_remain_reviewable_on_interactive_resume() {
+    use super::super::{ask, events, fixture, result, resume};
+
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let output = ask(
+        &workspace,
+        Some(&fixture("task.json")),
+        &["--strict", "--json", "--allow", "edit_file", "Finish"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let rows = events(&output);
+    let id = result(&rows)["session"].as_str().unwrap();
+    let before = resume::records(&workspace, id);
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &["--continue"],
+        &[],
+    );
+    session.type_until(b"/undo list\r", "Change sets");
+    session.type_until(b"\r", "Restore previous contents: notes.txt");
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+    session.type_until(b"r", "Restored 1 file");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    let after = resume::records(&workspace, id);
+    assert!(after.starts_with(&before));
+    assert!(after.len() > before.len());
+}
