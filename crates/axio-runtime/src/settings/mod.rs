@@ -26,6 +26,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 
+use axio_core::STEP_LIMIT;
 use axio_core::permission::{Decision, Rule};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -74,6 +75,12 @@ const MODELS_LIMIT: usize = 64;
 const VARIABLE_LIMIT: usize = 128;
 /// The largest compaction threshold, in tokens.
 const THRESHOLD_LIMIT: u64 = 100_000_000;
+/// The largest step limit: the most requests one turn may send. Token and
+/// cost allowances, interruption and compaction bound a long turn, so this
+/// only keeps a mistyped value from letting a looping turn run for hours.
+pub const MAX_STEPS: u32 = 1_000;
+/// Why a step limit was refused, for a file or a flag.
+const STEPS_RANGE: &str = "it is a whole number of requests from 1 to 1,000";
 /// The fields of an endpoint.
 const FIELDS: [&str; 6] = [
     "base_url",
@@ -114,6 +121,7 @@ enum Kind {
     Bytes,
     Endpoints,
     Thresholds,
+    Steps,
 }
 
 struct Key {
@@ -131,6 +139,7 @@ const ENDPOINTS: &str = "endpoints";
 const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
 const THRESHOLDS: &str = "compaction.thresholds";
+const MAX_STEPS_KEY: &str = "turn.max_steps";
 
 /// Every setting there is. Approval rules that allow are the user's
 /// alone; those that ask or deny only narrow what Axio may do. Instruction
@@ -138,10 +147,11 @@ const THRESHOLDS: &str = "compaction.thresholds";
 /// instruction file and set what every request costs. Endpoints say where
 /// requests and keys go, so they are the user's alone. So are compaction
 /// thresholds: a low one would compact before every request, which costs
-/// a summary request each time and loses detail. A project may choose the
-/// reasoning level, as it may choose the model: neither widens what Axio
-/// may do or where a request goes.
-const SCHEMA: [Key; 9] = [
+/// a summary request each time and loses detail. The step limit is the
+/// user's too, since it bounds how many requests one turn may cost. A
+/// project may choose the reasoning level, as it may choose the model:
+/// neither widens what Axio may do or where a request goes.
+const SCHEMA: [Key; 10] = [
     Key {
         name: MODEL,
         kind: Kind::Model,
@@ -187,6 +197,11 @@ const SCHEMA: [Key; 9] = [
         kind: Kind::Thresholds,
         shared: false,
     },
+    Key {
+        name: MAX_STEPS_KEY,
+        kind: Kind::Steps,
+        shared: false,
+    },
 ];
 
 fn schema(name: &str) -> Option<&'static Key> {
@@ -213,7 +228,7 @@ pub enum Shape {
 pub fn supported() -> impl Iterator<Item = (&'static str, Shape)> {
     SCHEMA.iter().map(|key| {
         let shape = match key.kind {
-            Kind::Model | Kind::Level | Kind::Bytes => Shape::Value,
+            Kind::Model | Kind::Level | Kind::Bytes | Kind::Steps => Shape::Value,
             Kind::Rules(_) => Shape::Rules,
             Kind::Endpoints => Shape::Endpoints,
             Kind::Thresholds => Shape::Thresholds,
@@ -248,6 +263,16 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
         return Err(format!("{tool} does not take a pattern, use {tool} alone"));
     }
     Ok(rule)
+}
+
+/// Checks a step limit as a flag writes it: digits for a whole number
+/// from 1 to [`MAX_STEPS`].
+pub fn steps(text: &str) -> Result<u32, String> {
+    Some(text)
+        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse().ok())
+        .filter(|steps| (1..=MAX_STEPS).contains(steps))
+        .ok_or_else(|| STEPS_RANGE.to_owned())
 }
 
 /// Whether `id`, after an optional `anthropic:` or `openai:` prefix, is 1
@@ -289,6 +314,16 @@ impl Entry {
         Entry {
             key: REASONING,
             value: level.map_or(Value::Null, |level| level.name().into()),
+            layer,
+            file: None,
+        }
+    }
+
+    /// A step limit chosen outside a file, already checked with [`steps`].
+    pub fn max_steps(steps: u32, layer: Layer) -> Entry {
+        Entry {
+            key: MAX_STEPS_KEY,
+            value: steps.into(),
             layer,
             file: None,
         }
@@ -436,6 +471,14 @@ impl File {
             Kind::Bytes => problem(format!(
                 "{name} in {place}: it is a whole number of bytes from 1 to 1,048,576"
             )),
+            Kind::Steps
+                if value
+                    .as_u64()
+                    .is_some_and(|n| (1..=u64::from(MAX_STEPS)).contains(&n)) =>
+            {
+                keep(value);
+            }
+            Kind::Steps => problem(format!("{name} in {place}: {STEPS_RANGE}")),
             Kind::Rules(decision) => {
                 let Value::Array(items) = value else {
                     problem(format!(
@@ -1111,13 +1154,17 @@ impl Settings {
     /// a layer, a later value wins.
     pub fn new(entries: impl IntoIterator<Item = Entry>) -> Settings {
         let limits = Limits::default();
-        let defaults =
-            [(FILE_BYTES, limits.file), (TOTAL_BYTES, limits.total)].map(|(key, bytes)| Entry {
-                key,
-                value: bytes.into(),
-                layer: Layer::Default,
-                file: None,
-            });
+        let defaults = [
+            (FILE_BYTES, limits.file as u64),
+            (TOTAL_BYTES, limits.total as u64),
+            (MAX_STEPS_KEY, u64::from(STEP_LIMIT)),
+        ]
+        .map(|(key, value)| Entry {
+            key,
+            value: value.into(),
+            layer: Layer::Default,
+            file: None,
+        });
         let mut entries: Vec<Entry> = defaults.into_iter().chain(entries).collect();
         entries.sort_by_key(|entry| entry.layer);
         Settings { entries }
@@ -1227,6 +1274,14 @@ impl Settings {
                 ))
             })
             .collect()
+    }
+
+    /// The most requests one turn may send.
+    pub fn max_steps(&self) -> u32 {
+        self.get(MAX_STEPS_KEY)
+            .and_then(|entry| entry.value.as_u64())
+            .and_then(|steps| u32::try_from(steps).ok())
+            .unwrap_or(STEP_LIMIT)
     }
 
     pub fn limits(&self) -> Limits {

@@ -14,9 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use axio_core::permission::{Decision, Rule, Rules};
-use axio_core::{
-    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
-};
+use axio_core::{Batch, Entry, Event, Item, Kind, Measure, Prompt, Stop, StopToken, Tool, Turn};
 use axio_runtime::background::Processes;
 use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
@@ -303,6 +301,8 @@ pub(super) struct Worker {
     /// The user's compaction threshold for the model, if any. Without one
     /// the threshold follows the output limit of the turn's level.
     pub(super) threshold_setting: Option<u64>,
+    /// The most requests one turn may send.
+    pub(super) max_steps: u32,
     /// The context use the latest turn ended with, as its replies counted
     /// it. `None` until a turn ends, and after a compaction or a branch,
     /// when the next turn's first request is estimated whole.
@@ -540,6 +540,7 @@ impl Worker {
             instructions,
             spent,
             threshold_setting,
+            max_steps,
             context,
         } = self;
         let mut replies = Totals::default();
@@ -569,7 +570,7 @@ impl Worker {
                 text: &prompt,
             },
             declared,
-            STEP_LIMIT,
+            *max_steps,
             |request, stream| {
                 automatic.step(
                     request,
@@ -654,7 +655,7 @@ impl Worker {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
             (None, Err(Stop::Provider)) if overflow.is_some() => overflow,
-            (None, Err(stop)) => Some(ask::stopped(stop, provider)),
+            (None, Err(stop)) => Some(ask::stopped(stop, provider, *max_steps)),
         };
         spent.merge(&replies);
         let line = crate::usage::brief(&replies, spent, used.as_ref());

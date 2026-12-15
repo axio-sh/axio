@@ -9,9 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
-use axio_core::{
-    Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
-};
+use axio_core::{Batch, Event, History, Item, Measure, Prompt, Status, Stop, StopToken, Turn};
 use axio_runtime::background::{self, Processes};
 use axio_runtime::files::{self, Files, Snapshot};
 use axio_runtime::outputs::{self, Outputs};
@@ -113,6 +111,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--max-steps" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => {
+                                return Err(
+                                    "--max-steps needs a number of requests, such as 100.".into()
+                                );
+                            }
+                        },
+                    };
+                    let steps = settings::steps(&value)
+                        .map_err(|problem| format!("Invalid --max-steps: {problem}."))?;
+                    options.flags.push(Entry::max_steps(steps, Layer::Flag));
+                    continue;
+                }
                 "--reasoning" => {
                     let value = match inline {
                         Some(value) => value,
@@ -370,6 +386,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     };
     let run = Run {
         threshold: provider.threshold(provider.threshold_setting(&applied)),
+        max_steps: applied.max_steps(),
         seq,
         rules: Rules::new(applied.rules()),
         store,
@@ -404,6 +421,8 @@ struct Run {
     history: History,
     /// The context use over which the turn compacts first, if any.
     threshold: Option<u64>,
+    /// The most requests the turn may send.
+    max_steps: u32,
     /// The sequence number of the prompt's record.
     seq: u64,
 }
@@ -538,7 +557,7 @@ impl Run {
         let ended = turn.run_steps(
             prompt,
             &tools,
-            STEP_LIMIT,
+            self.max_steps,
             |request, stream| {
                 let step = request.step;
                 automatic.step(
@@ -598,11 +617,14 @@ impl Run {
 
         let (mut code, message) = match ended.outcome {
             Ok(()) => (0, None),
-            Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, &self.provider))),
+            Err(Stop::Cancelled) => (
+                130,
+                Some(stopped(Stop::Cancelled, &self.provider, self.max_steps)),
+            ),
             Err(Stop::Output) if host.out.broken => (1, None),
             Err(Stop::Output) if host.session_error.is_some() => (1, None),
             Err(Stop::Provider) if overflow.is_some() => (1, overflow),
-            Err(stop) => (1, Some(stopped(stop, &self.provider))),
+            Err(stop) => (1, Some(stopped(stop, &self.provider, self.max_steps))),
         };
         let mut error = message.clone();
         if let Some(problem) = &host.session_error {
@@ -638,6 +660,7 @@ impl Run {
                 error.as_deref(),
                 &self.provider,
             );
+            result["max_steps"] = self.max_steps.into();
             result["strict"] = output.strict.into();
             result["turn_outcome"] = json::outcome_name(ended.outcome).into();
             result["cleanup"] = if lingering { "lingering" } else { "complete" }.into();
@@ -656,8 +679,8 @@ impl Run {
     }
 }
 
-/// Why a turn stopped, for the user.
-pub(crate) fn stopped(stop: Stop, provider: &Provider) -> String {
+/// Why a turn stopped, for the user. `max_steps` is the turn's step limit.
+pub(crate) fn stopped(stop: Stop, provider: &Provider, max_steps: u32) -> String {
     match stop {
         Stop::Cancelled => "Interrupted.".into(),
         Stop::Output => "Could not write the response.".into(),
@@ -665,7 +688,7 @@ pub(crate) fn stopped(stop: Stop, provider: &Provider) -> String {
             .failure()
             .unwrap_or_else(|| "Provider failed.".into()),
         Stop::StepLimit => format!(
-            "Reached the step limit of {STEP_LIMIT} requests; the last reply still called tools."
+            "Reached the step limit of {max_steps} requests; the last reply still called tools."
         ),
         Stop::Tool => "A tool could not run.".into(),
         Stop::Input => "Could not read stdin.".into(),

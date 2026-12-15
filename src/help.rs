@@ -39,6 +39,9 @@ Options:
                    xhigh or max, or default for the model's own. A level
                    the model lacks becomes the nearest it has, and none
                    is sent to a model whose levels are unknown
+  --max-steps N    Send at most N requests in the turn, 1 to 1000,
+                   instead of turn.max_steps (200 by default). A turn
+                   whose last reply still calls tools then fails
   --allow RULE     Run calls that match RULE without approval
   --ask RULE       Require approval for calls that match RULE
   --deny RULE      Refuse calls that match RULE

@@ -70,9 +70,9 @@ Build the next schema from `SCHEMA`, `Kind`, the endpoint and rule
 validators and the real layer restrictions. Generate JSON Schema
 2020-12 for structure plus versioned annotations for effective defaults,
 allowed layers, dependencies, platform paths, deprecated names and
-migration. Cover the nine current keys including both instruction byte
-limits, model, reasoning, endpoints, three permission groups and
-compaction thresholds. Include reasoning enums, per-model windows,
+migration. Cover the ten current keys including both instruction byte
+limits, model, reasoning, endpoints, three permission groups,
+compaction thresholds and the turn step limit. Include reasoning enums, per-model windows,
 loopback and key-variable restrictions. Check valid and invalid cases
 against `File::parse` and the effective settings resolver. Keep semantic
 checks that JSON Schema cannot express in the runtime.
