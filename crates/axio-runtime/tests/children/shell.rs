@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use axio_core::script::{self, Step};
 use axio_core::{Effect, Ended, Item, Status, Stop, turn};
+use axio_runtime::outputs::{Budget, Outputs};
 use axio_runtime::process::Limits;
 use axio_runtime::shell::{Environment, LATEST_LINES, NAME, Shell};
 use axio_runtime::{Cancel, Runtime};
@@ -400,6 +401,146 @@ fn a_watched_command_shows_its_latest_lines_and_the_model_gets_only_its_result()
     assert!(
         result.contains("tick 1\n") && result.contains("tick 10\n"),
         "{result}"
+    );
+    finish(runtime);
+}
+
+/// `count` numbered lines as the platform's shell prints them.
+fn printed(count: usize) -> Vec<u8> {
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
+    (1..=count)
+        .flat_map(|n| format!("line {n}{end}").into_bytes())
+        .collect()
+}
+
+fn count_to(count: usize) -> String {
+    command(platform(
+        &format!("i=1; while [ $i -le {count} ]; do echo line $i; i=$((i+1)); done"),
+        &format!("for /L %i in (1,1,{count}) do @echo line %i"),
+    ))
+}
+
+#[test]
+fn cut_output_is_saved_whole_behind_a_handle() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let outputs = Outputs::new(scratch.path().join("saved"), Budget::default());
+    let shell = shell(&scratch)
+        .limits(Limits {
+            bytes: 1 << 20,
+            lines: 10,
+        })
+        .outputs(outputs.clone());
+    let ended = turn_with(&shell, &runtime, &count_to(3000), &Cancel::new());
+    let (status, text) = result(&ended);
+    assert_eq!(status, Status::Done);
+    assert!(text.contains("\nline 5\n[2990 lines ("), "{text}");
+    assert!(
+        text.contains(
+            " bytes) cut from the middle. The whole output is saved as out-1: read it with \
+             read_output by line range, or search it with a pattern.]\nline 2996\n"
+        ),
+        "{text}"
+    );
+    let saved = fs::read(scratch.path().join("saved/out-1")).unwrap();
+    assert_eq!(saved, printed(3000));
+    let middle = outputs
+        .call(
+            r#"{"handle":"out-1","offset":1500,"limit":1}"#,
+            &Cancel::new(),
+        )
+        .unwrap();
+    assert!(middle.starts_with("  1500\tline 1500\n"), "{middle}");
+
+    // Output that fits is not saved.
+    let ended = turn_with(&shell, &runtime, &command("echo short"), &Cancel::new());
+    assert!(!result(&ended).1.contains("out-2"));
+    assert!(!scratch.path().join("saved/out-2").exists());
+    finish(runtime);
+}
+
+#[test]
+fn a_saved_copy_past_its_cap_and_a_failed_save_are_explained() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let limits = Limits {
+        bytes: 1 << 20,
+        lines: 10,
+    };
+    let capped = Outputs::new(
+        scratch.path().join("capped"),
+        Budget {
+            output: 100,
+            session: 1 << 20,
+        },
+    );
+    let shell = shell(&scratch).limits(limits).outputs(capped);
+    let ended = turn_with(&shell, &runtime, &count_to(100), &Cancel::new());
+    let text = result(&ended).1;
+    assert!(
+        text.contains(
+            " bytes) cut from the middle. The first 100 bytes of the output are saved as \
+             out-1: read them with read_output by line range, or search them with a pattern. \
+             To see the rest, run the command again with its output narrowed, for example with \
+             grep, head or tail.]"
+        ),
+        "{text}"
+    );
+
+    fs::write(scratch.path().join("blocked"), "").unwrap();
+    let blocked = Outputs::new(scratch.path().join("blocked"), Budget::default());
+    let shell = self::shell(&scratch).limits(limits).outputs(blocked);
+    let ended = turn_with(&shell, &runtime, &count_to(100), &Cancel::new());
+    let text = result(&ended).1;
+    assert!(
+        text.contains(
+            " bytes) cut from the middle. The whole output could not be saved: its folder could \
+             not be used ("
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("To see them, run the command again with its output narrowed"),
+        "{text}"
+    );
+    finish(runtime);
+}
+
+#[test]
+fn a_cancelled_command_keeps_the_output_saved_so_far() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let outputs = Outputs::new(scratch.path().join("saved"), Budget::default());
+    let shell = shell(&scratch)
+        .limits(Limits {
+            bytes: 1 << 20,
+            lines: 10,
+        })
+        .outputs(outputs);
+    let sleeper = helper("sleeper");
+    let arguments = command(platform(
+        &format!("i=1; while [ $i -le 100 ]; do echo line $i; i=$((i+1)); done; {sleeper}"),
+        &format!("(for /L %i in (1,1,100) do @echo line %i) & {sleeper}"),
+    ));
+    let scope = Cancel::new();
+    thread::scope(|threads| {
+        let worker = threads.spawn(|| turn_with(&shell, &runtime, &arguments, &scope));
+        let pids = scratch.sleepers(1);
+        // The lines were written before the sleeper started; give the I/O
+        // thread a moment to read them.
+        thread::sleep(Duration::from_millis(100));
+        scope.cancel();
+        let ended = worker.join().unwrap();
+        let (status, text) = result(&ended);
+        assert_eq!(status, Status::Failed);
+        assert!(text.contains("saved as out-1"), "{text}");
+        gone_within(&pids, REAPED).expect("the tree outlived its cancellation");
+    });
+    let saved = fs::read(scratch.path().join("saved/out-1")).unwrap();
+    assert!(
+        saved.starts_with(&printed(100)),
+        "{}",
+        String::from_utf8_lossy(&saved)
     );
     finish(runtime);
 }

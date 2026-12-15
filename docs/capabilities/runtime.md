@@ -532,23 +532,42 @@ I/O thread carries it out. See the
   4. Output captured before an interruption is kept.
 - **Verification.** Unit test; scripted provider fixture; hosted benchmark
 - **Stage.** 04 · **Status.** Partially implemented for shell commands:
-  the process door keeps the first and last half of a byte cap and a
-  line cap, so memory stays within the caps however much a child
-  writes, and the shell tool adds a hint on what was cut. A command
-  cancelled by its host returns the output read so far. Not yet done:
-  the handle to the full output (statement 2), a measured 100 MB run
-  and the output of a call interrupted by turn cancellation, which Core
-  records as interrupted without it. Evidence:
-  `crates/axio-runtime/src/process/tests.rs`
+  statements 1 and 2 hold, statement 4 holds when the host stops the
+  command, and statement 3 is bounded by construction but not measured.
+  The process door keeps the first and last half of a byte cap and a
+  line cap in memory. When the output is cut, the door hands every byte
+  to a keeper as it arrives, which saves it in the session's private
+  folder of saved output. Memory stays within the caps, a copy of the
+  output's start held until it passes the byte cap and a 64 KiB write
+  buffer, however much a child writes. The shell result names the
+  handle, and `read_output` reads the saved copy by line range or
+  searches it, in later runs of the session and on every branch. Each
+  output saves at most 128 MiB and each session 1 GiB; past either the
+  result says what was kept. File tools page their own sources, so
+  only shell output is saved. Not yet done: a measured 100 MB run, and
+  the output of a call interrupted by turn cancellation, which is saved
+  but which Core records as interrupted without naming the handle.
+  Evidence: `crates/axio-runtime/src/process/tests.rs`
   `the_byte_cap_bounds_memory_however_much_is_written`,
-  `the_line_cap_keeps_whole_lines_from_each_end` and
+  `cut_output_is_kept_whole_while_memory_stays_bounded`,
+  `output_cut_by_the_line_cap_alone_is_kept_too` and
   `a_cut_never_splits_a_character`;
+  `crates/axio-runtime/src/outputs/tests.rs`
+  `a_saved_output_is_kept_byte_for_byte_and_read_by_range`,
+  `a_search_lists_matching_lines_from_an_offset`,
+  `the_session_budget_refuses_output_past_it` and
+  `saved_output_is_private_and_links_are_refused`;
+  `crates/axio-runtime/src/session/tests.rs`
+  `saved_output_survives_a_resume_and_a_branch`;
   `crates/axio-runtime/tests/children/door.rs`
   `output_past_the_limits_keeps_its_start_and_its_end`;
   `crates/axio-runtime/tests/children/shell.rs`
-  `long_output_keeps_its_start_and_end_with_a_hint` and
-  `cancelling_the_scope_reports_the_output_so_far` ·
-  **Docs.** [Tools](../target-architecture.md#tools)
+  `cut_output_is_saved_whole_behind_a_handle`,
+  `a_cancelled_command_keeps_the_output_saved_so_far` and
+  `cancelling_the_scope_reports_the_output_so_far`; `tests/cli/outputs.rs`
+  `cut_output_is_read_back_by_range_and_search_and_after_a_resume` ·
+  **Docs.** [Saved output](../architecture.md#saved-output),
+  [Tools](../target-architecture.md#tools)
 
 ## RUN-019 · Image budget per request
 

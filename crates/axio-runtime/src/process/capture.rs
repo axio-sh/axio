@@ -20,6 +20,33 @@ impl Default for Limits {
     }
 }
 
+/// Receives the whole output of a child whose output is cut, for a caller
+/// that keeps it outside memory. Nothing reaches it while the output fits
+/// within its limits.
+pub trait Keep: Send {
+    /// The next bytes of the output, in order from its first byte. Called
+    /// on the I/O thread while the child runs, so it must not block for
+    /// long.
+    fn write(&mut self, bytes: &[u8]);
+
+    /// Ends the copy, on the caller's thread, and says where it went.
+    fn finish(self: Box<Self>) -> Kept;
+}
+
+/// What became of the whole output of a cut result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Kept {
+    /// Saved under `handle`: `bytes` from its start, which is all of it
+    /// when `complete`.
+    Saved {
+        handle: String,
+        bytes: u64,
+        complete: bool,
+    },
+    /// Not saved, for this reason.
+    Failed(String),
+}
+
 /// What a child wrote to standard output and standard error, in the order
 /// it was read, cut in the middle when it is longer than its limits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -73,6 +100,14 @@ pub(crate) struct Capture {
     tail: VecDeque<u8>,
     total: u64,
     breaks: u64,
+    keep: Option<Box<dyn Keep>>,
+    /// Every byte so far, until the output is longer than the byte limit
+    /// and goes to the keeper as it arrives. Output under the byte limit
+    /// can still be cut by the line limit, and then goes to the keeper at
+    /// the end.
+    early: Vec<u8>,
+    /// The keeper has had everything so far.
+    keeping: bool,
 }
 
 impl Capture {
@@ -90,11 +125,49 @@ impl Capture {
             tail: VecDeque::new(),
             total: 0,
             breaks: 0,
+            keep: None,
+            early: Vec::new(),
+            keeping: false,
         }
+    }
+
+    /// A capture that hands the whole output to `keep` once it is cut.
+    pub(crate) fn keeping(limits: Limits, keep: Box<dyn Keep>) -> Capture {
+        Capture {
+            keep: Some(keep),
+            ..Capture::new(limits)
+        }
+    }
+
+    /// The keeper, once the output so far is cut and it holds all of it;
+    /// `None` when nothing was cut. Later output is not kept.
+    pub(crate) fn take_keep(&mut self) -> Option<Box<dyn Keep>> {
+        let mut keep = self.keep.take()?;
+        let early = std::mem::take(&mut self.early);
+        if !self.keeping {
+            if !self.output().is_cut() {
+                return None;
+            }
+            keep.write(&early);
+            self.keeping = true;
+        }
+        Some(keep)
     }
 
     pub(crate) fn push(&mut self, mut data: &[u8]) {
         self.total += data.len() as u64;
+        if let Some(keep) = &mut self.keep {
+            if self.keeping {
+                keep.write(data);
+            } else {
+                self.early.extend_from_slice(data);
+                if self.early.len() > self.head_bytes + self.tail_bytes {
+                    keep.write(&self.early);
+                    self.early = Vec::new();
+                    self.keeping = true;
+                }
+            }
+        }
         self.breaks += breaks(data) as u64;
         if !self.head_full {
             let mut take = data.len().min(self.head_bytes - self.head.len());
@@ -176,7 +249,7 @@ impl Capture {
 
     #[cfg(test)]
     pub(crate) fn retained(&self) -> usize {
-        self.head.len() + self.tail.len()
+        self.head.len() + self.tail.len() + self.early.len()
     }
 }
 

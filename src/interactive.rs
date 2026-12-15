@@ -1833,6 +1833,8 @@ impl Session {
             }
         };
         files.restore(&branch.seen);
+        let outputs = store.outputs(&session);
+        let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());
         let listing = context::listing(&found);
         if !listing.is_empty() {
@@ -1854,6 +1856,7 @@ impl Session {
                 rules,
                 approved: Arc::clone(&self.approved),
                 shell,
+                outputs,
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),

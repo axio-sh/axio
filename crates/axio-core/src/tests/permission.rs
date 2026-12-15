@@ -316,6 +316,30 @@ fn rules_parse_a_tool_and_an_optional_pattern() {
 }
 
 #[test]
+fn saved_output_is_read_by_default_and_rules_without_a_pattern_decide_it() {
+    let none = Rules::default();
+    let verdict = none.check("read_output", Action::SavedOutput);
+    assert_eq!(verdict.decision, Decision::Allow);
+    assert_eq!(
+        verdict.reason,
+        "reading output this session saved is allowed by default"
+    );
+    let denied = rules(&[(Decision::Deny, "read_output")]);
+    assert_eq!(
+        decide(&denied, "read_output", Action::SavedOutput),
+        Decision::Deny
+    );
+    let asked = rules(&[
+        (Decision::Ask, "read_output"),
+        (Decision::Allow, "read_output:x"),
+    ]);
+    assert_eq!(
+        decide(&asked, "read_output", Action::SavedOutput),
+        Decision::Ask
+    );
+}
+
+#[test]
 fn rules_for_other_tools_match_by_name_alone() {
     let named = rules(&[(Decision::Allow, "fetch"), (Decision::Allow, "search:x")]);
     assert_eq!(decide(&named, "fetch", Action::Other), Decision::Allow);

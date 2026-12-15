@@ -23,6 +23,8 @@ mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/outputs.rs"]
+mod outputs;
 #[path = "cli/overflow.rs"]
 mod overflow;
 #[path = "cli/reasoning.rs"]
