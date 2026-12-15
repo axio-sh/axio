@@ -37,7 +37,9 @@ Run `axio auth set opencode-go` to type a key with input hidden. Use
 `auth set PROVIDER --stdin` reads one line from a pipe. `axio auth list`
 shows sources and `axio auth remove PROVIDER` removes the local copy.
 A configured environment key takes precedence. Saving a key makes no
-request. Check setup offline with `axio doctor`.
+request. Check setup offline with `axio doctor`. Inspect effective settings
+with `axio config` or trace a single value with `axio config get model --json`.
+Use `/config` inside a session to include its overrides.
 
 Keys are scoped to the data directory. Axio uses macOS Keychain,
 Windows Credential Manager or a private plaintext file on Linux.
@@ -103,6 +105,10 @@ session totals. `/exit` closes an idle session. Type `@` to pick a file
 in this folder. Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read.
 Quote paths with spaces, as in `@"my notes/plan.md":10-40`.
+Press Ctrl+G while idle to choose a provider without losing a draft.
+Use ↑ and ↓ beyond the draft's lines to recall prompts on this branch.
+Ctrl+R searches them. Enter fills the editor and Esc cancels the search.
+
 `/provider` opens
 the provider list. Select a provider to see its models. Enter adds a
 missing built-in key at a hidden prompt. Switch columns with Tab or

@@ -434,6 +434,10 @@ refusal with a real terminal fixture as well as rendering snapshots.
 
 ### 47 · From first launch to a second day
 
+The first slice covers dismissible setup, draft recovery, effective
+settings and recall on the active branch. Workspace-wide history,
+settings writes, metadata verification and task controls remain open.
+
 Guide a new user through provider selection, hidden key entry, model,
 session or saved default, review of a first task and later continuation.
 Keep setup dismissible. Recover missing credentials without discarding

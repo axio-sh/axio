@@ -78,8 +78,11 @@ first one happens when you send a prompt. Keys typed while Axio starts
 are kept in order. An Enter typed during startup sends that prompt,
 which waits visibly until the session is ready.
 
-**First run today.** The prompt points to `/model`, `/provider` and
-the hidden `axio auth set PROVIDER` prompt in the shell. Without a terminal,
+**First run today.** With no model or a missing built-in key, Enter
+on an empty prompt opens provider setup. Ctrl+G opens it while idle
+and preserves the draft. Esc dismisses the picker. Selecting a model
+leaves submission to the user. The shell also offers hidden entry
+through `axio auth set PROVIDER`. Without a terminal,
 running Axio with no arguments prints help.
 
 **First-run target.** With no model configured, the notice becomes an inline
@@ -149,7 +152,7 @@ word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help`, `/status`, `/usage` and `/permissions` run immediately. Other
+`/help`, `/status`, `/usage`, `/config` and `/permissions` run immediately. Other
 commands, including `/exit`, wait in the editor for you to submit again.
 The command and file menus keep the divider, prompt and workspace row
 when space permits. At home the workspace reads `~`. Starting there or
@@ -160,6 +163,11 @@ how to resume a recorded session. `/usage` shows the last completed
 turn and session totals. After resume or manual compaction it shows
 session totals until another turn completes. Missing prices and limits
 are explicit here and omitted from the short turn line.
+
+**History today.** Up and Down move between lines before recalling
+prompts on this branch. Down past the newest returns to the draft.
+Ctrl+R searches the last 10,000 prompts, keeping up to 200 matches.
+Enter fills the editor. Esc or Ctrl+C restores the original draft.
 
 **Choosing a model.** Open `/provider [NAME]` to browse providers or
 `/model` to start at the active model, even if unlisted. At 60 columns

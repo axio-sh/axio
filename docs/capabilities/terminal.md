@@ -621,7 +621,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   A recalled prompt only fills the draft. Menus, pickers and prompts keep
   their keys. History is not yet kept per repository or deletable, so
   statements 1 and 3 do not hold. Evidence: `src/interactive/history`
-  tests and the `axio-term` control and editor tests. · **Docs.**
+  tests and the `axio-term` control and editor tests.
+  See `setup_history_search_only_fills_the_draft_and_cancel_preserves_it`
+  in the interactive CLI tests for recall and cancellation. · **Docs.**
   [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-021 · Bracketed paste with large-paste placeholders

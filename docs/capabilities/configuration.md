@@ -282,7 +282,9 @@ live is part of the open data-location decision under
   `config_json_and_get_report_the_same_settings` and
   `config_refuses_unknown_settings_and_arguments_without_echoing_them`;
   `src/config.rs` `the_listed_settings_are_every_setting_a_file_accepts`
-  and `a_misspelt_setting_names_the_closest` ·
+  and `a_misspelt_setting_names_the_closest`.
+  The session view includes model changes. See
+  `setup_config_shows_the_current_session_override_without_a_request`. ·
   **Docs.** [Configuration](../target-architecture.md#configuration)
 
 ## CFG-009 · Safe concurrent settings writes

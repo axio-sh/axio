@@ -190,7 +190,9 @@ router is set out in
   written. Statement 3 holds for built-in providers with `/provider`
   and `/model`. Custom endpoints use environment variables. See
   `browse_providers_add_a_hidden_key_and_select_a_model_without_sending`
-  in the same CLI tests. Statement 1 is not measured · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
+  in the same CLI tests. Statement 1 is not measured
+  See `setup_recovers_a_missing_builtin_key_locally` and
+  `setup_picker_error_keeps_the_draft` for initial setup and Ctrl+G. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Commands and keys](../interaction.md#the-prompt-editor)
 
 ## PRV-005 · Choose a model on the command line
