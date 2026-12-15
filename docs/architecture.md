@@ -2336,8 +2336,11 @@ message pointing to `axio ask`, since plain mode has no editor yet.
 transcript, `Control` and `Decoder`, and waits on one channel. An input
 thread reads standard input into that channel, so the 50 ms Esc timer
 and the 500 ms paste pause work the same on every platform. The loop
-also wakes every 250 ms to notice a resize, a resume after a stop and
-the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
+checks for resize and resume once a second while idle. A timeout with
+no change skips layout and menu search. Input and worker messages wake
+it immediately. Changing activity, opening prompts, hidden key entry
+and exit warnings keep the 250 ms interval. Earlier decoder deadlines
+always take precedence. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
 lasts the whole session and starts from the log's when it resumes one,
 the shell tool with its [background commands](#background-commands),

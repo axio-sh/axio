@@ -13,7 +13,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-002 | Full-screen transcript mode |  | 13 | Deferred |
 | TUI-003 | Differential rendering with synchronized output |  | 05 | Partially implemented |
 | TUI-004 | Cached rendering of finished blocks |  | 05 | Partially implemented |
-| TUI-005 | Event-driven frame pacing |  | 05 | Planned |
+| TUI-005 | Event-driven frame pacing |  | 05 | Partially implemented |
 | TUI-006 | Rendering never blocks on a slow terminal |  | 05 | Partially implemented |
 | TUI-007 | Bounded in-memory transcript |  | 07 | Planned |
 | TUI-008 | Paced streaming reveal |  | 05 | Planned |
@@ -194,7 +194,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. While stalled on a network read, CPU stays under 1% of a core with
      at most one write a second (interaction scenario 4).
 - **Verification.** PTY script; hosted benchmark of idle wakeups.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Rules](../interaction.md#rules)
+- **Stage.** 05 · **Status.** Partially implemented. The static
+  editor checks for resize and resume once a second and skips unchanged
+  layouts. See `interactive::pacing` and
+  `idle_resize_redraws_the_editor_without_a_keystroke`. Process-wide
+  wakeups, CPU and write rates still need hosted measurements. · **Docs.** [Rules](../interaction.md#rules)
 
 ## TUI-006 · Rendering never blocks on a slow terminal
 

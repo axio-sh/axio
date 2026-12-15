@@ -106,8 +106,7 @@ const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     For an OpenAI id containing a colon, use openai:ID.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
-/// How often the loop wakes without input, to notice a resize, a resume
-/// and the end of the exit warning.
+/// Refresh changing hints and check for resize or resume during work.
 const TICK: Duration = Duration::from_millis(250);
 /// How long the exit warning shows; Ctrl+C again within it exits.
 const WARNING: Duration = Duration::from_secs(2);
@@ -799,16 +798,22 @@ impl Session {
         let mut commands = Vec::new();
         let mut redraw = true;
         loop {
+            // Sample the guard before drawing so a slow write cannot leave
+            // the opening hint on screen after its deadline.
+            let changing = self.control.work() != Work::Idle
+                || self.control.prompt_opening(Instant::now())
+                || self.warned.is_some()
+                || matches!(&self.picker, Some(Picker::Models(p)) if p.hidden());
             if redraw {
                 self.draw()?;
             }
             redraw = true;
-            let timeout = match (self.decoder.wait_for(), self.waiting_since) {
-                (Some(wait), Some(since)) => (since + wait)
-                    .saturating_duration_since(Instant::now())
-                    .min(TICK),
-                _ => TICK,
-            };
+            let deadline = self
+                .decoder
+                .wait_for()
+                .zip(self.waiting_since)
+                .map(|(wait, since)| since + wait);
+            let timeout = frame_wait(Instant::now(), changing, deadline);
             let mut next = match self.messages.recv_timeout(timeout) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -846,21 +851,21 @@ impl Session {
                 self.inline.leave();
             }
             let size = window(&self.terminal);
-            // Browsing is static. Hidden entry still needs its timeout tick.
-            if idle
-                && !resumed
-                && events.is_empty()
-                && size == self.inline.size()
-                && (matches!(&self.picker, Some(Picker::Models(picker)) if !picker.hidden())
-                    || (matches!(self.picker, Some(Picker::Search(_)))
-                        && self.control.work() == Work::Idle))
-            {
+            // A resize or resume can arrive without an input message.
+            // Otherwise a static editor needs no new layout or menu search.
+            if idle && !changing && !resumed && events.is_empty() && size == self.inline.size() {
                 redraw = false;
                 continue;
             }
             self.inline.resize(size);
 
             let now = Instant::now();
+            if self
+                .warned
+                .is_some_and(|since| now.duration_since(since) >= WARNING)
+            {
+                self.warned = None;
+            }
             // Each key's commands run before the next key is read, so a
             // key sees the menu, picker and work the keys before it left.
             if let Some(Picker::Models(picker)) = &mut self.picker {
@@ -3177,6 +3182,17 @@ impl Session {
     }
 }
 
+fn frame_wait(now: Instant, changing: bool, deadline: Option<Instant>) -> Duration {
+    let interval = if changing {
+        TICK
+    } else {
+        Duration::from_secs(1)
+    };
+    deadline.map_or(interval, |at| {
+        at.saturating_duration_since(now).min(interval)
+    })
+}
+
 /// Reads standard input until it ends, passing every byte on.
 fn read_input(sender: &Sender<Message>) {
     let mut stdin = io::stdin();
@@ -3223,4 +3239,28 @@ fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
     let shown: String = shown.into_iter().rev().collect();
     let column = (cells(prefix) + used).min(width.saturating_sub(1));
     (shown, column)
+}
+
+#[cfg(test)]
+mod pacing {
+    use super::*;
+
+    #[test]
+    fn a_static_editor_checks_for_resize_only_once_a_second() {
+        let now = Instant::now();
+        assert_eq!(frame_wait(now, false, None), Duration::from_secs(1));
+        assert_eq!(frame_wait(now, true, None), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn input_deadlines_preempt_the_resize_check() {
+        let now = Instant::now();
+        for changing in [true, false] {
+            let delay = Duration::from_millis(50);
+            assert_eq!(frame_wait(now, changing, Some(now + delay)), delay);
+            assert_eq!(frame_wait(now + delay, changing, Some(now)), Duration::ZERO);
+        }
+        let paste = Duration::from_millis(500);
+        assert_eq!(frame_wait(now, false, Some(now + paste)), paste);
+    }
 }
