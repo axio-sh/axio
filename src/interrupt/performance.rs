@@ -426,7 +426,7 @@ fn baseline() {
     writeln!(samples, "precision {counters} clock_step_ns={step}").unwrap();
 
     let help = [setup_help(), format!("{}\n", crate::HELP)];
-    let version = b"axio 0.0.1\n";
+    let runtime_version = concat!("axio ", env!("CARGO_PKG_VERSION"), "\n");
     for flag in ["help", "version"] {
         let arg = format!("--{flag}");
         for (phase, count) in [("first", 1), ("pilot", 30), ("warm", 200)] {
@@ -438,8 +438,10 @@ fn baseline() {
                 for (name, exe, help) in pair {
                     let expected = if flag == "help" {
                         help.as_bytes()
+                    } else if name == "setup" {
+                        b"axio 0.0.1\n".as_slice()
                     } else {
-                        version
+                        runtime_version.as_bytes()
                     };
                     let ns = launch(exe, &arg, expected);
                     writeln!(samples, "{name}.{flag}.{phase} {ns}").unwrap();

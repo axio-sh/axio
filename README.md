@@ -4,8 +4,10 @@ Axio is a terminal coding agent in development at Umbral. It reads your
 code, proposes edits and commands, asks before it changes anything, and
 records every session so you can continue it later.
 
-Axio is pre-release. There is no published build, and names marked as
-working names in the documentation may change before the first release.
+This rewrite starts a new version series. `0.1.0-alpha.1` identifies a
+[rehearsal candidate](docs/alpha.md). There is no published build of
+this series. Earlier sessions and settings are not migrated. Working
+names in the documentation may still change.
 Build it from this repository with `cargo build --release --locked` and
 run `target/release/axio`. `ax` is the intended shortcut; this
 repository does not install it or replace an existing executable.

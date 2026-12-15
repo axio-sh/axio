@@ -27,8 +27,8 @@ see [target architecture](../target-architecture.md#distribution).
 | DST-018 | Signed and notarised macOS builds | | 12 | Planned |
 | DST-019 | Releases from a changelog | | 12 | Planned |
 | DST-020 | What changed after an update | | 13 | Planned |
-| DST-021 | Nightly release rehearsal | | 12 | Planned |
-| DST-022 | One version for all packages | | 12 | Planned |
+| DST-021 | Nightly release rehearsal | | 12 | Partially implemented |
+| DST-022 | One version for all packages | | 12 | Partially implemented |
 | DST-023 | Supply-chain safeguards | | 12 | Partially implemented |
 | DST-024 | Try Axio in a browser | | 14 | Deferred |
 | DST-025 | `ax` as a second name | | 12 | Planned |
@@ -398,7 +398,7 @@ see [target architecture](../target-architecture.md#distribution).
   1. The rehearsal produces every release artefact and publishes none.
   2. A failure opens one issue with a link to the run.
 - **Verification.** Manual check.
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
+- **Stage.** 12 · **Status.** Partially implemented. The manual [rehearsal](../alpha.md) packages and checks unsigned builds on three hosted runners. It has no nightly schedule, signing step or issue writer. See `scripts/test_rehearse.py`. · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
 
 ## DST-022 · One version for all packages
 
@@ -412,7 +412,7 @@ see [target architecture](../target-architecture.md#distribution).
   1. A check fails when two workspace packages have different versions.
   2. Internal dependencies use an exact version requirement.
 - **Verification.** Unit test.
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Packages](../target-architecture.md#packages)
+- **Stage.** 12 · **Status.** Partially implemented. `test_each_workspace_member_has_the_release_version` in `scripts/test_rehearse.py` checks version agreement. Internal dependencies still use local paths and no crate is published. · **Docs.** [Packages](../target-architecture.md#packages)
 
 ## DST-023 · Supply-chain safeguards
 

@@ -1,0 +1,56 @@
+# First alpha rehearsal
+
+The candidate version is `0.1.0-alpha.1`. No release is implied by the
+version in Cargo. The manual [workflow](../.github/workflows/rehearse.yml)
+can read repository contents. Each hosted runner builds and tests an
+unsigned archive locally. No archive or binary is uploaded. Only the
+check results and build logs are visible on GitHub. The workflow cannot
+tag or publish. A private candidate is separate from a public release.
+
+## Rehearse on main
+
+1. Check that the intended features are merged and all three full CI
+   jobs passed on the intended commit. Run **Alpha rehearsal** manually
+   on main. Compare the workflow SHA with that commit.
+2. The pinned Rust toolchain builds the locked ship profile for each
+   native target. Each job extracts the archive into a temporary folder
+   and checks the version, full revision, help and a scripted offline
+   task with isolated settings. It makes no provider requests.
+3. Each build job recomputes its archive digest and size after the
+   smoke test and checks them against the packaging record. Confirm
+   all three jobs succeeded for the same commit and attempt. On
+   failure, fix the cause and rerun all jobs on the intended commit.
+   The runners discard the files. The optional local index command
+   requires a complete set of archives and is not run by the workflow.
+
+| Runner | Target | Contents |
+| --- | --- | --- |
+| macOS ARM64 | `aarch64-apple-darwin` | `axio` and LICENSE in tar.gz |
+| Linux x86-64 | `x86_64-unknown-linux-gnu` | `axio` and LICENSE in tar.gz |
+| Windows x86-64 | `x86_64-pc-windows-msvc` | `axio.exe` and LICENSE in zip |
+
+Windows interactive use remains tier 2. The archived binary runs on the
+build host during rehearsal. Clean-machine compatibility, installation,
+uninstallation and recovery from an interrupted update need separate
+evidence. The rehearsal does not install a shortcut or modify PATH.
+
+## Before publication
+
+- Record clean-machine results, including a pre-existing `axio` and
+  `ax`. Follow [decisions 8 and 15](decisions.md). Leave earlier data
+  alone. Describe any executable replacement and obtain consent first.
+- Record real-task acceptance separately after provider approval.
+  Scripted results alone do not establish live reliability.
+- Review the changelog section for this exact version with breaking
+  changes first. Check the README, command help and migration notes
+  against the release commit.
+- Obtain owner approval for signing identities and the verification
+  key distributed independently of the downloads. Sign and notarise the
+  macOS build. Package the final signed executables, repeat the tests,
+  recompute archive digests and verify a signed manifest. Do not promote
+  a rehearsal checksum or claim a signature based on a hash alone.
+- Obtain explicit approval for tagging and publishing a GitHub
+  prerelease at `v0.1.0-alpha.1`. Keep Web promotion separate. Give Web
+  the release ID, exact tag, commit, versioned release notes and verified
+  asset list. On withdrawal remove download offers and leave earlier
+  installations and data untouched. Never move the tag.

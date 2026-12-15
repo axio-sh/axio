@@ -6,8 +6,11 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
-Axio has not been released yet. Names the documentation marks as working
-names, such as `AXIO_DIR`, may change before the first release.
+## 0.1.0-alpha.1 (unreleased candidate)
+
+This is the first candidate in a new version series. It does not
+replace existing installations. Names marked as working names, such as
+`AXIO_DIR`, may change before the first public release.
 
 ### Breaking
 

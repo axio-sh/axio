@@ -280,7 +280,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotRegex(block(text, "jobs", 0), r"(?m)^    name: ")
 
     def test_workflows_stay_read_only_pinned_and_uncached(self):
-        for name in ("ci.yml", "resume.yml"):
+        for name in ("ci.yml", "resume.yml", "rehearse.yml"):
             with self.subTest(workflow=name):
                 text = workflow(name)
                 self.assertRegex(text, r"(?m)^permissions:\n  contents: read\n")
