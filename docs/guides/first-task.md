@@ -69,7 +69,9 @@ proposal check the entire command and its working directory. Declining
 a call leaves that operation unperformed. `/undo` covers file tools and
 cannot reverse a shell command.
 
-Exit with Ctrl+D while idle. In the same folder, `axio --continue`
+Check `/status` for the current workspace, model and resume command.
+Use `/usage` for costs and token counts. Exit with `/exit` or Ctrl+D
+while idle. In the same folder, `axio --continue`
 reopens the latest session. Use `/resume` to choose another or `/branch`
 to revise an earlier prompt. See [local commands](../commands.txt) and
 [troubleshooting](troubleshooting.md).

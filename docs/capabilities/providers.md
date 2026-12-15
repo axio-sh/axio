@@ -178,7 +178,10 @@ router is set out in
   the models of the user's endpoints, with the context window, prices
   and reasoning levels where known and `local` or the key variable a
   model still needs. The active model leads its provider even if
-  unlisted. Typing filters both panes. For statement 2, the choice
+  unlisted. Typing filters both panes. The filter owns the cursor and
+  a single arrow marks keyboard focus. See
+  `the_filter_has_its_own_line_with_the_cursor_after_the_query` and
+  `hidden_key_entry_has_no_filter_cursor` in the picker tests. For statement 2, the choice
   applies from the next request, for the session only, keeping the
   conversation, and requests and usage records name the new model
   (`tests/cli/interactive/commands.rs`

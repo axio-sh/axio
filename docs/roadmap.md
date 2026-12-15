@@ -413,6 +413,11 @@ refresh, attachment compaction and automation outcomes remain open.
 
 ### 46 · One terminal experience
 
+The [first terminal changes](https://github.com/axio-sh/axio/pull/82)
+cover menu layout, model focus, cursor restoration, prose width and
+session commands. The complete replay matrix and hosted input latency
+measurements remain open.
+
 Keep normal scrollback, copyable code and readable diffs. Maintain the
 composer and workspace indicator through menus when space permits.
 Distinguish keyboard focus from the active model. Give filtering a real
