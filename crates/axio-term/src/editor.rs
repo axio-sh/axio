@@ -87,6 +87,10 @@ struct Snapshot {
     placeholders: Vec<Placeholder>,
 }
 
+/// A draft kept aside with its placeholders, as while browsing history.
+#[derive(Clone, Debug)]
+pub struct Draft(Snapshot);
+
 /// The previous command, which decides whether this one joins it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Last {
@@ -435,6 +439,18 @@ impl Editor {
             .placeholders
             .iter()
             .any(|p| p.range.start < at && at < p.range.end)
+    }
+
+    /// The draft, cursor and placeholders, for [`set_draft`](Self::set_draft).
+    pub fn draft(&self) -> Draft {
+        Draft(self.snapshot())
+    }
+
+    /// Replaces the draft with one [`draft`](Self::draft) kept.
+    pub fn set_draft(&mut self, draft: Draft) {
+        self.checkpoint(false);
+        self.pastes = self.pastes.max(draft.0.placeholders.len());
+        self.set_snapshot(draft.0);
     }
 
     /// Clears the draft and keeps it for [`restore`](Self::restore).
