@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import rehearse
 
@@ -36,6 +37,108 @@ class Rehearsal(unittest.TestCase):
         for line in (self.out / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split()
             self.assertEqual(digest, rehearse.digest(self.out / name))
+
+    def smoke(self, target, fault=None):
+        calls = []
+        suffix = Path(rehearse.TARGETS[target]).suffix
+
+        def run(argv, *, env, **kwargs):
+            binary, *args = argv
+            calls.append((binary.name, args))
+            self.assertEqual(binary.read_bytes(), b"fixture")
+            home = Path(env["HOME"])
+            self.assertEqual(env["USERPROFILE"], str(home))
+            self.assertNotEqual(Path(kwargs["cwd"]), home)
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertIn("AXIO_DEV_SCRIPT", env)
+            if args == ["--version"]:
+                output = f"axio {rehearse.VERSION} ({self.sha})"
+            elif args == ["--help"]:
+                output = "Usage: axio"
+            else:
+                output = "Hello from the script.\n"
+                data = Path(env["AXIO_DIR"])
+                self.assertNotEqual(data, home / ".axio")
+                logs = data / "sessions"
+                logs.mkdir(parents=True, exist_ok=True)
+                log = logs / "one.jsonl"
+                if "--continue" in args:
+                    self.assertTrue(log.exists())
+                    if args[-1] == "recovered":
+                        self.assertEqual(binary.name, "axio" + suffix)
+                        self.assertFalse((home / ".cargo" / "bin" / ("axio-alpha" + suffix)).exists())
+                        if fault == "lost_history":
+                            log.write_bytes(b"")
+                    else:
+                        self.assertEqual(binary.name, "axio-alpha" + suffix)
+                    for name in ("axio", "ax"):
+                        self.assertTrue((home / ".cargo" / "bin" / (name + suffix)).is_file())
+                    if fault == "replace":
+                        (binary.parent / ("ax" + suffix)).write_bytes(b"changed")
+                    if fault == "legacy":
+                        (home / ".axio" / "extra").touch()
+                    if fault == "truncate":
+                        log.write_bytes(b"")
+                    if fault == "wrong_prompt":
+                        args[-1] = "unexpected"
+                    if fault == "failed_resume":
+                        output = "unexpected reply"
+                    if fault == "split":
+                        log = logs / "two.jsonl"
+                with log.open("a", encoding="utf-8") as stream:
+                    print(json.dumps(dict(kind="prompt", body=dict(text=args[-1]))), file=stream)
+            return rehearse.subprocess.CompletedProcess(argv, 0, stdout=output)
+
+        with patch.dict(rehearse.os.environ, OPENAI_API_KEY="synthetic"), \
+                patch.object(rehearse.subprocess, "run", side_effect=run):
+            archive = self.package(target)
+            if fault == "different_build":
+                self.file.write_bytes(b"other build")
+            evidence = rehearse.smoke(archive, target, self.sha, self.file)
+        self.assertEqual(evidence["status"], "unsigned-rehearsal")
+        self.assertEqual(evidence["version"], rehearse.VERSION)
+        self.assertEqual(evidence["archive"], rehearse.record(archive, target, self.sha))
+        self.assertEqual(evidence["executable"], {
+            "bytes": self.file.stat().st_size,
+            "sha256": rehearse.digest(self.file),
+        })
+        self.assertNotIn(str(self.root), json.dumps(evidence))
+        self.assertIn(("axio-alpha" + suffix, ["ask", "--continue", "again"]), calls)
+        self.assertIn(("axio" + suffix, ["ask", "--continue", "recovered"]), calls)
+
+    def test_renamed_candidate_continues_beside_existing_commands(self):
+        for target in rehearse.TARGETS:
+            with self.subTest(target=target):
+                self.smoke(target)
+
+    def test_rehearsal_rejects_replacement_data_changes_and_split_sessions(self):
+        failures = {
+            "replace": "existing commands",
+            "legacy": "existing commands",
+            "split": "original session",
+            "truncate": "original session",
+            "lost_history": "original session",
+            "wrong_prompt": "unexpected prompt history",
+            "failed_resume": "offline continuation failed",
+            "different_build": "packaged executable differs",
+        }
+        for fault, reason in failures.items():
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, reason):
+                self.smoke(next(iter(rehearse.TARGETS)), fault)
+
+    def test_interrupted_extraction_is_left_alone_and_a_fresh_retry_works(self):
+        for target, name in rehearse.TARGETS.items():
+            with self.subTest(target=target):
+                archive = self.package(target)
+                partial = self.root / target
+                partial.mkdir()
+                (partial / name).write_bytes(b"incomplete")
+                with self.assertRaises(FileExistsError):
+                    rehearse.unpack(archive, partial, target)
+                self.assertEqual((partial / name).read_bytes(), b"incomplete")
+                rehearse.verify(self.out, target, self.sha)
+                retry = rehearse.unpack(archive, self.root / (target + "-retry"), target)
+                self.assertEqual(retry.read_bytes(), self.file.read_bytes())
 
     def test_missing_mixed_or_modified_archives_cannot_be_indexed(self):
         a, b, c = rehearse.TARGETS
