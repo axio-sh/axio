@@ -624,6 +624,13 @@ impl Store {
         Self::log(&bytes).map(|(log, _)| log)
     }
 
+    /// The workspace a session's header records, read without the lock
+    /// and without changing anything. `None` if the header cannot be read.
+    pub fn workspace(&self, id: &str) -> Option<String> {
+        let path = self.path(id, "jsonl").ok()?;
+        storage::header(&path).map(|(header, _)| header.workspace)
+    }
+
     /// The session in this store, written in `workspace`, whose log was
     /// written last. Logs whose header cannot be read are passed over.
     /// Nothing is created.

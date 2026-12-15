@@ -268,7 +268,9 @@ impl Session {
             status: None,
         };
         session.until("the editor or initial trust review", |screen| {
-            screen.contains("Ask Axio") || screen.contains("Trust the settings in this folder?")
+            screen.contains("Ask Axio")
+                || screen.contains("Trust the settings in this folder?")
+                || screen.contains("in this folder?")
         });
         assert_ne!(settings(&session.slave), session.before, "raw mode");
         assert_eq!(session.model.mode(2004), Some(true), "bracketed paste");

@@ -90,8 +90,61 @@ pub(crate) enum Found {
         store: Store,
         id: String,
     },
+    /// `--session` named a session recorded in another folder. Nothing
+    /// may open it without the user's consent.
+    Elsewhere(Elsewhere),
     /// `--continue` found no session in this folder.
     NoLatest,
+}
+
+/// A session recorded in another folder than this one.
+pub(crate) struct Elsewhere {
+    pub(crate) store: Store,
+    pub(crate) id: String,
+    /// The folder its header records.
+    pub(crate) recorded: String,
+    /// This folder.
+    pub(crate) here: String,
+}
+
+impl Elsewhere {
+    /// Whether the recorded folder no longer exists, as after a move.
+    pub(crate) fn gone(&self) -> bool {
+        !Path::new(&self.recorded).is_dir()
+    }
+
+    /// The one line a run that cannot ask reports, with exit code 2.
+    pub(crate) fn refusal(&self) -> String {
+        let Self {
+            id, recorded, here, ..
+        } = self;
+        if self.gone() {
+            format!(
+                "Session {id} was recorded in {recorded}, which no longer exists; this folder is \
+                 {here}. Run axio --session {id} in a terminal to continue it here."
+            )
+        } else {
+            format!(
+                "Session {id} was recorded in {recorded}, not in {here}. Continue it from that \
+                 folder, or run axio --session {id} in a terminal to choose."
+            )
+        }
+    }
+}
+
+/// `Existing` when the session `id` in `store` was recorded in
+/// `workspace`, or `Elsewhere`. Only the header is read. A header that
+/// cannot be read is left for opening to report.
+fn bound(store: Store, id: String, workspace: &str) -> Found {
+    match store.workspace(&id) {
+        Some(recorded) if recorded != workspace => Found::Elsewhere(Elsewhere {
+            store,
+            id,
+            recorded,
+            here: workspace.to_owned(),
+        }),
+        _ => Found::Existing { store, id },
+    }
 }
 
 /// Finds the session a choice names without changing anything. An error
@@ -127,10 +180,7 @@ pub(crate) fn find(store: &Store, choice: Choice, workspace: &str) -> Result<Fou
                 .ok()
                 .and_then(|path| path.parent().map(Path::to_path_buf))
                 .ok_or_else(|| format!("No session log at {name}."))?;
-            Ok(Found::Existing {
-                store: Store::new(dir),
-                id: id.to_owned(),
-            })
+            Ok(bound(Store::new(dir), id.to_owned(), workspace))
         }
         Choice::Open(prefix) => match store.find(&prefix) {
             Err(Error::InvalidId) => Err(
@@ -141,10 +191,7 @@ pub(crate) fn find(store: &Store, choice: Choice, workspace: &str) -> Result<Fou
             Err(error) => Err(failed(error)),
             Ok(ids) => match &ids[..] {
                 [] => Err(format!("No session id starts with {prefix}.")),
-                [id] => Ok(Found::Existing {
-                    store: store.clone(),
-                    id: id.clone(),
-                }),
+                [id] => Ok(bound(store.clone(), id.clone(), workspace)),
                 [first @ .., _] => {
                     let shown = first.len().min(4);
                     let mut list = ids[..=shown].join(", ");
@@ -176,12 +223,19 @@ pub(crate) struct Opened {
     pub(crate) environment: Option<String>,
 }
 
-/// Opens a found session to continue it. Opening repairs a torn final
-/// record and answers calls the log has no result for, which are never
-/// run again. A log in a newer format or with damage opens read-only, up
-/// to the damage. An error is one line for stderr.
-pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
+/// Opens a found session to continue it. With `here`, a session recorded
+/// in another folder is refused before anything changes; `None` means
+/// the user chose to continue it in this folder. Opening repairs a torn
+/// final record and answers calls the log has no result for, which are
+/// never run again. A log in a newer format or with damage opens
+/// read-only, up to the damage. An error is one line for stderr.
+pub(crate) fn open(store: &Store, id: &str, here: Option<&str>) -> Result<Opened, String> {
     let failed = |error: Error| format!("Could not open the session: {error}.");
+    if let Some(here) = here
+        && let Found::Elsewhere(elsewhere) = bound(store.clone(), id.to_owned(), here)
+    {
+        return Err(elsewhere.refusal());
+    }
     let read_only = match store.open(id) {
         Ok((log, mut writer)) => {
             let mut branch = log.branch();

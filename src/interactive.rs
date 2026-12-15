@@ -266,6 +266,8 @@ enum Reply {
     Call(Sender<Answer>),
     /// This thread, for the trust of the folder's settings.
     Trust,
+    /// This thread, for continuing a session recorded in another folder.
+    Elsewhere,
 }
 
 /// Runs a session that records as `choice` says, with `model`, from
@@ -309,6 +311,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
+    let mut elsewhere = None;
     let settings = loaded.settings(loaded.trusted());
     let backend = match setup(
         &start,
@@ -316,6 +319,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         &mut transcript,
         &mut prompts,
         &mut session_id,
+        &mut elsewhere,
     ) {
         Ok(backend) => backend,
         Err((code, message)) => return report(code, &message),
@@ -351,6 +355,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         prompts,
         picker: None,
         session_id,
+        elsewhere,
         start,
         settings,
         reasoning: None,
@@ -441,6 +446,7 @@ fn setup(
     transcript: &mut Transcript,
     prompts: &mut Vec<String>,
     session_id: &mut Option<String>,
+    waiting: &mut Option<Box<Waiting>>,
 ) -> Result<Backend, (u8, String)> {
     let provider = match provider::choose(settings) {
         Ok(provider) => provider,
@@ -468,34 +474,74 @@ fn setup(
             );
             Ok(Log::New(None))
         }
-        Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
-            Ok(opened) => {
-                resumed(transcript, &opened.id, &opened.branch, files.root());
-                if let Err(reason) = &opened.writer {
-                    transcript.notice(Notice::Failure, reason);
-                }
-                *prompts = prompt_texts(&opened.branch);
-                // A session that opens read-only takes no prompts.
-                opened.writer.map(|writer| {
-                    *session_id = Some(opened.id);
-                    Log::Continue {
-                        store,
-                        writer: Box::new(writer),
-                        branch: Box::new(opened.branch),
-                        spent: Box::new(opened.spent),
-                        environment: opened.environment,
-                    }
-                })
-            }
-            Err(message) => return Err((1, message)),
-        },
+        Ok(Found::Existing { store, id }) => {
+            let opened =
+                session::open(&store, &id, Some(&workspace)).map_err(|message| (1, message))?;
+            continued(transcript, prompts, session_id, store, opened, files.root())
+        }
+        // Nothing is opened until the user answers.
+        Ok(Found::Elsewhere(elsewhere)) => {
+            *waiting = Some(Box::new(Waiting { elsewhere, store }));
+            return Ok(Backend::Broken(WAITING.to_owned()));
+        }
         Err(message) => return Err((2, message)),
     };
-    Ok(match log {
+    Ok(ready(start, settings, provider, store, files, log))
+}
+
+/// What prompts get while the question about another folder is open.
+const WAITING: &str = "Answer whether to continue the session in this folder first.";
+
+/// A session from another folder waiting for the user's answer, and the
+/// store new sessions go to.
+struct Waiting {
+    elsewhere: session::Elsewhere,
+    store: Store,
+}
+
+/// The backend for `log`, or a broken one for a session that opened
+/// read-only.
+fn ready(
+    start: &Start,
+    settings: &Settings,
+    provider: Provider,
+    store: Store,
+    files: Files,
+    log: Result<Log, String>,
+) -> Backend {
+    match log {
         Ok(log) => Backend::Ready(Box::new(model(
             start, settings, provider, store, files, log,
         ))),
         Err(read_only) => Backend::Broken(read_only),
+    }
+}
+
+/// The log of an opened session that continues, which `store` holds, or
+/// why it opened read-only. Shows what it resumes.
+fn continued(
+    transcript: &mut Transcript,
+    prompts: &mut Vec<String>,
+    session_id: &mut Option<String>,
+    store: Store,
+    opened: Opened,
+    root: &Path,
+) -> Result<Log, String> {
+    resumed(transcript, &opened.id, &opened.branch, root);
+    if let Err(reason) = &opened.writer {
+        transcript.notice(Notice::Failure, reason);
+    }
+    *prompts = prompt_texts(&opened.branch);
+    // A session that opens read-only takes no prompts.
+    opened.writer.map(|writer| {
+        *session_id = Some(opened.id);
+        Log::Continue {
+            store,
+            writer: Box::new(writer),
+            branch: Box::new(opened.branch),
+            spent: Box::new(opened.spent),
+            environment: opened.environment,
+        }
     })
 }
 
@@ -660,6 +706,9 @@ struct Session {
     picker: Option<Picker>,
     /// The session the exit line resumes.
     session_id: Option<String>,
+    /// A session named from another folder, until the user answers
+    /// whether to continue it here.
+    elsewhere: Option<Box<Waiting>>,
     start: Start,
     /// The settings that apply, to set up a session chosen with `/resume`.
     settings: Settings,
@@ -953,13 +1002,87 @@ impl Session {
                 }
             }
             Some(Reply::Trust) => self.decide(answer),
+            Some(Reply::Elsewhere) => self.relocate(answer),
             None => {}
         }
+    }
+
+    /// Asks whether to continue here a session recorded in another
+    /// folder, showing both. `No` is highlighted.
+    fn ask_elsewhere(&mut self) {
+        let Some(waiting) = &self.elsewhere else {
+            return;
+        };
+        let elsewhere = &waiting.elsewhere;
+        let mut rows = vec![
+            ("It was recorded in".to_owned(), Shade::Note),
+            (elsewhere.recorded.clone(), Shade::Path),
+        ];
+        if elsewhere.gone() {
+            rows.push(("That folder no longer exists.".into(), Shade::Note));
+        }
+        rows.push(("This folder is".into(), Shade::Note));
+        rows.push((elsewhere.here.clone(), Shade::Path));
+        rows.push((
+            "Its tools would read, edit and run commands in this folder.".into(),
+            Shade::Note,
+        ));
+        let title = format!("Continue session {} in this folder?", elsewhere.id);
+        self.open(title, rows, None, Reply::Elsewhere);
+    }
+
+    /// Opens the session waiting for an answer when it is yes. Otherwise
+    /// nothing is opened or changed, and the session takes no prompts.
+    fn relocate(&mut self, answer: Option<Answer>) {
+        let Some(waiting) = self.elsewhere.take() else {
+            return;
+        };
+        let Waiting { elsewhere, store } = *waiting;
+        if answer != Some(Answer::Yes) {
+            let mut closed = format!("Session {} stays closed and unchanged.", elsewhere.id);
+            if !elsewhere.gone() {
+                closed.push_str(&format!(
+                    " To continue it, run axio --session {} in {}.",
+                    elsewhere.id, elsewhere.recorded
+                ));
+            }
+            self.transcript.notice(Notice::Info, &closed);
+            self.backend = Backend::Broken(closed);
+            return;
+        }
+        let opened = provider::choose(&self.settings).and_then(|provider| {
+            let files = Files::new(&self.start.workspace)
+                .map_err(|_| "Could not open the working directory.".to_owned())?;
+            let opened = session::open(&elsewhere.store, &elsewhere.id, None)?;
+            Ok((provider, files, opened))
+        });
+        self.backend = match opened {
+            Ok((provider, files, opened)) => {
+                let log = continued(
+                    &mut self.transcript,
+                    &mut self.prompts,
+                    &mut self.session_id,
+                    elsewhere.store,
+                    opened,
+                    files.root(),
+                );
+                ready(&self.start, &self.settings, provider, store, files, log)
+            }
+            Err(problem) => {
+                self.transcript.notice(Notice::Failure, &problem);
+                Backend::Broken(problem)
+            }
+        };
+        self.welcome();
     }
 
     /// The notices of a session that is set up: no model, or the
     /// instruction files that loaded and any cut or left out.
     fn welcome(&mut self) {
+        if self.elsewhere.is_some() {
+            self.ask_elsewhere();
+            return;
+        }
         match &self.backend {
             Backend::None => {
                 self.transcript.notice(Notice::Info, NO_MODEL);
@@ -1125,6 +1248,7 @@ impl Session {
                 &mut self.transcript,
                 &mut self.prompts,
                 &mut self.session_id,
+                &mut self.elsewhere,
             ) {
                 Ok(backend) => backend,
                 Err((_, problem)) => {
@@ -1606,6 +1730,7 @@ impl Session {
                 &mut self.transcript,
                 &mut self.prompts,
                 &mut self.session_id,
+                &mut self.elsewhere,
             ) {
                 Ok(backend) => {
                     self.backend = backend;
@@ -2047,7 +2172,8 @@ impl Session {
                 }
                 let files = Files::new(&self.start.workspace)
                     .map_err(|_| "Could not open the working directory.".to_owned())?;
-                let opened = session::open(&store, id)?;
+                let here = files.root().to_string_lossy().into_owned();
+                let opened = session::open(&store, id, Some(&here))?;
                 Ok((store, provider, files, opened))
             });
         let (store, provider, files, opened) = match opened {
@@ -2449,7 +2575,7 @@ impl Session {
             rows,
             picked: match reply {
                 Reply::Call(_) => Pick::Yes,
-                Reply::Trust => Pick::No,
+                Reply::Trust | Reply::Elsewhere => Pick::No,
             },
             session,
             reply,
@@ -2678,6 +2804,10 @@ impl Session {
                     "Yes, trust",
                     "y trusts · n keeps them off · Esc asks next time",
                 ),
+                (Reply::Elsewhere, _) => (
+                    "Yes, continue here",
+                    "y continues here · n or Esc keeps it closed",
+                ),
             };
             let mut choices = Vec::new();
             for pick in pending.picks() {
@@ -2706,6 +2836,7 @@ impl Session {
             let hint = if self.control.prompt_opening(Instant::now()) && !guarded {
                 match pending.reply {
                     Reply::Trust => "Review first · Esc asks next time",
+                    Reply::Elsewhere => "Review first · Esc keeps it closed",
                     Reply::Call(_) => "Review first · Esc declines",
                 }
             } else {

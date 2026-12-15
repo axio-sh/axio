@@ -224,6 +224,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
                 "No session to continue in this folder. Start one without --continue.",
             );
         }
+        Ok(Found::Elsewhere(elsewhere)) => return report(2, &elsewhere.refusal()),
         Ok(found) => found,
         Err(message) => return report(2, &message),
     };
@@ -251,7 +252,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
     let (store, mut session, branch, spent, environment, resumed) = match found {
-        Found::Existing { store, id } => match session::open(&store, &id) {
+        Found::Existing { store, id } => match session::open(&store, &id, Some(&workspace)) {
             Ok(session::Opened {
                 writer: Ok(writer),
                 branch,
@@ -289,7 +290,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
                 }
             }
         }
-        Found::NoLatest => unreachable!("reported before the prompt"),
+        Found::NoLatest | Found::Elsewhere(_) => unreachable!("reported before the prompt"),
     };
     let outputs = store.outputs(&session);
     files.restore(&branch.seen);

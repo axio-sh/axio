@@ -1124,6 +1124,11 @@ session says how many it cannot show. Each request of a later turn
 carries that conversation before its prompt, so the model sees the
 whole branch, as compaction left it, and nothing from other branches.
 
+- **The recorded folder.** A session named by `--session` is opened
+  only in the folder its header records. Elsewhere the header is the
+  only thing read: `axio ask` exits 2, and the interactive session asks
+  before it opens, repairs or settles the log. Continuing it in another
+  folder leaves the header as it was.
 - **Calls that may have partly run.** A tool call is durable before it
   runs, so a process killed while a tool ran leaves the call without a
   result. The rebuilt conversation answers such a call as
