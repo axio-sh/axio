@@ -452,6 +452,79 @@ fn invalid_values_are_reported_and_the_layer_below_applies() {
 }
 
 #[test]
+fn the_step_limit_defaults_to_200_and_the_highest_layer_sets_it() {
+    assert_eq!(Settings::default().max_steps(), 200);
+    let file = File::parse(
+        r#"{"turn": {"max_steps": 3}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert!(file.problems.is_empty(), "{:?}", file.problems);
+    let settings = Settings::new(file.entries);
+    assert_eq!(settings.max_steps(), 3);
+    assert_eq!(settings.get("turn.max_steps").unwrap().layer, Layer::User);
+    let flagged = settings.with(Entry::max_steps(7, Layer::Flag));
+    assert_eq!(flagged.max_steps(), 7);
+}
+
+#[test]
+fn a_step_limit_outside_its_range_is_reported_and_the_layer_below_applies() {
+    for value in ["0", "1001", "-1", "2.5", "\"many\"", "null"] {
+        let file = File::parse(
+            &format!(r#"{{"turn": {{"max_steps": {value}}}}}"#),
+            "user-settings.json",
+            Layer::User,
+        );
+        assert!(file.entries.is_empty(), "{value}");
+        assert_eq!(
+            file.problems,
+            [
+                "Ignored turn.max_steps in user-settings.json, line 1: it is a whole number of \
+                 requests from 1 to 1,000."
+            ],
+            "{value}"
+        );
+        assert_eq!(Settings::new(file.entries).max_steps(), 200);
+    }
+    for value in ["1", "1000"] {
+        let file = File::parse(
+            &format!(r#"{{"turn": {{"max_steps": {value}}}}}"#),
+            "user-settings.json",
+            Layer::User,
+        );
+        assert!(file.problems.is_empty(), "{value}: {:?}", file.problems);
+    }
+    assert_eq!(super::steps("1"), Ok(1));
+    assert_eq!(super::steps("1000"), Ok(1000));
+    for text in ["0", "1001", "", "ten", "-3", "+5", " 5"] {
+        assert_eq!(
+            super::steps(text),
+            Err("it is a whole number of requests from 1 to 1,000".to_owned()),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_project_cannot_set_the_step_limit() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"turn": {"max_steps": 1000}}"#,
+    );
+    let found = scratch.find();
+    assert_eq!(found.waiting().count(), 0);
+    let notices = found.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("turn.max_steps")),
+        "{notices:?}"
+    );
+    assert_eq!(found.settings(true, Vec::new()).max_steps(), 200);
+}
+
+#[test]
 fn a_project_may_choose_the_reasoning_level_once_trusted() {
     let scratch = Scratch::new();
     scratch.put("config/user-settings.json", r#"{"reasoning": "low"}"#);

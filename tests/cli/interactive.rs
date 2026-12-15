@@ -593,6 +593,21 @@ fn a_prompt_gets_the_scripted_answer_and_the_session_is_recorded() {
 }
 
 #[test]
+fn the_step_limit_setting_ends_an_interactive_turn_too() {
+    let workspace = Workspace::new();
+    let script = super::looping(&workspace, 4);
+    workspace.put("data/user-settings.json", r#"{"turn": {"max_steps": 2}}"#);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Loop", "› Loop");
+    session.type_until(
+        b"\r",
+        "Reached the step limit of 2 requests; the last reply still called tools.",
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
     let workspace = Workspace::new();
     let script = edit_script(&workspace);
