@@ -172,7 +172,7 @@ pub(crate) fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
     }
 }
 
-pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
+pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8 {
     let options = match parse(args) {
         Ok(options) if options.help => return crate::usage(),
         Ok(options) => options,
@@ -235,6 +235,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         None if io::stdin().is_terminal() => {
             Err((2, "Expected a prompt as an argument or on stdin."))
         }
+        None if print_mode => crate::read_print_prompt(stdio::input(&token)),
         None => crate::read_prompt(stdio::input(&token)),
     };
     let prompt = match prompt {

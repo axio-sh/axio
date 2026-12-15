@@ -359,6 +359,54 @@ fn recorded_prompt(workspace: &Workspace, output: &Output) -> String {
 }
 
 #[test]
+fn print_mode_accepts_an_argument_or_one_complete_piped_prompt() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    for flag in ["-p", "--print"] {
+        let output = axio_in(&workspace, &[flag, "--", "-sample"])
+            .env(SCRIPT, &script)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "Hello from the script.\n");
+        let mut child = start(
+            axio_in(&workspace, &[flag, "--json"])
+                .env(SCRIPT, &script)
+                .stdin(Stdio::piped()),
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"one\ntwo\r\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(recorded_prompt(&workspace, &output), "one\ntwo");
+    }
+}
+
+#[test]
+fn print_mode_rejects_invalid_input_after_a_valid_first_line() {
+    let workspace = Workspace::new();
+    for input in [
+        b"one\n\xff".to_vec(),
+        [b"one\n".to_vec(), vec![b'x'; 65533]].concat(),
+    ] {
+        let mut child = start(
+            axio_in(&workspace, &["-p"])
+                .env(SCRIPT, fixture("answer.json"))
+                .stdin(Stdio::piped()),
+        );
+        let _ = child.stdin.take().unwrap().write_all(&input);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!text(&output.stderr).contains("Unsupported arguments"));
+    }
+}
+
+#[test]
 fn ask_takes_the_first_line_of_stdin_as_sent() {
     let workspace = Workspace::new();
     let script = fixture("answer.json");
