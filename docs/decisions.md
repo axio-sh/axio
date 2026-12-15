@@ -30,9 +30,9 @@ evidence behind them.
 | 15 | [Earlier executables](#15--earlier-executables) | Decided | Development now, Stage 12 |
 | 16 | [Agent Client Protocol version](#16--agent-client-protocol-version) | Decided | Stage 10 |
 | 17 | [Terminal text tables and test emulator](#17--terminal-text-tables-and-test-emulator) | Decided | Pull requests 9 and 10 |
-| 18 | [Live check budget](#18--live-check-budget) | Decided | Live runs, Stage 07 acceptance |
+| 18 | [Live check budget](#18--live-check-budget) | Decided. [Decision 28](#28--stage-07-acceptance-and-the-unsigned-alpha) allows Axio's own public source as input | Live runs, Stage 07 acceptance |
 | 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
-| 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
+| 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided. [Decision 28](#28--stage-07-acceptance-and-the-unsigned-alpha) sets Stage 07's acceptance | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
 | 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | See [decision 27](#27--pull-request-and-release-checks) | Documentation pull requests |
 | 23 | [Resume timing schedule](#23--resume-timing-schedule) | See [decision 27](#27--pull-request-and-release-checks) | Faster pushes to `main` |
@@ -40,6 +40,7 @@ evidence behind them.
 | 25 | [Content search backend](#25--content-search-backend) | Decided | Content search (TOOL-012) |
 | 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | See [decision 27](#27--pull-request-and-release-checks) | macOS results without a re-run by hand |
 | 27 | [Pull request and release checks](#27--pull-request-and-release-checks) | Decided | CI and release rehearsal |
+| 28 | [Stage 07 acceptance and the unsigned alpha](#28--stage-07-acceptance-and-the-unsigned-alpha) | Decided | Stage 07 acceptance, `v0.1.0-alpha.1` |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -324,7 +325,7 @@ Recorded 14 December 2026.
 - **Implementation completion.** The planned pull requests are merged, with their fixtures passing.
 - **Acceptance.** Real use meets the stage's objective.
 
-Stage 07 keeps its requirement of two weeks of maintainer use with an issue filed for each defect. Implementation completion never stands in for it.
+Stage 07 keeps its requirement of two weeks of maintainer use with an issue filed for each defect. Implementation completion never stands in for it. [Decision 28](#28--stage-07-acceptance-and-the-unsigned-alpha) replaced the two weeks on 16 December 2026.
 
 **Changes.** The [roadmap](roadmap.md) reports both for each stage.
 
@@ -430,3 +431,30 @@ automatic retries and label approvals. Report size and allocations
 nightly and on demand. Revisit blocking thresholds before v1. Keep
 the existing size budget and dependency approvals. Require all three
 platforms in release rehearsal on the exact candidate commit.
+
+## 28 · Stage 07 acceptance and the unsigned alpha
+
+**Decision, 16 December 2026.**
+
+- **Acceptance now, not after two weeks.** Stage 07 is accepted on
+  evidence gathered now instead of two weeks of maintainer use:
+  repeated runs of the [first-usable live check](../CONTRIBUTING.md#live-checks)
+  with their pass rate recorded, a live check that gives Axio real bugs
+  from its own history and judges each with the regression test its
+  fix added, and the release rehearsal on the exact candidate commit.
+  Acceptance is still recorded apart from implementation
+  ([decision 20](#20--implementation-and-acceptance)), and defects found
+  later are filed as issues.
+- **Axio's own source in live checks.** A live check may use Axio's own
+  public source and history as its input, as well as synthetic data.
+  Every other rule of [decision 18](#18--live-check-budget) stands.
+- **Unsigned alpha.** `v0.1.0-alpha.1` is published as an opt-in GitHub
+  prerelease of unsigned archives with SHA-256 checksums. Signing and
+  notarisation move to a later release. Checksums show that a download
+  matches what was published, not who built it, and the release notes
+  say so. Tagging and publication still need the owner's explicit
+  approval at the time, and the alpha never replaces an earlier `axio`
+  or `ax` ([decisions 8 and 15](#8--data-location-and-earlier-data)).
+
+**Changes.** This amends decisions 18 and 20 as above. The
+[alpha checklist](alpha.md) and the [roadmap](roadmap.md) follow it.
