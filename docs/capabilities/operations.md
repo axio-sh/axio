@@ -787,9 +787,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   stops a run whose replies reach its allowance, and records what each
   run spent in a local spending record. A second task runs the Stage 07
   task on a subscription provider, bounded in tokens and by the
-  subscription's usage instead of the cap.
+  subscription's usage instead of the cap. A third gives that provider
+  bugs from Axio's own history and judges each with the regression
+  tests its fix added
+  ([decision 28](../decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
 - **Scope.** OpenAI and Anthropic, each with its own key, and OpenCode
-  Go with `deepseek-v4.1-flash` for the Stage 07 task, run from a
+  Go with `deepseek-v4.1-flash` for the Stage 07 tasks, run from a
   maintainer's terminal. Never in CI and never from a workflow
   ([decision 18](../decisions.md#18--live-check-budget)). Not part of the
   shipped executable. Measuring model quality is OPS-013.
@@ -822,14 +825,35 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      subscription's usage, sending the key only to its service. It
      refuses a rate-limited window, rolling usage at or above its
      threshold, or usage it cannot read.
+  9. The past-fixes task gives Axio each past fix's bug report in a
+     project made from the fix's parent with `git archive`, with no Git
+     history or later commit, the fix's test files added and its tests
+     built before Axio starts. Axio may edit files and run only the
+     fix's test command. A fix passes only when its regression tests
+     pass in the check's own run, the fix's test files are unchanged,
+     every other change is to Rust source outside the tests and nothing
+     outside the project has changed. Otherwise it names each reason.
+  10. Each past fix shows its own worst case in tokens before anything
+      starts and stops at its own allowance. The check reads the
+      subscription's usage before each fix and stops before one the
+      usage refuses. Every build, test run and Axio run has a time
+      limit, and each fix's folder, its build output included, is
+      removed when the fix ends.
+  11. A maintainer command that runs no model and needs no key checks
+      that each past fix's regression tests fail at its parent with its
+      test files and pass at the fix, and that its report names no code
+      the fix changed.
 - **Verification.** Unit test; scripted provider fixture; live run.
 - **Stage.** 08 · **Status.** Implemented, not yet accepted
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
   The Stage 07 task's first live run passed on 15 December 2026 UTC at
   `42b5a02`. It read the subscription's usage before and after, stopped
   Axio during its tests, continued the session and judged the result.
-  The edit task's first live run is still to come.
-  Statements 1 to 8 hold offline, against a fake `axio` that plays
+  The edit task's first live run is still to come. The past-fixes
+  task's harness is in place and its live result is pending.
+  `--verify-tasks` held for all four of its fixes on macOS on
+  16 December 2026.
+  Statements 1 to 11 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
   compaction too: a summary request's usage counts toward the allowance
@@ -873,7 +897,26 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_a_dry_run_shows_the_token_bound_and_reads_no_usage`,
   `test_the_allowance_counts_both_processes`,
   `test_a_run_records_its_usage_and_tokens_and_no_dollar_cost`,
-  `test_rate_limited_or_heavy_usage_refuses_the_run` and
-  `test_usage_that_cannot_be_read_refuses_the_run` ·
+  `test_rate_limited_or_heavy_usage_refuses_the_run`,
+  `test_usage_that_cannot_be_read_refuses_the_run`,
+  `test_the_table_names_three_to_five_usable_fixes`,
+  `test_each_fixs_bound_is_its_allowance_and_two_requests`,
+  `test_each_fix_is_in_this_checkout_when_its_history_is`,
+  `test_a_malformed_table_is_refused`,
+  `test_a_command_past_its_limit_stops_with_everything_it_started`,
+  `test_a_dry_run_shows_each_fixs_bound_and_reads_no_usage`,
+  `test_the_project_is_the_fixs_parent_with_its_tests_and_nothing_of_later`,
+  `test_a_fix_passes_when_its_regression_tests_do`,
+  `test_each_fix_stops_at_its_own_allowance`,
+  `test_the_time_limit_stops_a_past_fix`,
+  `test_usage_refuses_the_check_and_stops_it_between_fixes`,
+  `test_a_build_that_fails_or_runs_too_long_starts_no_axio`,
+  `test_a_fix_holds_when_its_tests_fail_at_its_parent_and_pass_at_the_fix`,
+  `test_each_reason_a_fix_does_not_hold_is_named`,
+  `test_a_past_fix_is_found_and_fixed`,
+  `test_regression_tests_that_still_fail_fail_the_run`,
+  `test_changed_tests_fail_the_run`,
+  `test_a_change_outside_the_rust_source_fails_the_run` and
+  `test_a_past_fix_that_writes_outside_its_project_fails` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)

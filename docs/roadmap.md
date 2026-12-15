@@ -257,6 +257,17 @@ they start.
     `shelf/dates.py` changed. One run shows that the task can be done
     from start to finish, not how reliably, and the invented project is
     not a real repository.
+  - **Past fixes, harness in place, live result pending.**
+    [`just live --task past-fixes`](../CONTRIBUTING.md#live-checks)
+    gives Axio four bugs fixed on `main`, on the same model
+    ([decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
+    Each runs in a project exported at the fix's parent, with no Git
+    history and with the fix's tests added, and the check judges it by
+    those regression tests in its own run. Offline tests drive it with a
+    scripted loopback provider and an invented stand-in project. On
+    16 December 2026, `--verify-tasks` showed on macOS that each fix's
+    regression tests fail at its parent and pass at the fix. It has not
+    run against the provider yet.
   - **Acceptance, pending.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
     replaced the two weeks of maintainer use with evidence gathered now:
     repeated first-usable live runs with their pass rate, a live check
