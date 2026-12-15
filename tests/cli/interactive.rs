@@ -1768,3 +1768,66 @@ fn focused_reviews_and_pickers_replace_the_empty_composer() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn daily_menus_keep_the_workspace_and_prompt_in_view() {
+    let workspace = Workspace::new();
+    workspace.put("work/example.txt", "file");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    for (keys, item) in [("/", "List the commands"), ("@ex", "example.txt")] {
+        session.type_until(keys.as_bytes(), item);
+        let screen = session.contents();
+        assert!(
+            screen.contains("New session") && screen.contains("work"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("──") && screen.contains(&format!("› {keys}")),
+            "{screen}"
+        );
+        session.send(b"\x1b");
+        session.until("menu dismissed", |screen| {
+            !screen.contains(item) && screen.contains(&format!("› {keys}"))
+        });
+        session.type_until(b"\x15", "Ask Axio");
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn daily_status_usage_and_exit_are_local_and_leave_the_session_resumable() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/status\r", "Workspace:");
+    session.shows("Offline script");
+    session.shows("/permissions");
+    session.type_until(b"/usage\r", "No usage reported");
+    session.type_until(b"Say hello\r", "Hello from the script.");
+    session.idle();
+    session.type_until(b"/status\r", "Resume with");
+    session.send(b"/exit\r");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert_eq!(records.iter().filter(|r| r["kind"] == "prompt").count(), 1);
+    assert_eq!(records[1]["body"]["text"], "Say hello");
+}
+
+#[test]
+fn daily_home_workspace_is_explicit() {
+    let workspace = Workspace::new();
+    let dir = fs::canonicalize(workspace.work()).unwrap();
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &[],
+        &[("HOME", dir.to_str().unwrap())],
+    );
+    let screen = session.contents();
+    assert!(
+        screen.contains("home folder") && screen.contains(" · ~ · "),
+        "{screen}"
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

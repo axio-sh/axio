@@ -68,7 +68,8 @@ or reopen sessions, /branch revises an earlier prompt, /undo reverts the
 latest turn's file changes after checking their hashes, /compact
 summarises older work, and a turn near a known model's context limit
 does so first. /reasoning [LEVEL] shows or changes reasoning and
-/permissions lists the approval rules.
+/permissions lists the approval rules. /status shows the workspace and
+resume command, /usage shows totals, and /exit closes the session.
 
 Run axio COMMAND --help or axio help COMMAND for options and examples.
 

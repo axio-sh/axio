@@ -23,16 +23,75 @@ impl Status {
 }
 
 impl Session {
-    pub(super) fn status_row(&self, cols: usize) -> Vec<(String, Style)> {
-        let model = self.current_model().unwrap_or_else(|| match self.backend {
+    fn model_label(&self) -> String {
+        self.current_model().unwrap_or_else(|| match self.backend {
             super::Backend::None => "Axio".into(),
             super::Backend::Broken(_) => "Setup needed".into(),
             _ => "Offline script".into(),
-        });
-        let folder =
-            self.start.workspace.file_name().map(|name| {
-                axio_term::sanitize(&name.to_string_lossy()).replace(['\n', '\t'], " ")
-            });
+        })
+    }
+
+    fn at_home(&self) -> bool {
+        self.start.places.home.as_ref() == Some(&self.start.workspace)
+    }
+
+    pub(super) fn warn_scope(&mut self) {
+        let scope = if self.start.workspace.parent().is_none() {
+            "the filesystem root"
+        } else if self.at_home() {
+            "your home folder"
+        } else {
+            return;
+        };
+        self.transcript.notice(axio_term::Notice::Info, &format!(
+            "Working in {scope}. File tools can read across this folder. Start in a project folder to narrow the scope."
+        ));
+    }
+
+    pub(super) fn show_status(&mut self) {
+        let mut lines = vec![
+            format!("Workspace: {}", self.start.workspace.display()),
+            format!("Model: {}", self.model_label()),
+        ];
+        if let Some(view) = self.view() {
+            lines.push(view.status());
+        }
+        if let Some(id) = &self.session_id {
+            lines.push(format!(
+                "Resume with {}",
+                super::resume_command(id, &self.settings)
+            ));
+        } else {
+            lines.push("New session · send a prompt to start recording".into());
+        }
+        lines.push("/permissions shows the active rules · /usage shows totals".into());
+        let id = self.transcript.output("Session");
+        self.transcript.append(id, &lines.join("\n"));
+        self.transcript.finish(id, axio_term::Outcome::Done);
+    }
+
+    pub(super) fn show_usage(&mut self) {
+        let id = self.transcript.output("Usage");
+        self.transcript.append(
+            id,
+            self.usage_details
+                .as_deref()
+                .unwrap_or("No usage reported in this session yet."),
+        );
+        self.transcript.finish(id, axio_term::Outcome::Done);
+    }
+
+    pub(super) fn status_row(&self, cols: usize) -> Vec<(String, Style)> {
+        let model = self.model_label();
+        let folder = if self.at_home() {
+            Some("~".into())
+        } else {
+            self.start
+                .workspace
+                .file_name()
+                .map(|name| axio_term::sanitize(&name.to_string_lossy()).replace(['\n', '\t'], " "))
+                .or_else(|| Some(self.start.workspace.display().to_string()))
+        };
         let turn = if self.session_id.is_none() && self.prompts.is_empty() {
             "New session".to_owned()
         } else {

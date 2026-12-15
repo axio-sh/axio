@@ -20,6 +20,9 @@ pub(super) enum Name {
     Branch,
     Undo,
     Permissions,
+    Status,
+    Usage,
+    Exit,
 }
 
 /// One command as the menu, `/help` and the dispatcher know it.
@@ -37,7 +40,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 10] = [
+pub(super) const COMMANDS: [Spec; 13] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -109,6 +112,27 @@ pub(super) const COMMANDS: [Spec; 10] = [
         args: "",
         summary: "List the approval rules that apply",
         busy: None,
+    },
+    Spec {
+        name: Name::Status,
+        word: "/status",
+        args: "",
+        summary: "Show workspace, model and session recovery",
+        busy: None,
+    },
+    Spec {
+        name: Name::Usage,
+        word: "/usage",
+        args: "",
+        summary: "Show the latest turn and session totals",
+        busy: None,
+    },
+    Spec {
+        name: Name::Exit,
+        word: "/exit",
+        args: "",
+        summary: "Close this session and return to the shell",
+        busy: Some("Wait for the turn to end or press Ctrl+C to stop it before /exit."),
     },
 ];
 
