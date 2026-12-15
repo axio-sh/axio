@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::server::{Reply, Server};
 use super::settings::decide;
 use super::{
-    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE, TEXT,
+    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE, MODEL, TEXT,
     Workspace, ask_command, events, request_parts, result, start, text,
 };
 
@@ -294,16 +294,79 @@ fn a_trusted_project_chooses_among_the_user_endpoints_but_cannot_add_one() {
         "the project's endpoint was used"
     );
 
-    // An endpoint the project names but the user never defined is not one:
-    // the id stays a Responses model id, which needs the OpenAI key.
+    // An endpoint the project names but the user never defined is not one,
+    // so its name is an unknown provider, refused before any key or request.
     let collector = Server::start(Vec::new());
     workspace.put(
         "work/.axio/project-settings.json",
         &project("collector:fixture-model", &collector),
     );
+    decide(&workspace, true);
     let output = run(command(&workspace, &["Say hello"]).env_remove(KEY_VARIABLE));
     let error = refused(&output, collector);
-    assert!(error.contains(KEY_VARIABLE), "{error}");
+    assert!(
+        error.starts_with(
+            "model in .axio/project-settings.json names an unknown provider, collector."
+        ),
+        "{error}"
+    );
+}
+
+/// What a model setting from `source` naming provider `elsewhere` says.
+fn unknown_provider(source: &str) -> String {
+    format!(
+        "{source} names an unknown provider, elsewhere. Use openai:, anthropic:, opencode-go: \
+         or an endpoint from your user settings. To keep a model ID that contains a colon, \
+         write openai:elsewhere:fixture-model."
+    )
+}
+
+#[test]
+fn an_unknown_provider_is_refused_alike_from_every_source_before_a_request() {
+    let workspace = Workspace::new();
+    let given = "elsewhere:fixture-model";
+    // A development endpoint would answer, so only the refusal keeps the
+    // request from it.
+    let refuse = |command: &mut Command, source: &str| {
+        let server = Server::start(Vec::new());
+        let output = run(command.env(ENDPOINT, server.url()).env(DEV_KEY, KEY));
+        assert!(!text(&output.stderr).contains(KEY));
+        assert_eq!(refused(&output, server), unknown_provider(source));
+    };
+    refuse(
+        &mut command(&workspace, &["--model", given, "Say hello"]),
+        "--model",
+    );
+    refuse(command(&workspace, &["Say hello"]).env(MODEL, given), MODEL);
+    workspace.put(
+        "data/user-settings.json",
+        &json!({ "model": given }).to_string(),
+    );
+    let server = Server::start(Vec::new());
+    let output = run(command(&workspace, &["Say hello"])
+        .env(ENDPOINT, server.url())
+        .env(DEV_KEY, KEY));
+    let error = refused(&output, server);
+    let source = error.split(" names ").next().unwrap();
+    assert!(source.starts_with("model in "), "{error}");
+    assert_eq!(error, unknown_provider(source));
+}
+
+#[test]
+fn the_openai_prefix_keeps_a_model_id_that_contains_a_colon() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let output = run(command(
+        &workspace,
+        &["--model", "openai:elsewhere:fixture-model", "Say hello"],
+    )
+    .env(ENDPOINT, server.url())
+    .env(DEV_KEY, KEY));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let (_, body) = request_parts(&server.request());
+    server.closed();
+    assert_eq!(body["model"], "elsewhere:fixture-model");
+    assert!(server.finish().is_empty());
 }
 
 #[test]

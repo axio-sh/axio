@@ -227,7 +227,20 @@ router is set out in
   (`tests/cli/interactive/commands.rs`
   `the_model_flag_chooses_the_interactive_model`). Inside a session,
   `/model ID` also takes a part of an id that only one known model has,
-  and refuses an ambiguous one, naming the candidates (PRV-004) ·
+  and refuses an ambiguous one, naming the candidates (PRV-004). The
+  flag, `AXIO_MODEL`, the model setting, `/model`, `axio models` and
+  `axio doctor` read a provider and id the same way: `NAME:ID` whose
+  `NAME` is neither built in nor an endpoint in the user's settings is
+  refused before any key is read or request sent, with the same message
+  naming its source and showing `openai:NAME:ID` for an OpenAI id that
+  contains a colon. An id without a colon still runs on OpenAI.
+  Evidence: `tests/cli/endpoints.rs`
+  `an_unknown_provider_is_refused_alike_from_every_source_before_a_request`
+  and `the_openai_prefix_keeps_a_model_id_that_contains_a_colon`,
+  `tests/cli/setup.rs`
+  `doctor_and_models_refuse_an_unknown_provider_without_a_lookup` and
+  `src/interactive/models/tests.rs`
+  `resolve_takes_exact_names_unique_parts_and_named_providers` ·
   **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Headless tasks](../architecture.md#headless-tasks)
 
