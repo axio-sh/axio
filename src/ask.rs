@@ -295,6 +295,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
     files.restore(&branch.seen);
+    shell.processes().follow(branch.background);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \

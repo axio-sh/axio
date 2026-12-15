@@ -1833,6 +1833,7 @@ impl Session {
             }
         };
         files.restore(&branch.seen);
+        shell.processes().follow(branch.background);
         let outputs = store.outputs(&session);
         let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());

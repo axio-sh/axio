@@ -175,3 +175,70 @@ fn writing_input_needs_approval_but_polling_and_stopping_do_not() {
         "{results:?}"
     );
 }
+
+#[test]
+fn a_continued_session_numbers_its_handles_after_earlier_runs() {
+    let workspace = Workspace::new();
+    let (command, rule) = talker(&workspace);
+    let start = || {
+        call(
+            "start",
+            "shell",
+            json!({"command": command, "background": true}),
+        )
+    };
+    let first = script(
+        &workspace,
+        "first.json",
+        json!([[start()], [{"text": "Started.\n"}]]),
+    );
+    let output = ask(
+        &workspace,
+        Some(&first),
+        &["--json", "--allow", rule, "Start"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let results = tool_results(&output);
+    assert!(
+        results[0].2.contains(" in the background as bg-1."),
+        "{results:?}"
+    );
+
+    // The first run's command ended with it, and a handle its log names
+    // never comes back for another command.
+    let second = script(
+        &workspace,
+        "second.json",
+        json!([
+            [call("old", "process", json!({"handle": "bg-1", "action": "poll"}))],
+            [start()],
+            [call("stop", "process", json!({"handle": "bg-2", "action": "stop"}))],
+            [{"text": "Done.\n"}],
+        ]),
+    );
+    let output = ask(
+        &workspace,
+        Some(&second),
+        &["--json", "--continue", "--allow", rule, "Again"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let results = tool_results(&output);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert_eq!(results[0].1, "failed", "{results:?}");
+    assert!(
+        results[0]
+            .2
+            .starts_with("No background command is open as bg-1."),
+        "{results:?}"
+    );
+    assert!(
+        results[1]
+            .2
+            .starts_with(&format!("Started {command} in the background as bg-2.")),
+        "{results:?}"
+    );
+    assert!(
+        results[2].2.starts_with("bg-2 was stopped after "),
+        "{results:?}"
+    );
+}

@@ -83,9 +83,11 @@ names, such as `AXIO_DIR`, may change before the first release.
   with everything it started. A command that ends between calls is
   announced after the next result. Starting one follows the same rules
   as any command; polling and stopping run without approval, writing
-  input needs approval by default, and `process` rules can allow, ask
-  for or deny them. At most 16 are open at once, and every background
-  command stops when the session ends or Axio exits
+  input needs approval by default, and `process` rules, which take no
+  pattern, can allow, ask for or deny them. At most 16 are open at once,
+  and every background command stops when the session ends or Axio
+  exits. A continued session numbers its handles after those of its
+  earlier runs and branches, so an old handle never names a new command
   ([#75](https://github.com/axio-sh/axio/pull/75)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`

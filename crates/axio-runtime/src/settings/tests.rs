@@ -1554,3 +1554,18 @@ fn saved_regression_output_rules_do_not_accept_unused_patterns() {
         }
     }
 }
+
+#[test]
+fn process_rules_do_not_accept_patterns_they_could_never_match() {
+    // A pattern would never match a process call, so a rule such as
+    // `deny process:write` would look like a restriction and be none.
+    for decision in [Decision::Allow, Decision::Ask, Decision::Deny] {
+        assert!(rule(decision, "process").is_ok());
+        for spec in ["process:*", "process:write", "process:bg-1"] {
+            assert_eq!(
+                rule(decision, spec).unwrap_err(),
+                "process does not take a pattern, use process alone"
+            );
+        }
+    }
+}

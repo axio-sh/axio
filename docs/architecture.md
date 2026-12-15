@@ -1416,8 +1416,15 @@ with it by handle.
   runs, or why it could not start. The child has no timeout. Its
   standard input is a pipe. The rules judge the command line exactly as
   for a command run to the end, including approval for the session, and
-  `timeout` with `background` is refused. Each run of Axio numbers
-  handles from `bg-1`, and at most 16 are open at once.
+  `timeout` with `background` is refused. At most 16 are open at once.
+- **Handles.** A session numbers its handles in one sequence across
+  its runs and branches. Its log keeps every start result, so a
+  continued session reads the highest handle any of them names, on any
+  branch, as `Branch::background` and counts on after it: a handle the
+  model saw before never names a new command, and polling it reports
+  that no command is open by that name. Only a result's first line
+  exactly as `process` writes it counts, so output a command printed is
+  never read as a handle.
 - **Output.** The capture keeps the whole output's start and end as
   usual, and the whole output goes to the session's
   [saved output](#saved-output) once it is cut. Beside them it keeps
@@ -1445,7 +1452,9 @@ with it by handle.
   the call that started the command was allowed. `write` is judged as
   any other call and needs approval by default, since input can make a
   command do anything; the interactive approval shows the input. A
-  `process` rule allows, asks for or denies them.
+  `process` rule allows, asks for or denies them. It takes no pattern,
+  since none could match, so a rule such as `process:write` is refused
+  rather than restricting nothing.
 
 The [background tests](../crates/axio-runtime/tests/children/background.rs)
 check on each platform that polls return only new output, input
@@ -1456,8 +1465,12 @@ the command running, and a cut poll leads to the saved output. A
 [watcher test](../crates/axio-runtime/tests/children/watcher.rs)
 kills a host that started a background command and checks on Unix that
 its group ends. The command tests drive a command through
-[`axio ask`](../tests/cli/background.rs) by handle and check which
-calls need a rule.
+[`axio ask`](../tests/cli/background.rs) by handle, check which calls
+need a rule and that a continued session never gives a handle again.
+The [interactive tests](../tests/cli/interactive/background.rs) check
+that input waits for approval with the input shown and is never sent
+when declined, and that Esc ends a poll's wait while the command keeps
+running.
 
 ## Inline renderer
 

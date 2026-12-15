@@ -547,3 +547,49 @@ fn a_thousand_turns_resume_whole() {
     assert_eq!(branch.ending, Ending::Finished);
     assert!(turned.iter().all(|(_, items)| items.len() == 4));
 }
+
+#[test]
+fn a_resumed_branch_counts_background_handles_from_every_branch() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    assert_eq!(store.read(&id).unwrap().branch().background, 0);
+    let started = |handle: &str| {
+        format!(
+            "Started sh serve.sh in the background as {handle}. Use process with this handle \
+             to poll its new output, write to its input or stop it. It stops when the session \
+             ends."
+        )
+    };
+    writer.prompt("one").unwrap();
+    let point = writer.head();
+    for (call_id, output) in [
+        ("a", started("bg-1")),
+        (
+            "b",
+            format!(
+                "{}\n\n[Background command bg-1 (x) exited.]",
+                started("bg-3")
+            ),
+        ),
+        // Output a command printed names no handle.
+        ("c", "echo in the background as bg-90.".into()),
+    ] {
+        writer
+            .item(&call(call_id, "shell", r#"{"command":"x"}"#))
+            .unwrap();
+        writer
+            .item(&result(call_id, Status::Done, &output))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    // A branch from before those commands still counts them.
+    writer.branch(point - 1).unwrap();
+    turn(&mut writer, "two");
+    drop(writer);
+    let log = store.read(&id).unwrap();
+    let branch = log.branch();
+    assert_eq!(prompts(&branch), ["two"]);
+    assert_eq!(branch.background, 3);
+}

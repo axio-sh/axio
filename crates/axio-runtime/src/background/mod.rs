@@ -6,8 +6,11 @@
 //! of the session's runtime, so it ends with its whole process group or
 //! job when it is stopped, when the runtime shuts down and when Axio dies.
 //! A handle stays open until a poll or stop has reported how its command
-//! ended, and at most [`OPEN`] are open at once. Handles count from
-//! `bg-1` in each run of Axio, since no command outlives the run.
+//! ended, and at most [`OPEN`] are open at once. No command outlives
+//! the run, but a session's log keeps naming the handles its earlier runs
+//! and branches gave, so a continued session counts on after the highest
+//! of them, [`Branch::background`](crate::session::Branch::background),
+//! and a handle never names a second command in one session.
 //!
 //! A command that ends between calls is announced once, after the result
 //! of the next call of any tool, so the model learns of the exit without
@@ -37,6 +40,9 @@ pub const INPUT: usize = 64 << 10;
 const SETTLE: Duration = Duration::from_secs(5);
 /// The most of a command line shown with its handle.
 const LABEL: usize = 80;
+/// What follows the handle in the result of a start.
+const STARTED: &str = ". Use process with this handle to poll its new output, write to its input \
+                       or stop it. It stops when the session ends.";
 
 /// The background commands of one session's runtime. Clones share them.
 #[derive(Clone, Default)]
@@ -74,9 +80,24 @@ impl Processes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Numbers the next handles after `last`, the highest an earlier run
+    /// or branch of the session gave, unless this run is past it already.
+    pub fn follow(&self, last: u64) {
+        let mut inner = self.inner();
+        inner.last = inner.last.max(last);
+    }
+
     /// Whether another command may start.
     pub(crate) fn has_room(&self) -> Result<(), String> {
-        if self.inner().open.len() >= OPEN {
+        let inner = self.inner();
+        if inner.last == u64::MAX {
+            return Err(
+                "This session has used every background handle number. Start a new session \
+                 to run another command in the background."
+                    .into(),
+            );
+        }
+        if inner.open.len() >= OPEN {
             return Err(format!(
                 "{OPEN} background commands are open. Stop one, or poll one that ended, \
                  before starting another."
@@ -89,13 +110,9 @@ impl Processes {
     pub(crate) fn add(&self, process: Background, command: &str, grace: Duration) -> String {
         let label = label(command);
         let mut inner = self.inner();
-        inner.last += 1;
+        inner.last = inner.last.saturating_add(1);
         let handle = format!("bg-{}", inner.last);
-        let text = format!(
-            "Started {label} in the background as {handle}. Use {NAME} with this handle to \
-             poll its new output, write to its input or stop it. It stops when the session \
-             ends."
-        );
+        let text = format!("Started {label} in the background as {handle}{STARTED}");
         inner.open.push(Open {
             handle,
             label,
@@ -371,6 +388,19 @@ fn describe(text: &mut String, output: &Output, ended: bool, kept: Option<&Kept>
         }
         text.push_str(&format!("[{saved}]"));
     }
+}
+
+/// The number of the handle a tool result names as started, read from
+/// its first line exactly as [`Processes::add`] writes it, so output a
+/// command printed is not taken for a handle.
+pub(crate) fn started(result: &str) -> Option<u64> {
+    let line = result.lines().next()?;
+    let named = line.strip_prefix("Started ")?.strip_suffix(STARTED)?;
+    let (_, number) = named.rsplit_once(" in the background as bg-")?;
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
 }
 
 /// The command's first line, shortened to [`LABEL`] characters.

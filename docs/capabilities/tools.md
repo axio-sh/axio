@@ -600,7 +600,10 @@ the target architecture.
   `background` starts a command through the process door and names a
   handle such as `bg-1`, and the `process` tool polls, writes to and
   stops it by handle, under the shell's rules; writing input needs
-  approval by default. Statements 1, 2 and 4 hold. Statement 3 holds
+  approval by default, and a `process` rule takes no pattern. A session
+  numbers handles across its runs and branches, so a continued session
+  never names a new command by a handle it gave before. Statements 1,
+  2 and 4 hold. Statement 3 holds
   once the model makes another call: the notice follows the next result
   of any tool, and a command that ends after the turn's last call is
   announced only at the next call, not before the model's next request.
@@ -617,8 +620,16 @@ the target architecture.
   and `a_cut_poll_says_so_and_the_end_names_the_saved_output`;
   `crates/axio-runtime/tests/children/watcher.rs` (Unix)
   `killing_the_host_ends_its_background_commands`; `tests/cli/background.rs`
-  `a_background_command_is_polled_fed_and_stopped_by_handle` and
-  `writing_input_needs_approval_but_polling_and_stopping_do_not`;
+  `a_background_command_is_polled_fed_and_stopped_by_handle`,
+  `writing_input_needs_approval_but_polling_and_stopping_do_not` and
+  `a_continued_session_numbers_its_handles_after_earlier_runs`;
+  `tests/cli/interactive/background.rs` (Unix)
+  `input_for_a_background_command_waits_for_approval` and
+  `escape_ends_a_poll_wait_but_not_the_command`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_resumed_branch_counts_background_handles_from_every_branch`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `process_rules_do_not_accept_patterns_they_could_never_match`;
   `crates/axio-core/src/tests/permission.rs`
   `own_processes_are_polled_by_default_and_rules_without_a_pattern_decide_it` ·
   **Docs.** [Tools](../target-architecture.md#tools),
