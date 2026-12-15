@@ -1,4 +1,4 @@
-//! Built-in file tools: read a file by line range, replace exact unique
+//! Built-in file tools: read a file by line range, replace exact
 //! text, write a whole file, find files by glob and search their contents.
 //!
 //! [`Files`] holds a working directory and the change ledger. Every change
@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::Cancel;
 
 mod diff;
+mod edit;
 mod find;
 mod glob;
 mod ignore;
@@ -230,19 +231,19 @@ impl Files {
             ),
             declare(
                 EDIT,
-                "Replace old_text with new_text in a file. old_text must occur exactly once; \
-                 include surrounding lines to make it unique. The edit applies only if the file \
-                 is unchanged since you last read or changed it. New lines take the file's line \
-                 endings."
-                    .to_string(),
+                "Edit a previously read file atomically. Give old_text and new_text or an array of 1–100 edits. Each old_text must match once unless replace_all is true. All matches refer to the original file and must not overlap. Give complete text without omission placeholders.".to_string(),
                 json!({
                     "path": path,
-                    "old_text": { "type": "string", "description": "The exact current text." },
-                    "new_text": { "type": "string", "description": "The text to put in its place." },
+                    "old_text": {"type":"string"},
+                    "new_text": {"type":"string"},
+                    "replace_all": {"type":"boolean"},
+                    "edits":{"type":"array","items":{"type":"object","properties":{
+                       "old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}
+                    },"required":["old_text","new_text"],"additionalProperties":false}}
                 }),
-                &["path", "old_text", "new_text"],
+                &["path"],
                 Effect::Mutating,
-            ),
+            ).require_one_of(&[&["old_text","new_text"], &["edits"]]),
             declare(
                 WRITE,
                 "Create a file, or replace a whole file you have read, with content. Missing \
@@ -395,11 +396,7 @@ impl Files {
             let path = arguments.text("path")?;
             match name {
                 READ => self.read(path, arguments.count("offset")?, arguments.count("limit")?),
-                EDIT => self.edit(
-                    path,
-                    arguments.text("old_text")?,
-                    arguments.text("new_text")?,
-                ),
+                EDIT => self.edit(path, &arguments),
                 _ => self.write(path, arguments.text("content")?),
             }
         }))
@@ -509,8 +506,8 @@ impl Files {
         })
     }
 
-    fn edit(&mut self, shown: &str, old: &str, new: &str) -> Result<Done, Failure> {
-        let plan = self.plan_edit(shown, old, new)?;
+    fn edit(&mut self, shown: &str, arguments: &Arguments) -> Result<Done, Failure> {
+        let plan = self.plan_edit(shown, arguments)?;
         let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
         Ok(Done {
             output: summary("Edited", shown, &plan.diff),
@@ -520,13 +517,8 @@ impl Files {
     }
 
     /// The change an edit would make, checked as the edit checks it.
-    fn plan_edit(&self, shown: &str, old: &str, new: &str) -> Result<Plan, Failure> {
-        if old.is_empty() {
-            return Err(fail(Class::Invalid, "old_text is empty"));
-        }
-        if old == new {
-            return Err(fail(Class::Invalid, "old_text and new_text are the same"));
-        }
+    fn plan_edit(&self, shown: &str, arguments: &Arguments) -> Result<Plan, Failure> {
+        let edits = edit::parse(arguments)?;
         let path = ledger::resolve(&self.root, shown)?;
         ledger::check_protected(shown, &path)?;
         let target = ledger::load(shown, &path)?;
@@ -538,46 +530,7 @@ impl Files {
         };
         self.ledger.guard(shown, &target)?;
         let (bom, body) = decode(shown, &current.bytes)?;
-        // Text as given first, then with the file's line endings, so a
-        // model that saw lines without their endings still matches.
-        let mut old = old.to_owned();
-        let mut found = text::find_all(body, &old);
-        if found.is_empty() && old.contains('\n') {
-            let converted = Ending::of(body).apply(&old);
-            if converted != old {
-                found = text::find_all(body, &converted);
-                old = converted;
-            }
-        }
-        let start = match found[..] {
-            [start] => start,
-            [] => return Err(not_found(shown, body, &old)),
-            _ => {
-                let lines: Vec<String> = found
-                    .iter()
-                    .take(10)
-                    .map(|&at| text::line_at(body, at).to_string())
-                    .collect();
-                return Err(fail(
-                    Class::SeveralMatches,
-                    format!(
-                        "old_text occurs {} times in {shown} (lines {}); include more \
-                         surrounding text so it occurs once",
-                        found.len(),
-                        lines.join(", ")
-                    ),
-                ));
-            }
-        };
-        let ending = if old.contains("\r\n") {
-            Ending::Crlf
-        } else if old.contains('\n') {
-            Ending::Lf
-        } else {
-            Ending::of(body)
-        };
-        let end = start + old.len();
-        let after = [&body[..start], &ending.apply(new), &body[end..]].concat();
+        let after = edit::apply(shown, body, &edits)?;
         let bytes = text::with_bom(bom, &after);
         if bytes.len() > FILE_LIMIT {
             return Err(ledger::too_large(shown, bytes.len() as u64));
@@ -600,8 +553,14 @@ impl Files {
                 "Created {shown}: {} lines, {bytes} bytes.",
                 text::lines(content).count(),
             )
-        } else {
+        } else if plan.diff.text.is_empty() {
             summary("Wrote", shown, &plan.diff)
+        } else {
+            format!(
+                "{}\n{}",
+                summary("Wrote", shown, &plan.diff),
+                plan.diff.text
+            )
         };
         Ok(Done {
             output,
@@ -652,11 +611,7 @@ impl Files {
         Some(Arguments::parse(arguments).and_then(|arguments| {
             let path = arguments.text("path")?;
             let plan = match name {
-                EDIT => self.plan_edit(
-                    path,
-                    arguments.text("old_text")?,
-                    arguments.text("new_text")?,
-                )?,
+                EDIT => self.plan_edit(path, &arguments)?,
                 _ => self.plan_write(path, arguments.text("content")?)?,
             };
             Ok(Preview {
@@ -722,8 +677,8 @@ fn summary(done: &str, shown: &str, diff: &diff::Diff) -> String {
         return format!("{done} {shown}: no lines changed.");
     }
     format!(
-        "{done} {shown}: +{} -{}, first changed line {}.\n{}",
-        diff.added, diff.removed, diff.first, diff.text
+        "{done} {shown}: +{} -{}, first changed line {}.",
+        diff.added, diff.removed, diff.first
     )
 }
 
