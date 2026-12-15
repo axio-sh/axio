@@ -540,10 +540,10 @@ sum totals and keep unreported counts and costs unknown.
 ## File tools
 
 [`Files`](../crates/axio-runtime/src/files/mod.rs) in the runtime holds a
-working directory and the change ledger. It declares three tools for
-`Turn::run_steps` and is the executor for their calls. `read_file` is
-read-only. `edit_file` and `write_file` are mutating, so Core runs them
-one at a time in reply order. Relative paths resolve against the
+working directory and the change ledger. It declares four tools for
+`Turn::run_steps` and is the executor for their calls. `read_file` and
+`find_files` are read-only. `edit_file` and `write_file` are mutating,
+so Core runs them one at a time in reply order. Relative paths resolve against the
 working directory and absolute paths are taken as they are. `locate`
 names the file a call would reach, following a final symbolic link, so
 a host can check the call before it runs. `preview` works out the change
@@ -568,6 +568,21 @@ first; the [interactive session](#interactive-session) also asks.
   replaces. A byte-order mark is kept.
 - **Write.** Creates a file and missing folders, or replaces a whole file
   with the old file's line endings and byte-order mark.
+- **Find.** Files below a folder of the working directory whose paths
+  match a glob, listed from the working directory, by the
+  [walker](#file-walker) below, without what the host's deny rules
+  [withhold](#headless-tasks). `path` names the folder, the working
+  directory by default, and the pattern matches paths relative to it:
+  `*` and `?` stay within a name, `**` as a whole segment crosses
+  folders, `[...]` takes sets, ranges, POSIX classes and `!` or `^`,
+  `{a,b}` chooses, and `\` makes the next character literal. The
+  result lists at most `limit` paths, 500 by default and at most, and
+  64 KiB, then says how many matched, how many it did not list and how
+  to narrow the search. `count_only` returns only the count. A search
+  that finds nothing says that ignored paths were skipped and, for a
+  pattern without `/`, that it searched only the folder itself. A
+  pattern that is absolute, leaves the folder or ends in `/` fails with
+  what to send instead.
 - **Results.** A change returns `+N -M`, the first changed line and one
   unified hunk around the changed lines, with three lines of context and
   at most 80 changed lines. A failure starts with its class, such as
@@ -600,7 +615,70 @@ standard library does not expose it there. A killed process can leave a temporar
 `.axio-<process>-<n>.tmp`. The [tests](../crates/axio-runtime/src/files/tests.rs)
 use a private temporary folder per test, inject a change between the
 temporary write and the rename, and run scripted turns that read and
-edit a file, including one where the file changes between the two.
+edit a file, including one where the file changes between the two, and
+one that finds a file and reads it by the path it was given.
+
+### File walker
+
+[`walk`](../crates/axio-runtime/src/files/walk.rs) lists the files
+below one folder of the working directory, for `find_files` now and for
+content search and file mentions later. `Walk::new` resolves and checks
+the folder and loads the ignore rules above it once. `run` calls a
+visitor with each file and lets the caller skip a folder before it is
+read, which is how a search prunes folders its pattern cannot reach;
+`paths` collects every path for a quick candidate list. Both return how
+the walk ended. The walker knows nothing of approval rules:
+[`Withheld`](../crates/axio-runtime/src/files/withheld.rs) turns the
+host's rules into a check for each folder and file, which a search
+applies through `run`'s callbacks and other listings can too.
+
+- **Confinement.** The folder must be inside the working directory and
+  outside version-control internals. Folder links are never followed. A
+  file link is listed only when its target is a regular file inside the
+  working directory and outside those internals, so every listed path is
+  one `read_file` reads without approval.
+- **Ignore rules.** `.gitignore` files apply at every level with Git's
+  semantics: comments, escapes, trailing spaces, negation, anchoring by
+  a leading or middle `/`, folder-only rules, `**`, brackets, the last
+  matching rule winning, a deeper file winning over a shallower one and
+  no re-inclusion below an ignored folder. The repository is the
+  nearest folder above or at the working directory holding `.git`; its
+  `.git/info/exclude`, reached through `gitdir:` and `commondir` for a
+  linked worktree or submodule, applies below every `.gitignore`.
+  Outside a repository the working directory's own `.gitignore` files
+  still apply, and a nested repository starts its own rules, as Git
+  does inside it. `.git`, `.hg`, `.jj` and `.svn` are always skipped.
+  Hidden files are listed, since the project keeps configuration there.
+  The user's global excludes file and `core.excludesFile` are not read,
+  so a search gives the same answer on every machine and for every
+  user, and an ignore file over 1 MiB is not read. Matching is
+  case-sensitive on every platform, where Git follows
+  `core.ignorecase`, and `?` and sets take one character rather than
+  one byte. A folder named in `path` is searched even when a rule
+  ignores it, so a search can still reach generated or vendored files
+  when asked to.
+- **Bounds.** A walk stops after 200,000 entries or 10 s, and at the
+  next entry once its `Cancel` is cancelled, which the hosts tie to the
+  turn's stop token. It returns why it stopped, the entries it read and
+  the folders it could not read, which it skips.
+- **Order and names.** Each folder's entries are sorted by their bytes
+  and walked depth first, so the order is the same on every platform.
+  Paths use `/` on every platform and start from the working directory.
+  A name that is not valid UTF-8 is shown with replacement characters
+  and marked inexact, since a tool cannot name it back.
+
+The [glob](../crates/axio-runtime/src/files/glob.rs) and
+[ignore](../crates/axio-runtime/src/files/ignore.rs) matchers are Axio's
+own and use no dependency. A pattern is at most 4,096 bytes and 127
+folder levels, and braces expand to at most 64 patterns. The
+[ignore cases](../crates/axio-runtime/tests/fixtures/gitignore.txt)
+were each checked against `git check-ignore` by the
+[checker script](../crates/axio-runtime/tests/fixtures/gitignore.py),
+and the [walker tests](../crates/axio-runtime/src/files/walk/tests.rs)
+run them without Git. They also cover order, separators, links,
+version-control internals, nested repositories, linked worktrees, both
+limits, cancellation, unreadable folders and names that are not valid
+UTF-8.
 
 ## Session log
 
@@ -1652,6 +1730,9 @@ when no rule matches.
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
 `Stopped by the user`, and the row says `stopped by you after 1.2 s`.
+Esc stops a running search the same way, and the model receives what
+it found so far. A search's row says what it looked for and found, such
+as `Found 12 files matching **/*.rs in src · listed 500`.
 Ctrl+C stops the turn, which cancels the running command through the
 turn's stop token. Ctrl+D on an empty draft or Ctrl+C twice exits:
 the turn stops, the worker stops its commands with the same 2 s grace
@@ -1879,6 +1960,18 @@ headless run cannot ask, so it refuses those calls.
   `**` crosses folders. An allow rule without a pattern covers only the
   workspace. The file system can change between the check and the call;
   containment closes that gap later.
+- **Searches.** A `find_files` call is judged as a read of the folder
+  it searches, resolved through links, or of the workspace when it names
+  none, so it runs by default and `find_files:vendor` matches a search
+  of `vendor`. A folder outside the workspace or inside
+  version-control internals fails without asking. A search then leaves
+  out every path that a `read_file` or `find_files` deny rule matches,
+  name and count included, and a link whose target such a rule
+  matches. It does not read a folder when such a rule matches every
+  path below it, which `Rules::denies_below` finds for a pattern that
+  ends in `**`, such as `secret/**`, or a rule without a pattern. The
+  result says how many matching files and folders were withheld. Ask
+  rules withhold nothing, since listing a name is not reading the file.
 - **Commands.** A POSIX command line is split at `;`, `&&`, `||`, `|`,
   `&` and line breaks, respecting quotes and escapes, and each simple
   command is judged by its words joined with single spaces. A pattern

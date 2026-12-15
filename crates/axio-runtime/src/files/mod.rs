@@ -1,5 +1,5 @@
 //! Built-in file tools: read a file by line range, replace exact unique
-//! text and write a whole file.
+//! text, write a whole file and find files by glob.
 //!
 //! [`Files`] holds a working directory and the change ledger. Every change
 //! goes through the ledger: it applies only while the file still has the
@@ -7,26 +7,40 @@
 //! in the same folder and renamed into place, and the SHA-256 of the
 //! content before and after is recorded. A refused change leaves the file
 //! and its folder as they were.
+//!
+//! A search runs on [`walk`], the bounded walk that skips what Git
+//! ignores, in this process, and leaves out what the host's deny rules
+//! withhold ([`Withheld`]).
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use axio_core::permission::Rules;
 use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Map, Value, json};
 
+use crate::Cancel;
+
 mod diff;
+mod find;
+mod glob;
+mod ignore;
 mod ledger;
 mod text;
+pub mod walk;
+mod withheld;
 
 use ledger::{Ledger, fail};
 use text::Ending;
+pub use withheld::{Withheld, rule_path};
 
 /// The tool names, as the model calls them.
 pub const READ: &str = "read_file";
 pub const EDIT: &str = "edit_file";
 pub const WRITE: &str = "write_file";
+pub const FIND: &str = "find_files";
 
 /// The largest file the tools read or change, and the largest content a
 /// write accepts. Files are held whole while a tool runs.
@@ -35,6 +49,8 @@ pub const FILE_LIMIT: usize = 8 << 20;
 pub const READ_LINES: usize = 2000;
 /// The most bytes of numbered lines one read returns.
 pub const READ_BYTES: usize = 64 << 10;
+/// The most paths one search lists. It also lists at most [`READ_BYTES`].
+pub const FIND_PATHS: usize = 500;
 
 /// Why a file tool refused or failed. The model sees the class first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,8 +129,22 @@ pub struct Seen {
 pub struct Done {
     /// What the model is told.
     pub output: String,
-    /// What the ledger now holds for the file the call read or changed.
-    pub seen: Seen,
+    /// What the ledger now holds for the file the call read or changed. A
+    /// search reads no file, so it has none.
+    pub seen: Option<Seen>,
+    /// What a search found.
+    pub found: Option<Found>,
+}
+
+/// What a search found, for a host to summarise.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Found {
+    /// The files that matched, counted until the walk ended.
+    pub matched: usize,
+    /// How many of them the result lists.
+    pub listed: usize,
+    /// Why the walk ended early, if it did; then more files may match.
+    pub stopped: Option<walk::Stopped>,
 }
 
 /// One applied change. `before` is `None` when the file was created.
@@ -213,6 +243,28 @@ impl Files {
                 &["path", "content"],
                 Effect::Mutating,
             ),
+            declare(
+                FIND,
+                format!(
+                    "Find files whose paths match a glob, without running a command. The \
+                     pattern matches paths below `path` (default the working directory): `*` \
+                     and `?` stay within one name, `**` spans folders, `[a-z]` is one \
+                     character from a set and `{{a,b}}` either choice. Use / between folders, \
+                     as in src/**/*.rs. Hidden files are included; what .gitignore or \
+                     .git/info/exclude ignores is skipped, but a folder named in `path` is \
+                     searched even when ignored. Lists paths from the working directory in \
+                     name order, at most `limit` (default and maximum {FIND_PATHS}), and says \
+                     how many matched."
+                ),
+                json!({
+                    "pattern": { "type": "string", "description": "The glob, such as **/*.rs or src/*.{ts,tsx}." },
+                    "path": { "type": "string", "description": "The folder to search, relative to the working directory or absolute." },
+                    "limit": { "type": "integer", "description": "The most paths to list." },
+                    "count_only": { "type": "boolean", "description": "Return only how many files match." },
+                }),
+                &["pattern"],
+                Effect::ReadOnly,
+            ),
         ]
     }
 
@@ -247,12 +299,32 @@ impl Files {
         Ok(path)
     }
 
-    /// Runs one call. `None` when `name` is not a file tool.
-    pub fn call(&mut self, name: &str, arguments: &str) -> Option<Result<Done, Failure>> {
-        if ![READ, EDIT, WRITE].contains(&name) {
+    /// The folder a search's `path` argument names, resolved through
+    /// links, so an approval check can judge it. It must be a folder inside
+    /// the working directory and outside version-control internals; empty
+    /// names the working directory.
+    pub fn folder(&self, argument: &str) -> Result<PathBuf, Failure> {
+        walk::resolve(&self.root, argument)
+    }
+
+    /// Runs one call. `None` when `name` is not a file tool. A search
+    /// stops early when `cancel` is cancelled, and leaves out the paths
+    /// that the deny rules among `rules` withhold; other calls finish, and
+    /// the host checks them against its rules before it runs them.
+    pub fn call(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        cancel: &Cancel,
+        rules: &Rules,
+    ) -> Option<Result<Done, Failure>> {
+        if ![READ, EDIT, WRITE, FIND].contains(&name) {
             return None;
         }
         Some(Arguments::parse(arguments).and_then(|arguments| {
+            if name == FIND {
+                return find::find(&self.root, &arguments, cancel, rules);
+            }
             let path = arguments.text("path")?;
             match name {
                 READ => self.read(path, arguments.count("offset")?, arguments.count("limit")?),
@@ -267,12 +339,18 @@ impl Files {
     }
 
     /// An executor for [`axio_core::Turn::run_steps`]: runs each call of the
-    /// batch in order and reports it. A call to another tool fails.
+    /// batch in order, without approval rules, and reports it. A call to
+    /// another tool fails, and stopping the turn stops a search.
     pub fn execute(&mut self, batch: &mut Batch<'_>) -> Result<(), Stop> {
+        let cancel = Cancel::new();
+        let _stop = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        })?;
         for index in 0..batch.calls().len() {
             batch.check()?;
             let call = batch.calls()[index];
-            let result = match self.call(call.name, call.arguments) {
+            let result = match self.call(call.name, call.arguments, &cancel, &Rules::default()) {
                 Some(result) => result
                     .map(|done| done.output)
                     .map_err(|failure| failure.to_string()),
@@ -319,7 +397,8 @@ impl Files {
         if body.is_empty() {
             return Ok(Done {
                 output: "[The file is empty.]".into(),
-                seen: self.ledger.saw(&path, ledger::digest(&bytes)),
+                seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
+                found: None,
             });
         }
         if offset > total {
@@ -358,7 +437,8 @@ impl Files {
         }
         Ok(Done {
             output,
-            seen: self.ledger.saw(&path, ledger::digest(&bytes)),
+            seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
+            found: None,
         })
     }
 
@@ -367,7 +447,8 @@ impl Files {
         let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
         Ok(Done {
             output: summary("Edited", shown, &plan.diff),
-            seen,
+            seen: Some(seen),
+            found: None,
         })
     }
 
@@ -455,7 +536,11 @@ impl Files {
         } else {
             summary("Wrote", shown, &plan.diff)
         };
-        Ok(Done { output, seen })
+        Ok(Done {
+            output,
+            seen: Some(seen),
+            found: None,
+        })
     }
 
     /// The change a write would make, checked as the write checks it.
@@ -591,6 +676,25 @@ impl Arguments {
             .get(name)
             .and_then(Value::as_str)
             .ok_or_else(|| fail(Class::Invalid, format!("{name} must be a string")))
+    }
+
+    /// A string, if given.
+    fn optional(&self, name: &str) -> Result<Option<&str>, Failure> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => self.text(name).map(Some),
+        }
+    }
+
+    /// A boolean, if given.
+    fn flag(&self, name: &str) -> Result<Option<bool>, Failure> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| fail(Class::Invalid, format!("{name} must be true or false"))),
+        }
     }
 
     /// A whole number of at least 0, if given.

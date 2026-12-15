@@ -455,7 +455,7 @@ fn rules_and_models_are_checked_the_same_way_everywhere() {
     assert!(rule(Decision::Allow, "shell:cargo test *").is_ok());
     assert_eq!(
         rule(Decision::Deny, "browser").unwrap_err(),
-        "the tool must be read_file, edit_file, write_file or shell"
+        "the tool must be read_file, edit_file, write_file, find_files or shell"
     );
     assert!(rule(Decision::Ask, "shell:").is_err());
     for (id, valid) in [

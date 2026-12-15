@@ -15,7 +15,8 @@ use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
     Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
-use axio_runtime::files::{Files, Preview};
+use axio_runtime::files::walk::Stopped;
+use axio_runtime::files::{self, Files, Preview};
 use axio_runtime::session::{Branch, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::usage::{self, Totals};
@@ -663,7 +664,9 @@ impl Tools {
         batch.report(index, result)
     }
 
-    /// Runs a file call and shows an applied change as its diff.
+    /// Runs a file call and shows an applied change as its diff. A search
+    /// shows a row while it runs, and Esc stops it through [`Running`] as
+    /// it stops a command.
     fn file(
         &mut self,
         batch: &mut Batch<'_>,
@@ -673,23 +676,56 @@ impl Tools {
         preview: Option<&Preview>,
         session: &RefCell<&mut Writer>,
     ) -> Result<(), Stop> {
-        let result = match self.files.call(&call.name, &call.arguments) {
+        let search = call.name == files::FIND;
+        let cancel = Cancel::new();
+        let mut registration = None;
+        if search {
+            registration = Some(batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?);
+            self.send(Update::Started {
+                key,
+                title: wording::running(call),
+            });
+            self.running.begin(cancel.clone());
+        }
+        let result = self
+            .files
+            .call(&call.name, &call.arguments, &cancel, &self.rules);
+        let by_user = search && self.running.end();
+        drop(registration);
+        let result = match result {
             Some(Ok(done)) => {
-                session.borrow_mut().seen(&call.id, &done.seen);
-                Ok(done.output)
+                if let Some(seen) = &done.seen {
+                    session.borrow_mut().seen(&call.id, seen);
+                }
+                Ok(done)
             }
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
+        let mut stopped = false;
         match &result {
-            Ok(_) => {
+            Ok(done) => {
+                let title = match &done.found {
+                    Some(found) => {
+                        stopped = by_user && found.stopped == Some(Stopped::Cancelled);
+                        wording::searched(call, found, stopped)
+                    }
+                    None => wording::done(call, preview),
+                };
                 let body = preview
                     .map(|preview| fold(&preview.diff))
                     .unwrap_or_default();
-                self.finish(key, wording::done(call, preview), false, body);
+                self.finish(key, title, false, body);
             }
             Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
         }
+        let result = result.map(|done| match stopped {
+            true => format!("Stopped by the user.\n{}", done.output),
+            false => done.output,
+        });
         batch.report(index, result)
     }
 }

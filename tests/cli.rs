@@ -14,6 +14,8 @@ mod compaction;
 mod controls;
 #[path = "cli/endpoints.rs"]
 mod endpoints;
+#[path = "cli/find.rs"]
+mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;

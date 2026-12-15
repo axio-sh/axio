@@ -449,6 +449,8 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/find.rs"]
+mod find;
 #[path = "interactive/permissions.rs"]
 mod permissions;
 #[path = "interactive/resume.rs"]
@@ -457,6 +459,8 @@ mod resume;
 mod scenario;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/withheld.rs"]
+mod withheld;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {

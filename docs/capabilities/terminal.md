@@ -706,7 +706,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Building the index starts no child process.
   3. `@path:10-40` sends exactly lines 10 to 40.
 - **Verification.** Unit test; hosted benchmark; PTY script.
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+- **Stage.** 08 · **Status.** Planned. Groundwork on main: the walker
+  that `find_files` uses (TOOL-011) lists workspace files with ignore
+  rules and without starting a process; the index, ranking and picker
+  are not built · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
 
 ## TUI-026 · Run your own shell command from the prompt
 

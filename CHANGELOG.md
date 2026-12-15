@@ -41,6 +41,14 @@ names, such as `AXIO_DIR`, may change before the first release.
   tree ([#19](https://github.com/axio-sh/axio/pull/19),
   [#22](https://github.com/axio-sh/axio/pull/22),
   [#24](https://github.com/axio-sh/axio/pull/24)).
+- `find_files` finds files by glob without running a command. It skips
+  what `.gitignore` files and `.git/info/exclude` ignore, keeps hidden
+  files, stays inside the working directory, lists at most 500 paths and
+  says how many matched. It runs without approval, as a read does, and
+  `find_files:PATTERN` rules match the folder it searches. It never
+  names or counts a path that a `read_file` or `find_files` deny rule
+  matches, and skips a folder such a rule covers whole
+  ([#63](https://github.com/axio-sh/axio/pull/63)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),

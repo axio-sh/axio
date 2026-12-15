@@ -74,7 +74,13 @@ const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
 const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 4] = [files::READ, files::EDIT, files::WRITE, shell::NAME];
+pub const TOOLS: [&str; 5] = [
+    files::READ,
+    files::EDIT,
+    files::WRITE,
+    files::FIND,
+    shell::NAME,
+];
 
 /// Where a value comes from, lowest first. A higher layer wins.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -178,7 +184,9 @@ fn group(name: &str) -> Option<&'static str> {
 pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     let rule = Rule::parse(decision, text)?;
     if !TOOLS.contains(&rule.tool()) {
-        return Err("the tool must be read_file, edit_file, write_file or shell".into());
+        return Err(
+            "the tool must be read_file, edit_file, write_file, find_files or shell".into(),
+        );
     }
     Ok(rule)
 }
