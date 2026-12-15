@@ -475,7 +475,7 @@ fn ask_records_file_and_command_changes_and_continue_summarises_external_edits()
     workspace.put("work/b.txt", "b0\n");
     let shell_cmd = if cfg!(windows) {
         workspace.put("make.cmd", "@echo off\r\necho cmd>cmd.txt\r\n");
-        "../make.cmd"
+        r"..\make.cmd"
     } else {
         workspace.put("make.sh", "printf 'cmd\\n' > cmd.txt\n");
         "sh ../make.sh"
