@@ -1,8 +1,9 @@
 == final
 scrollback 0
-screen 60x16, cursor 13,0
+screen 60x16, cursor 15,0
 |$ axio --plain
 |› Run the tests
+|
 |• Reading 6 files
 |• Read 6 files · 1,240 lines
 |• Running cargo test
@@ -12,8 +13,7 @@ screen 60x16, cursor 13,0
 |  test case_3 ... ok
 |  test result: FAILED. 3 passed; 1 failed
 |✗ 1 test failed.
+|
 |The failing test expects a trailing line feed.
 |Adding one fixes it.
-|
-|
 |

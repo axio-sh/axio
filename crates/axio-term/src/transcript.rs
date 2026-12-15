@@ -63,6 +63,9 @@ pub(crate) struct Block {
     pub(crate) header_committed: bool,
     /// Whether plain mode has printed the running row.
     pub(crate) announced: bool,
+    /// Whether any row of the block, or the blank row before it, has
+    /// been committed.
+    pub(crate) started: bool,
 }
 
 impl Block {
@@ -77,6 +80,7 @@ impl Block {
             committed_lines: 0,
             header_committed: false,
             announced: false,
+            started: false,
         }
     }
 

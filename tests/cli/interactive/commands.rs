@@ -158,7 +158,7 @@ fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
     session.send(b"/model anthropic:fixture-model\r");
     shows_wrapped(
         &mut session,
-        "ANTHROPIC_API_KEY is not set to a usable API key. The model stays \
+        "ANTHROPIC_API_KEY is not set to a usable API key. Run axio auth set anthropic in your shell. The model stays \
          openai:small-window-model.",
     );
     session.type_until(b"\x03", "Ask Axio");
@@ -288,7 +288,7 @@ fn without_a_model_configured_one_can_be_chosen_in_the_session() {
         (MODELS, models.to_str().unwrap()),
     ];
     let mut session = Session::launch(&workspace, None, &[], &vars);
-    shows_wrapped(&mut session, "or choose one now with /model");
+    shows_wrapped(&mut session, "Open /model to choose one.");
     session.send(b"/model small-window\r");
     shows_wrapped(
         &mut session,

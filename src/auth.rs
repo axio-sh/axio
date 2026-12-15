@@ -59,7 +59,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         None => return report(2, USAGE),
     };
     match args.as_slice() {
-        ["-h" | "--help"] => crate::usage(),
+        ["-h" | "--help"] => crate::print(crate::help::AUTH),
         ["set", provider] => set(provider, false),
         ["set", provider, "--stdin"] | ["set", "--stdin", provider] => set(provider, true),
         ["list"] => list(),

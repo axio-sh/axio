@@ -360,7 +360,9 @@ permission modes keep working names until the first terminal release.
   open the interactive session instead. Statement 3 holds for a build
   made with `just build`, which stamps the commit into `--version`; a
   plain `cargo build` has no build script to find it and shows the
-  package version alone. Statement 4 is not started. Evidence:
+  package version alone. The first screen groups common tasks.
+  Command help has options and examples (`tests/cli/help.rs`,
+  `each_command_has_its_own_help`). Evidence:
   `src/tests.rs` (`the_version_names_the_commit_a_build_was_stamped_with`),
   `tests/cli.rs`
   (`version_matches_the_package`,

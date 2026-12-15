@@ -144,6 +144,14 @@ impl Pool {
         }
     }
 
+    /// Returns a row just taken and not used, so the next take gets it
+    /// back.
+    pub(crate) fn put(&mut self, row: Row) {
+        if self.0.len() < Self::KEEP {
+            self.0.push(row);
+        }
+    }
+
     /// Keeps rows that are no longer shown, leaving `rows` empty. They
     /// come back in the same order, so a layout like the last one gets
     /// each row back with the room it needed before.

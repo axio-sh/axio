@@ -82,6 +82,7 @@ mod mentions;
 pub(crate) mod models;
 mod permissions;
 pub(crate) mod sessions;
+mod status;
 mod undo;
 pub(crate) mod wording;
 mod worker;
@@ -92,13 +93,15 @@ use sessions::Sessions;
 use wording::Shade;
 use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
-/// Names what [`provider::choose`] reads: the model from the variable or
-/// the settings, and the key variable its prefix selects.
-const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting to a model \
-                        id: anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY, \
-                        NAME:ID on the endpoint NAME in your user settings, and any other id on \
-                        OpenAI with the key in OPENAI_API_KEY. Then start Axio again, or choose \
-                        one now with /model. Ctrl+D exits.";
+const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
+                        Need a key? Run axio auth set PROVIDER in your shell.\n\
+                        /help lists providers and commands · Ctrl+D exits.";
+const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
+    openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
+    anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\
+    opencode-go:ID uses OPENCODE_GO_API_KEY.\n\
+    Or save a key with axio auth set openai, anthropic or opencode-go.\n\
+    Use NAME:ID on the endpoint NAME in your user settings.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 /// How often the loop wakes without input, to notice a resize, a resume
@@ -361,6 +364,8 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         index_cancel: None,
         pending_prompt: None,
         running_model: None,
+        status: status::Status::default(),
+        turn_started: Instant::now(),
     };
     let result = session.run();
     let Session {
@@ -650,6 +655,8 @@ struct Session {
     pending_prompt: Option<String>,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
+    status: status::Status,
+    turn_started: Instant,
 }
 
 /// The row of a running call, whose sentence counts the seconds.
@@ -803,6 +810,9 @@ impl Session {
                         self.choose(Pick::Session);
                     }
                     KeyCode::Char('n' | 'N') if plain => self.choose(Pick::No),
+                    KeyCode::Backspace if plain && self.control.guarded() => {
+                        self.control.editor_mut().key(key);
+                    }
                     KeyCode::Enter if plain => {
                         let picked = pending.picked;
                         self.choose(picked);
@@ -1158,11 +1168,13 @@ impl Session {
             return;
         }
         if note.is_some() {
+            self.status.context = None;
             self.compacting = Some(self.transcript.output("Compacting the conversation"));
         } else {
             self.transcript.prompt(&text);
             self.pending_prompt = Some(text);
         }
+        self.turn_started = Instant::now();
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
     }
@@ -1170,7 +1182,12 @@ impl Session {
     /// Lists the commands in the transcript.
     fn show_help(&mut self) {
         let id = self.transcript.output("Commands");
-        self.transcript.append(id, &commands::help());
+        let cols = usize::from(self.inline.size().cols).saturating_sub(2);
+        self.transcript.append(id, &commands::help_within(cols));
+        if matches!(self.backend, Backend::None) {
+            self.transcript.append(id, "\n\n");
+            self.transcript.append(id, SETUP_HELP);
+        }
         self.transcript.finish(id, Outcome::Done);
     }
 
@@ -1522,6 +1539,7 @@ impl Session {
             },
             Backend::Broken(_) => unreachable!("refused above"),
         }
+        self.status.context = None;
         self.settings = chosen;
         let mut said = format!("Model: {named} from the next request");
         let saved = save.then(|| self.save_model(&named));
@@ -1671,6 +1689,7 @@ impl Session {
             ),
             None => "Started a new session.".to_owned(),
         };
+        self.status = status::Status::default();
         self.prompts.clear();
         self.approved = Arc::default();
         self.transcript.notice(Notice::Info, &said);
@@ -1924,6 +1943,7 @@ impl Session {
                 self.control.close();
                 let index = count - 1 - row;
                 if self.send(Job::Branch(index)) {
+                    self.status.context = None;
                     let text = self.prompts.split_off(index).swap_remove(0);
                     let first = text.lines().next().unwrap_or("");
                     self.transcript.notice(
@@ -1981,6 +2001,10 @@ impl Session {
             }
         };
         resumed(&mut self.transcript, &id, &branch, files.root());
+        self.status = status::Status {
+            context: None,
+            cost: spent.cost(),
+        };
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -2113,6 +2137,7 @@ impl Session {
         // Whatever else the worker reports, the wait is over.
         self.retrying = None;
         match update {
+            Update::Meter(status) => self.status = status,
             Update::Retrying(retrying) => self.retrying = Some(retrying),
             Update::Text(delta) => {
                 let id = *self.text.get_or_insert_with(|| self.transcript.text());
@@ -2178,6 +2203,7 @@ impl Session {
                 self.open(title, rows, session, Reply::Call(reply));
             }
             Update::Compacting(title) => {
+                self.status.context = None;
                 self.compacting = Some(self.transcript.output(&title));
             }
             Update::Compacted {
@@ -2473,7 +2499,7 @@ impl Session {
         }
         if let Some(Picker::Models(picker)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
-            above.extend(picker.lines(space));
+            above.extend(picker.lines_within(space, cols));
         } else if let Some(Picker::Undo(conflict)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
             above.extend(conflict.rows(space));
@@ -2511,10 +2537,13 @@ impl Session {
                 DIM,
             )]);
         } else if let Some(pending) = &self.approval {
-            let guarded = self.control.guarded();
+            let guarded = self.control.guarded() && !self.control.editor().is_empty();
             let fixed = 3 + usize::from(guarded) + 1;
             let room = half.saturating_sub(above.len() + fixed);
-            above.push(vec![(pending.title.clone(), BOLD)]);
+            above.push(vec![
+                ("Review  ".into(), Style::PLAIN.fg(Colour::Cyan).bold()),
+                (pending.title.clone(), BOLD),
+            ]);
             let shown = if pending.rows.len() > room {
                 room.saturating_sub(1)
             } else {
@@ -2540,14 +2569,10 @@ impl Session {
                 above.push(vec![(note, DIM)]);
             }
             let (yes, hint) = match (&pending.reply, &pending.session) {
-                (Reply::Call(_), Some(_)) => (
-                    "Yes, once",
-                    "y once · s session · n no · arrows and Enter choose · Esc declines",
-                ),
-                (Reply::Call(_), None) => (
-                    "Yes, once",
-                    "y yes · n no · arrows and Enter choose · Esc declines",
-                ),
+                (Reply::Call(_), Some(_)) => {
+                    ("Yes, once", "y once · s session · n no · Esc declines")
+                }
+                (Reply::Call(_), None) => ("Yes, once", "y yes · n no · Esc declines"),
                 (Reply::Trust, _) => (
                     "Yes, trust",
                     "y trusts · n keeps them off · Esc asks next time",
@@ -2573,10 +2598,18 @@ impl Session {
             above.push(choices);
             if guarded {
                 above.push(vec![(
-                    "Keys typed as this opened went to the draft.".into(),
+                    "Early keys went to the draft · Backspace edits draft".into(),
                     DIM,
                 )]);
             }
+            let hint = if self.control.prompt_opening(Instant::now()) && !guarded {
+                match pending.reply {
+                    Reply::Trust => "Review first · Esc asks next time",
+                    Reply::Call(_) => "Review first · Esc declines",
+                }
+            } else {
+                hint
+            };
             above.push(vec![(hint.into(), DIM)]);
         } else {
             match self.control.work() {
@@ -2588,7 +2621,17 @@ impl Session {
                             let line = crate::provider::retrying(name, retry, left, false);
                             format!("{line} · Esc stops")
                         }
-                        None => "Working · Esc stops".into(),
+                        None => {
+                            let stage = if self.compacting.is_some() {
+                                "Compacting"
+                            } else if self.text.is_some() {
+                                "Receiving reply"
+                            } else {
+                                "Waiting for reply"
+                            };
+                            let secs = self.turn_started.elapsed().as_secs();
+                            format!("{stage} · {secs} s · Esc stops")
+                        }
                     };
                     above.push(vec![(row, DIM)]);
                 }
@@ -2643,7 +2686,21 @@ impl Session {
             above.push(vec![("Press Ctrl+C again to exit".into(), DIM)]);
         }
 
-        let editor_rows = half.saturating_sub(above.len()).max(1);
+        let reviewing = self.approval.is_some();
+        let focused = reviewing || self.picker.is_some();
+        let show_editor = !focused || !self.control.editor().is_empty();
+        let quiet = !reviewing
+            && self.picker.is_none()
+            && self.menu().is_none()
+            && self.mention_token().is_none();
+        let status =
+            (quiet && half >= above.len() + 3 && cols >= 24).then(|| self.status_row(cols));
+        if status.is_some() && half >= above.len() + 5 && cols >= 36 {
+            above.push(vec![("─".repeat(cols.saturating_sub(1)), DIM)]);
+        }
+        let editor_rows = half
+            .saturating_sub(above.len() + usize::from(status.is_some()))
+            .max(1);
         let view = self.control.editor_mut().view(cols, editor_rows);
         let mut footer: Vec<Vec<Span>> = above
             .iter()
@@ -2654,11 +2711,21 @@ impl Session {
             })
             .collect();
         let offset = footer.len();
-        footer.extend(view.rows());
+        if show_editor {
+            footer.extend(view.rows());
+        }
+        if let Some(status) = &status {
+            footer.push(
+                status
+                    .iter()
+                    .map(|(text, style)| Span::new(text, *style))
+                    .collect(),
+            );
+        }
         let rows: Vec<&[Span]> = footer.iter().map(Vec::as_slice).collect();
         self.inline.set_footer(&rows);
         let cursor = view.cursor();
-        self.inline.set_cursor(Some(Cursor {
+        self.inline.set_cursor(show_editor.then_some(Cursor {
             row: offset + cursor.row,
             column: cursor.column,
         }));

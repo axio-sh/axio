@@ -28,6 +28,12 @@ replace existing installations. Names marked as working names, such as
 
 ### Added
 
+- See the active model, context and estimated spend beside the prompt.
+  Waits show elapsed time. Reviews and pickers take focus, and blank
+  lines separate prompts, activity and answers. The model list puts the
+  current choice first, followed by ready models. Get examples with
+  `axio COMMAND --help` ([#78](https://github.com/axio-sh/axio/pull/78)).
+
 - Save, list and remove provider keys with `axio auth`. OpenCode Go
   joins OpenAI and Anthropic as a built-in provider. Environment keys
   take precedence over saved keys

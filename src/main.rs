@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
@@ -8,6 +9,7 @@ mod auth;
 mod compaction;
 mod context;
 mod doctor;
+mod help;
 mod interactive;
 mod models;
 mod provider;
@@ -23,17 +25,39 @@ mod usage;
 const HELP: &str = "Axio
 
 Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
-       axio models [--json] [WORD...] | axio doctor [--json]
-       axio sessions [--search TEXT] [--limit N] [--json]
-       axio sessions export (ID | --latest) [--full] [--output FILE]
-       axio auth set PROVIDER [--stdin] | axio auth list | axio auth remove PROVIDER
+       axio COMMAND [OPTIONS]
+
+Get started:
+  axio auth set openai        Save a key, or set OPENAI_API_KEY; also
+                              anthropic and opencode-go
+  axio models                 Find a model and check which keys are set
+  axio doctor                 Check the setup, with a fix for each problem
+  axio --model ID             Start a session with a model from the list
+  axio ask \"Fix the tests\"    Run one task without a terminal
+  axio --continue             Continue this folder's latest session
+  axio sessions               List this folder's sessions
+  axio sessions export --latest -o session.md
+                              Save the latest session as Markdown
+
+Commands:
+  ask, -p, --print  Run one task without a terminal
+  auth              Save, list or remove provider keys
+  models            List the models Axio knows, with prices and windows
+  doctor            Check folders, settings, the default model and keys
+  sessions          List sessions; sessions export writes one as Markdown
+  -h, --help        Show this help
+  -V, --version     Print the version, and the commit of a stamped build
+
+Run axio COMMAND --help for its options and examples. axio ask --help
+also covers sessions, approval rules, AGENTS.md and settings.
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
 the turn, Ctrl+O opens the details of a finished call, and Ctrl+D or
 Ctrl+C twice exits. --model ID chooses the model for the session, as
-axio ask's flag does. Otherwise it shows this help.
+axio ask's flag does, and SESSION is --continue, --session ID or
+--new-session ID. Otherwise it shows this help.
 
 A draft that starts with / and a command name runs the command and is
 never sent to the model; / alone lists them, and the list filters as
@@ -51,93 +75,6 @@ the model's reasoning levels and the one in effect, and /reasoning
 LEVEL changes it from the next request. /permissions lists the approval
 rules that apply.
 
-Requests carry AGENTS.md instruction files: a personal one from
-~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
-the repository root to the working directory.
-
-Settings are JSON files: user-settings.json in that same folder, then
-the project's .axio/project-settings.json and .axio/local-settings.json
-once you trust its folder. axio asks once, and again when what those
-files would apply changes. AXIO_MODEL and flags override them. A
-project's settings can choose the model and reasoning level and add ask
-and deny rules, but never allow rules or endpoints.
-
-SESSION chooses the session to record into, for axio and axio ask:
-  --continue       Continue the latest session in this folder
-  --session ID     Continue a session by its id, a unique start of it,
-                   or the path of its log
-  --new-session ID Start a session with this id, if it is unused
-
-  ask              Run one task without a terminal. The prompt is the
-                   argument, or the first line of stdin
-  -p, --print      Same options as ask. Without a prompt argument, read
-                   all of stdin as one prompt, up to 65536 bytes
-    --json         Write events as JSON Lines (experimental)
-    --model ID     Answer with this model instead of AXIO_MODEL.
-                   Use openai:ID, anthropic:ID, opencode-go:ID or
-                   NAME:ID for a configured endpoint. Built-in providers
-                   use OPENAI_API_KEY, ANTHROPIC_API_KEY or
-                   OPENCODE_GO_API_KEY before a saved key.
-    --reasoning LEVEL
-                   Reason at LEVEL: off, minimal, low, medium, high,
-                   xhigh or max, or default for the model's own. A level
-                   the model lacks becomes the nearest it has, and none
-                   is sent to a model whose levels are unknown
-    --allow RULE   Run calls that match RULE without approval
-    --ask RULE     Require approval for calls that match RULE
-    --deny RULE    Refuse calls that match RULE
-  models           List the models /model offers, with each one's
-                   window, prices and reasoning levels where known, and
-                   the variable its key needs when that is unset. WORDs
-                   keep the models whose provider:id holds every one
-  doctor           Check the folders, settings, project trust, default
-                   model, its key and the endpoints, with a fix for each
-                   problem. Exits 1 when a check fails
-    --json         For models and doctor, one JSON object per line
-  sessions         List this folder's sessions, newest first: id, when
-                   each was last written in UTC, turns and first prompt.
-                   Reads the logs only and opens no connection
-    --search TEXT  Only sessions with a prompt that contains TEXT,
-                   ignoring case
-    --limit N      List at most N sessions (default 50)
-    --json         One JSON object per line: id, modified, turns,
-                   partial, state and first
-  sessions export  Write a session as Markdown to stdout: each prompt,
-                   reply and tool call of its active branch. Credentials
-                   are redacted; reasoning and settings are left out
-    ID | --latest  The session by id, unique start or log path, or the
-                   latest in this folder
-    --full         Add each call's arguments and output
-    -o, --output FILE
-                   Write a new file instead; an existing one is kept
-  auth set PROVIDER
-                   Save an openai, anthropic or opencode-go key at
-                   the hidden prompt, which waits 5 minutes; a key is
-                   never an argument
-    --stdin        Read the key from a pipe instead, up to 4096 bytes
-  auth list        Show whether each provider's key is available, and
-                   whether it comes from its variable or was saved,
-                   never the key itself
-  auth remove PROVIDER
-                   Delete the saved key for PROVIDER
-  -h, --help       Show this help
-  -V, --version    Print the version, and the commit of a stamped build
-
-A RULE names a tool, optionally with a pattern: edit_file,
-edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
-edit_file, write_file, find_files, search_files, shell, process and
-read_output. A read_output rule takes no pattern. A find_files or
-search_files pattern matches the folder or file searched. Deny wins
-over ask, and ask over allow. By default
-reads and searches inside the working directory run, as do reads of
-command output the session saved and polling or stopping the
-session's background commands. Other calls, including writes to a
-background command's input, need approval, which a headless run
-cannot give, so it refuses them. A
-search never lists a path that a read_file deny rule or a deny rule
-for that search tool matches, and search_files never reads a file
-that a read_file ask rule matches.
-
 Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 
 const MAX_PROMPT: usize = 65_536;
@@ -145,13 +82,23 @@ const MAX_PROMPT: usize = 65_536;
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
-    match first.as_deref().and_then(|arg| arg.to_str()) {
+    let command = first.as_deref().and_then(|arg| arg.to_str());
+    match command {
         Some("ask") => return ask::main(args, false).into(),
         Some("-p" | "--print") => return ask::main(args, true).into(),
         Some("auth") => return auth::main(args).into(),
         Some("models") => return models::main(args).into(),
         Some("doctor") => return doctor::main(args).into(),
-        Some("sessions") => return sessions::main(args).into(),
+        Some("sessions") => {
+            let args: Vec<OsString> = args.collect();
+            let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+            return match words.as_slice() {
+                [Some("-h" | "--help")] => print(help::SESSIONS),
+                [Some("export"), Some("-h" | "--help")] => print(help::EXPORT),
+                _ => sessions::main(args.into_iter()),
+            }
+            .into();
+        }
         _ => {}
     }
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -188,10 +135,6 @@ fn main() -> ExitCode {
         _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
     };
     print(text).into()
-}
-
-fn usage() -> u8 {
-    print(HELP)
 }
 
 /// The version line, naming the commit when the build was stamped with

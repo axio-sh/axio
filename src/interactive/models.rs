@@ -50,8 +50,10 @@ pub(super) enum Action {
 
 /// The providers the registry may list that Axio can send requests to.
 const BUILT_IN: [&str; 3] = ["openai", "anthropic", "opencode-go"];
-const HINT: &str =
-    "Enter uses it for this session · Ctrl+S also saves it as your default · Esc closes";
+const HINT: &str = "Enter use · Ctrl+S save as default · Esc close";
+const SHORT_HINT: &str = "Enter use · Ctrl+S default · Esc close";
+/// What a model outside the registry and the endpoints' lists shows.
+const UNLISTED: &str = "unlisted";
 
 /// The models the session can choose: the user's `endpoints`, then
 /// `models` from the registry for the built-in providers. `key_variable`
@@ -74,7 +76,7 @@ pub(crate) fn rows(
                 .key_variable
                 .as_deref()
                 .filter(|_| !key_set)
-                .map(|variable| format!("needs {variable}"))
+                .map(|variable| needs(variable, &endpoint.name))
         };
         for id in &endpoint.models {
             let window = endpoint.window(id);
@@ -142,10 +144,80 @@ pub(crate) fn rows(
             details: details.join(" · "),
             note: key
                 .filter(|_| !key_set)
-                .map(|variable| format!("needs {variable}")),
+                .map(|variable| needs(variable, &model.provider)),
         });
     }
     rows
+}
+
+/// What a row whose key `variable` is missing says: a built-in
+/// provider's official key can also be saved with `axio auth`.
+pub(crate) fn needs(variable: &str, provider: &str) -> String {
+    if BUILT_IN.contains(&provider) && variable != crate::provider::DEV_KEY_VARIABLE {
+        format!("needs {variable} or axio auth set {provider}")
+    } else {
+        format!("needs {variable}")
+    }
+}
+
+/// Adds the model `spec` in use when no row lists it, such as an id
+/// named with its provider. Nothing about it is known, so it takes only
+/// the key state of another row of its provider, without reading keys.
+pub(crate) fn with_active(rows: &mut Vec<Row>, spec: &str) {
+    if rows.iter().any(|row| row.spec == spec) {
+        return;
+    }
+    let Some((provider, id)) = spec.split_once(':') else {
+        return;
+    };
+    let sibling = rows.iter().find(|row| row.provider == provider);
+    let row = Row {
+        spec: spec.to_owned(),
+        provider: provider.to_owned(),
+        id: id.to_owned(),
+        aliases: Vec::new(),
+        window: None,
+        prices: None,
+        levels: None,
+        key: sibling.and_then(|row| row.key.clone()),
+        key_set: sibling.is_none_or(|row| row.key_set),
+        details: UNLISTED.to_owned(),
+        note: sibling.and_then(|row| row.note.clone()),
+    };
+    rows.push(row);
+}
+
+/// Puts the model in use, `active`, first, then the rows ready to use,
+/// then those that need a key, each in its listed order. An `active`
+/// model no row lists is added.
+pub(crate) fn order(rows: &mut Vec<Row>, active: Option<&str>) {
+    if let Some(active) = active {
+        with_active(rows, active);
+    }
+    rows.sort_by_key(|row| (Some(row.spec.as_str()) != active, !row.key_set));
+}
+
+/// `segments` cut to `width` characters, ending with `…` where cut.
+fn fit(segments: Vec<(String, Style)>, width: usize) -> Vec<(String, Style)> {
+    let total: usize = segments.iter().map(|(text, _)| text.chars().count()).sum();
+    if total <= width {
+        return segments;
+    }
+    let mut room = width.saturating_sub(1);
+    let mut out = Vec::new();
+    for (text, style) in segments {
+        let count = text.chars().count();
+        if count <= room {
+            room -= count;
+            out.push((text, style));
+            continue;
+        }
+        let mut cut: String = text.chars().take(room).collect();
+        cut.push('…');
+        out.push((cut, style));
+        break;
+    }
+    out
 }
 
 /// A model's reasoning levels, in a few words.
@@ -257,8 +329,10 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    /// A picker over `rows` with the model in use, `current`, picked.
-    pub(super) fn new(rows: Vec<Row>, current: Option<String>) -> Picker {
+    /// A picker over `rows` with the model in use, `current`, first and
+    /// picked, then the models ready to use.
+    pub(super) fn new(mut rows: Vec<Row>, current: Option<String>) -> Picker {
+        order(&mut rows, current.as_deref());
         let shown: Vec<usize> = (0..rows.len()).collect();
         let picked = current
             .as_ref()
@@ -321,7 +395,21 @@ impl Picker {
 
     /// The picker's rows, keeping to `space` rows: a heading, the query,
     /// the rows that fit around the highlighted one and the keys.
+    #[cfg(test)]
     pub(super) fn lines(&self, space: usize) -> Vec<Vec<(String, Style)>> {
+        self.lines_within(space, usize::MAX)
+    }
+
+    /// The visible rows within `width` columns. A narrow window drops the
+    /// column alignment, then cuts each row's end.
+    pub(super) fn lines_within(&self, space: usize, width: usize) -> Vec<Vec<(String, Style)>> {
+        self.unfitted(space, width)
+            .into_iter()
+            .map(|line| fit(line, width))
+            .collect()
+    }
+
+    fn unfitted(&self, space: usize, width: usize) -> Vec<Vec<(String, Style)>> {
         let heading = if self.query.is_empty() {
             "Choose a model · type to filter".to_owned()
         } else {
@@ -336,17 +424,23 @@ impl Picker {
                 ),
                 Style::PLAIN,
             )]);
-            out.push(vec![("Esc closes".into(), DIM)]);
+            out.push(vec![("Esc close".into(), DIM)]);
             return out;
         }
         let room = space.saturating_sub(2).max(1);
         let first = self.picked.saturating_sub(room - 1);
-        let width = self
+        let longest = self
             .shown
             .iter()
             .map(|&index| self.rows[index].spec.chars().count())
             .max()
             .unwrap_or(0);
+        // Aligning the facts is worth it only while they keep some room.
+        let column = if longest.saturating_add(24) <= width {
+            longest
+        } else {
+            0
+        };
         for (place, &index) in self.shown.iter().enumerate().skip(first).take(room) {
             let row = &self.rows[index];
             let style = if place == self.picked {
@@ -357,19 +451,43 @@ impl Picker {
             // Whether it is in use or needs a key matters more than the
             // details, which a narrow window cuts first.
             let mut facts: Vec<&str> = Vec::new();
+            let mut room = width.saturating_sub(column.max(axio_term::width(&row.spec)) + 4);
+            let mut gap = "  ";
             if self.current.as_deref() == Some(&row.spec) {
-                facts.push("current");
+                if room < 7 {
+                    gap = " ";
+                    facts.push("in use");
+                } else {
+                    facts.push("current");
+                }
+                room = room.saturating_sub(10);
             }
-            facts.extend(row.note.as_deref());
-            if !row.details.is_empty() {
+            if let Some(note) = row.note.as_deref() {
+                let short = note
+                    .split_once(" or axio auth set ")
+                    .map_or(note, |(key, _)| key);
+                facts.push(if axio_term::width(note) <= room {
+                    note
+                } else if axio_term::width(short) <= room || row.key_set {
+                    short
+                } else {
+                    "needs key"
+                });
+            }
+            if !row.details.is_empty() && facts.last().is_none_or(|fact| room >= fact.len() + 7) {
                 facts.push(&row.details);
             }
             out.push(vec![
-                (format!("  {:width$}", row.spec), style),
-                (format!("  {}", facts.join(" · ")), DIM),
+                (format!("  {:column$}", row.spec), style),
+                (format!("{gap}{}", facts.join(" · ")), DIM),
             ]);
         }
-        out.push(vec![(HINT.into(), DIM)]);
+        let hint = if HINT.chars().count() <= width {
+            HINT
+        } else {
+            SHORT_HINT
+        };
+        out.push(vec![(hint.into(), DIM)]);
         out
     }
 }

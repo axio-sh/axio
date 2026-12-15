@@ -55,7 +55,7 @@ const ENDPOINT_VARIABLE: &str = "AXIO_DEV_OPENAI_ENDPOINT";
 const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 /// Holds the key for a development endpoint, which never receives a cloud
 /// provider's key. A working name.
-const DEV_KEY_VARIABLE: &str = "AXIO_DEV_KEY";
+pub(crate) const DEV_KEY_VARIABLE: &str = "AXIO_DEV_KEY";
 /// Names a model catalogue that replaces the bundled one, for tests and
 /// development. A working name.
 const MODELS_VARIABLE: &str = "AXIO_DEV_MODELS";
@@ -225,23 +225,10 @@ fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
 /// names another, which must be one this version can read.
 pub(crate) fn catalogue() -> Result<Catalogue, String> {
     let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
-        let mut catalogue = models::bundled()
+        let catalogue = models::bundled()
             .cloned()
             .map_err(|error| format!("The bundled model catalogue is invalid: {error}."))?;
-        // A starting choice for the picker. Other Go IDs work by name.
-        catalogue.models.push(Model {
-            provider: "opencode-go".into(),
-            id: "kimi-k3".into(),
-            aliases: vec![],
-            context_window: None,
-            max_input: None,
-            max_output: None,
-            input: None,
-            limits: None,
-            prices: None,
-            reasoning: None,
-        });
-        return Ok(catalogue);
+        return Ok(with_go(catalogue));
     };
     let invalid =
         |problem: String| format!("{MODELS_VARIABLE} must name a model catalogue, but {problem}.");
@@ -255,6 +242,33 @@ pub(crate) fn catalogue() -> Result<Catalogue, String> {
         return Err(invalid("it is over 1 MiB".into()));
     }
     Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))
+}
+
+/// OpenCode Go models the picker offers, as Go's own model list names
+/// them. Other Go ids work by name. Their windows and prices are not
+/// recorded, so none is given.
+const GO_MODELS: [&str; 3] = ["kimi-k3", "deepseek-v4.1-flash", "deepseek-v4-pro"];
+
+/// `catalogue` with each of [`GO_MODELS`] it does not already list.
+fn with_go(mut catalogue: Catalogue) -> Catalogue {
+    for id in GO_MODELS {
+        if catalogue.find("opencode-go", id).is_some() {
+            continue;
+        }
+        catalogue.models.push(Model {
+            provider: "opencode-go".into(),
+            id: id.into(),
+            aliases: vec![],
+            context_window: None,
+            max_input: None,
+            max_output: None,
+            input: None,
+            limits: None,
+            prices: None,
+            reasoning: None,
+        });
+    }
+    catalogue
 }
 
 /// The variable a built-in provider's key comes from: its own, or the
@@ -331,7 +345,9 @@ fn official_key(provider: &str, variable: &'static str) -> Result<(Key, &'static
         return Ok((key(variable)?, variable));
     }
     let Some(value) = crate::saved::get(provider)? else {
-        return Err(format!("{variable} is not set to a usable API key."));
+        return Err(format!(
+            "{variable} is not set to a usable API key. Run axio auth set {provider} in your shell."
+        ));
     };
     let key = Key::new(value).map_err(|_| format!("The saved {provider} key is unusable."))?;
     Ok((key, "the saved credentials"))
@@ -796,5 +812,34 @@ fn explain(failure: Failure, variable: Option<&str>, attempts: u32) -> String {
         Class::Overloaded => format!("The provider is overloaded {status}. Try again later."),
         Class::Server => format!("The provider had a server error {status}. Try again later."),
         _ => format!("The provider answered with status {code}{after}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axio_runtime::models::Catalogue;
+
+    use super::with_go;
+
+    #[test]
+    fn the_picker_offers_the_checked_go_models_once() {
+        let bundled = Catalogue::parse(
+            r#"{"format": 1, "models": [{"provider": "opencode-go", "id": "kimi-k3"}]}"#,
+        )
+        .unwrap();
+        let catalogue = with_go(bundled);
+        let go: Vec<&str> = catalogue
+            .models
+            .iter()
+            .filter(|model| model.provider == "opencode-go")
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(go, ["kimi-k3", "deepseek-v4.1-flash", "deepseek-v4-pro"]);
+        assert!(
+            catalogue
+                .models
+                .iter()
+                .all(|model| model.context_window.is_none() && model.prices.is_none())
+        );
     }
 }

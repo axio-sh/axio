@@ -15,6 +15,9 @@ repository does not install it or replace an existing executable.
 Start with [your first task](docs/guides/first-task.md) or
 [troubleshooting](docs/guides/troubleshooting.md).
 
+Run `axio --help` for common tasks or `axio COMMAND --help` for
+examples and options, such as `axio sessions export --help`.
+
 ## Choose a model
 
 Set a model with `--model ID`, the `AXIO_MODEL` variable or a settings
@@ -24,7 +27,7 @@ file.
 | --- | --- | --- |
 | OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` |
 | Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` |
-| OpenCode Go | `opencode-go:kimi-k3` or `opencode-go:ID` | `OPENCODE_GO_API_KEY` |
+| OpenCode Go | `opencode-go:deepseek-v4.1-flash` or `opencode-go:ID` | `OPENCODE_GO_API_KEY` |
 | An endpoint in your user settings | `NAME:ID` | Its `key_variable`, if any |
 
 Run `axio auth set opencode-go` to type a key with input hidden. Use
@@ -85,7 +88,10 @@ Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Answers render as Markdown as they stream, with
 headings, lists, code and tables fitted to the window, and links that
 show where they go. Axio asks before changing files or running commands,
-showing each edit as a diff and each command it would run. A running
+showing each edit as a diff and each command it would run. Keys typed
+as a review opens go into the draft. Backspace removes them.
+The status row shows the active model and, when available and space
+allows, context use, estimated spend and the folder. A running
 command shows its latest lines and how long it has run. Esc stops a
 running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
 finished call, including its bounded result, and Ctrl+D or Ctrl+C
@@ -93,7 +99,9 @@ twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read. `/model` picks the model for the session from a searchable list
-with context windows, prices and reasoning levels, and Ctrl+S there
+with the current model first, then usable models, then those needing
+keys. The list includes context windows, prices and reasoning levels
+where known. Ctrl+S there
 also saves it as your default; `axio --model ID` chooses one at
 launch. `/new` starts a new session and keeps the current one to
 resume. `/resume` lists this

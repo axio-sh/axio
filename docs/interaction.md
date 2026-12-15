@@ -3,7 +3,7 @@
 This document describes how Axio works in a terminal and the scenarios
 that prove it. It turns the [product vision](vision.md) into behaviour
 for the tools, terminal and sessions stages of the [roadmap](roadmap.md).
-None of it is built yet. The current build streams one offline turn.
+See the [capability records](capabilities/README.md) for current coverage.
 
 Everything here is a decision for the first terminal release unless it
 appears under [open questions](#open-questions). Timings are starting
@@ -78,7 +78,11 @@ first one happens when you send a prompt. Keys typed while Axio starts
 are kept in order. An Enter typed during startup sends that prompt,
 which waits visibly until the session is ready.
 
-**First run.** With no model configured, the notice becomes an inline
+**First run today.** The prompt points to `/model`, `/help` and the
+hidden `axio auth set PROVIDER` prompt in the shell. Without a terminal,
+running Axio with no arguments prints help.
+
+**First-run target.** With no model configured, the notice becomes an inline
 setup: provider, model, then sign-in or key. Secrets are never echoed,
 and a stalled secret paste is wiped. Each answer is saved when given, so
 an interrupted setup resumes where it stopped and never asks twice.
@@ -149,7 +153,9 @@ editor with a notice so you can submit them when the turn ends.
 **Choosing a model.** `/model` opens a picker of the models the model
 registry lists for the built-in providers and those your endpoints
 list, each with its context window, prices and reasoning levels where
-they are known, and `local` or the key variable it still needs. Typing
+they are known, and `local` or the key variable it still needs. The
+active model comes first even if unlisted. Ready models follow, then
+those needing keys. Typing
 filters it. Enter uses the model from the next request for this session
 only; Ctrl+S also saves it as the default in your user settings. A
 model whose key is missing, or that cannot be used, changes nothing and
@@ -189,7 +195,14 @@ Ctrl+T shows readable summaries, dimmed, when the provider returns them.
 A running command shows its last five lines, folded when it succeeds.
 Applied diffs over 20 lines fold after one hunk. Ctrl+O expands folds.
 
-**Status line.** One row shows the permission mode, what needs you,
+**Current layout.** A blank row separates prompts, activity and
+answers. Waiting for a reply, receiving it and compacting show elapsed
+time. The editor shows the model and fits context, spend, folder, turn
+count and a details hint as space permits. A picker or review takes
+focus. During the 300 ms review guard, early typing goes to the draft
+and Backspace can remove it.
+
+**Status line target.** One row shows the permission mode, what needs you,
 context use, session cost and model, such as
 `read-only · 1 needs you · ctx 38% · $0.42 · example-model`. It changes
 only when a value changes. Narrow windows drop the model, then cost,

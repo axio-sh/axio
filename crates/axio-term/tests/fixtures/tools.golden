@@ -1,7 +1,8 @@
 == snapshot 1
-screen 60x16, cursor 3,0
+screen 60x16, cursor 4,0
 |$ axio
 |› Run the tests and fix the failure
+|
 |• Read 6 files · 1,240 lines
 |• Running cargo test
 |  test case_117 ... ok
@@ -15,10 +16,8 @@ screen 60x16, cursor 3,0
 |
 |
 |
-|
 == snapshot 2
-screen 60x16, cursor 13,0
-|  test case_111 ... ok
+screen 60x16, cursor 12,0
 |  test case_112 ... ok
 |  test case_113 ... ok
 |  test case_114 ... ok
@@ -32,12 +31,14 @@ screen 60x16, cursor 13,0
 |  test result: FAILED. 120 passed; 1 failed
 |✗ 1 test failed. The answer below explains why.
 |• Editing src/case.rs
+|
 |The failing test expects a trailing line feed,
 |read-only · ctx 12%
 == final
-scrollback 115
+scrollback 117
 |$ axio
 |› Run the tests and fix the failure
+|
 |• Read 6 files · 1,240 lines
 |✗ Ran cargo test · failed in 4.2 s
 |  test case_1 ... ok
@@ -151,8 +152,8 @@ scrollback 115
 |  test case_109 ... ok
 |  test case_110 ... ok
 |  test case_111 ... ok
-screen 60x16, cursor 15,0
 |  test case_112 ... ok
+screen 60x16, cursor 15,0
 |  test case_113 ... ok
 |  test case_114 ... ok
 |  test case_115 ... ok
@@ -165,6 +166,7 @@ screen 60x16, cursor 15,0
 |  test result: FAILED. 120 passed; 1 failed
 |✗ 1 test failed. The answer below explains why.
 |• Edited src/case.rs +1 -1
+|
 |The failing test expects a trailing line feed,
 |so the fix adds one before the file is written.
 |

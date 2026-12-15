@@ -45,7 +45,7 @@ stable-only importer.
 
 | Product fact | Authority at the same commit | Next step |
 | --- | --- | --- |
-| Flags, arguments, exit codes | `src/main.rs` help, `src/ask.rs`, CLI tests and README | Derive reference rows from shared option definitions as parsers converge. Check examples against the binary |
+| Flags, arguments, exit codes | `src/help.rs`, `src/main.rs` dispatch, `src/ask.rs`, CLI tests and README | Derive reference rows from shared option definitions as parsers converge. Check examples against the binary |
 | Local commands and keys | `src/interactive/commands.rs`, `docs/commands.txt` and terminal input tests | Export bindings by editor mode, including approval keys |
 | Models and credentials | Bundled catalogue, `src/provider.rs`, `src/interactive/models.rs` and `src/auth.rs` | Export only bundled capabilities. Never snapshot a person's `models --json` or doctor output |
 | Settings, environment and permissions | `crates/axio-runtime/src/settings/mod.rs`, `places.rs` in that crate, `src/settings.rs` and `crates/axio-core/src/permission.rs` | Generate field and environment references from the owning definitions |

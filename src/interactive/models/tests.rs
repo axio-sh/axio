@@ -3,7 +3,7 @@ use axio_runtime::reasoning::Level;
 use axio_runtime::settings::Endpoint;
 use axio_term::{Key, KeyCode};
 
-use super::{Action, Picker, Row, dollars, filter, resolve, rows, tokens};
+use super::{Action, Picker, Row, dollars, filter, resolve, rows, tokens, with_active};
 
 const CATALOGUE: &str = r#"{"format": 1, "models": [
     {"provider": "openai", "id": "gpt-wide", "context_window": 400000, "max_output": 128000,
@@ -81,7 +81,7 @@ fn rows_list_endpoints_then_the_registry_with_what_is_known() {
             (
                 "anthropic:claude-test-1",
                 "$3 in, $15 out per 1M tokens",
-                Some("needs ANTHROPIC_API_KEY")
+                Some("needs ANTHROPIC_API_KEY or axio auth set anthropic")
             ),
         ]
     );
@@ -165,9 +165,12 @@ fn the_picker_filters_as_you_type_and_enter_or_ctrl_s_choose() {
         picker.key(Key::plain(KeyCode::Backspace));
     }
     picker.key(Key::plain(KeyCode::Up));
+    assert_eq!(picker.picked(), Some("lab:qwen-local"));
     picker.key(Key::plain(KeyCode::Up));
-    assert_eq!(picker.picked(), Some("far:far-2"));
+    picker.key(Key::plain(KeyCode::Up));
+    assert_eq!(picker.picked(), Some("openai:gpt-wide"));
     picker.key(Key::plain(KeyCode::Down));
+    picker.key(Key::plain(KeyCode::Up));
     assert_eq!(
         picker.key(Key::ctrl('s')),
         Action::Save("openai:gpt-wide".into())
@@ -209,7 +212,7 @@ fn the_picker_shows_the_query_the_rows_and_the_keys() {
     );
     assert_eq!(
         lines.last().unwrap(),
-        "Enter uses it for this session · Ctrl+S also saves it as your default · Esc closes"
+        "Enter use · Ctrl+S save as default · Esc close"
     );
     // A short space keeps the heading, the picked row and the keys.
     let short = picker.lines(4);
@@ -235,5 +238,132 @@ fn saved_key_lookup_is_once_per_missing_provider() {
         offered
             .iter()
             .all(|row| row.key_set == (row.provider == "openai"))
+    );
+}
+
+fn texts(lines: &[Vec<(String, axio_term::Style)>]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|row| row.iter().map(|(text, _)| text.as_str()).collect())
+        .collect()
+}
+
+#[test]
+fn the_picker_lists_the_active_model_then_usable_ones_first() {
+    let mut picker = Picker::new(sample(), Some("far:far-2".into()));
+    let lines = texts(&picker.lines(30));
+    let specs: Vec<&str> = lines[1..lines.len() - 1]
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        specs,
+        [
+            "far:far-2",
+            "lab:qwen-local",
+            "openai:gpt-wide",
+            "openai:gpt-wide-mini",
+            "far:far-1",
+            "anthropic:claude-test-1",
+        ]
+    );
+    assert_eq!(picker.picked(), Some("far:far-2"));
+    picker.key(Key::plain(KeyCode::Down));
+    assert_eq!(picker.picked(), Some("lab:qwen-local"));
+    // Filtering keeps that order and the highlighted row.
+    for c in "far".chars() {
+        picker.key(Key::char(c));
+    }
+    assert_eq!(picker.picked(), Some("far:far-2"));
+    picker.key(Key::plain(KeyCode::Down));
+    assert_eq!(
+        picker.key(Key::plain(KeyCode::Enter)),
+        Action::Use("far:far-1".into())
+    );
+}
+
+#[test]
+fn an_active_model_outside_the_catalogue_is_listed_and_picked() {
+    let mut picker = Picker::new(sample(), Some("openai:unlisted-9".into()));
+    assert_eq!(picker.picked(), Some("openai:unlisted-9"));
+    let lines = texts(&picker.lines(30));
+    assert!(lines[1].starts_with("  openai:unlisted-9"), "{lines:#?}");
+    assert!(lines[1].contains("current · unlisted"), "{lines:#?}");
+    assert_eq!(
+        picker.key(Key::plain(KeyCode::Enter)),
+        Action::Use("openai:unlisted-9".into())
+    );
+    // Without a current model nothing is added.
+    let none = Picker::new(sample(), None);
+    assert_eq!(texts(&none.lines(30)).len(), sample().len() + 2);
+}
+
+#[test]
+fn an_unlisted_active_model_takes_its_providers_key_state() {
+    let mut rows = sample();
+    with_active(&mut rows, "anthropic:unlisted-2");
+    let row = rows.iter().find(|row| row.id == "unlisted-2").unwrap();
+    assert_eq!(row.provider, "anthropic");
+    assert_eq!(row.key.as_deref(), Some("ANTHROPIC_API_KEY"));
+    assert!(!row.key_set);
+    assert_eq!(row.window, None);
+    assert_eq!(row.prices, None);
+    let before = rows.len();
+    with_active(&mut rows, "openai:gpt-wide");
+    assert_eq!(rows.len(), before);
+}
+
+#[test]
+fn missing_keys_say_how_to_add_one() {
+    let rows = sample();
+    let note = |spec: &str| {
+        rows.iter()
+            .find(|row| row.spec == spec)
+            .and_then(|row| row.note.clone())
+    };
+    assert_eq!(
+        note("anthropic:claude-test-1").as_deref(),
+        Some("needs ANTHROPIC_API_KEY or axio auth set anthropic")
+    );
+    // An endpoint's key comes only from its variable.
+    assert_eq!(note("far:far-1").as_deref(), Some("needs FAR_KEY"));
+}
+
+#[test]
+fn a_narrow_picker_keeps_rows_within_the_width() {
+    let picker = Picker::new(sample(), Some("openai:gpt-wide".into()));
+    for width in [24, 40, 60] {
+        let lines = texts(&picker.lines_within(30, width));
+        for line in &lines {
+            assert!(line.chars().count() <= width, "{width}: {line:?}");
+        }
+        assert!(lines[1].starts_with("  openai:gpt-wide"), "{lines:#?}");
+    }
+    let medium = texts(&picker.lines_within(30, 64));
+    assert!(
+        medium
+            .iter()
+            .any(|line| line.contains("needs ANTHROPIC_API_KEY") && !line.contains(" or ")),
+        "{medium:#?}"
+    );
+    let narrow = texts(&picker.lines_within(30, 40));
+    assert!(narrow[1].contains("current"), "{narrow:#?}");
+    assert_eq!(
+        narrow.last().unwrap(),
+        "Enter use · Ctrl+S default · Esc close"
+    );
+}
+
+#[test]
+fn compact_rows_keep_the_current_and_missing_key_labels_whole() {
+    let mut rows = sample();
+    rows[3].spec = "opencode-go:deepseek-v4.1-flash".into();
+    let current = rows[3].spec.clone();
+    let picker = Picker::new(rows, Some(current));
+    let shown = texts(&picker.lines_within(30, 40));
+    assert!(shown[1].ends_with("in use"), "{shown:#?}");
+    assert!(
+        shown.iter().any(|line| line.contains("needs key")),
+        "{shown:#?}"
     );
 }

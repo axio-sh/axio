@@ -149,12 +149,24 @@ fn an_exit_is_announced_once_after_the_next_result() {
     let scratch = Scratch::new();
     let runtime = runtime();
     let shell = shell(&scratch);
-    start(
-        &shell,
-        &runtime,
-        platform("echo bye; exit 3", "echo bye& exit /b 3"),
-    )
-    .unwrap();
+    // A fast exit can put the only notice on the start result itself.
+    // Keep the child alive until the start result has been collected.
+    let command = platform("sh bye.sh", "bye.cmd");
+    let (name, script) = if cfg!(windows) {
+        (
+            "bye.cmd",
+            "@echo off\r\n:wait\r\nif not exist release goto wait\r\necho bye\r\nexit /b 3\r\n",
+        )
+    } else {
+        (
+            "bye.sh",
+            "while [ ! -f release ]; do sleep 0.01; done\necho bye\nexit 3\n",
+        )
+    };
+    fs::write(scratch.path().join(name), script).unwrap();
+    let started = start(&shell, &runtime, command).unwrap();
+    assert!(!started.contains("[Background"), "{started}");
+    fs::write(scratch.path().join("release"), b"").unwrap();
     let processes = shell.processes();
     let deadline = Instant::now() + WATCHDOG;
     // The next result of any tool carries the note.
@@ -173,7 +185,6 @@ fn an_exit_is_announced_once_after_the_next_result() {
         assert!(Instant::now() < deadline, "{result}");
         thread::sleep(Duration::from_millis(10));
     };
-    let command = platform("echo bye; exit 3", "echo bye& exit /b 3");
     assert!(
         result.contains(&format!(
             "\n\n[Background command bg-1 ({command}) exited with code 3 after "

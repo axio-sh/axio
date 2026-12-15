@@ -4,8 +4,10 @@
 //! autowrap on, so the terminal keeps them in its scrollback. Assistant
 //! text is rendered as Markdown and committed as rows wrapped between
 //! words at the width of the moment, except code lines, which stay whole
-//! for the terminal to wrap. Other lines are committed as logical lines
-//! the terminal can reflow. Below them sits a live region of at
+//! for the terminal to wrap. Notices are prose too and wrap the same
+//! way. Other lines are committed as logical lines the terminal can
+//! reflow. A blank row separates the user's prompt, the assistant's
+//! answer and activity wherever one follows another. Below them sits a live region of at
 //! most half the window, drawn with autowrap off and redrawn by
 //! changed cells only. Between frames the cursor rests at the start of
 //! the live region, so a resize, which may rewrap rows, never leaves the
@@ -94,6 +96,9 @@ pub struct Inline {
     /// The frame being sent and how much of it the writer accepted.
     pending: Vec<u8>,
     sent: usize,
+    /// The group of the last block committed, which decides whether the
+    /// next one starts after a blank row.
+    last: Option<Group>,
 }
 
 impl Inline {
@@ -114,6 +119,7 @@ impl Inline {
             redraw: false,
             pending: Vec::new(),
             sent: 0,
+            last: None,
         }
     }
 
@@ -252,7 +258,14 @@ impl Inline {
         out.extend_from_slice(b"\r\x1b[J");
         let cols = usize::from(self.size.cols);
         let writer = Writer::Styled(caps);
-        let committed = commit(transcript, out, writer, cols, &mut self.pool);
+        let committed = commit(
+            transcript,
+            out,
+            writer,
+            cols,
+            &mut self.pool,
+            &mut self.last,
+        );
         if committed || self.redraw {
             self.shown.clear();
             self.redraw = false;
@@ -262,6 +275,7 @@ impl Inline {
 
         let footer_row = layout(
             transcript,
+            self.last,
             &self.footer,
             self.size,
             &mut self.next,
@@ -308,12 +322,14 @@ impl Inline {
     fn plain(&mut self, transcript: &mut Transcript) {
         let out = &mut self.pending;
         let cols = usize::from(self.size.cols);
-        commit(transcript, out, Writer::Plain, cols, &mut self.pool);
+        let last = &mut self.last;
+        commit(transcript, out, Writer::Plain, cols, &mut self.pool, last);
         for block in transcript.blocks_mut() {
             if block.outcome.is_some() {
                 continue;
             }
             if block.has_header() && !block.announced {
+                open(out, Writer::Plain, last, block);
                 plain_line(out, &header(block));
                 block.announced = true;
             }
@@ -389,6 +405,29 @@ impl Writer {
         }
     }
 
+    /// Writes a line wrapped between words at `cols`, with later rows
+    /// indented by `indent`. Plain mode leaves it whole.
+    fn wrapped(
+        self,
+        out: &mut Vec<u8>,
+        spans: &[Span],
+        indent: usize,
+        rows: &mut Vec<Row>,
+        cols: usize,
+        pool: &mut Pool,
+    ) {
+        match self {
+            Writer::Styled(caps) => {
+                wrap(spans, cols, indent, rows, pool);
+                for row in rows.iter() {
+                    row_line(out, row, caps);
+                }
+                pool.give(rows);
+            }
+            Writer::Plain => plain_line(out, spans),
+        }
+    }
+
     /// Lays out rendered Markdown at `cols` and writes it.
     fn items(
         self,
@@ -425,7 +464,7 @@ fn header(block: &Block) -> [Span<'_>; 2] {
     let title = block.title.as_str();
     match block.outcome {
         None => [
-            Span::new("• ", theme::MARK),
+            Span::new("• ", theme::RUNNING_MARK),
             Span::new(title, theme::RUNNING),
         ],
         Some(Outcome::Done) => [Span::new("• ", theme::MARK), Span::new(title, theme::DONE)],
@@ -467,6 +506,63 @@ fn indent(kind: Kind) -> usize {
     }
 }
 
+/// Kinds of block that sit together without a blank row between them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Group {
+    Prompt,
+    /// Activity rows, tool results and notices.
+    Work,
+    Answer,
+}
+
+fn group(kind: Kind) -> Group {
+    match kind {
+        Kind::Prompt => Group::Prompt,
+        Kind::Text => Group::Answer,
+        Kind::Activity | Kind::Output | Kind::Notice(_) => Group::Work,
+    }
+}
+
+/// Whether a block of `group` starts after a blank row.
+fn separated(last: Option<Group>, group: Group) -> bool {
+    last.is_some_and(|last| last != group)
+}
+
+/// Commits the blank row a block starts after, if any, before its first
+/// row.
+fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut Block) {
+    if block.started {
+        return;
+    }
+    block.started = true;
+    let group = group(block.kind);
+    if separated(*last, group) {
+        writer.spans(out, &[]);
+    }
+    *last = Some(group);
+}
+
+/// Writes one line of a block's body. Notices wrap between words, since
+/// they are prose; other lines stay whole for copying and reflow.
+#[allow(clippy::too_many_arguments)]
+fn commit_line(
+    out: &mut Vec<u8>,
+    writer: Writer,
+    kind: Kind,
+    index: usize,
+    text: &str,
+    rows: &mut Vec<Row>,
+    cols: usize,
+    pool: &mut Pool,
+) {
+    let spans = body(kind, index, text);
+    if matches!(kind, Kind::Notice(_)) {
+        writer.wrapped(out, &spans, indent(kind), rows, cols, pool);
+    } else {
+        writer.spans(out, &spans);
+    }
+}
+
 /// Writes every line that can no longer change, in transcript order,
 /// and drops what it wrote from the transcript. A block's lines wait
 /// until every earlier block is committed. Running text commits what
@@ -478,6 +574,7 @@ fn commit(
     writer: Writer,
     cols: usize,
     pool: &mut Pool,
+    last: &mut Option<Group>,
 ) -> bool {
     let limit = out.len() + COMMIT_BUDGET;
     let mut any = false;
@@ -489,6 +586,7 @@ fn commit(
             if !finished {
                 break;
             }
+            open(out, writer, last, block);
             writer.spans(out, &header(block));
             block.header_committed = true;
             any = true;
@@ -506,7 +604,10 @@ fn commit(
                     .markdown
                     .line(&block.body[used..used + end], &mut items);
                 used += end + 1;
-                any |= !items.is_empty();
+                if !items.is_empty() {
+                    open(out, writer, last, block);
+                    any = true;
+                }
                 writer.items(out, &mut items, &mut rows, cols, pool);
             }
             block.body.drain(..used);
@@ -518,18 +619,23 @@ fn commit(
                 block.body.clear();
             }
             block.markdown.finish(&mut items);
-            any |= !items.is_empty();
+            if !items.is_empty() {
+                open(out, writer, last, block);
+                any = true;
+            }
             writer.items(out, &mut items, &mut rows, cols, pool);
             transcript.pop_front();
             continue;
         }
         let mut used = 0;
         while out.len() < limit {
-            let rest = &block.body[used..];
-            let Some(end) = rest.find('\n') else {
+            let Some(end) = block.body[used..].find('\n') else {
                 break;
             };
-            writer.spans(out, &body(block.kind, block.committed_lines, &rest[..end]));
+            open(out, writer, last, block);
+            let text = &block.body[used..used + end];
+            let index = block.committed_lines;
+            commit_line(out, writer, block.kind, index, text, &mut rows, cols, pool);
             block.committed_lines += 1;
             used += end + 1;
             any = true;
@@ -539,7 +645,18 @@ fn commit(
             break;
         }
         if !block.body.is_empty() {
-            writer.spans(out, &body(block.kind, block.committed_lines, &block.body));
+            open(out, writer, last, block);
+            let index = block.committed_lines;
+            commit_line(
+                out,
+                writer,
+                block.kind,
+                index,
+                &block.body,
+                &mut rows,
+                cols,
+                pool,
+            );
             any = true;
         }
         transcript.pop_front();
@@ -552,6 +669,7 @@ fn commit(
 /// starts and the index of the first footer row shown there.
 fn layout(
     transcript: &Transcript,
+    mut last: Option<Group>,
     footer: &[Vec<(String, Style)>],
     size: Size,
     rows: &mut Vec<Row>,
@@ -564,6 +682,14 @@ fn layout(
     // Lines left out before laying out, counted in the fold.
     let mut hidden = 0;
     for block in transcript.blocks() {
+        let group = group(block.kind);
+        // The blank row goes in first, so rows come from the pool in
+        // layout order, and back out if the block shows nothing.
+        let gap = !block.started && separated(last, group);
+        if gap {
+            rows.push(truncate(&[], width, pool));
+        }
+        let before = rows.len();
         if block.has_header() && !block.header_committed {
             rows.push(truncate(&header(block), width, pool));
         }
@@ -594,6 +720,11 @@ fn layout(
                     wrap(&body(kind, index, text), width, indent(kind), rows, pool);
                 }
             }
+        }
+        if rows.len() > before || block.started {
+            last = Some(group);
+        } else if gap && let Some(blank) = rows.pop() {
+            pool.put(blank);
         }
     }
 

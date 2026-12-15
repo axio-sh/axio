@@ -176,7 +176,7 @@ pub(crate) fn abandon(turn: Turn, code: u8, message: &str) -> u8 {
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8 {
     let options = match parse(args) {
-        Ok(options) if options.help => return crate::usage(),
+        Ok(options) if options.help => return crate::print(crate::help::ASK),
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
