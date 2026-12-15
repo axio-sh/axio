@@ -84,7 +84,7 @@ pub struct Record {
 #[non_exhaustive]
 pub enum Body {
     /// The user's prompt for a turn.
-    Prompt { text: String },
+    Prompt { text: String, reads: Vec<Seen> },
     /// A finished item, in transcript order. A `done` result of a file
     /// call also names the file and the content the call left the model
     /// knowing.
@@ -703,7 +703,7 @@ impl Store {
         };
         summary.damaged = log.damage.is_some();
         summary.first = log.records.iter().find_map(|record| match &record.body {
-            Body::Prompt { text } => Some(text.clone()),
+            Body::Prompt { text, .. } => Some(text.clone()),
             _ => None,
         });
         summary.turns = log.branch().prompts.len();
@@ -879,7 +879,12 @@ impl Writer {
 
     /// Appends the user's prompt and returns its sequence number.
     pub fn prompt(&mut self, text: &str) -> Result<u64, Error> {
-        let seq = self.append(&Entry::Prompt(text))?;
+        self.prompt_with_reads(text, &[])
+    }
+
+    /// Record attached files with the prompt, before any subsequent edits.
+    pub fn prompt_with_reads(&mut self, text: &str, reads: &[Seen]) -> Result<u64, Error> {
+        let seq = self.append(&Entry::Prompt(text, reads))?;
         self.items.clear();
         Ok(seq)
     }

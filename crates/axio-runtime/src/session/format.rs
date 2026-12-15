@@ -50,7 +50,7 @@ pub(super) fn crc32c(bytes: &[u8]) -> u32 {
 /// A record to write, borrowing its content.
 pub(super) enum Entry<'a> {
     Header(&'a Header),
-    Prompt(&'a str),
+    Prompt(&'a str, &'a [Seen]),
     Item(&'a Item, Option<&'a Seen>),
     Interrupted(Stop),
     Instructions(&'a [Listed]),
@@ -77,6 +77,8 @@ struct Files<T> {
 #[derive(Serialize)]
 struct Text<'a> {
     text: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<SeenOut<'a>>,
 }
 
 #[derive(Serialize)]
@@ -381,7 +383,7 @@ pub(super) fn encode(
     line.clear();
     let kind = match entry {
         Entry::Header(_) => "session",
-        Entry::Prompt(_) => "prompt",
+        Entry::Prompt(..) => "prompt",
         Entry::Item(..) => "item",
         Entry::Interrupted(_) => "interrupted",
         Entry::Instructions(_) => "instructions",
@@ -403,7 +405,13 @@ pub(super) fn encode(
     )?;
     match entry {
         Entry::Header(header) => serde_json::to_writer(&mut *line, header),
-        Entry::Prompt(text) => serde_json::to_writer(&mut *line, &Text { text }),
+        Entry::Prompt(text, reads) => serde_json::to_writer(
+            &mut *line,
+            &Text {
+                text,
+                reads: reads.iter().filter_map(seen_out).collect(),
+            },
+        ),
         Entry::Item(item, seen) => {
             let out = item_out(item, *seen).ok_or(Error::Unsupported)?;
             serde_json::to_writer(&mut *line, &out)
@@ -543,9 +551,19 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
             #[derive(Deserialize)]
             struct TextIn {
                 text: String,
+                #[serde(default)]
+                reads: Vec<Value>,
             }
-            let TextIn { text } = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
-            Body::Prompt { text }
+            let TextIn { text, reads } =
+                serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            Body::Prompt {
+                text,
+                reads: reads
+                    .iter()
+                    .map(seen_in)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(malformed)?,
+            }
         }
         "item" => decode_item(envelope.body).ok_or(malformed)?,
         "interrupted" => {
