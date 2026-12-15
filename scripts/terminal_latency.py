@@ -1,0 +1,228 @@
+"""Time a prebuilt axio in a pseudo-terminal: launch to the editable prompt
+and idle key press to echo. Offline and opt-in; it never builds.
+
+Each launch gets a new private home, data folder and working folder, a
+minimal environment with no keys and the scripted provider, so no settings,
+credentials, secret store or network are read. Every wait is bounded, and
+the session's process group and folders are removed on every exit path.
+"""
+import argparse
+import math
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+if os.name == "posix":
+    import fcntl
+    import termios
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/ask/answer.json"
+PLATFORMS = ("linux", "darwin")
+ROWS, COLS = 30, 80
+# Starting targets from docs/performance.md, in milliseconds. They guide
+# work; they are not gates.
+TARGETS = dict(first_frame=20, echo=8)
+QUIET = 0.1
+KEYS = b"abcdefghijklmnopqrstuvwxyz"
+
+ESCAPES = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.|[\x00-\x1f\x7f]")
+DEVICE_ATTRIBUTES = re.compile(rb"\x1b\[0?c")
+SYNC = re.compile(rb"\x1b\[\?2026([hl])")
+
+
+def require_platform(platform=sys.platform):
+    if platform not in PLATFORMS:
+        raise SystemExit("terminal latency is measured on Linux and macOS only")
+
+
+def visible(data):
+    return ESCAPES.sub(b"", data).decode("utf-8", "replace").replace(" ", "")
+
+
+def framed(data):
+    """Whether no synchronized update is still open."""
+    toggles = SYNC.findall(data)
+    return not toggles or toggles[-1] == b"l"
+
+
+def environment(home):
+    return dict(
+        PATH="/usr/bin:/bin", HOME=str(home), USERPROFILE=str(home), TERM="xterm-256color",
+        AXIO_DIR=str(home / "data"), AXIO_DEV_SCRIPT=str(FIXTURE),
+        XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "local"),
+        XDG_CACHE_HOME=str(home / "cache"), XDG_STATE_HOME=str(home / "state"),
+    )
+
+
+class Terminal:
+    """One session on a new pseudo-terminal, read and answered as a
+    terminal without the kitty keyboard protocol would."""
+
+    def __init__(self, binary, home, timeout):
+        self.timeout = timeout
+        self.data = b""
+        self.answered = 0
+        work = home / "work"
+        work.mkdir(mode=0o700)
+        self.master, slave = os.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+            os.set_blocking(self.master, False)
+            self.start = time.perf_counter()
+            self.child = subprocess.Popen(
+                [str(binary)], stdin=slave, stdout=slave, stderr=slave, cwd=work,
+                env=environment(home), start_new_session=True, close_fds=True)
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+
+    def read(self, until):
+        """Reads until `until(data)` holds, returning when it first did."""
+        deadline = time.perf_counter() + self.timeout
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return None
+            if not select.select([self.master], [], [], remaining)[0]:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                chunk = b""
+            now = time.perf_counter()
+            if not chunk:
+                raise RuntimeError("the session exited")
+            self.data += chunk
+            queries = len(DEVICE_ATTRIBUTES.findall(self.data))
+            if queries > self.answered:
+                self.write(b"\x1b[?62;22c" * (queries - self.answered))
+                self.answered = queries
+            if until(self.data):
+                return now
+
+    def quiet(self):
+        """Waits until the session has written nothing for a while."""
+        deadline = time.perf_counter() + self.timeout
+        while time.perf_counter() < deadline:
+            if not select.select([self.master], [], [], QUIET)[0]:
+                return
+            self.read(lambda _: True)
+        raise TimeoutError("the session kept writing while idle")
+
+    def write(self, data):
+        deadline = time.perf_counter() + self.timeout
+        while data:
+            if time.perf_counter() > deadline:
+                raise TimeoutError("the session stopped reading input")
+            try:
+                data = data[os.write(self.master, data):]
+            except BlockingIOError:
+                select.select([], [self.master], [], 0.01)
+
+    def first_frame(self):
+        ready = self.read(lambda data: b"\x1b[?2004h" in data and "AskAxio" in visible(data)
+                          and framed(data))
+        if ready is None:
+            raise TimeoutError("no editable prompt before the timeout")
+        return ready - self.start
+
+    def echo(self, key):
+        self.quiet()
+        mark = len(self.data)
+        sent = time.perf_counter()
+        self.write(key)
+        shown = self.read(lambda data: key.decode() in visible(data[mark:]) and framed(data[mark:]))
+        if shown is None:
+            raise TimeoutError("no echo before the timeout")
+        self.write(b"\x7f")
+        return shown - sent
+
+    def close(self):
+        try:
+            if self.child.poll() is None:
+                for _ in range(2):
+                    self.quiet()
+                    self.write(b"\x03")
+                self.child.wait(self.timeout)
+        except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            try:
+                os.killpg(self.child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self.child.wait()
+            os.close(self.master)
+
+
+def measure(binary, launches, keys, timeout):
+    """Seconds from spawn to the editable prompt, one per launch, and from
+    each key press to its echo, `keys` per launch."""
+    binary = Path(binary).absolute()
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError(f"not an executable file: {binary}")
+    require_platform()
+    result = dict(first_frame=[], echo=[])
+    for _ in range(launches):
+        home = Path(tempfile.mkdtemp(prefix="axio-latency-")).resolve()
+        try:
+            terminal = Terminal(binary, home, timeout)
+            try:
+                result["first_frame"].append(terminal.first_frame())
+                for index in range(keys):
+                    result["echo"].append(terminal.echo(KEYS[index % len(KEYS):][:1]))
+            finally:
+                terminal.close()
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+    return result
+
+
+def summary(values):
+    """Nearest-rank median and p95 and the maximum, in milliseconds."""
+    ordered = sorted(values)
+    rank = lambda p: round(ordered[math.ceil(p * len(ordered)) - 1] * 1000, 3)
+    return dict(count=len(ordered), median=rank(0.5), p95=rank(0.95), max=rank(1))
+
+
+def misses(result):
+    found = []
+    for name, target in TARGETS.items():
+        p95 = summary(result[name])["p95"]
+        if p95 > target:
+            found.append(f"{name} p95 {p95} ms > {target} ms")
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("binary", type=Path, help="a prebuilt axio, such as target/ship/axio")
+    parser.add_argument("--launches", type=int, default=30, choices=range(1, 201), metavar="1-200")
+    parser.add_argument("--keys", type=int, default=20, choices=range(1, 201), metavar="1-200")
+    parser.add_argument("--timeout", type=float, default=5, help="seconds for each wait, at most 30")
+    args = parser.parse_args()
+    if not 0 < args.timeout <= 30:
+        parser.error("--timeout must be above 0 and at most 30")
+    require_platform()
+    result = measure(args.binary, args.launches, args.keys, args.timeout)
+    for name, values in result.items():
+        print(name, " ".join(f"{k}={v}" for k, v in summary(values).items()), "ms")
+    for miss in misses(result):
+        print("above target:", miss)
+
+
+if __name__ == "__main__":
+    main()
