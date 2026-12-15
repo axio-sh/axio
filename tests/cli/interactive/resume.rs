@@ -7,14 +7,14 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use super::super::resume::{edit_notes, line, newer_log, recorded_output, records};
+use super::super::resume::{bound_log, edit_notes, line, newer_log, recorded_output, records};
 use super::super::scenario::assert_unlocked;
 use super::super::server::{Reply, Server};
 use super::super::{
     ANSWER, DEV_KEY, ENDPOINT, KEY, MODEL, READ, TEXT, Workspace, ask_responses, fixture,
     request_parts,
 };
-use super::{COLS, ROWS, Session, session_log};
+use super::{AFTER_GUARD, COLS, ROWS, Session, session_log};
 
 /// The id in the exit line, which names the command that resumes.
 pub(super) fn exit_line(session: &mut Session) -> String {
@@ -762,4 +762,60 @@ fn a_full_list_without_older_sessions_keeps_the_heading_on_screen() {
     });
     session.send(b"\x04");
     assert!(session.exit().success());
+}
+
+#[test]
+fn a_session_from_another_folder_asks_before_it_is_opened() {
+    let workspace = Workspace::new();
+    workspace.put("one/notes.txt", "one's notes");
+    workspace.put("work/notes.txt", "this folder's notes");
+    let one = fs::canonicalize(workspace.0.join("one")).unwrap();
+    let here = fs::canonicalize(workspace.work()).unwrap();
+    let log = bound_log(&workspace, "bound-1", &one);
+    workspace.put(
+        "reply.json",
+        r#"{"replies": [[{"text": "Hello from here.\n"}]]}"#,
+    );
+    let script = workspace.0.join("reply.json");
+
+    // Declining, or Esc, leaves the session closed and its log as it was.
+    for key in [&b"n"[..], b"\x1b"] {
+        let mut session = Session::launch(&workspace, Some(&script), &["--session", "bound"], &[]);
+        session.shows("Continue session bound-1 in this folder?");
+        // Long paths are shortened from the start.
+        for folder in [&one, &here] {
+            let folder = folder.to_str().unwrap();
+            session.shows(&folder[folder.len().saturating_sub(40)..]);
+        }
+        assert!(!session.contents().contains("Resumed session"));
+        std::thread::sleep(AFTER_GUARD);
+        session.type_until(key, "stays closed and unchanged");
+        // A prompt is refused and kept as the draft.
+        session.send(b"Say hello\r");
+        session.until("the prompt to be refused", |contents| {
+            contents.matches("stays closed and unchanged").count() == 2
+        });
+        session.type_until(b"\x03", "Ask Axio");
+        session.send(b"\x04");
+        assert!(session.exit().success());
+        assert!(!session.contents().contains("axio --session bound-1\n"));
+        assert_eq!(workspace.get("data/sessions/bound-1.jsonl"), log);
+    }
+
+    // Its folder has moved: the question says so, and yes continues here.
+    fs::rename(workspace.0.join("one"), workspace.0.join("moved")).unwrap();
+    let mut session = Session::launch(&workspace, Some(&script), &["--session", "bound-1"], &[]);
+    session.shows("That folder no longer exists.");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Resumed session bound-1");
+    session.type_until(b"Say hello\r", "Hello from here.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(exit_line(&mut session), "bound-1");
+    let records = records(&workspace, "bound-1");
+    assert_eq!(prompts(&records), ["Edit notes.txt", "Say hello"]);
+    assert_eq!(records[0]["body"]["workspace"], one.to_str().unwrap());
+    assert_eq!(workspace.get("moved/notes.txt"), "one's notes");
+    assert_eq!(workspace.get("work/notes.txt"), "this folder's notes");
 }

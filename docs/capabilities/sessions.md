@@ -24,7 +24,7 @@ Compaction content and the model's view of history are shared with
 | SES-012 | Continue the latest session | ✓ | 06 | Partially implemented |
 | SES-013 | Session picker and resume | ✓ | 06 | Partially implemented |
 | SES-014 | Open a session by id or path |  | 06 | Implemented |
-| SES-015 | Session bound to its working directory |  | 13 | Planned |
+| SES-015 | Session bound to its working directory |  | 13 | Partially implemented |
 | SES-016 | Resume a group of independent sessions |  | 13 | Deferred |
 | SES-017 | Run without saving a session |  | 06 | Planned |
 | SES-018 | Start a fresh session in place | ✓ | 06 | Implemented |
@@ -458,7 +458,20 @@ Compaction content and the model's view of history are shared with
   2. A headless resume from another folder exits with status 2 and one
      stderr line.
 - **Verification.** PTY script; Command test.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 13 · **Status.** Partially implemented. Both acceptance
+  statements hold. `--session` by id, unique prefix or log path reads
+  only the log's header before opening it. A session recorded in
+  another folder is not locked, repaired, settled or run until the
+  user agrees. The question names both folders, says when the recorded
+  one no longer exists, and No or Esc leaves the session closed and
+  its log byte for byte as it was. `axio ask` exits 2 with one stderr
+  line naming both folders. A session continued in another folder
+  keeps its recorded folder, so `--continue` there does not find it.
+  Branching instead of continuing, when the folder is gone, is not
+  offered yet. Evidence: `tests/cli/resume.rs`
+  (`a_session_from_another_folder_is_refused_without_changing_anything`)
+  and `tests/cli/interactive/resume.rs`
+  (`a_session_from_another_folder_asks_before_it_is_opened`). · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## SES-016 · Resume a group of independent sessions
 
