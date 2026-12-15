@@ -41,6 +41,7 @@ arguments arrive in pieces that split JSON tokens.
 | --- | --- |
 | `text.sse` | A role chunk, a comment, three content deltas, one splitting a word, and usage |
 | `reasoning.sse` | `reasoning_content` in two pieces, then a message |
+| `reasoning-call.sse` | `reasoning_content` in two pieces, then a `read_file` call in three pieces |
 | `read-call.sse` | A `read_file` call whose arguments arrive in three pieces |
 | `edit-call.sse` | A message, then an `edit_file` call in three pieces |
 | `answer.sse` | A final message, with usage in the finish chunk |
@@ -50,4 +51,5 @@ arguments arrive in pieces that split JSON tokens.
 
 `read-call.sse`, `edit-call.sse` and `answer.sse` are the replies of the
 same `notes.txt` task, with the same usage figures as the Responses
-fixtures.
+fixtures. `reasoning-call.sse` may stand in for `read-call.sse`, for a
+model that reasons before its call.

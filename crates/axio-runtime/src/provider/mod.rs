@@ -411,7 +411,7 @@ impl Responses {
     /// its text is unchanged and it carries encrypted content.
     fn body(&self, request: &axio_core::Request<'_>) -> Result<Vec<u8>, Failure> {
         let tools = functions(request);
-        let input = transcript(request, Some(&self.replay));
+        let input = transcript(request, Replay::Encrypted(self.replay.iter()));
         let options = Options {
             model: &self.model,
             cache_key: self.cache_key.as_deref(),
@@ -445,47 +445,55 @@ fn functions<'a>(request: &'a axio_core::Request<'_>) -> Vec<Function<'a>> {
         .collect()
 }
 
+/// Which reasoning a transcript carries.
+enum Replay<'a> {
+    /// The reasoning decoded in this turn, in order, sent back with its
+    /// encrypted content, and none from earlier turns.
+    Encrypted(std::slice::Iter<'a, Reasoning>),
+    /// The text of every reasoning item, earlier turns' included, for the
+    /// Chat Completions encoder to send back or leave out.
+    Text,
+}
+
 /// The conversation before the turn, the prompt and the turn's items, as
 /// the OpenAI codecs take them. Prompts and summaries go as user messages.
-/// Reasoning is sent back only from `replay`, the reasoning decoded in
-/// this turn, and never from earlier turns.
-fn transcript<'a>(
-    request: &'a axio_core::Request<'_>,
-    replay: Option<&'a [Reasoning]>,
-) -> Vec<Input<'a>> {
+fn transcript<'a>(request: &'a axio_core::Request<'_>, mut replay: Replay<'a>) -> Vec<Input<'a>> {
     let mut input = Vec::with_capacity(request.history.len() + request.items.len() + 1);
+    let mut earlier = match replay {
+        Replay::Encrypted(_) => Replay::Encrypted([].iter()),
+        Replay::Text => Replay::Text,
+    };
     for entry in request.history {
         match entry {
             Entry::Prompt(text) | Entry::Summary(text) => input.push(Input::User(text)),
-            Entry::Item(item) => push(&mut input, item, None),
+            Entry::Item(item) => push(&mut input, item, &mut earlier),
             _ => {}
         }
     }
     input.push(Input::User(request.prompt));
-    let mut replay = replay.map(<[Reasoning]>::iter);
     for item in request.items {
-        push(&mut input, item, replay.as_mut());
+        push(&mut input, item, &mut replay);
     }
     input
 }
 
-/// Adds one finished item to the input. Reasoning is sent back only from
-/// `replay`, the reasoning decoded in this turn, in order.
-fn push<'a>(
-    input: &mut Vec<Input<'a>>,
-    item: &'a Item,
-    replay: Option<&mut std::slice::Iter<'a, Reasoning>>,
-) {
+/// Adds one finished item to the input, with its reasoning as `replay`
+/// allows.
+fn push<'a>(input: &mut Vec<Input<'a>>, item: &'a Item, replay: &mut Replay<'a>) {
     match item {
         Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
-        Item::Reasoning { text } => {
-            if let Some(reasoning) = replay.and_then(Iterator::next)
-                && reasoning.encrypted.is_some()
-                && reasoning.matches(text)
-            {
-                input.push(Input::Reasoning(reasoning));
+        Item::Reasoning { text } => match replay {
+            Replay::Encrypted(replay) => {
+                if let Some(reasoning) = replay.next()
+                    && reasoning.encrypted.is_some()
+                    && reasoning.matches(text)
+                {
+                    input.push(Input::Reasoning(reasoning));
+                }
             }
-        }
+            Replay::Text if !text.is_empty() => input.push(Input::Thought(text)),
+            Replay::Text => {}
+        },
         Item::ToolCall {
             call_id,
             name,

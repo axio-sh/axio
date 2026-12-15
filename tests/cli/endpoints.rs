@@ -23,6 +23,8 @@ const CHAT_EDIT: &[u8] =
 const CHAT_ANSWER: &[u8] =
     include_bytes!("../../crates/axio-openai/tests/fixtures/chat/answer.sse");
 const CHAT_TEXT: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
+const CHAT_THINK: &[u8] =
+    include_bytes!("../../crates/axio-openai/tests/fixtures/chat/reasoning-call.sse");
 const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
 
 /// Synthetic cloud keys. No test server may ever receive them.
@@ -509,6 +511,89 @@ fn a_go_request_asks_for_the_usual_output_limit_at_every_level() {
         assert_eq!(body.get("reasoning_effort"), None, "{level:?}");
         assert!(server.finish().is_empty());
     }
+}
+
+/// The reasoning in `reasoning-call.sse`.
+const THOUGHT: &str = "The task names notes.txt, so read it first.";
+
+/// Each request's assistant messages that carry `reasoning_content`, by
+/// position, with the text.
+fn replayed(body: &Value) -> Vec<(usize, String)> {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            let text = message.get("reasoning_content")?;
+            assert_eq!(message["role"], "assistant", "{body}");
+            Some((index, text.as_str().unwrap().to_owned()))
+        })
+        .collect()
+}
+
+/// OpenCode Go's DeepSeek models want their reasoning back in requests
+/// that declare tools, within a turn and from earlier turns of a resumed
+/// session. An endpoint the user defines never gets it.
+#[test]
+fn a_go_tool_turn_sends_its_reasoning_back_and_a_user_endpoint_does_not() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let model = "opencode-go:deepseek-v4.1-flash";
+    let go_url = |server: &Server| {
+        server
+            .url()
+            .replace("/v1/responses", "/v1/chat/completions")
+    };
+    let server = Server::start(vec![Reply::stream(CHAT_THINK), Reply::stream(CHAT_ANSWER)]);
+    let output = run(
+        command(&workspace, &["--json", "--model", model, "Read notes.txt"])
+            .env(GO_ENDPOINT, go_url(&server))
+            .env(DEV_KEY, KEY),
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(result(&events(&output))["steps"], 2);
+    let (_, first) = request_parts(&server.request());
+    server.closed();
+    let (_, second) = request_parts(&server.request());
+    server.closed();
+    assert!(server.finish().is_empty());
+    assert_eq!(replayed(&first), []);
+    // The system message, the prompt, then the reply that reasoned.
+    assert_eq!(replayed(&second), [(2, THOUGHT.to_owned())]);
+    assert_eq!(second["messages"][2]["tool_calls"][0]["id"], "call_read");
+
+    // The session keeps the reasoning, so a resumed one sends it again.
+    let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+    let output = run(command(
+        &workspace,
+        &["--json", "--model", model, "--continue", "Thanks"],
+    )
+    .env(GO_ENDPOINT, go_url(&server))
+    .env(DEV_KEY, KEY));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let (_, resumed) = request_parts(&server.request());
+    server.closed();
+    assert!(server.finish().is_empty());
+    assert_eq!(replayed(&resumed), [(2, THOUGHT.to_owned())]);
+    assert_eq!(resumed["messages"][4]["content"], "notes.txt now says two.");
+
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one\n");
+    let server = Server::start(vec![Reply::stream(CHAT_THINK), Reply::stream(CHAT_ANSWER)]);
+    user_settings(&workspace, json!({ "local": local_endpoint(&server) }));
+    let output = run(&mut command(
+        &workspace,
+        &["--json", "--model", "local:fixture-model", "Read notes.txt"],
+    ));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    for _ in 0..2 {
+        let (_, body) = request_parts(&server.request());
+        server.closed();
+        assert_eq!(replayed(&body), [], "{body}");
+        assert!(!body.to_string().contains("read it first"), "{body}");
+    }
+    assert!(server.finish().is_empty());
 }
 
 #[test]

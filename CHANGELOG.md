@@ -124,6 +124,13 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- OpenCode Go models keep their reasoning across the steps of a task.
+  Requests that offer tools send each earlier reply's reasoning back as
+  `reasoning_content`, as the DeepSeek and Kimi models require, including
+  in a continued session. Without it, `deepseek-v4.1-flash` planned each
+  step again from the start. Endpoints you define are never sent the
+  field ([#106](https://github.com/umbral-au/axio/pull/106)).
+
 - Setup, help and recovery commands use the launcher you started, such as
   `axio-alpha`, so you can keep two installations side by side. Switching
   models or resuming with a different model tells the new model about

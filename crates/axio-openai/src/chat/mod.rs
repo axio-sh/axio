@@ -5,6 +5,8 @@
 //! declarations the Responses encoder takes. [`Decoder`] reads the stream
 //! chunk by chunk into a Core turn, starting an item for reasoning text,
 //! the assistant message and each tool call, and returns the reply's usage.
+//! A provider that wants reasoning back gets it in `reasoning_content`, a
+//! field the API itself does not define.
 
 use serde::Serialize;
 use serde::ser::{SerializeSeq, Serializer};
@@ -30,14 +32,22 @@ pub struct Options<'a> {
     /// Standing instructions, sent as the first message so every request
     /// of a session shares them as a prefix. Not blank.
     pub instructions: Option<&'a str>,
+    /// Sends the reasoning text of each earlier reply back, in the
+    /// `reasoning_content` of its assistant message, for a provider that
+    /// documents that it wants it. Only a request that declares tools
+    /// carries it, since such a provider ignores it otherwise. Without
+    /// this, reasoning in the input is left out, as an endpoint may
+    /// refuse the field.
+    pub reasoning_content: bool,
 }
 
 /// Encodes a streaming request that asks for usage. Fields that stay the
 /// same across a turn come first and the messages last. Consecutive
-/// assistant text and calls form one assistant message, each output one
-/// tool message, so each request of a turn begins with the bytes of the one
-/// before, up to its last message. Reasoning is never sent back: the format
-/// has no place for it.
+/// reasoning, assistant text and calls form one assistant message, each
+/// output one tool message, so each request of a turn begins with the bytes
+/// of the one before, up to its last message. Reasoning goes back only as
+/// [`Options::reasoning_content`] allows, and reasoning without text or
+/// calls after it, from a reply cut short, never does.
 pub fn encode(
     options: &Options<'_>,
     tools: &[Function<'_>],
@@ -76,6 +86,7 @@ pub fn encode(
         messages: Messages {
             instructions: options.instructions,
             input,
+            reasoning: options.reasoning_content && !tools.is_empty(),
         },
     };
     let mut writer = Bounded(Vec::new());
@@ -113,7 +124,7 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
     for item in input {
         let fine = match *item {
             Input::User(text) => !text.trim().is_empty(),
-            Input::Assistant(_) => true,
+            Input::Assistant(_) | Input::Thought(_) => true,
             Input::Reasoning(_) => false,
             Input::Call { call_id, name, .. } => valid_id(call_id) && valid_id(name),
             Input::Output { call_id, .. } => valid_id(call_id),
@@ -165,6 +176,8 @@ impl Serialize for Tools<'_> {
 struct Messages<'a> {
     instructions: Option<&'a str>,
     input: &'a [Input<'a>],
+    /// Whether assistant messages carry their reasoning.
+    reasoning: bool,
 }
 
 #[derive(Serialize)]
@@ -178,6 +191,8 @@ enum Message<'a> {
     },
     Assistant {
         content: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<&'a str>,
         #[serde(skip_serializing_if = "Calls::is_empty")]
         tool_calls: Calls<'a>,
     },
@@ -207,12 +222,16 @@ impl Serialize for Messages<'_> {
                     })?;
                     1
                 }
-                Input::Assistant(_) | Input::Call { .. } => {
-                    let (taken, content) = assistant(rest);
-                    seq.serialize_element(&Message::Assistant {
-                        content,
-                        tool_calls: Calls(&rest[..taken]),
-                    })?;
+                Input::Assistant(_) | Input::Call { .. } | Input::Thought(_) => {
+                    let (taken, thought, content) = assistant(rest);
+                    let tool_calls = Calls(&rest[..taken]);
+                    if content.is_some() || !tool_calls.is_empty() {
+                        seq.serialize_element(&Message::Assistant {
+                            content,
+                            reasoning_content: thought.filter(|_| self.reasoning),
+                            tool_calls,
+                        })?;
+                    }
                     taken
                 }
                 // Refused before encoding.
@@ -225,19 +244,21 @@ impl Serialize for Messages<'_> {
 }
 
 /// How many items from the start of `input` form one assistant message,
-/// and its text: at most one text and any number of calls.
-fn assistant<'a>(input: &[Input<'a>]) -> (usize, Option<&'a str>) {
-    let mut content = None;
+/// its reasoning and its text: at most one reasoning, at most one text and
+/// any number of calls.
+fn assistant<'a>(input: &[Input<'a>]) -> (usize, Option<&'a str>, Option<&'a str>) {
+    let (mut thought, mut content) = (None, None);
     let mut taken = 0;
     for item in input {
         match *item {
             Input::Call { .. } => {}
+            Input::Thought(text) if thought.is_none() => thought = Some(text),
             Input::Assistant(text) if content.is_none() => content = Some(text),
             _ => break,
         }
         taken += 1;
     }
-    (taken, content)
+    (taken, thought, content)
 }
 
 /// The calls among one assistant message's items.

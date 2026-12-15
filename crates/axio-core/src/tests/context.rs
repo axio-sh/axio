@@ -405,14 +405,23 @@ fn the_estimate_is_a_token_for_every_three_bytes_within_stated_bounds() {
 #[test]
 fn a_whole_request_is_estimated_from_its_instructions_tools_and_conversation() {
     let tools = [read_tool()];
-    let earlier = [prompt("First"), message("Done first.")];
+    // Reasoning counts, as a provider may be sent it back.
+    let reasoning = Entry::Item(Item::Reasoning {
+        text: "Weighing it.".into(),
+    });
+    let earlier = [prompt("First"), reasoning, message("Done first.")];
     let empty = Measure::estimated("", &[], &[], "", 0);
     assert_eq!(empty.tokens(&[]), 0);
     let measure = Measure::estimated("Be brief.", &tools, &earlier, "Second", 0);
     let declared = serde_json::to_string(tools[0].parameters()).unwrap().len()
         + "read_file".len()
         + "Read a file.".len();
-    let bytes = "Be brief.".len() + declared + "First".len() + "Done first.".len() + "Second".len();
+    let bytes = "Be brief.".len()
+        + declared
+        + "First".len()
+        + "Weighing it.".len()
+        + "Done first.".len()
+        + "Second".len();
     assert_eq!(measure.tokens(&[]), Measure::estimate(bytes));
 }
 

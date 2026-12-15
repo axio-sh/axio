@@ -49,6 +49,10 @@ pub enum Input<'a> {
     /// Reasoning from an earlier reply of the same model, replayed with
     /// its encrypted content.
     Reasoning(&'a Reasoning),
+    /// The text of an earlier reply's reasoning, which a Chat Completions
+    /// request can send back on the assistant message that follows it.
+    /// The Responses encoder refuses it.
+    Thought(&'a str),
     Call {
         call_id: &'a str,
         name: &'a str,
@@ -154,6 +158,7 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
             Input::User(text) => !text.trim().is_empty(),
             Input::Assistant(_) => true,
             Input::Reasoning(reasoning) => valid_id(&reasoning.id) && reasoning.encrypted.is_some(),
+            Input::Thought(_) => false,
             Input::Call { call_id, name, .. } => valid_id(call_id) && valid_id(name),
             Input::Output { call_id, .. } => valid_id(call_id),
         };
@@ -245,6 +250,10 @@ impl Serialize for Input<'_> {
                 arguments,
             },
             Input::Output { call_id, output } => Wire::FunctionCallOutput { call_id, output },
+            // Refused before encoding.
+            Input::Thought(_) => {
+                return Err(<S::Error as serde::ser::Error>::custom("reasoning text"));
+            }
         }
         .serialize(serializer)
     }
