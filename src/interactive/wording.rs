@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Found, Preview};
-use axio_runtime::{outputs, shell};
+use axio_runtime::{background, outputs, shell};
 use serde_json::Value;
 
 use crate::context::grouped;
@@ -28,8 +28,14 @@ pub(super) struct Call {
     pattern: Option<String>,
     /// Whether a search asked only for the number of matches.
     count_only: bool,
-    /// The `handle` of a read of saved output.
+    /// The `handle` of a read of saved output or of a background command.
     handle: Option<String>,
+    /// What a call to a background command does: poll, write or stop.
+    process: Option<String>,
+    /// The `input` written to a background command.
+    input: Option<String>,
+    /// Whether a shell call starts its command in the background.
+    background: bool,
 }
 
 impl Call {
@@ -45,6 +51,9 @@ impl Call {
             pattern: text("pattern"),
             count_only: parsed.get("count_only").and_then(Value::as_bool) == Some(true),
             handle: text("handle"),
+            process: text("action"),
+            input: text("input"),
+            background: parsed.get("background").and_then(Value::as_bool) == Some(true),
         }
     }
 
@@ -56,9 +65,43 @@ impl Call {
         self.name == outputs::NAME
     }
 
-    /// The saved output a read names.
+    pub(super) fn is_process(&self) -> bool {
+        self.name == background::NAME
+    }
+
+    /// The saved output or background command a call names.
     fn handle(&self) -> &str {
-        self.handle.as_deref().unwrap_or("output")
+        let unnamed = if self.is_process() {
+            "a command"
+        } else {
+            "output"
+        };
+        self.handle.as_deref().unwrap_or(unnamed)
+    }
+
+    /// The lines of input written to a background command, as an approval
+    /// shows them.
+    pub(super) fn input_lines(&self) -> Vec<&str> {
+        self.input.as_deref().unwrap_or_default().lines().collect()
+    }
+
+    /// A call to a background command, as verbs for each tense: the
+    /// action, the running row and the done row.
+    fn process(&self) -> (&str, &str, &str) {
+        match self.process.as_deref() {
+            Some("write") => ("send input to", "Sending input to", "Sent input to"),
+            Some("stop") => ("stop", "Stopping", "Stopped"),
+            _ => ("poll", "Polling", "Polled"),
+        }
+    }
+
+    /// " in the background" for a shell call that starts its command there.
+    fn where_run(&self) -> &str {
+        if self.background {
+            " in the background"
+        } else {
+            ""
+        }
     }
 
     /// The file a file call names, or the tool when it names none.
@@ -100,8 +143,9 @@ pub(super) fn action(call: &Call) -> String {
         files::WRITE => format!("write {}", call.path()),
         files::FIND => format!("search for {}", call.search()),
         files::SEARCH => format!("search files for {}", call.search()),
-        shell::NAME => format!("run {}", call.command()),
+        shell::NAME => format!("run {}{}", call.command(), call.where_run()),
         outputs::NAME => format!("read saved output {}", call.handle()),
+        background::NAME => format!("{} {}", call.process().0, call.handle()),
         name => format!("use {name}"),
     }
 }
@@ -118,8 +162,9 @@ pub(super) fn proposal(call: &Call, preview: Option<&Preview>) -> String {
         (files::READ, _) => format!("Read {path}"),
         (files::FIND, _) => format!("Search for {}", call.search()),
         (files::SEARCH, _) => format!("Search files for {}", call.search()),
-        (shell::NAME, _) => format!("Run {}", call.command()),
+        (shell::NAME, _) => format!("Run {}{}", call.command(), call.where_run()),
         (outputs::NAME, _) => format!("Read saved output {}", call.handle()),
+        (background::NAME, _) => capitalized(&action(call)),
         _ => format!("Use {}", call.name),
     }
 }
@@ -132,8 +177,12 @@ pub(super) fn running(call: &Call) -> String {
         files::WRITE => format!("Writing {}", call.path()),
         files::FIND => format!("Searching for {}", call.search()),
         files::SEARCH => format!("Searching files for {}", call.search()),
+        shell::NAME if call.background => {
+            format!("Starting {} in the background", call.command())
+        }
         shell::NAME => format!("Running {}", call.command()),
         outputs::NAME => format!("Reading saved output {}", call.handle()),
+        background::NAME => format!("{} {}", call.process().1, call.handle()),
         name => format!("Using {name}"),
     }
 }
@@ -151,6 +200,7 @@ pub(super) fn done(call: &Call, preview: Option<&Preview>) -> String {
         (files::WRITE, None) => format!("Wrote {path}"),
         (files::READ, _) => format!("Read {path}"),
         (outputs::NAME, _) => format!("Read saved output {}", call.handle()),
+        (background::NAME, _) => format!("{} {}", call.process().2, call.handle()),
         _ => format!("Used {}", call.name),
     }
 }
@@ -215,6 +265,9 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 
 /// The row once a command ended. `stopped` when the user stopped it.
 pub(super) fn ran(call: &Call, elapsed: Duration, ok: bool, stopped: bool) -> String {
+    if call.background && ok {
+        return format!("Started {} in the background", call.command());
+    }
     let elapsed = seconds(elapsed);
     let how = if stopped {
         format!("stopped by you after {elapsed}")
@@ -237,6 +290,14 @@ pub(super) fn withdrawn(call: &Call) -> String {
         "{} changed since this edit was proposed. Nothing was written.",
         call.path()
     )
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 fn counts(preview: &Preview) -> String {

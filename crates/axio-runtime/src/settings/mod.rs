@@ -35,7 +35,7 @@ use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
 use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
-use crate::{files, outputs, shell};
+use crate::{background, files, outputs, shell};
 
 mod save;
 #[cfg(test)]
@@ -77,13 +77,14 @@ const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
 const FIELDS: [&str; 5] = ["base_url", "models", "key_variable", "local", "reasoning"];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 7] = [
+pub const TOOLS: [&str; 8] = [
     files::READ,
     files::EDIT,
     files::WRITE,
     files::FIND,
     files::SEARCH,
     shell::NAME,
+    background::NAME,
     outputs::NAME,
 ];
 
@@ -200,7 +201,7 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     if !TOOLS.contains(&rule.tool()) {
         return Err(
             "the tool must be read_file, edit_file, write_file, find_files, search_files, \
-             shell or read_output"
+             shell, process or read_output"
                 .into(),
         );
     }

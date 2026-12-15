@@ -31,6 +31,14 @@
 //! Windows the system closes Axio's handle to each job, which kills every
 //! process in it.
 //!
+//! [`Runtime::start_process`] starts a child in the background instead
+//! and returns a [`Background`] handle at once. The child has no timeout,
+//! and its standard input is a pipe that the handle writes to. The handle
+//! takes the output that arrived since it last looked, waits for more or
+//! for the end, and stops the child; the I/O thread owns and cleans it up
+//! in every case as it does a child it runs to the end, including when
+//! the handle is dropped and when the runtime shuts down.
+//!
 //! On Unix a descendant that starts a session or group of its own leaves
 //! the group and is not ended. Containment closes that gap later.
 
@@ -41,11 +49,14 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::process::ChildStdin;
+use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use crate::cancel::Wake;
@@ -77,6 +88,8 @@ const REAP: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 /// The most read from one pipe at a time.
 const READ: usize = 16 * 1024;
+/// The most input a background child may have waiting to be written.
+pub const QUEUED_INPUT: usize = 1024 * 1024;
 
 /// What the child reads from standard input.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -106,6 +119,8 @@ pub struct Spec {
     limits: Limits,
     timeout: Duration,
     grace: Duration,
+    /// A background child reads a pipe its handle writes to.
+    piped: bool,
 }
 
 impl Spec {
@@ -121,6 +136,7 @@ impl Spec {
             limits: Limits::default(),
             timeout: TIMEOUT,
             grace: GRACE,
+            piped: false,
         }
     }
 
@@ -184,6 +200,7 @@ impl Spec {
             };
         }
         let stdin = match self.stdin {
+            _ if self.piped => Stdio::piped(),
             Stdin::Null => Stdio::null(),
         };
         command
@@ -315,6 +332,7 @@ impl Runtime {
             spec,
             stop: stop.clone(),
             reply: Reply(handoff.clone()),
+            feed: None,
         };
         jobs.send(Work::Process(job))
             .map_err(|_| StartError::Closed)?;
@@ -346,6 +364,222 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// Starts a child through the process door in the background and
+    /// returns its handle once it runs, or why it could not start. The
+    /// child has no timeout, reads its input from the handle and is
+    /// cleaned up like any child once it ends, is stopped, its handle is
+    /// dropped or the runtime shuts down. With `keep`, a cut output goes
+    /// whole to the keeper as it arrives, as for
+    /// [`Runtime::run_process_keeping`].
+    pub fn start_process(
+        &self,
+        mut spec: Spec,
+        keep: Option<Box<dyn Keep>>,
+    ) -> Result<Background, StartError> {
+        // A deadline past what the clock can hold never fires.
+        spec.timeout = Duration::MAX;
+        spec.piped = true;
+        let capture = match keep {
+            Some(keep) => Capture::keeping(spec.limits, keep),
+            None => Capture::new(spec.limits),
+        }
+        .tracking(spec.limits);
+        let handoff = Arc::new(Handoff::new(capture));
+        let stop = Cancel::new();
+        let (input, feed) = mpsc::unbounded_channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let jobs = self.jobs.as_ref().ok_or(StartError::Closed)?;
+        let job = Job {
+            spec,
+            stop: stop.clone(),
+            reply: Reply(handoff.clone()),
+            feed: Some(Feed {
+                stdin: None,
+                queue: feed,
+                pending: Vec::new(),
+                at: 0,
+                ending: false,
+                queued: queued.clone(),
+            }),
+        };
+        jobs.send(Work::Process(job))
+            .map_err(|_| StartError::Closed)?;
+        let background = Background {
+            handoff,
+            stop,
+            input: Mutex::new(Some(input)),
+            queued,
+        };
+        let mut slot = background.handoff.slot.lock().unwrap();
+        loop {
+            if slot.since.is_some() {
+                break;
+            }
+            match slot.result.take() {
+                Some(Err(error)) => return Err(StartError::Os(error)),
+                // Shutdown began before the child could start.
+                Some(Ok(_)) => return Err(StartError::Closed),
+                None if slot.gone => return Err(StartError::Closed),
+                None => slot = background.handoff.changed.wait(slot).unwrap(),
+            }
+        }
+        drop(slot);
+        Ok(background)
+    }
+}
+
+/// A child running in the background, started by
+/// [`Runtime::start_process`]. Dropping the handle stops the child.
+pub struct Background {
+    handoff: Arc<Handoff>,
+    stop: Cancel,
+    /// `None` once the input is closed.
+    input: Mutex<Option<mpsc::UnboundedSender<Input>>>,
+    /// Bytes sent and not yet written or dropped.
+    queued: Arc<AtomicUsize>,
+}
+
+/// How a background child ended, once it has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Exit {
+    pub end: End,
+    /// From the start until the child exited or was told to stop.
+    pub elapsed: Duration,
+    pub cleanup: Cleanup,
+}
+
+/// Why input could not be sent to a background child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputError {
+    /// The child has ended or is being stopped.
+    Ended,
+    /// Its input was closed earlier.
+    Closed,
+    /// More than [`QUEUED_INPUT`] bytes would wait to be written.
+    Full,
+}
+
+enum Input {
+    Bytes(Vec<u8>),
+    End,
+}
+
+impl Background {
+    /// From the start until now, or until the child ended.
+    pub fn elapsed(&self) -> Duration {
+        let slot = self.handoff.slot.lock().unwrap();
+        match &slot.result {
+            Some(Ok(outcome)) => outcome.elapsed,
+            _ => slot.since.map_or(Duration::ZERO, |since| since.elapsed()),
+        }
+    }
+
+    /// The output that arrived since the last call, cut in the middle when
+    /// it is longer than the spec's limits.
+    pub fn take_output(&self) -> Output {
+        self.handoff.capture.lock().unwrap().take_fresh()
+    }
+
+    /// How the child ended, or `None` while it runs or is being stopped.
+    /// `Err` holds why its exit status is unknown.
+    pub fn exit(&self) -> Option<Result<Exit, String>> {
+        let slot = self.handoff.slot.lock().unwrap();
+        if slot.gone && slot.result.is_none() {
+            return Some(Err("the I/O thread has stopped".into()));
+        }
+        slot.result.as_ref().map(|result| match result {
+            Ok(outcome) => Ok(Exit {
+                end: outcome.end,
+                elapsed: outcome.elapsed,
+                cleanup: outcome.cleanup,
+            }),
+            Err(error) => Err(error.to_string()),
+        })
+    }
+
+    /// Blocks until the child has ended, for at most `limit`, or until
+    /// `cancel` fires. With `output`, new output ends the wait too.
+    /// Returns whether the child has ended.
+    pub fn wait(&self, limit: Duration, output: bool, cancel: &Cancel) -> bool {
+        let wake: Arc<Wake> = {
+            let handoff = self.handoff.clone();
+            Arc::new(move || handoff.wake())
+        };
+        let registered = cancel.register(&wake);
+        let deadline = Instant::now() + limit;
+        let mut slot = self.handoff.slot.lock().unwrap();
+        loop {
+            if slot.result.is_some() || slot.gone {
+                return true;
+            }
+            let fresh = output && self.handoff.capture.lock().unwrap().has_fresh();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if fresh || !registered || cancel.is_cancelled() || left.is_zero() {
+                return false;
+            }
+            slot = self.handoff.changed.wait_timeout(slot, left).unwrap().0;
+        }
+    }
+
+    /// Queues `bytes` for the child's input and, with `end`, closes it
+    /// after them.
+    pub fn write(&self, bytes: &[u8], end: bool) -> Result<(), InputError> {
+        if self.stop.is_cancelled() || self.exit().is_some() {
+            return Err(InputError::Ended);
+        }
+        let mut input = self.input.lock().unwrap();
+        let Some(sender) = input.as_ref() else {
+            return Err(InputError::Closed);
+        };
+        if self.queued.load(Ordering::SeqCst) + bytes.len() > QUEUED_INPUT {
+            return Err(InputError::Full);
+        }
+        if !bytes.is_empty() {
+            self.queued.fetch_add(bytes.len(), Ordering::SeqCst);
+            if sender.send(Input::Bytes(bytes.to_vec())).is_err() {
+                self.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+                return Err(InputError::Ended);
+            }
+        }
+        if end {
+            let _ = sender.send(Input::End);
+            *input = None;
+        }
+        Ok(())
+    }
+
+    /// Asks the I/O thread to stop the child and everything it started:
+    /// a request to stop, the spec's grace period, then a kill.
+    pub fn stop(&self) {
+        self.stop.cancel();
+        self.handoff.wake();
+    }
+
+    /// Where the whole output went, once the child has ended and its
+    /// output was cut. Only the first call after the end can say.
+    pub fn kept(&self) -> Option<Kept> {
+        let keep = self
+            .exit()
+            .and_then(|_| self.handoff.capture.lock().unwrap().take_keep())?;
+        Some(keep.finish())
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl fmt::Debug for Background {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Background")
+            .field("exit", &self.exit())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Outcome {
     fn not_started() -> Outcome {
         Outcome {
@@ -370,6 +604,8 @@ struct Handoff {
 struct Slot {
     result: Option<io::Result<Outcome>>,
     gone: bool,
+    /// When a background child started running, once it has.
+    since: Option<Instant>,
 }
 
 enum Waited {
@@ -410,6 +646,12 @@ impl Handoff {
         self.changed.notify_all();
     }
 
+    fn started(&self, since: Instant) {
+        let mut slot = self.slot.lock().unwrap();
+        slot.since = Some(since);
+        self.changed.notify_all();
+    }
+
     fn publish(&self, result: io::Result<Outcome>) {
         let mut slot = self.slot.lock().unwrap();
         slot.result = Some(result);
@@ -433,16 +675,29 @@ pub(crate) struct Job {
     spec: Spec,
     stop: Cancel,
     reply: Reply,
+    /// The input of a background child.
+    feed: Option<Feed>,
 }
 
 /// Runs one child on the I/O thread. `closing` fires when the runtime
 /// shuts down, which shortens any grace period still running.
 pub(crate) async fn run(job: Job, closing: Cancel) {
-    let Job { spec, stop, reply } = job;
-    supervise(spec, &stop, &closing, &reply.0).await;
+    let Job {
+        spec,
+        stop,
+        reply,
+        feed,
+    } = job;
+    supervise(spec, feed, &stop, &closing, &reply.0).await;
 }
 
-async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handoff) {
+async fn supervise(
+    spec: Spec,
+    mut feed: Option<Feed>,
+    stop: &Cancel,
+    closing: &Cancel,
+    handoff: &Handoff,
+) {
     if stop.is_cancelled() || closing.is_cancelled() {
         handoff.publish(Ok(Outcome::not_started()));
         return;
@@ -479,13 +734,19 @@ async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handof
         child.stdout.take().map(|pipe| Box::pin(pipe) as Pipe),
         child.stderr.take().map(|pipe| Box::pin(pipe) as Pipe),
     ];
+    if let Some(feed) = &mut feed {
+        feed.stdin = child.stdin.take().map(Box::pin);
+        handoff.started(started);
+    }
+    let notify = feed.is_some();
     let mut wait = pin!(child.wait());
     let mut watch = Watch {
         wait: wait.as_mut(),
         status: None,
         pipes,
         buffer: vec![0; READ].into_boxed_slice(),
-        capture: &handoff.capture,
+        handoff,
+        notify,
     };
     let mut stopped = pin!(stop.cancelled());
     let mut stopped = Once::new(stopped.as_mut());
@@ -495,6 +756,9 @@ async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handof
     let mut timeout = pin!(sleep(spec.timeout));
     let end = poll_fn(|cx| {
         watch.poll(cx);
+        if let Some(feed) = &mut feed {
+            feed.poll(cx);
+        }
         if let Some(status) = &watch.status {
             return Poll::Ready(status.as_ref().map(|status| exit(*status)).ok());
         }
@@ -508,6 +772,9 @@ async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handof
     })
     .await;
     let elapsed = started.elapsed();
+    // Input still waiting goes nowhere, and a child waiting for more sees
+    // its end.
+    drop(feed);
 
     // The child may have left members behind, or still be running.
     if watch.status.is_none() || !group.is_empty() {
@@ -604,7 +871,9 @@ struct Watch<'a, W> {
     status: Option<io::Result<ExitStatus>>,
     pipes: [Option<Pipe>; 2],
     buffer: Box<[u8]>,
-    capture: &'a Mutex<Capture>,
+    handoff: &'a Handoff,
+    /// Wake a background handle waiting for output.
+    notify: bool,
 }
 
 impl<W: Future<Output = io::Result<ExitStatus>>> Watch<'_, W> {
@@ -622,7 +891,12 @@ impl<W: Future<Output = io::Result<ExitStatus>>> Watch<'_, W> {
                 match pipe.as_mut().poll_read(cx, &mut read) {
                     Poll::Pending => break,
                     Poll::Ready(Ok(())) if read.filled().is_empty() => *slot = None,
-                    Poll::Ready(Ok(())) => self.capture.lock().unwrap().push(read.filled()),
+                    Poll::Ready(Ok(())) => {
+                        self.handoff.capture.lock().unwrap().push(read.filled());
+                        if self.notify {
+                            self.handoff.wake();
+                        }
+                    }
                     Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
                     Poll::Ready(Err(_)) => *slot = None,
                 }
@@ -633,6 +907,79 @@ impl<W: Future<Output = io::Result<ExitStatus>>> Watch<'_, W> {
     /// The child has exited and every holder of its output has closed it.
     fn settled(&self) -> bool {
         self.status.is_some() && self.pipes.iter().all(Option::is_none)
+    }
+}
+
+/// A background child's input: what its handle sent, written in order.
+struct Feed {
+    stdin: Option<Pin<Box<ChildStdin>>>,
+    queue: mpsc::UnboundedReceiver<Input>,
+    /// The bytes being written, from `at`.
+    pending: Vec<u8>,
+    at: usize,
+    /// Close the input once `pending` is written.
+    ending: bool,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Feed {
+    /// Writes what it can without blocking. A child that closed its input
+    /// gets nothing more, and what was waiting for it is dropped.
+    fn poll(&mut self, cx: &mut Context<'_>) {
+        loop {
+            let Some(stdin) = &mut self.stdin else {
+                return;
+            };
+            if self.at < self.pending.len() {
+                match stdin.as_mut().poll_write(cx, &self.pending[self.at..]) {
+                    Poll::Pending => return,
+                    Poll::Ready(Ok(written)) if written > 0 => {
+                        self.at += written;
+                        self.queued.fetch_sub(written, Ordering::SeqCst);
+                    }
+                    Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Poll::Ready(_) => self.close(),
+                }
+                continue;
+            }
+            if self.ending {
+                self.close();
+                return;
+            }
+            match self.queue.poll_recv(cx) {
+                Poll::Pending => return,
+                Poll::Ready(Some(Input::Bytes(bytes))) => {
+                    self.pending = bytes;
+                    self.at = 0;
+                }
+                Poll::Ready(Some(Input::End) | None) => self.ending = true,
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.stdin = None;
+        self.ending = true;
+        self.discard();
+    }
+
+    fn discard(&mut self) {
+        let left = self.pending.len() - self.at;
+        self.queued.fetch_sub(left, Ordering::SeqCst);
+        self.pending.clear();
+        self.at = 0;
+        while let Ok(input) = self.queue.try_recv() {
+            if let Input::Bytes(bytes) = input {
+                self.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.queue.close();
+        self.discard();
     }
 }
 

@@ -163,3 +163,23 @@ fn output_cut_by_the_line_cap_alone_is_kept_too() {
     assert!(capture.take_keep().is_some());
     assert_eq!(recorder.bytes(), lines);
 }
+
+#[test]
+fn fresh_output_is_taken_once_and_cut_within_the_limits() {
+    let limits = Limits { bytes: 8, lines: 4 };
+    let mut capture = Capture::new(limits).tracking(limits);
+    assert!(!capture.has_fresh());
+    capture.push(b"one\n");
+    assert!(capture.has_fresh());
+    assert_eq!(capture.take_fresh().head(), b"one\n");
+    assert!(!capture.has_fresh());
+    assert!(capture.take_fresh().is_empty());
+    capture.push(b"two\nthree\nfour\nfive\n");
+    let fresh = capture.take_fresh();
+    assert!(fresh.is_cut());
+    assert_eq!(fresh.head(), b"two\n");
+    assert_eq!(fresh.tail(), b"ive\n");
+    // The whole output still keeps its own start.
+    assert_eq!(capture.output().head(), b"one\n");
+    assert!(Capture::new(limits).take_fresh().is_empty());
+}

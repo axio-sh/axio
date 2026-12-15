@@ -70,6 +70,17 @@ names, such as `AXIO_DIR`, may change before the first release.
   capped at 128 MiB per command and 1 GiB per session; a cancelled
   command keeps what it printed
   ([#73](https://github.com/axio-sh/axio/pull/73)).
+- `shell` can start a command in the background, such as a server or a
+  watcher, and returns a handle such as `bg-1` at once. The new
+  `process` tool polls it for the output since the last poll, waiting
+  up to 60 seconds for more if asked, writes to its input and stops it
+  with everything it started. A command that ends between calls is
+  announced after the next result. Starting one follows the same rules
+  as any command; polling and stopping run without approval, writing
+  input needs approval by default, and `process` rules can allow, ask
+  for or deny them. At most 16 are open at once, and every background
+  command stops when the session ends or Axio exits
+  ([#75](https://github.com/axio-sh/axio/pull/75)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),

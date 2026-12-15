@@ -5,7 +5,8 @@
 //! those whose argument matches a pattern. Deny wins over ask and ask over
 //! allow, whatever the order or specificity of the rules. A call that no
 //! rule matches gets the default: reads inside the workspace and of the
-//! session's saved output run, and everything else needs approval.
+//! session's saved output run, as do polling and stopping the session's
+//! own background commands, and everything else needs approval.
 //!
 //! The host resolves what a call would touch, a path or a command line,
 //! and passes it in as an [`Action`]. Nothing here reads the file system:
@@ -227,6 +228,11 @@ pub enum Action<'a> {
     /// rules without a pattern match it. It runs by default, since the
     /// call that saved it was allowed and the model saw its start and end.
     SavedOutput,
+    /// Polling or stopping a background command that an earlier call of
+    /// the session started. Only rules without a pattern match it. It runs
+    /// by default, since the call that started the command was allowed.
+    /// Writing to its input is [`Action::Other`], so it needs approval.
+    OwnProcess,
     /// A call whose arguments the rules do not inspect. Only rules without
     /// a pattern match it.
     Other,
@@ -321,6 +327,14 @@ impl Rules {
                     default(
                         Decision::Allow,
                         "reading output this session saved is allowed by default",
+                    )
+                }),
+            Action::OwnProcess => strongest(rules().filter(|rule| rule.pattern.is_none()))
+                .unwrap_or_else(|| {
+                    default(
+                        Decision::Allow,
+                        "polling or stopping a command this session started is allowed by \
+                         default",
                     )
                 }),
             Action::Other => strongest(rules().filter(|rule| rule.pattern.is_none()))

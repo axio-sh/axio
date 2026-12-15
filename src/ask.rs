@@ -12,6 +12,7 @@ use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdi
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
+use axio_runtime::background::{self, Processes};
 use axio_runtime::files::{self, Files};
 use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
@@ -450,7 +451,7 @@ impl Run {
         });
         let tools = [
             Files::tools(),
-            vec![self.tools.shell.tool(), Outputs::tool()],
+            vec![self.tools.shell.tool(), Processes::tool(), Outputs::tool()],
         ]
         .concat();
         let scope = Cancel::new();
@@ -640,6 +641,16 @@ fn answer(
         }
         if name == shell::NAME {
             tools.shell.answer(runtime, batch, index, scope)?;
+        } else if name == background::NAME {
+            // Interrupting the turn ends a wait, not the command.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = tools.shell.processes().call(call.arguments, &cancel);
+            drop(registration);
+            batch.report(index, result)?;
         } else {
             // A search stops early when the turn is interrupted, as a search
             // of saved output does.
@@ -660,7 +671,7 @@ fn answer(
                 None => Err(format!("{name} is not a file tool.")),
             };
             drop(registration);
-            batch.report(index, result)?;
+            batch.report(index, tools.shell.processes().noted(result))?;
         }
     }
     Ok(())
@@ -729,6 +740,9 @@ pub(crate) fn gate(
             )
         }
         outputs::NAME => rules.check(name, Action::SavedOutput),
+        // Input can make a command do anything, so it needs approval.
+        background::NAME if text("action") == Some("write") => rules.check(name, Action::Other),
+        background::NAME => rules.check(name, Action::OwnProcess),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
