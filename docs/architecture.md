@@ -3124,7 +3124,10 @@ future work.
 Axio against real providers within the limits of
 [decision 18](decisions.md#18--live-check-budget): the paid providers
 within its monthly cap, and OpenCode Go in tokens and within its
-subscription's usage. It is a maintainer
+subscription's usage. Its tasks are synthetic, apart from the past-fixes
+task, whose input is Axio's own public history under
+[decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha).
+It is a maintainer
 tool outside the shipped executable, written in Python with only the
 standard library, and it drives the built `axio ask --json` as any other
 caller would. [CONTRIBUTING](../CONTRIBUTING.md#live-checks) says how to
@@ -3246,6 +3249,73 @@ window is rate-limited, the rolling window is at or above 80%, or
 `--usage-threshold`, or the usage cannot be read. It reads the usage
 again when the run ends. A dry run reads none.
 
+**The past-fixes task.** `--task past-fixes` gives Axio bugs that were
+fixed on `main`, on the same model, key and usage checks. Its table,
+[`scripts/past_fixes.json`](../scripts/past_fixes.json), names each fix
+by its commit and pull request, with a bug report written by hand from
+what a user saw, which names no function the fix changed and quotes no
+diff, the fix's test files, the regression tests to judge by, a
+`cargo test --locked` command that runs them and a warm-up build
+command. An entry qualifies only when its regression tests fail at the
+fix's parent with the fix's test files alone and pass at the fix, on
+Linux and macOS, in one focused command that takes minutes after a warm
+build. The table refuses an entry without every field, with a
+shortened commit, a test file outside `tests`, `benches`, `fixtures` or
+a `tests.rs`, or a command that is not plain `cargo test --locked`
+words. For each fix, the check reads the parent from the checkout's
+Git history, refusing to start when a commit is missing, and writes
+`git archive`'s output for the parent into a new temporary folder, so
+the project has no `.git`, no history and no later commit. It adds the
+fix's versions of its test files and nothing else, then runs the
+warm-up build before Axio starts. Both the build and Axio use the
+maintainer's `CARGO_HOME` and `RUSTUP_HOME`, offline, with
+`CARGO_TARGET_DIR` and the home, configuration, data and Axio folders
+inside the run's folder, and a `PATH` without the checkout. The check
+refuses a temporary folder inside a Git repository, which Axio would
+describe to the model. `axio ask` runs with `--allow edit_file` and
+`--allow "shell:<command>"`, the exact test command, so headless
+approval refuses every other command and reads outside the project.
+The prompt gives the bug report and the command, and asks for a change
+to Rust source alone, since the project's own instructions ask a change
+to update its documents too. Once the turn ends, the check runs the
+test command itself. The fix passes only when each regression test
+passes in that run, the fix's test files are byte-identical, no other
+test file changed, every other change is to a Rust file outside the
+tests, and nothing outside the project changed, Axio's sessions,
+blobs and the build folder apart, with a sentinel file beside the
+project and one in `AXIO_DIR`. Otherwise it fails and names each
+reason. A build or test run that fails, or passes its limit, fails the
+fix with the build's last error, and a failed build starts no Axio.
+Each fix runs once, with no stop and continuation. The task runs on
+Linux and macOS only.
+
+**Past fixes' bounds.** Each fix has its own token allowance T in the
+table, sized from the code the fix needs reading, and
+`--token-allowance` replaces every one. Its run uses less than T + 2R,
+and the dry run prints each fix's figure and their sum. The check reads
+the usage before the first fix and after each one, and stops before the
+next when a window is rate-limited, the rolling window reaches the
+threshold or the usage cannot be read. Builds stop after 20 minutes,
+test runs after 15 and Axio's run after 30, each command in a session
+of its own, which is killed whole at its limit or on Ctrl+C. SIGTERM
+and SIGHUP stop the check as Ctrl+C does, so the run's folder,
+including its build output, is removed on every exit short of the
+check being killed.
+
+**Verifying the table.** `--verify-tasks` runs no model and reads no
+key or record. For each fix it exports the parent with the fix's test
+files and the fix itself into folders of their own, each with its own
+build folder, since `git archive` dates every file at its commit and a
+shared one would leave the fix's build looking fresh. It checks that
+the fix changed its test files and some Rust source, that each
+regression test fails at the parent and passes at the fix, that the
+test command changes neither project, and that the report names none
+of the fix's changed source files or code-like identifiers, those with
+an underscore, a `::` path or an inner capital, from the fix's changed
+lines. It prints each side's build and test time. A maintainer runs it
+after editing the table; CI does not, since it builds Axio twice per
+fix.
+
 **The record.** A JSON file, `{"format": 2, "runs": [...]}`, private to
 its owner. Each run has its start `time` in UTC, `task`, `provider`,
 `model`, `commit`, which is the checkout's, ending `-dirty` when tracked
@@ -3259,7 +3329,12 @@ Axio's estimates. A first-usable run has `billing: "subscription"` and
 a null `cost_usd`, since the subscription covers it, `worst_case_tokens`
 and `counted_tokens`, and `usage_before` and `usage_after`, each
 window's percent and status, or null when the usage could not be read
-after the run. A run is appended as `provisional`
+after the run. A past fix's run has the same fields, with `fix`,
+`fix_commit` and `pull_request`, each regression test's result in
+`tests` and the paths it changed in the project in `changed`. After the
+fixes, the check appends one entry with `summary: true`, the fixes it
+was given, how many `passed` of the `total` and the tokens they
+counted. A run is appended as `provisional`
 at its worst case before Axio starts, then settled as `passed`,
 `failed`, `stopped` or `interrupted` at its cost, so a crash leaves it
 counted at its worst case. The month's spending is the sum over runs
@@ -3315,8 +3390,27 @@ model over Chat Completions and serves the usage, through the stop
 during the tests and the continuation to a pass, and to a failure when
 the tests still fail, a test or the look-alike script changed, the fix
 wrote beside the project and into Axio's folder, or the model never ran
-the tests. CI runs them on all three platforms after the workspace
-tests; the test killed by a signal runs on Unix only.
+the tests. For the past-fixes task, a tiny invented Rust crate in a
+temporary Git repository stands in for Axio's source, with a parent, a
+fix that adds a regression test and a later commit. The fake `axio`
+covers the dry run's figures, a pass, each fix's own allowance, the
+time limit, the usage refusal before the first fix and between fixes,
+a build that fails or passes its limit starting no Axio, a missing
+commit, a temporary folder inside a repository, a missing key, a
+malformed table and the other tasks' options, and a command past its
+limit is killed with the processes it started. It also checks that the
+project Axio sees is the parent with the fix's tests and no Git
+history or later file, and that the run's folder is gone afterwards.
+`--verify-tasks` holds for the stand-in and names each reason it
+would not. The built `axio`, against a scripted loopback model, fixes
+the stand-in and passes, and fails when the regression test still
+fails, a test changed, a file outside the source changed or a write
+landed outside the project. The real table's entries are checked for
+their fields, bug reports that name no test, commit or pull request,
+and, where the checkout has `main`'s history, commits it holds and
+reports that name no changed code. CI runs them on all three platforms
+after the workspace tests; the test killed by a signal and the
+past-fixes tests run on Unix only.
 
 ## Verification
 

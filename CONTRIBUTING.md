@@ -83,7 +83,7 @@ Check commit subjects and trailers for personal details before sharing.
 | `just build` | A locked release build for [local evaluation](README.md#try-it-on-real-work), stamped with the commit and a `-modified` suffix if tracked files differ from HEAD | Cargo's |
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
-| `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap, or of the Stage 07 task on OpenCode Go with `--task first-usable`; `--dry-run` starts nothing | 0 when every run passed |
+| `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap, or of Stage 07 on OpenCode Go with `--task first-usable` or `--task past-fixes`; `--dry-run` starts nothing | 0 when every run passed |
 
 Run the CLI with `cargo run` or from `target/`. Do not run
 `cargo install --path .`, which would replace an `axio` or `ax` installed
@@ -224,7 +224,10 @@ checks that the test run leaves its temporary directory empty.
 ## Live checks
 
 A live check runs Axio against real providers on a small synthetic
-task ([decision 18](docs/decisions.md#18--live-check-budget)). Only a
+task ([decision 18](docs/decisions.md#18--live-check-budget)), or on
+bugs from Axio's own public history
+([decision 28](docs/decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
+Only a
 maintainer starts one, by hand, from their own terminal, with keys from
 their own environment. No workflow runs it, GitHub holds no provider
 key, and routine CI never calls a provider.
@@ -284,6 +287,50 @@ monthly percentages. It refuses to start when a window is rate-limited
 or the rolling window is at or above 80%, or `--usage-threshold`. It
 reads the usage again afterwards and records both.
 
+The past-fixes task gives Axio real bugs from its own history, on the
+same model and with the same key, usage checks and token bound.
+[`scripts/past_fixes.json`](scripts/past_fixes.json) names fixes merged
+to `main`. Each entry has a bug report that describes what a user saw,
+not the fix, the regression tests the fix added and the one test
+command the model may run. For each fix, the check exports the fix's
+parent with `git archive` into a temporary folder, so the project has
+no `.git` and no later history, adds only the fix's test files, and
+builds the tests before Axio starts. Axio may edit files and run that
+command, nothing else, and the prompt asks it to change only Rust
+source. The check then runs the regression tests itself. A fix passes
+when they pass, its test files are still the fix's versions byte for
+byte, only Rust files outside the tests have changed and nothing
+outside the project has.
+Otherwise it fails and names each reason. The task runs on Linux and
+macOS, and needs `git`, `cargo` and a checkout with `main`'s history.
+
+```sh
+just live --task past-fixes --dry-run             # each fix's token bound
+just live --task past-fixes                       # every fix in the table
+just live --task past-fixes --fix launcher-name   # one fix; repeat for more
+just live --task past-fixes --verify-tasks        # check the table; no model
+```
+
+The builds use your own toolchain and crate cache, offline, through
+`CARGO_HOME` and `RUSTUP_HOME`, while `HOME`, Axio's folders and the
+build output stay in the run's folder, which is removed however the
+run ends, short of the check being killed. A build stops after 20
+minutes, a test run after 15 and Axio's run after 30. Each fix has its own token allowance in the table, sized from
+the code it needs to read, and `--token-allowance` replaces all of
+them. The dry run prints each fix's worst case, its allowance plus two
+requests, and the total. The usage check runs before the first fix and
+after each one, and the check stops before the next fix when a window
+is rate-limited or the rolling window reaches the threshold.
+
+`--verify-tasks` runs no model and needs no key. For each fix it builds
+the parent with the fix's tests and the fix itself, each in its own
+temporary folder, and checks that the regression tests fail at the
+parent and pass at the fix, that the test command leaves the project
+unchanged and that the report names no identifier or file the fix
+changed. Run it
+after editing the table. CI does not run it, since it builds Axio twice
+for each fix.
+
 The spending record is `live-spending.json` in Axio's data folder:
 `$XDG_DATA_HOME/axio`, or `~/.local/share/axio`, on Linux and macOS, and
 `%LOCALAPPDATA%\axio` on Windows. `AXIO_LIVE_RECORD` names another
@@ -293,7 +340,10 @@ check that crashes leaves its run counted at the worst case. Each run
 also records its task, outcome and reason, its turns, replies, tool
 calls and tokens, and the commit `axio --version` reports. A
 first-usable run is marked as covered by the subscription, with no
-dollar cost, and records its usage before and after. When a
+dollar cost, and records its usage before and after. The past-fixes
+task records each fix the same way, with the fix's name, commit,
+regression test results and changed paths, then a summary entry with
+how many of them passed. When a
 stage completes, summarise its live runs in the docs. The check refuses
 a record in `~/.axio` or `~/.config/axio`, which an earlier, separate
 Axio install uses, and points Axio's own folders at a temporary folder
@@ -302,7 +352,8 @@ for each run, so neither it nor its tests touch anything there.
 The check's own tests run offline in CI with
 `python -B -m unittest discover -s scripts`. They drive a fake `axio`,
 and the built one against loopback servers, with synthetic keys and a
-temporary record.
+temporary record. The past-fixes tests use a tiny invented Rust project
+in a temporary Git repository instead of Axio's source.
 
 ## Merging
 

@@ -52,7 +52,7 @@ pr:
 docs term="":
     {{ if term == "" { "git ls-files -- '*.md'" } else { "git grep -n -i -I -e " + quote(term) + " -- '*.md'" } }}
 
-# Check real providers within their limits; --task first-usable runs Stage 07; --dry-run starts nothing
+# Check real providers within their limits; --task first-usable or past-fixes runs Stage 07; --dry-run starts nothing
 [no-exit-message]
 live *options:
     AXIO_REVISION="$(git rev-parse --short=12 HEAD)$(git diff --quiet HEAD -- || printf -- -modified)" cargo build --locked --bin axio

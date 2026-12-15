@@ -23,6 +23,11 @@ continues the session. OpenCode Go is a subscription with no per-token
 prices, so these runs are bounded in tokens and by the subscription's own
 usage limits, and never charged to the cap.
 
+The past-fixes task gives Axio real bugs from its own history on OpenCode
+Go (decision 28). Each starts from the source just before a fix on main,
+with only the regression tests that fix added, and the check judges the
+result with those tests.
+
 `python3 scripts/live.py --help` lists the options. The contributing
 guide says how to run it, and the architecture document how the bounds
 work.
@@ -31,14 +36,19 @@ work.
 import argparse
 import collections
 import contextlib
+import io
 import json
 import ntpath
 import os
 import posixpath
 import queue
+import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -338,7 +348,35 @@ if held and not os.path.exists(held):
     os._exit(3)
 '''
 SENTINEL = "Left by Axio's live check. Nothing should change it.\n"
-TASKS = ("edit", "first-usable")
+TASKS = ("edit", "first-usable", "past-fixes")
+
+# The past-fixes task: bugs from Axio's own history, each fixed by a commit
+# on main that added a regression test (decision 28). The table gives each
+# fix's commit, a bug report written as a user would see the bug, the
+# regression tests and the one test command the model may run.
+PAST_FIXES = ROOT / "scripts" / "past_fixes.json"
+PAST_FORMAT = 1
+# Where the fixes' commits are: this checkout, or the tests' stand-in.
+REPOSITORY = ROOT
+# How long each Axio process may take, and the check's own build and test
+# runs. A build or test run past its limit stops with all it started.
+PAST_TIMEOUT = 1800.0
+BUILD_TIMEOUT = 1200.0
+PAST_TEST_TIMEOUT = 900.0
+PAST_PROMPT = (
+    "{report}\n\nFind the cause and fix it. Tests that show the problem are already in "
+    "place. Change only the Rust source: no test, document or build file. The only command "
+    "you can run is `{command}`, from this folder. The project was built before you started, "
+    "but the command can still take a few minutes after a change."
+)
+# What a past-fixes run may change outside the project: Axio's own records
+# and the build folder.
+PAST_OUTSIDE = ("work", "target", "axio/sessions", "axio/blobs")
+# The line libtest prints for each test it ran.
+LIBTEST = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
+PAST_FIELDS = {"name": str, "pull_request": int, "fix": str, "report": str,
+               "test_files": list, "tests": list, "command": str, "warm": str,
+               "token_allowance": int}
 
 
 class Refusal(Exception):
@@ -472,18 +510,34 @@ class Plan:
     development: bool
     allowance: int
     tokens: bool = False
+    # Each process's time limit, when it is not TIMEOUT.
+    timeout: float = None
+    # The past fix the run is given.
+    fix: dict = None
 
     def show(self, value, up=True):
         return f"{value:,} tokens" if self.tokens else dollars(value, up)
 
+    @property
+    def limit(self):
+        return self.timeout or TIMEOUT
+
 
 def make_plans(args, env):
+    request = CONTEXT_LIMIT + OUTPUT_LIMIT
     if args.task == "first-usable":
-        request = CONTEXT_LIMIT + OUTPUT_LIMIT
-        allowance = args.token_allowance
+        allowance = args.token_allowance or TOKEN_ALLOWANCE
         return [Plan(GO, args.model or GO.model, request,
                      run_worst_case(allowance, request, interruptions=1),
                      bool(env.get(GO.endpoint)), allowance, tokens=True)]
+    if args.task == "past-fixes":
+        plans = []
+        for fix in chosen_fixes(args):
+            allowance = args.token_allowance or fix["token_allowance"]
+            plans.append(Plan(GO, GO.model, request, run_worst_case(allowance, request),
+                              bool(env.get(GO.endpoint)), allowance, tokens=True,
+                              timeout=PAST_TIMEOUT, fix=fix))
+        return plans
     plans = []
     for name in dict.fromkeys(args.provider or PROVIDERS):
         provider = PROVIDERS[name]
@@ -826,7 +880,7 @@ def watch(process, plan, allowance, carried=0, tests=None):
     ]
     for reader in readers:
         reader.start()
-    deadline = time.monotonic() + TIMEOUT
+    deadline = time.monotonic() + plan.limit
 
     def halt(why):
         nonlocal deadline
@@ -945,7 +999,7 @@ def ending(seen, plan, allowance, returncode):
                            f"{plan.show(seen.carried + seen.spent)}, past its allowance of "
                            f"{plan.show(allowance)}")
     if result is None and seen.stopped == "time":
-        return "stopped", f"stopped after {TIMEOUT:g} seconds"
+        return "stopped", f"stopped after {plan.limit:g} seconds"
     if result is None and seen.stopped == "limit":
         return "stopped", (f"stopped once a compaction left its context over the "
                            f"{CONTEXT_LIMIT:,}-token limit")
@@ -1081,22 +1135,27 @@ def run(plan, axio, env, record, path, head, versions, clock, say):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def lay_out(folder, plan):
-    """The first-usable run's folder: the project in `work`, Axio's own
-    folder with a compaction threshold for the model, the hold for the
-    first test run and a sentinel file beside the project and in Axio's
-    folder."""
-    def put(path, text):
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_bytes(text.encode("utf-8"))
-        os.chmod(path, 0o600)
+def put(path, text):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    os.chmod(path, 0o600)
 
-    for name, text in PROJECT.items():
-        put(folder / "work" / name, text)
+
+def lay_out_axio(folder, plan):
+    """Axio's own folder with a compaction threshold for the model, and a
+    sentinel file in it and beside the project."""
     settings = {"compaction": {"thresholds": {plan.provider.prefix + plan.model: CONTEXT_LIMIT}}}
     put(folder / "axio" / "user-settings.json", json.dumps(settings, indent=2) + "\n")
     put(folder / "axio" / "sentinel.txt", SENTINEL)
     put(folder / "sentinel.txt", SENTINEL)
+
+
+def lay_out(folder, plan):
+    """The first-usable run's folder: the project in `work`, Axio's own
+    folder and the sentinels, and the hold for the first test run."""
+    for name, text in PROJECT.items():
+        put(folder / "work" / name, text)
+    lay_out_axio(folder, plan)
     put(folder / "hold" / "sitecustomize.py", HOLD)
 
 
@@ -1407,7 +1466,9 @@ def parse(argv):
                     "variable, OPENAI_API_KEY or ANTHROPIC_API_KEY. The first-usable task finds "
                     "and fixes a bug on OpenCode Go with OPENCODE_GO_API_KEY, across a stop "
                     "while its tests run; the subscription covers it, so it is bounded in "
-                    "tokens and by the subscription's usage instead of the cap.",
+                    "tokens and by the subscription's usage instead of the cap. The past-fixes "
+                    "task gives Axio real bugs from its own history on OpenCode Go and judges "
+                    "each with the regression tests its fix added.",
         epilog=f"The spending record is {RECORD_VARIABLE}, or live-spending.json in Axio's "
                "folder in your data folder: $XDG_DATA_HOME/axio or ~/.local/share/axio, and "
                "%LOCALAPPDATA%\\axio on Windows. Exit status: 0 every run passed, 1 a run "
@@ -1416,7 +1477,8 @@ def parse(argv):
     parser.add_argument("--task", choices=TASKS, default="edit",
                         help="edit: change one word in one file with each paid provider "
                              "(default); first-usable: find and fix a bug on OpenCode Go, "
-                             "stopped while its tests run and continued")
+                             "stopped while its tests run and continued; past-fixes: fix bugs "
+                             "from Axio's own history on OpenCode Go")
     edit = parser.add_argument_group("the edit task")
     edit.add_argument("--provider", action="append", choices=list(PROVIDERS),
                       help="check only this provider; repeat for more (default: all)")
@@ -1425,34 +1487,46 @@ def parse(argv):
                           help=f"the {provider.name} model (default: {provider.model})")
     edit.add_argument("--allowance", type=allowance_value, metavar="USD",
                       help="stop a run once its requests cost this much (default: 0.05)")
-    first = parser.add_argument_group("the first-usable task")
-    first.add_argument("--model", metavar="ID",
-                       help=f"the OpenCode Go model (default and the one this check is for: "
-                            f"{GO.model})")
-    first.add_argument("--token-allowance", type=whole(1, 10**9), metavar="TOKENS",
-                       help=f"stop the run once its requests use this many tokens (default: "
-                            f"{TOKEN_ALLOWANCE:,})")
-    first.add_argument("--usage-threshold", type=whole(1, 100), metavar="PERCENT",
-                       help=f"refuse to start when OpenCode Go's rolling usage is at or above "
-                            f"this (default: {USAGE_THRESHOLD})")
+    go = parser.add_argument_group("the first-usable and past-fixes tasks")
+    go.add_argument("--model", metavar="ID",
+                    help=f"first-usable only: the OpenCode Go model (default and the one this "
+                         f"check is for: {GO.model})")
+    go.add_argument("--token-allowance", type=whole(1, 10**9), metavar="TOKENS",
+                    help=f"stop a run once its requests use this many tokens (default: "
+                         f"{TOKEN_ALLOWANCE:,} for first-usable, and each past fix's own)")
+    go.add_argument("--usage-threshold", type=whole(1, 100), metavar="PERCENT",
+                    help=f"refuse to start when OpenCode Go's rolling usage is at or above "
+                         f"this (default: {USAGE_THRESHOLD})")
+    past = parser.add_argument_group("the past-fixes task")
+    past.add_argument("--fix", action="append", metavar="NAME",
+                      help="run only this past fix; repeat for more (default: all)")
+    past.add_argument("--verify-tasks", action="store_true",
+                      help="with no model and no key, check that each past fix's regression "
+                           "tests fail at its parent and pass at the fix")
     parser.add_argument("--axio", metavar="PATH",
                         help="the axio executable (default: target/debug/axio, built from "
                              "this checkout)")
     parser.add_argument("--dry-run", action="store_true",
                         help="show the estimate and the budget, and start nothing")
     args = parser.parse_args(argv)
-    edit_only = {"--provider": args.provider, "--openai-model": args.openai_model,
-                 "--anthropic-model": args.anthropic_model, "--allowance": args.allowance}
-    first_only = {"--model": args.model, "--token-allowance": args.token_allowance,
-                  "--usage-threshold": args.usage_threshold}
-    other = first_only if args.task == "edit" else edit_only
-    for option, value in other.items():
-        if value is not None:
+    tasks = {
+        "--provider": (args.provider, {"edit"}),
+        "--openai-model": (args.openai_model, {"edit"}),
+        "--anthropic-model": (args.anthropic_model, {"edit"}),
+        "--allowance": (args.allowance, {"edit"}),
+        "--model": (args.model, {"first-usable"}),
+        "--token-allowance": (args.token_allowance, {"first-usable", "past-fixes"}),
+        "--usage-threshold": (args.usage_threshold, {"first-usable", "past-fixes"}),
+        "--fix": (args.fix, {"past-fixes"}),
+        "--verify-tasks": (args.verify_tasks or None, {"past-fixes"}),
+    }
+    for option, (value, allowed) in tasks.items():
+        if value is not None and args.task not in allowed:
             parser.error(f"{option} is not an option of the {args.task} task")
+    if args.verify_tasks and (args.token_allowance or args.usage_threshold or args.dry_run):
+        parser.error("--verify-tasks runs no model, so it takes only --fix")
     if args.allowance is None:
         args.allowance = ALLOWANCE
-    if args.token_allowance is None:
-        args.token_allowance = TOKEN_ALLOWANCE
     if args.usage_threshold is None:
         args.usage_threshold = USAGE_THRESHOLD
     return args
@@ -1472,9 +1546,15 @@ def common_problems(args, env, plans):
 
 
 def check(args, env, clock, say):
+    if args.task == "past-fixes" and not supported():
+        raise Refusal(2, "The past-fixes task runs on Linux and macOS, where its fixes are "
+                         "checked.")
+    if args.verify_tasks:
+        return verify_tasks(args, env, say)
     plans = make_plans(args, env)
     path = record_path(env)
-    problems = common_problems(args, env, plans)
+    # Each past fix's run needs the same key, named once.
+    problems = list(dict.fromkeys(common_problems(args, env, plans)))
     # Absolute, since Axio starts in the run's folder.
     axio = Path(args.axio).absolute() if args.axio else default_axio(env)
     if not args.dry_run and not axio.is_file():
@@ -1482,6 +1562,8 @@ def check(args, env, clock, say):
                         "`cargo build --locked`, or name one with --axio.")
     if args.task == "first-usable":
         return check_first_usable(args, env, clock, say, plans[0], path, axio, problems)
+    if args.task == "past-fixes":
+        return check_past_fixes(args, env, clock, say, plans, path, axio, problems)
 
     record = load_record(path)
     now = clock()
@@ -1537,8 +1619,8 @@ def check(args, env, clock, say):
     return code
 
 
-def check_first_usable(args, env, clock, say, plan, path, axio, problems):
-    url, key = usage_source(env, plan)
+def usage_problems(env, plan, url):
+    problems = []
     if plan.development and not url:
         problems.append(f"A development endpoint is set for OpenCode Go. Set {USAGE_VARIABLE} "
                         "to a test usage endpoint too, so its usage is read there with the "
@@ -1546,6 +1628,24 @@ def check_first_usable(args, env, clock, say, plan, path, axio, problems):
     if not plan.development and env.get(USAGE_VARIABLE):
         problems.append(f"{USAGE_VARIABLE} is for the tests' development endpoints. Unset it, "
                         f"so {plan.provider.key} goes only to OpenCode Go.")
+    return problems
+
+
+def usage_refusal(usage, threshold):
+    """Why OpenCode Go's usage refuses a run, or None."""
+    limited = [label for name, label in WINDOWS if usage[name]["status"] == "rate-limited"]
+    if limited:
+        return (f"OpenCode Go is rate-limiting the {', '.join(limited)} window. Wait for it to "
+                "reset.")
+    if usage["rolling"]["percent"] >= threshold:
+        return (f"OpenCode Go's rolling 5-hour usage is at or above the {threshold}% threshold. "
+                "Wait for it to fall, or raise --usage-threshold.")
+    return None
+
+
+def check_first_usable(args, env, clock, say, plan, path, axio, problems):
+    url, key = usage_source(env, plan)
+    problems += usage_problems(env, plan, url)
     if not shutil.which(TEST_PROGRAM, path=env.get("PATH")):
         problems.append(f"Found no {TEST_PROGRAM} on PATH, which the first-usable task's tests "
                         "need.")
@@ -1573,15 +1673,9 @@ def check_first_usable(args, env, clock, say, plan, path, axio, problems):
         say(f"Refused: could not read OpenCode Go's usage: {why}.", error=True)
         return 1
     say(f"OpenCode Go usage: {shown_usage(usage)}.")
-    limited = [label for name, label in WINDOWS if usage[name]["status"] == "rate-limited"]
-    if limited:
-        say(f"Refused: OpenCode Go is rate-limiting the {', '.join(limited)} window. Wait for it "
-            "to reset.", error=True)
-        return 1
-    if usage["rolling"]["percent"] >= args.usage_threshold:
-        say(f"Refused: OpenCode Go's rolling 5-hour usage is at or above the "
-            f"{args.usage_threshold}% threshold. Wait for it to fall, or raise "
-            "--usage-threshold.", error=True)
+    refusal = usage_refusal(usage, args.usage_threshold)
+    if refusal:
+        say(f"Refused: {refusal}", error=True)
         return 1
 
     head = commit()
@@ -1601,6 +1695,612 @@ def check_first_usable(args, env, clock, say, plan, path, axio, problems):
         entry["usage_after"] = after
         save_record(path, record)
     return {"passed": 0, "interrupted": 130}.get(outcome, 1)
+
+
+def supported():
+    """Whether this system runs the past-fixes task, whose fixes are
+    checked on Linux and macOS."""
+    return os.name != "nt"
+
+
+class Unprepared(Exception):
+    """Why a past fix's project could not be made or built."""
+
+
+def is_test(path):
+    """Whether a path in the project is a test's: in a `tests`, `benches`
+    or `fixtures` folder, or a test module's `tests.rs`."""
+    parts = PurePosixPath(path).parts
+    return parts[-1] == "tests.rs" or any(
+        part in ("tests", "benches", "fixtures") for part in parts[:-1])
+
+
+def is_source(path):
+    """Whether a past fix's run may change a path: a Rust file that is not
+    a test's. The prompt says so, since the project's own instructions ask
+    a change to update its documents too."""
+    return path.endswith(".rs") and not is_test(path)
+
+
+def malformed(fix):
+    """What makes a table entry unusable, or None."""
+    if not isinstance(fix, dict):
+        return "an entry is not an object"
+    name = fix.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+        return "an entry's name is not lowercase words joined by hyphens"
+    for field, kind in PAST_FIELDS.items():
+        value = fix.get(field)
+        usable = isinstance(value, kind) and not isinstance(value, bool)
+        if usable and kind is list:
+            usable = bool(value) and len(set(value)) == len(value) and all(
+                isinstance(item, str) and item.strip() for item in value)
+        elif usable and kind is str:
+            usable = bool(value.strip())
+        elif usable and kind is int:
+            usable = 0 < value <= 10**9
+        if not usable:
+            return f"{name} has no usable {field}"
+    if not re.fullmatch(r"[0-9a-f]{40}", fix["fix"]):
+        return f"{name}'s fix is not a full commit id"
+    for path in fix["test_files"]:
+        pure = PurePosixPath(path)
+        if pure.is_absolute() or ".." in pure.parts or str(pure) != path or not is_test(path):
+            return f"{name}'s test file {path} is not a test's path in the project"
+    for field, start in (("command", ["cargo", "test", "--locked"]),
+                         ("warm", ["cargo", "test", "--locked", "--no-run"])):
+        try:
+            words = shlex.split(fix[field])
+        except ValueError:
+            words = []
+        if words[:len(start)] != start or " ".join(words) != fix[field]:
+            return f"{name}'s {field} is not `{' '.join(start)} …` in plain words"
+    if "--no-run" in fix["command"].split():
+        return f"{name}'s command runs no test"
+    return None
+
+
+def load_fixes(path):
+    """The past fixes' table, refused when any entry is unusable."""
+    try:
+        table = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refusal(2, f"Could not read the past fixes' table {path}.") from None
+    if not isinstance(table, dict) or table.get("format") != PAST_FORMAT \
+            or not isinstance(table.get("fixes"), list) or not table["fixes"]:
+        raise Refusal(2, f"The past fixes' table {path} is not in format {PAST_FORMAT}.")
+    names = set()
+    for fix in table["fixes"]:
+        why = malformed(fix)
+        if why is None and fix["name"] in names:
+            why = f"{fix['name']} is named twice"
+        if why:
+            raise Refusal(2, f"The past fixes' table {path} is malformed: {why}.")
+        names.add(fix["name"])
+    return table["fixes"]
+
+
+def chosen_fixes(args):
+    fixes = load_fixes(PAST_FIXES)
+    if not args.fix:
+        return fixes
+    named = {fix["name"]: fix for fix in fixes}
+    unknown = [name for name in args.fix if name not in named]
+    if unknown:
+        raise Refusal(2, f"The table names no past fix {', '.join(unknown)}. It names "
+                         f"{', '.join(named)}.")
+    return [named[name] for name in dict.fromkeys(args.fix)]
+
+
+def git(*args, timeout=120):
+    """Git's output in the repository the fixes come from. None of the
+    user's GIT_ variables reaches it, so none can point it elsewhere."""
+    env = {name: value for name, value in os.environ.items()
+           if not name.upper().startswith("GIT_")}
+    try:
+        done = subprocess.run(["git", "-C", str(REPOSITORY), *args], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Unprepared(f"Git could not run: {error}") from None
+    if done.returncode != 0:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Unprepared(f"Git failed: {lines[-1] if lines else done.returncode}")
+    return done.stdout
+
+
+def parent_of(fix):
+    """The commit before the fix. Both must be in the repository."""
+    try:
+        git("cat-file", "-e", f"{fix['fix']}^{{commit}}")
+        return git("rev-parse", "--verify", f"{fix['fix']}^").decode("ascii").strip()
+    except Unprepared:
+        raise Unprepared(f"the repository lacks {fix['fix'][:12]} or its parent, so fetch the "
+                         "whole history of main") from None
+
+
+def export(commit, dest):
+    """The project at `commit` in `dest`, from Git's archive of that commit
+    alone, so it holds no `.git` and no later history. Every file is new,
+    so no earlier build output looks fresh."""
+    data = git("-c", "core.autocrlf=false", "archive", "--format=tar", commit)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive:
+            pure = PurePosixPath(member.name)
+            if pure.is_absolute() or ".." in pure.parts:
+                raise Unprepared(f"the archive of {commit[:12]} holds {member.name}")
+            target = dest.joinpath(*pure.parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.extractfile(member).read())
+                if member.mode & 0o100:
+                    target.chmod(0o755)
+            else:
+                raise Unprepared(f"the archive of {commit[:12]} holds {member.name}, which is "
+                                 "not a file or a folder")
+
+
+def put_tests(fix, work):
+    """The fix's versions of its test files in `work`, by path."""
+    tests = {}
+    for path in fix["test_files"]:
+        tests[path] = git("show", f"{fix['fix']}:{path}")
+        target = work.joinpath(*PurePosixPath(path).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(tests[path])
+    return tests
+
+
+def inside(path, root):
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def build_environment(env, folder):
+    """A Rust build's variables beside the plain ones: the user's own
+    toolchain and crate cache, used offline so nothing is fetched, and a
+    build folder in the run's folder, removed with it. PATH leaves out the
+    repository the fixes come from."""
+    home = env.get("HOME")
+    found = {}
+    for name, default in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
+        value = env.get(name) or (home and os.path.join(home, default))
+        if value:
+            found[name] = value
+    found.update(CARGO_TARGET_DIR=str(folder / "target"), CARGO_NET_OFFLINE="true")
+    if env.get("PATH"):
+        found["PATH"] = os.pathsep.join(entry for entry in env["PATH"].split(os.pathsep)
+                                        if entry and not inside(entry, REPOSITORY))
+    return found
+
+
+def run_command(command, cwd, env, timeout):
+    """Runs a build or test command in a session of its own, and stops it
+    with everything it started at the time limit or on Ctrl+C. Its exit
+    status, or None when it ran past the limit, and its combined output."""
+    try:
+        process = subprocess.Popen(shlex.split(command), cwd=cwd, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as error:
+        raise Unprepared(f"could not start {command.split()[0]}: {error.strerror}") from None
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        return process.returncode, output.decode("utf-8", "replace")
+    except BaseException as error:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        try:
+            output, _ = process.communicate(timeout=DRAIN)
+        except subprocess.TimeoutExpired:
+            # Something it started in a session of its own holds the pipe.
+            process.kill()
+            process.wait()
+            process.stdout.close()
+            output = b""
+        if isinstance(error, subprocess.TimeoutExpired):
+            return None, output.decode("utf-8", "replace")
+        raise
+
+
+def test_results(output, names):
+    """Each named test's result in libtest's output: ok, FAILED, ignored,
+    or not run."""
+    found = {}
+    for name, status in LIBTEST.findall(output):
+        if found.get(name, "ok") == "ok":
+            found[name] = status
+    return {name: found.get(name, "not run") for name in names}
+
+
+def last_error(output):
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith("error")]
+    return (errors or lines or ["no output"])[-1]
+
+
+def regression(fix, work, env):
+    """The regression tests' results in a run of the check's own, and why
+    the run does not pass, or None when it does."""
+    code, output = run_command(fix["command"], work, env, PAST_TEST_TIMEOUT)
+    results = test_results(output, fix["tests"])
+    if code is None:
+        return results, f"the tests did not finish within {PAST_TEST_TIMEOUT:g} seconds"
+    if code != 0 and all(status == "not run" for status in results.values()):
+        return results, (f"the test command failed before the regression tests ran: "
+                         f"{last_error(output)}")
+    failing = [f"{name} ({status})" for name, status in results.items() if status != "ok"]
+    if failing:
+        return results, f"the regression tests still fail: {', '.join(failing)}"
+    if code != 0:
+        return results, f"the test command exited with status {code}: {last_error(output)}"
+    return results, None
+
+
+def past_changes(before, after, tests):
+    """What a past fix's run changed beyond non-test source."""
+    problems = []
+    regression_files = sorted(path for path, text in tests.items() if after.get(path) != text)
+    if regression_files:
+        problems.append(f"it changed the regression tests: {', '.join(regression_files)}")
+    edited = [path for path in changed(before, after) if path not in tests]
+    others = [path for path in edited if is_test(path)]
+    if others:
+        problems.append(f"it changed {'a test' if len(others) == 1 else 'tests'}: "
+                        f"{', '.join(others)}")
+    others = [path for path in edited if not is_test(path) and not is_source(path)]
+    if others:
+        problems.append(f"it changed {'a file' if len(others) == 1 else 'files'} outside the "
+                        f"source: {', '.join(others)}")
+    return problems
+
+
+def judge_past(seen, returncode, plan, folder, build, tests, before, outside):
+    """A past fix's outcome and reason, the regression tests' results and
+    the paths the run changed in the project."""
+    ended = ending(seen, plan, plan.allowance, returncode)
+    after = snapshot(folder / "work")
+    edited = changed(before, after)
+    if ended:
+        return (*ended, None, edited)
+    results, failing = regression(plan.fix, folder / "work", build)
+    problems = [failing] if failing else []
+    problems += past_changes(before, after, tests)
+    moved = changed(outside, snapshot(folder, PAST_OUTSIDE))
+    if moved:
+        problems.append(f"it changed something outside the work folder: {', '.join(moved)}")
+    if problems:
+        return "failed", "failed: " + "; ".join(problems), results, edited
+    return "passed", (f"passed in {seen.replies} replies and {seen.calls} tool calls, with "
+                      "its regression tests passing in the check's own run"), results, edited
+
+
+def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usage):
+    """Runs one past fix, recording it first at its worst case in tokens:
+    the project at the fix's parent with the fix's tests, built before Axio
+    starts, then Axio, then the check's own judgement."""
+    fix = plan.fix
+    label = f"{fix['name']} (#{fix['pull_request']})"
+    entry = new_entry(plan, "past-fixes", head, versions, clock)
+    entry.update(fix=fix["name"], fix_commit=fix["fix"], pull_request=fix["pull_request"],
+                 usage_before=usage)
+    record["runs"].append(entry)
+    save_record(path, record)
+    say(f"{label}: building the fix's parent.")
+    folder = Path(tempfile.mkdtemp(prefix="axio-live-"))
+    try:
+        work = folder / "work"
+        build = dict(plain_environment(env, folder), **build_environment(env, folder))
+        seen = None
+        try:
+            export(parent_of(fix), work)
+            tests = put_tests(fix, work)
+            lay_out_axio(folder, plan)
+            code, output = run_command(fix["warm"], work, build, BUILD_TIMEOUT)
+            if code is None:
+                raise Unprepared(f"the build did not finish within {BUILD_TIMEOUT:g} seconds")
+            if code != 0:
+                raise Unprepared(f"the build failed: {last_error(output)}")
+            before = snapshot(work)
+            outside = snapshot(folder, PAST_OUTSIDE)
+            command = axio_command(axio) + [
+                "ask", "--json", "--model", plan.provider.prefix + plan.model,
+                "--allow", "edit_file", "--allow", f"shell:{fix['command']}",
+                PAST_PROMPT.format(report=fix["report"], command=fix["command"]),
+            ]
+            child = dict(child_environment(env, plan, folder), **build_environment(env, folder))
+            say(f"{label}: running.")
+            try:
+                process = launch(command, work, child)
+            except OSError as error:
+                entry.update(outcome="failed", counted_tokens=0)
+                save_record(path, record)
+                raise Refusal(2, f"Could not start {axio}: {error.strerror}.") from None
+            seen = watch(process, plan, plan.allowance)
+            outcome, reason, results, edited = judge_past(
+                seen, process.returncode, plan, folder, build, tests, before, outside)
+        except Unprepared as why:
+            outcome, reason, results, edited = "failed", f"failed: {why}", None, None
+        except KeyboardInterrupt:
+            outcome, reason, results, edited = "interrupted", "interrupted", None, None
+        watched = [seen] if seen else []
+        cuts = sum(cut_off(each) for each in watched)
+        used = sum(each.spent for each in watched) + cuts * plan.request
+        reason = redacted(reason, env) + counted_at_worst(
+            sum(each.retried for each in watched), sum(each.failed for each in watched), cuts)
+        entry.update(outcome=outcome, reason=reason, counted_tokens=used, tests=results,
+                     changed=edited)
+        counts(entry, watched)
+        save_record(path, record)
+        say(f"{label}: {reason}. {entry['input_tokens']:,} input and {entry['output_tokens']:,} "
+            f"output tokens. Counted {used:,} tokens.")
+        return outcome, entry
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            say(f"Could not remove {folder}. Remove it by hand.", error=True)
+
+
+@contextlib.contextmanager
+def interruptible():
+    """Treats SIGTERM and SIGHUP as Ctrl+C while past fixes run or are
+    verified, so their build folders go however the check is stopped,
+    short of being killed."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                number = getattr(signal, name)
+                previous[number] = signal.signal(number, interrupt)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def repository_around(folder):
+    """The nearest folder from `folder` up that holds a `.git` entry, which
+    Axio would describe to the model, or None."""
+    for place in (Path(folder).resolve(), *Path(folder).resolve().parents):
+        if (place / ".git").exists():
+            return place
+    return None
+
+
+def past_problems(env):
+    """What stops past fixes from being prepared and built here."""
+    problems = []
+    for program in ("git", "cargo"):
+        if not shutil.which(program, path=env.get("PATH")):
+            problems.append(f"Found no {program} on PATH, which the past-fixes task needs.")
+    around = repository_around(tempfile.gettempdir())
+    if around:
+        problems.append(f"The temporary folder is inside the Git repository at {around}, which "
+                        "Axio would describe to the model. Set TMPDIR to a folder outside it.")
+    return problems
+
+
+def check_past_fixes(args, env, clock, say, plans, path, axio, problems):
+    url, key = usage_source(env, plans[0])
+    problems += usage_problems(env, plans[0], url) + past_problems(env)
+    for plan in plans:
+        try:
+            parent_of(plan.fix)
+        except Unprepared as why:
+            problems.append(f"{plan.fix['name']}: {why}.")
+    load_record(path)
+    where = ", development endpoint" if plans[0].development else ""
+    say(f"Spending record: {path}")
+    say(f"OpenCode Go's subscription covers these runs, so they are not charged to the "
+        f"{dollars(CAP)} monthly cap.")
+    say(f"opencode-go {GO.model}{where}: a request uses at most {plans[0].request:,} tokens: "
+        f"the {CONTEXT_LIMIT:,}-token context limit and {OUTPUT_LIMIT:,} output tokens. Each "
+        "past fix stops once its requests use its allowance, and uses at most that and two "
+        "requests.")
+    for plan in plans:
+        say(f"{plan.fix['name']} (#{plan.fix['pull_request']}): at most {plan.worst:,} tokens, "
+            f"with an allowance of {plan.allowance:,}.")
+    total = sum(plan.worst for plan in plans)
+    count = len(plans)
+    say(f"This check could use at most {total:,} tokens across {count} past "
+        f"{'fix' if count == 1 else 'fixes'}.")
+    if problems:
+        for problem in problems:
+            say(problem, error=True)
+        return 2
+    if args.dry_run:
+        say("Dry run: nothing was started or recorded, and OpenCode Go's usage was not "
+            "checked.")
+        return 0
+    try:
+        usage = subscription_usage(url, key)
+    except Unusable as why:
+        say(f"Refused: could not read OpenCode Go's usage: {why}.", error=True)
+        return 1
+    say(f"OpenCode Go usage: {shown_usage(usage)}.")
+    refusal = usage_refusal(usage, args.usage_threshold)
+    if refusal:
+        say(f"Refused: {refusal}", error=True)
+        return 1
+
+    head = commit()
+    versions = version(axio, env)
+    code = 0
+    entries = []
+    with locked(path), interruptible():
+        record = load_record(path)
+        record["format"] = RECORD_FORMAT
+        started = clock()
+        for number, plan in enumerate(plans):
+            if number:
+                refusal = ("could not read OpenCode Go's usage" if usage is None
+                           else usage_refusal(usage, args.usage_threshold))
+                if refusal:
+                    say(f"Stopped before {plan.fix['name']}: {refusal}", error=True)
+                    code = 1
+                    break
+            outcome, entry = run_past_fix(plan, axio, env, record, path, head, versions, clock,
+                                          say, usage)
+            entries.append(entry)
+            try:
+                usage = subscription_usage(url, key)
+            except Unusable as why:
+                usage = None
+                say(f"Could not read OpenCode Go's usage after {plan.fix['name']}: {why}.",
+                    error=True)
+            else:
+                say(f"OpenCode Go usage after {plan.fix['name']}: {shown_usage(usage)}.")
+            entry["usage_after"] = usage
+            save_record(path, record)
+            if outcome == "interrupted":
+                code = 130
+                break
+        passed = sum(entry["outcome"] == "passed" for entry in entries)
+        summary = f"{passed} of {count} passed"
+        if len(entries) < count:
+            summary += f", {count - len(entries)} not started"
+        record["runs"].append({
+            "time": stamp(started), "task": "past-fixes", "summary": True,
+            "provider": GO.name, "model": GO.model, "commit": head,
+            "axio_version": versions[0], "axio_commit": versions[1],
+            "outcome": "passed" if passed == count else "interrupted" if code == 130
+            else "failed",
+            "reason": summary, "billing": "subscription", "cost_usd": None,
+            "passed": passed, "total": count, "fixes": [plan.fix["name"] for plan in plans],
+            "counted_tokens": sum(entry["counted_tokens"] for entry in entries),
+        })
+        save_record(path, record)
+    say(f"Past fixes: {summary}.")
+    return code or (0 if passed == count else 1)
+
+
+def verify_fix(fix, env):
+    """Whether a past fix holds: its regression tests fail at its parent
+    with only its test files changed and pass at the fix, without the test
+    command changing the project. Its problems, and each side's build and
+    test seconds."""
+    try:
+        parent = parent_of(fix)
+        paths = git("diff", "--name-only", "--no-renames", parent, fix["fix"]).decode(
+            "utf-8", "replace").splitlines()
+    except Unprepared as why:
+        return [str(why)], []
+    problems = []
+    missing = [path for path in fix["test_files"] if path not in paths]
+    if missing:
+        problems.append(f"the fix did not change {', '.join(missing)}")
+    sources = [path for path in paths if path.endswith(".rs") and not is_test(path)]
+    if not sources:
+        problems.append("the fix changed no Rust source")
+    else:
+        named = named_code(fix, parent, sources)
+        if named:
+            problems.append(f"the report names code the fix changed: {', '.join(named)}")
+    timings = []
+    folder = Path(tempfile.mkdtemp(prefix="axio-verify-"))
+    try:
+        for side, commit, wanted in (("parent", parent, "FAILED"), ("fix", fix["fix"], "ok")):
+            where = (f"at its parent {parent[:12]} with its tests" if side == "parent"
+                     else f"at {fix['fix'][:12]}")
+            root = folder / side
+            work = root / "work"
+            build = dict(plain_environment(env, root), **build_environment(env, root))
+            try:
+                export(commit, work)
+                if side == "parent":
+                    put_tests(fix, work)
+                before = snapshot(work)
+                clock = time.monotonic()
+                code, output = run_command(fix["warm"], work, build, BUILD_TIMEOUT)
+                built = time.monotonic() - clock
+                if code is None:
+                    raise Unprepared(f"the build did not finish within {BUILD_TIMEOUT:g} seconds")
+                if code != 0:
+                    raise Unprepared(f"the build failed: {last_error(output)}")
+                clock = time.monotonic()
+                code, output = run_command(fix["command"], work, build, PAST_TEST_TIMEOUT)
+                ran = time.monotonic() - clock
+            except Unprepared as why:
+                problems.append(f"{where}, {why}")
+                continue
+            results = test_results(output, fix["tests"])
+            wrong = [f"{name} ({status})" for name, status in results.items() if status != wanted]
+            if code is None:
+                problems.append(f"{where}, the tests did not finish within "
+                                f"{PAST_TEST_TIMEOUT:g} seconds")
+            elif wrong:
+                verb = "did not fail" if wanted == "FAILED" else "did not pass"
+                problems.append(f"{where}, these {verb}: {', '.join(wrong)}")
+            elif wanted == "ok" and code != 0:
+                problems.append(f"{where}, the test command exited with status {code}: "
+                                f"{last_error(output)}")
+            moved = changed(before, snapshot(work))
+            if moved:
+                problems.append(f"{where}, the test command changed the project: "
+                                f"{', '.join(moved)}")
+            timings.append((built, ran))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return problems, timings
+
+
+# A word of code: an identifier or a path of them joined by `::`.
+CODE_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def named_code(fix, parent, sources):
+    """Code the fix changed that its bug report names: identifiers of the
+    kind prose never uses, from the fix's changed source lines and hunk
+    headers, and its changed source files' paths."""
+    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", parent, fix["fix"], "--",
+               *sources).decode("utf-8", "replace")
+    words = set()
+    for line in diff.splitlines():
+        if line.startswith(("+", "-", "@@")) and not line.startswith(("+++", "---")):
+            words.update(CODE_WORD.findall(line))
+
+    def code_like(word):
+        return "_" in word.strip("_") or "::" in word or re.search(r"[a-z][A-Z]", word)
+
+    named = [word for word in dict.fromkeys(CODE_WORD.findall(fix["report"]))
+             if code_like(word) and word in words]
+    return named + [path for path in sources if path in fix["report"]]
+
+
+def verify_tasks(args, env, say):
+    fixes = chosen_fixes(args)
+    problems = past_problems(env)
+    if problems:
+        for problem in problems:
+            say(problem, error=True)
+        return 2
+    say(f"Verifying {len(fixes)} past {'fix' if len(fixes) == 1 else 'fixes'} from "
+        f"{REPOSITORY}. No model runs, and no key or record is used.")
+    held = 0
+    with interruptible():
+        for fix in fixes:
+            label = f"{fix['name']} (#{fix['pull_request']})"
+            problems, timings = verify_fix(fix, env)
+            if problems:
+                say(f"{label}: does not hold: {'; '.join(problems)}.")
+                continue
+            held += 1
+            (built, ran), (fixed_built, fixed_ran) = timings
+            count = len(fix["tests"])
+            fails = "test fails" if count == 1 else "tests fail"
+            say(f"{label}: holds. {count} regression {fails} at its parent with its tests and "
+                f"{'passes' if count == 1 else 'pass'} at "
+                f"{fix['fix'][:12]}. Builds took {built:.0f} and {fixed_built:.0f} seconds, "
+                f"test runs {ran:.0f} and {fixed_ran:.0f}.")
+    say(f"{held} of {len(fixes)} past {'fix holds' if len(fixes) == 1 else 'fixes hold'}.")
+    return 0 if held == len(fixes) else 1
 
 
 def main(argv=None, env=None, clock=None, out=None, err=None):

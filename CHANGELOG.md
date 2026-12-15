@@ -17,6 +17,17 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Maintainers can give Axio bugs from its own history with
+  `just live --task past-fixes`, on `opencode-go:deepseek-v4.1-flash`.
+  Each of four past fixes runs in a project exported at the fix's
+  parent, with no Git history and only the fix's tests added. The check
+  passes a fix only when its regression tests pass in the check's own
+  run, the tests are unchanged and only Rust source has changed. Each
+  fix has its own token allowance, and the check reads the
+  subscription's usage before each one. `--verify-tasks` checks the
+  table without a model or key
+  ([#102](https://github.com/umbral-au/axio/pull/102)).
+
 - Maintainers can run the Stage 07 task against OpenCode Go with
   `just live --task first-usable`, which uses
   `opencode-go:deepseek-v4.1-flash`. Axio fixes a planted bug in an

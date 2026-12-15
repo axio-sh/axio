@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "fixes": [
+    {
+      "name": "terminal-controls",
+      "pull_request": 60,
+      "fix": "92ceb992aa7b26e4f12dc53f2e512267b078a669",
+      "report": "When `axio ask` prints a model's answer in a terminal, escape sequences in the answer reach the terminal as they are. A model can set the window title, put text on the clipboard or clear the screen just by writing them in its answer, and a right-to-left override can make a file name read backwards. The lines Axio writes to stderr can quote model text too, such as a command it refused to run, and they pass the same sequences through. With `--json`, most control characters are escaped, but C1 control characters and bidirectional overrides come out raw, and a terminal showing that output acts on them. An answer redirected to a file or a pipe should still keep exactly what the model wrote.",
+      "test_files": ["tests/cli.rs", "tests/cli/controls.rs", "tests/cli/interactive.rs"],
+      "tests": [
+        "controls::an_answer_on_a_terminal_loses_escape_sequences_and_controls",
+        "controls::a_sequence_left_open_on_a_terminal_ends_with_its_message",
+        "controls::json_escapes_every_control_and_keeps_the_text",
+        "controls::diagnostics_lose_escape_sequences_from_model_text"
+      ],
+      "command": "cargo test --locked --test cli controls::",
+      "warm": "cargo test --locked --no-run --test cli",
+      "token_allowance": 1500000,
+      "notes": "The fix's new test file compiles at its parent once tests/cli.rs declares it and tests/cli/interactive.rs shares its terminal helper. Four of its five tests fail there; the fifth, a redirected answer, already passed and stays as a neighbour. The cause spans the answer path, the stderr helper and the JSON encoder, so the allowance covers reading three source files of a few hundred lines each and a dozen test runs."
+    },
+    {
+      "name": "resume-read-state",
+      "pull_request": 45,
+      "fix": "ac8ac64eaf5c74a25d0a2e912713e7ef23448168",
+      "report": "After I continue a session with `axio ask --continue`, the model can no longer edit files it read or edited earlier in that session. Its edits fail as if it had never read the file, so it has to read every file again first, even when nothing has changed since. Within one run this works: once the model has read a file it can edit it, and an edit is refused as stale when someone changed the file after the model last saw it. A continued session should behave the same way: an edit of a file that is still as the model last saw it applies, and one that changed since is refused as stale.",
+      "test_files": ["tests/cli/resume.rs"],
+      "tests": ["resume::a_continued_session_edits_what_the_model_saw_unless_it_changed"],
+      "command": "cargo test --locked --test cli resume::",
+      "warm": "cargo test --locked --no-run --test cli",
+      "token_allowance": 2500000,
+      "notes": "Only the command test is applied: the fix's unit tests call functions the fix added and would not compile at its parent. The fix's test for older logs already passed there and stays as a neighbour. The model must follow what a session log keeps and how a continued session is rebuilt across the runtime and the CLI, the most reading of the four, so it has the largest allowance with the killed-commands fix."
+    },
+    {
+      "name": "killed-commands",
+      "pull_request": 47,
+      "fix": "40fafd1a008090a237dd6ccfdf769efeafe57c1c",
+      "report": "On Linux and macOS, if `axio ask` is killed while a shell command it started is still running (with `kill -9`, by the out-of-memory killer, or because it crashed), the command and everything it started keep running after Axio is gone. A test server or a long build can then run for hours with nothing left to stop it. When Axio is interrupted with Ctrl+C, or a command runs past its timeout, the whole command stops as it should. Commands Axio started should also end, within a few seconds, when Axio itself dies without stopping them.",
+      "test_files": ["tests/cli.rs"],
+      "tests": ["killing_ask_ends_the_command_tree_it_started"],
+      "command": "cargo test --locked --test cli tree",
+      "warm": "cargo test --locked --no-run --test cli",
+      "token_allowance": 2500000,
+      "notes": "Only the command test is applied: the runtime crate's new test file exercises a module the fix added. The test is Unix-only, like the bug. The filter also runs the Ctrl+C test for a command's process tree, which must keep passing. A fix needs something that outlives a killed Axio, which means reading the process module and writing more code than the other fixes, hence the large allowance."
+    },
+    {
+      "name": "launcher-name",
+      "pull_request": 86,
+      "fix": "b07ecfbf3831222087f49aee4cd4b09df2308bd7",
+      "report": "I keep a second installation of Axio beside my usual one, with its executable named `axio-alpha`. When I run `axio-alpha`, its help still shows `Usage: axio`, and the commands its messages suggest, such as saving a key, listing providers, getting help for a command or resuming a session from its original folder, all start with `axio`. Copying one of them runs my other installation instead. Help and suggested commands should use the name I started: `axio-alpha` when I run `axio-alpha`, and `axio` otherwise. `axio-alpha --version` can still say `axio`.",
+      "test_files": ["tests/cli.rs", "tests/cli/help.rs"],
+      "tests": ["help::the_alpha_launcher_keeps_help_and_setup_on_that_channel"],
+      "command": "cargo test --locked --test cli help::",
+      "warm": "cargo test --locked --no-run --test cli",
+      "token_allowance": 2000000,
+      "notes": "The same pull request fixed model changes across sessions too; only the launcher's test and the helper it needs in tests/cli.rs are applied. The help module's other seven tests already passed and must keep passing. The hints are spread over many commands' messages, so the allowance covers finding and reading several small modules."
+    }
+  ]
+}
