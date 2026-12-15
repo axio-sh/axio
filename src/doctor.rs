@@ -354,13 +354,11 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
         Some(variable) => format!("its key is set in {variable}"),
         None => "it needs no key".to_owned(),
     };
-    found.insert(
-        0,
-        Finding::pass(
-            CHECK,
-            format!("The default model is {spec}, from {source}, and {keyed}."),
-        ),
-    );
+    let mut message = format!("The default model is {spec}, from {source}, and {keyed}.");
+    if key.is_some() {
+        message.push_str(" Provider access was not checked.");
+    }
+    found.insert(0, Finding::pass(CHECK, message));
     found
 }
 

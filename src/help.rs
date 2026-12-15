@@ -167,7 +167,7 @@ Examples:
   axio models --provider anthropic
                                List one provider's models
 
-  authenticated  Its key is set in its variable or saved with axio auth
+  authenticated  A key is set or saved locally. Access is unchecked.
   needs key      Set the named variable, or run axio auth set PROVIDER
   local          An endpoint on this machine
   no key         An endpoint that takes no key

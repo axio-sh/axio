@@ -272,6 +272,13 @@ fn doctor_checks_the_default_model_key_without_printing_it() {
             .contains("openai:fixture-model")
     );
 
+    assert!(
+        finding(&found, "model")["message"]
+            .as_str()
+            .unwrap()
+            .contains("Provider access was not checked.")
+    );
+
     // A model the catalogue lacks can run, but its window and prices are
     // unknown.
     let unknown = run(
@@ -436,6 +443,7 @@ fn saved_keys_apply_only_to_the_matching_official_provider() {
     );
     assert!(stored.status.success());
     assert!(text(&stored.stdout).contains("saved"));
+    assert!(text(&stored.stdout).contains("Provider access was not checked."));
     let overridden = run(
         &workspace,
         &["doctor", "--json"],
@@ -498,6 +506,9 @@ fn providers_show_availability_model_count_and_default_without_secrets() {
             .to_owned()
     };
     assert!(line("openai").contains("authenticated"), "{stdout}");
+    assert!(line("openai").contains("access unchecked"), "{stdout}");
+    assert!(!line("near").contains("unchecked"));
+    assert!(!line("open").contains("unchecked"));
     assert!(line("openai").contains("3 models"), "{stdout}");
     assert!(
         line("openai").contains("default openai:fixture-model"),
