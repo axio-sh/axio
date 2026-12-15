@@ -784,7 +784,7 @@ impl Session {
                     Event::Resize(size) => self.inline.resize(size),
                     Event::Paste(ref text) if matches!(self.picker, Some(Picker::Models(_))) => {
                         if let Some(Picker::Models(picker)) = &mut self.picker {
-                            picker.paste(text);
+                            picker.paste_search(text);
                         }
                     }
                     event => {

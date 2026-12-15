@@ -246,7 +246,17 @@ pub(crate) fn topic(words: &[&str]) -> Option<&'static str> {
 /// The help for `command`, given its arguments, when they ask for help
 /// with `-h` or `--help`: a subcommand's when the first one names it.
 pub(crate) fn asked(command: &str, args: &[Option<&str>]) -> Option<&'static str> {
-    if !args.iter().any(|arg| matches!(arg, Some("-h" | "--help"))) {
+    let mut value = false;
+    let requested = args.iter().any(|arg| {
+        if value {
+            value = false;
+            return false;
+        }
+        value = command == "sessions"
+            && matches!(arg, Some("--search" | "--limit" | "--output" | "-o"));
+        matches!(arg, Some("-h" | "--help"))
+    });
+    if !requested {
         return None;
     }
     match args.first() {

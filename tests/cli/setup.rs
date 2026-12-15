@@ -594,3 +594,30 @@ fn models_narrow_to_a_provider_and_to_ready_models() {
         assert!(!error.contains("sample"), "{args:?}: {error}");
     }
 }
+
+#[test]
+fn local_endpoint_requires_its_configured_key() {
+    let workspace = Workspace::new();
+    endpoints(
+        &workspace,
+        json!({"lab":{"base_url":"http://127.0.0.1:9/v1","local":true,"models":["m"],"key_variable":"AXIO_TEST_LAB_KEY"}}),
+    );
+    let output = run(&workspace, &["providers"], &[]);
+    let report = text(&output.stdout);
+    assert!(
+        report
+            .lines()
+            .any(|line| line.starts_with("lab ") && line.contains("needs key (AXIO_TEST_LAB_KEY)")),
+        "{report}"
+    );
+    let ready = run(&workspace, &["models", "--provider", "lab", "--ready"], &[]);
+    assert_eq!(ready.status.code(), Some(1));
+}
+
+#[test]
+fn search_accepts_a_literal_help_flag() {
+    let workspace = Workspace::new();
+    let output = run(&workspace, &["sessions", "--search", "-h", "--json"], &[]);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+}

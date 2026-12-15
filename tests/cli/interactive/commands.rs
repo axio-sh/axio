@@ -406,3 +406,19 @@ fn late_key_input_does_not_become_search_text_or_a_draft() {
     assert!(session.exit().success());
     assert!(!workspace.data().join("credentials/keys.json").exists());
 }
+
+#[test]
+fn unmatched_paste_before_key_entry_stays_off_screen() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(&workspace, None, &[], &[]);
+    session.type_until(b"/provider openai\r", "Enter add key");
+    session.send(b"\x1b[200~synthetic-only-early\x1b[201~");
+    session.until("paste handled", |screen| {
+        screen.contains("Paste ignored") || screen.contains("synthetic-only-early")
+    });
+    assert!(!session.contents().contains("synthetic-only-early"));
+    session.type_until(b"\x1b", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("credentials/keys.json").exists());
+}

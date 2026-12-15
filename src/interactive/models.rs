@@ -477,6 +477,18 @@ impl Picker {
         self.selected().map(|r| r.spec.as_str())
     }
 
+    // A key pasted before the hidden prompt must not appear as a failed search.
+    pub(super) fn paste_search(&mut self, text: &str) {
+        let previous = self.query.clone();
+        self.paste(text);
+        if self.groups.is_empty() {
+            self.query = previous;
+            self.refilter();
+            self.models = false;
+            self.message = Some("Paste ignored · press Enter before adding a key");
+        }
+    }
+
     pub(super) fn paste(&mut self, text: &str) {
         let left = 128usize.saturating_sub(self.query.chars().count());
         self.query

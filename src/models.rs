@@ -284,10 +284,10 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
             }
         };
         let availability = match (endpoint.is_some_and(|endpoint| endpoint.local), &variable) {
-            (true, _) => "local",
-            (false, None) => "no key",
-            (false, Some(_)) if key_set => "authenticated",
-            (false, Some(_)) => "needs key",
+            (true, _) if key_set => "local",
+            (_, None) => "no key",
+            (_, Some(_)) if key_set => "authenticated",
+            (_, Some(_)) => "needs key",
         };
         let count = listing.rows[..listing.listed]
             .iter()
