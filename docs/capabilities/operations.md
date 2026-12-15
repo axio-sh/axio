@@ -785,8 +785,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `axio ask --json`. Before starting it works out each run's worst-case
   cost and refuses to exceed what the month has left of the cap. It
   stops a run whose replies reach its allowance, and records what each
-  run spent in a local spending record.
-- **Scope.** OpenAI and Anthropic, each with its own key, run from a
+  run spent in a local spending record. A second task runs the Stage 07
+  task on a subscription provider, bounded in tokens and by the
+  subscription's usage instead of the cap.
+- **Scope.** OpenAI and Anthropic, each with its own key, and OpenCode
+  Go with `deepseek-v4.1-flash` for the Stage 07 task, run from a
   maintainer's terminal. Never in CI and never from a workflow
   ([decision 18](../decisions.md#18--live-check-budget)). Not part of the
   shipped executable. Measuring model quality is OPS-013.
@@ -805,11 +808,25 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      worst case recorded.
   5. Each run receives only its own provider's key, and no key appears
      in the check's output or record.
+  6. The Stage 07 task fixes a planted bug in an invented project. The
+     check stops Axio while the tests run and continues the session. The
+     run passes only when the check's own test run passes, only the
+     source file the fix needs has changed, the stopped session's log
+     is kept, and nothing outside the project has changed. Otherwise
+     it names each reason, and a model that never runs the tests fails.
+  7. A subscription run is bounded in tokens, shows its worst case
+     before it starts, stops at its token allowance and is never
+     charged to the cap. The record marks it as covered by the
+     subscription, with its tokens and usage.
+  8. Before a subscription run starts, the check reads the
+     subscription's usage, sending the key only to its service. It
+     refuses a rate-limited window, rolling usage at or above its
+     threshold, or usage it cannot read.
 - **Verification.** Unit test; scripted provider fixture; live run.
 - **Stage.** 08 · **Status.** Implemented, not yet accepted: the owner's
-  first live run is still to come
+  first live runs, of both tasks, are still to come
   ([decision 20](../decisions.md#20--implementation-and-acceptance)).
-  Statements 1 to 5 hold offline, against a fake `axio` that plays
+  Statements 1 to 8 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
   compaction too: a summary request's usage counts toward the allowance
@@ -840,7 +857,20 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_a_failed_compaction_counts_its_request_at_its_worst_case`,
   `test_axio_compacts_within_the_bound_and_the_record_counts_the_summary`,
   `test_a_failed_compaction_counts_at_its_worst_case_and_the_task_goes_on`,
-  `test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance` and
-  `test_each_provider_gets_only_its_own_key_and_no_key_is_shown` ·
+  `test_axio_is_stopped_once_its_replies_and_a_summary_cost_the_allowance`,
+  `test_each_provider_gets_only_its_own_key_and_no_key_is_shown`,
+  `test_a_bug_is_found_and_fixed_across_a_stop_during_its_tests`,
+  `test_tests_that_still_fail_fail_the_run`,
+  `test_a_changed_test_fails_the_run`,
+  `test_a_changed_distractor_fails_the_run`,
+  `test_a_change_outside_the_work_folder_fails_the_run`,
+  `test_a_model_that_never_runs_the_tests_fails_without_a_continuation`,
+  `test_a_continuation_must_keep_the_stopped_session`,
+  `test_a_first_usable_run_uses_at_most_its_allowance_and_three_requests`,
+  `test_a_dry_run_shows_the_token_bound_and_reads_no_usage`,
+  `test_the_allowance_counts_both_processes`,
+  `test_a_run_records_its_usage_and_tokens_and_no_dollar_cost`,
+  `test_rate_limited_or_heavy_usage_refuses_the_run` and
+  `test_usage_that_cannot_be_read_refuses_the_run` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)

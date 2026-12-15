@@ -241,12 +241,19 @@ they start.
     scenario in a real repository. The scripted provider supplies
     the diagnosis and edits, so the fixture cannot measure whether
     a model finds the right files or fixes the bug.
+  - **Live run, harness in place.**
+    [`just live --task first-usable`](../CONTRIBUTING.md#live-checks)
+    runs the task on OpenCode Go with `deepseek-v4.1-flash` in an
+    invented project. It stops Axio during the tests, continues the
+    session and judges the result itself. Offline tests drive it against
+    a scripted loopback provider. Real-model evidence is pending until
+    the owner's first run.
   - **Acceptance, pending.** Maintainers record two weeks of use of an
     [evaluation build](../README.md#try-it-on-real-work), with an issue
     filed for each defect and each point of friction, naming the commit
     that `axio --version` shows. A live run within the
-    [spending cap](decisions.md#18--live-check-budget) supports it but
-    does not replace it.
+    [live check limits](decisions.md#18--live-check-budget) supports it
+    but does not replace it.
 
 ### 08 · Providers and context
 
@@ -306,8 +313,9 @@ scenario as a fixture, and retired the temporary `demo` command.
 - **Live run.** The live run in number 7 has a
   [cap](decisions.md#18--live-check-budget). Number 23's
   [`just live`](../CONTRIBUTING.md#live-checks) estimates, limits and
-  records what each run spends, so it waits only for the owner's first
-  run.
+  records what each run spends, and `just live --task first-usable` runs
+  the Stage 07 task on OpenCode Go within its token bound and the
+  subscription's usage, so it waits only for the owner's first run.
 - **Acceptance.** Stage 07's acceptance still needs the two weeks of use.
 
 | # | Merged as | Outcome |

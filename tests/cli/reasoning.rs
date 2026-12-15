@@ -318,7 +318,11 @@ fn the_setting_chooses_a_level_and_the_flag_wins() {
 #[test]
 fn an_endpoint_gets_a_level_only_from_the_levels_it_lists() {
     let workspace = Workspace::new();
-    let server = Server::start(vec![Reply::stream(CHAT_TEXT), Reply::stream(CHAT_TEXT)]);
+    let server = Server::start(vec![
+        Reply::stream(CHAT_TEXT),
+        Reply::stream(CHAT_TEXT),
+        Reply::stream(CHAT_TEXT),
+    ]);
     let endpoint = |reasoning: Option<Value>| {
         let mut endpoint =
             json!({"base_url": server.base(), "models": ["fixture-model"], "local": true});
@@ -353,6 +357,8 @@ fn an_endpoint_gets_a_level_only_from_the_levels_it_lists() {
     );
     let (output, body) = run();
     assert_eq!(body["reasoning_effort"], "high");
+    // An endpoint's server keeps its own output limit at every level.
+    assert_eq!(body.get("max_tokens"), None);
     assert_eq!(
         notices(&output),
         ["fixture-model has no reasoning level max, so it uses high, the nearest it has."]
@@ -361,9 +367,17 @@ fn an_endpoint_gets_a_level_only_from_the_levels_it_lists() {
         reported(&output),
         json!({"requested": "max", "level": "high", "levels": ["low", "medium", "high"]})
     );
+    workspace.put(
+        "data/user-settings.json",
+        &endpoint(Some(json!(["low", "high", "max"]))),
+    );
+    let (_, body) = run();
+    assert_eq!(body["reasoning_effort"], "max");
+    assert_eq!(body.get("max_tokens"), None);
     workspace.put("data/user-settings.json", &endpoint(None));
     let (output, body) = run();
     assert_eq!(body.get("reasoning_effort"), None);
+    assert_eq!(body.get("max_tokens"), None);
     assert_eq!(
         notices(&output),
         [

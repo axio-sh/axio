@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE,
-    MODEL, MODELS, READ, SCRIPT, TEXT, Workspace, fixture, request_parts, spawning, start,
+    ANSWER, ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, GO_ENDPOINT,
+    GO_KEY_VARIABLE, KEY, KEY_VARIABLE, MODEL, MODELS, READ, SCRIPT, TEXT, Workspace, fixture,
+    request_parts, spawning, start,
 };
 
 /// Bounds every wait for something the session should already be doing.
@@ -229,7 +230,8 @@ impl Session {
             .env_remove(KEY_VARIABLE)
             .env_remove(ANTHROPIC_ENDPOINT)
             .env_remove(ANTHROPIC_KEY_VARIABLE)
-            .env_remove("OPENCODE_GO_API_KEY")
+            .env_remove(GO_ENDPOINT)
+            .env_remove(GO_KEY_VARIABLE)
             // The file fixture is available only in debug builds.
             .env("AXIO_DEV_AUTH_FIXTURE", "1")
             .env_remove(DEV_KEY)
@@ -514,7 +516,8 @@ fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {
                 .env_remove(KEY_VARIABLE)
                 .env_remove(ANTHROPIC_ENDPOINT)
                 .env_remove(ANTHROPIC_KEY_VARIABLE)
-                .env_remove("OPENCODE_GO_API_KEY")
+                .env_remove(GO_ENDPOINT)
+                .env_remove(GO_KEY_VARIABLE)
                 // The file fixture is available only in debug builds.
                 .env("AXIO_DEV_AUTH_FIXTURE", "1")
                 .env_remove(DEV_KEY)

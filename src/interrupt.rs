@@ -126,6 +126,8 @@ impl Headless {
             "OPENAI_API_KEY",
             "AXIO_DEV_ANTHROPIC_ENDPOINT",
             "ANTHROPIC_API_KEY",
+            "AXIO_DEV_OPENCODE_GO_ENDPOINT",
+            "OPENCODE_GO_API_KEY",
             "AXIO_DEV_KEY",
         ] {
             command.env_remove(variable);

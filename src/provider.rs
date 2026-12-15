@@ -55,6 +55,9 @@ const ENDPOINT_VARIABLE: &str = "AXIO_DEV_OPENAI_ENDPOINT";
 /// Names a compatible Messages endpoint instead of the official one, for
 /// development. A working name.
 const ANTHROPIC_ENDPOINT_VARIABLE: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
+/// Names a compatible Chat Completions endpoint instead of OpenCode Go's,
+/// for development. A working name.
+const GO_ENDPOINT_VARIABLE: &str = "AXIO_DEV_OPENCODE_GO_ENDPOINT";
 /// Holds the key for a development endpoint, which never receives a cloud
 /// provider's key. A working name.
 pub(crate) const DEV_KEY_VARIABLE: &str = "AXIO_DEV_KEY";
@@ -198,14 +201,19 @@ fn pick(settings: &Settings) -> Result<Provider, SelectionError> {
 }
 
 fn go(id: &str) -> Result<Provider, SelectionError> {
-    let (key, source) = official_key(PROVIDER_GO, GO_KEY)?;
-    let provider = Chat::opencode_go(id, key)
+    let (key, variable, url) = built_in(PROVIDER_GO, GO_KEY, GO_ENDPOINT_VARIABLE)?;
+    let mut provider = Chat::opencode_go(id, key)
         .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
+    if let Some(url) = url {
+        provider = provider
+            .endpoint(&url)
+            .map_err(|failure| format!("Invalid {GO_ENDPOINT_VARIABLE}: {failure}."))?;
+    }
     Ok(Provider::Chat {
         provider,
         model: id.to_owned(),
         endpoint: PROVIDER_GO.to_owned(),
-        variable: Some(source.to_owned()),
+        variable: Some(variable.to_owned()),
         levels: None,
         window: None,
         applied: UNSET,
@@ -214,7 +222,11 @@ fn go(id: &str) -> Result<Provider, SelectionError> {
 
 fn anthropic(id: &str) -> Result<Provider, SelectionError> {
     let model = id.to_owned();
-    let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
+    let (key, variable, url) = built_in(
+        PROVIDER_ANTHROPIC,
+        anthropic::KEY_VARIABLE,
+        ANTHROPIC_ENDPOINT_VARIABLE,
+    )?;
     let mut provider = Messages::new(model.clone(), key);
     if let Some(url) = url {
         provider = provider
@@ -232,7 +244,7 @@ fn anthropic(id: &str) -> Result<Provider, SelectionError> {
 
 fn openai(id: &str) -> Result<Provider, SelectionError> {
     let model = id.to_owned();
-    let (key, variable, url) = built_in(KEY_VARIABLE, ENDPOINT_VARIABLE)?;
+    let (key, variable, url) = built_in(PROVIDER_OPENAI, KEY_VARIABLE, ENDPOINT_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
     if let Some(url) = url {
         provider = provider
@@ -313,7 +325,7 @@ fn with_go(mut catalogue: Catalogue) -> Catalogue {
 /// that endpoint is set is read.
 pub(crate) fn key_variable(provider: &str) -> Option<&'static str> {
     let (variable, endpoint) = match provider {
-        "opencode-go" => return Some(GO_KEY),
+        PROVIDER_GO => (GO_KEY, GO_ENDPOINT_VARIABLE),
         PROVIDER_OPENAI => (KEY_VARIABLE, ENDPOINT_VARIABLE),
         PROVIDER_ANTHROPIC => (anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE),
         _ => return None,
@@ -443,20 +455,16 @@ pub(crate) const PROVIDER_OPENAI: &str = "openai";
 pub(crate) const PROVIDER_ANTHROPIC: &str = "anthropic";
 const PROVIDER_GO: &str = "opencode-go";
 
-/// The key for a built-in provider, the variable it came from and the
+/// The key for a built-in `provider`, the variable it came from and the
 /// development endpoint, if one is set. With a development endpoint, which
 /// is checked first, the key comes only from [`DEV_KEY_VARIABLE`];
 /// otherwise from the provider's own variable, for its official endpoint.
 fn built_in(
+    provider: &'static str,
     variable: &'static str,
     endpoint_variable: &str,
 ) -> Result<(Key, &'static str, Option<String>), SelectionError> {
     let Some(url) = endpoint(endpoint_variable)? else {
-        let provider = if variable == KEY_VARIABLE {
-            PROVIDER_OPENAI
-        } else {
-            PROVIDER_ANTHROPIC
-        };
         let (key, source) = official_key(provider, variable)?;
         return Ok((key, source, None));
     };
@@ -735,7 +743,16 @@ impl Provider {
                 provider.set_level(sent.zip(thinking));
                 provider.set_max_tokens(limit(anthropic::MAX_TOKENS, known));
             }
-            Provider::Chat { provider, .. } => provider.set_effort(sent),
+            Provider::Chat { provider, .. } => {
+                provider.set_effort(sent);
+                // Only OpenCode Go's requests carry one. Every model Go
+                // lists accepts the raised limit.
+                provider.set_output_limit(if raised {
+                    REASONING_OUTPUT
+                } else {
+                    MAX_OUTPUT_TOKENS
+                });
+            }
         }
     }
 
@@ -763,7 +780,8 @@ impl Provider {
         match self {
             Provider::Responses { provider, .. } => Some(provider.output_limit()),
             Provider::Messages { provider, .. } => Some(provider.output_limit()),
-            Provider::Script { .. } | Provider::Chat { .. } => None,
+            Provider::Chat { provider, .. } => provider.output_limit(),
+            Provider::Script { .. } => None,
         }
     }
 
