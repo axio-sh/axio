@@ -80,8 +80,9 @@ axio --model opencode-go:deepseek-v4.1-flash
 Enter the key only at the hidden prompt. Use the [provider table](../../README.md)
 for other providers, environment overrides and storage details.
 `axio doctor` checks local configuration without validating a key online.
-A launch flag lasts for that session. To save a default, use Ctrl+S in
-`/model`. To try a single task on Windows, use
+A launch flag lasts for that session. To save a default, highlight a
+model in `/model` and press Ctrl+S. To run one task on any platform,
+including Windows, use
 `axio ask --model opencode-go:deepseek-v4.1-flash "Summarise notes.txt"`.
 
 ## Review the work
