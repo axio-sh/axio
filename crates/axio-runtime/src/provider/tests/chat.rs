@@ -643,6 +643,36 @@ fn other_endpoints_never_send_the_session_header() {
 }
 
 #[test]
+fn opencode_go_asks_for_the_output_limit_and_other_endpoints_for_none() {
+    let server = Server::start(vec![
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let sent = |provider: &mut Chat| {
+        let ended = ask(&runtime, provider);
+        assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+        let (_, body) = split(&server.request());
+        server.closed();
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let mut provider = go(&server);
+    assert_eq!(provider.output_limit(), Some(MAX_OUTPUT_TOKENS));
+    assert_eq!(sent(&mut provider)["max_tokens"], 32_768);
+    // The limit the two highest reasoning levels bring.
+    provider.set_output_limit(65_536);
+    assert_eq!(sent(&mut provider)["max_tokens"], 65_536);
+    // An endpoint the user defines keeps its server's own limit.
+    let mut provider = local(&server, None);
+    provider.set_output_limit(65_536);
+    assert_eq!(provider.output_limit(), None);
+    assert_eq!(sent(&mut provider).get("max_tokens"), None);
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+#[test]
 fn opencode_go_never_follows_a_redirect() {
     let server = Server::start(vec![
         Reply::status(307, "text/plain", "").header("location", "http://127.0.0.1:9/elsewhere"),

@@ -482,6 +482,35 @@ fn a_go_development_endpoint_gets_the_development_key_and_never_the_go_key() {
     assert!(error.contains(GO_ENDPOINT), "{error}");
 }
 
+/// OpenCode Go's requests ask for Axio's usual output limit, as the other
+/// built-in providers' do. Go records no reasoning levels, so xhigh and
+/// max send no level and leave the limit as it is.
+#[test]
+fn a_go_request_asks_for_the_usual_output_limit_at_every_level() {
+    let workspace = Workspace::new();
+    let model = "opencode-go:deepseek-v4.1-flash";
+    for level in [None, Some("xhigh"), Some("max")] {
+        let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+        let url = server
+            .url()
+            .replace("/v1/responses", "/v1/chat/completions");
+        let mut args = vec!["--json", "--model", model];
+        if let Some(level) = level {
+            args.extend(["--reasoning", level]);
+        }
+        args.push("Say hello");
+        let output = run(command(&workspace, &args)
+            .env(GO_ENDPOINT, &url)
+            .env(DEV_KEY, KEY));
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let (_, body) = request_parts(&server.request());
+        server.closed();
+        assert_eq!(body["max_tokens"], 32_768, "{level:?}");
+        assert_eq!(body.get("reasoning_effort"), None, "{level:?}");
+        assert!(server.finish().is_empty());
+    }
+}
+
 #[test]
 fn switching_providers_with_the_same_model_id_updates_the_conversation() {
     let workspace = Workspace::new();

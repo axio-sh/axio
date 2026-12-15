@@ -517,9 +517,11 @@ cancellation and failure handling.
   Redirects are reported, never followed, with or without a key.
 - **Conversation.** As for Responses: the instructions as a system
   message, then the conversation before the turn, the prompt and the
-  turn's items. Reasoning is never sent back. No output limit is sent,
-  so the server's own applies, since local models differ in what they
-  accept. A [reasoning level](#reasoning-levels) is sent only from the
+  turn's items. Reasoning is never sent back. An endpoint the user
+  defines is sent no output limit, so the server's own applies, since
+  local models differ in what they accept. OpenCode Go's requests carry
+  `max_tokens`, the built-in providers' usual output limit. A
+  [reasoning level](#reasoning-levels) is sent only from the
   levels the endpoint lists. The API has no prompt cache key.
 - **Failures.** The same kinds and classes, sent again by the same
   rules, plus `NotLoopback` for a local endpoint that resolved
@@ -682,7 +684,8 @@ A budget is 1,024 tokens at minimal, 2,048 at low, 8,192 at medium,
 request's output limit. Reasoning counts toward that limit, so at xhigh
 and max a Responses or Messages request raises it from 32,768 to
 65,536 tokens, or to the model's own limit when that is lower, never
-below the usual. Chat Completions requests send no limit. The
+below the usual. Chat Completions requests to an endpoint the user
+defines send no limit; OpenCode Go's carry the usual one. The
 [compaction threshold](#model-registry-and-usage) leaves room for the
 limit of the turn's level, so a higher level compacts earlier.
 
@@ -1267,7 +1270,12 @@ may prompt for Keychain access. Removing a key only deletes it locally.
 `https://opencode.ai/inference/go/openai/v1/chat/completions`.
 Only that provider adds `x-opencode-session`, a stable, truncated hash
 of the session id. Its key variable is `OPENCODE_GO_API_KEY`.
-The CLI uses the bundled model list and accepts explicit ids.
+Its requests ask for at most 32,768 output tokens in `max_tokens`, the
+field OpenAI-compatible clients send to this endpoint, as the other
+built-in providers' requests do. Go records no reasoning levels, so no
+level is sent and the limit is never raised; every model Go lists
+accepts at least 65,536. The CLI uses the bundled model list and
+accepts explicit ids.
 
 ## Process door and shell tool
 
@@ -3218,9 +3226,10 @@ subscription's own limits, and is never charged to the cap. The run's
 private settings set the model's `compaction.thresholds` to 128,000
 tokens, so Axio compacts before a request whose estimated context would
 pass it, and the check stops Axio once a compaction leaves the context
-over that limit or fails. Axio asks Chat Completions for no output
-limit, so the bound assumes the same 32,768 output tokens as other
-requests; a longer reply would pass it. One request therefore uses at
+over that limit or fails. Each OpenCode Go request asks for at most
+32,768 output tokens, Axio's usual limit, which no reasoning level
+raises, since the check chooses none and Go records none. One request
+therefore uses at
 most R = 160,768 tokens. Each reply counts its reported input and
 output tokens, or R when it reports none, and replies and attempts sent
 again count toward the token allowance T, 500,000 unless

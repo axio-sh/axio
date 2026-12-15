@@ -743,7 +743,16 @@ impl Provider {
                 provider.set_level(sent.zip(thinking));
                 provider.set_max_tokens(limit(anthropic::MAX_TOKENS, known));
             }
-            Provider::Chat { provider, .. } => provider.set_effort(sent),
+            Provider::Chat { provider, .. } => {
+                provider.set_effort(sent);
+                // Only OpenCode Go's requests carry one. Every model Go
+                // lists accepts the raised limit.
+                provider.set_output_limit(if raised {
+                    REASONING_OUTPUT
+                } else {
+                    MAX_OUTPUT_TOKENS
+                });
+            }
         }
     }
 
@@ -771,7 +780,8 @@ impl Provider {
         match self {
             Provider::Responses { provider, .. } => Some(provider.output_limit()),
             Provider::Messages { provider, .. } => Some(provider.output_limit()),
-            Provider::Script { .. } | Provider::Chat { .. } => None,
+            Provider::Chat { provider, .. } => provider.output_limit(),
+            Provider::Script { .. } => None,
         }
     }
 

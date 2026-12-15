@@ -406,7 +406,9 @@ router is set out in
   Messages requests `thinking` with `output_config.effort` or a budget
   below `max_tokens`; off is sent as `none` or as disabled thinking.
   xhigh and max raise the output limit to 65,536 tokens, within the
-  model's own limit, and the compaction threshold leaves room for it; a
+  model's own limit, and the compaction threshold leaves room for it.
+  OpenCode Go's requests carry the usual limit as `max_tokens`, and Go
+  records no levels; an endpoint the user defines is sent no limit. A
   compaction's summary request reasons at the turn's level up to high
   with the usual limit. A level the model lacks becomes the nearest it has,
   the higher on a tie, with a notice (statement 2); `/reasoning` and the
@@ -434,6 +436,7 @@ router is set out in
   `without_a_choice_requests_carry_no_level`,
   `the_setting_chooses_a_level_and_the_flag_wins`,
   `an_endpoint_gets_a_level_only_from_the_levels_it_lists` (2),
+  `a_go_request_asks_for_the_usual_output_limit_at_every_level`,
   `the_session_records_each_change_of_level_before_the_prompt_it_applies_to`
   (3),
   `the_compaction_threshold_leaves_room_for_the_reply_the_level_allows`
@@ -1410,7 +1413,7 @@ router is set out in
   1. Each preset needs only a key to answer a scripted turn.
   2. Its model list comes from the vendor's list endpoint.
 - **Verification.** Scripted provider fixture
-- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. The picker includes `deepseek-v4.1-flash`, `deepseek-v4-pro` and `kimi-k3`
+- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. Its requests ask for Axio's usual output limit of 32,768 tokens as `max_tokens` (`opencode_go_asks_for_the_output_limit_and_other_endpoints_for_none`; `tests/cli/endpoints.rs` `a_go_request_asks_for_the_usual_output_limit_at_every_level`). The picker includes `deepseek-v4.1-flash`, `deepseek-v4-pro` and `kimi-k3`
   (`the_picker_offers_the_checked_go_models_once`). Live model discovery remains open. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-061 · Subscription usage limits

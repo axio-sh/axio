@@ -12,7 +12,10 @@
 //!
 //! [`Chat::opencode_go`] reaches the OpenCode Go service at its one
 //! official URL. Only its requests carry a session header, and only when
-//! [`Chat::session`] gave one.
+//! [`Chat::session`] gave one. Only they ask for an output limit, as the
+//! other built-in providers' requests do. An endpoint the user defines
+//! keeps its server's own, since its context may be smaller than any
+//! limit Axio could pick.
 
 use std::net::IpAddr;
 
@@ -21,8 +24,8 @@ use axio_openai::chat::{Decoder, Options, encode};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    Failure, Key, Outcome, Policy, Retry, checked_endpoint, decoded, functions, open, post, retry,
-    settle, transcript,
+    Failure, Key, MAX_OUTPUT_TOKENS, Outcome, Policy, Retry, checked_endpoint, decoded, functions,
+    open, post, retry, settle, transcript,
 };
 use crate::reasoning::Level;
 use crate::{Bytes, Request, Runtime};
@@ -81,6 +84,9 @@ pub struct Chat {
     session: Option<Session>,
     service: Service,
     effort: Option<Level>,
+    /// The most output tokens a request asks for, sent as `max_tokens`,
+    /// or `None` to leave it to the server.
+    max_tokens: Option<u32>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
     retry: Policy,
@@ -152,6 +158,7 @@ impl Chat {
             false,
         )?;
         chat.service = Service::OpencodeGo;
+        chat.max_tokens = Some(MAX_OUTPUT_TOKENS);
         Ok(chat)
     }
 
@@ -164,6 +171,7 @@ impl Chat {
             session: None,
             service: Service::Endpoint,
             effort: None,
+            max_tokens: None,
             usage: Vec::new(),
             failure: None,
             retry: Policy::DEFAULT,
@@ -221,6 +229,21 @@ impl Chat {
         self.effort = level;
     }
 
+    /// The most output tokens later requests ask for, or `None` where the
+    /// server decides.
+    pub fn output_limit(&self) -> Option<u32> {
+        self.max_tokens
+    }
+
+    /// Asks later requests for at most `tokens` output tokens, reasoning
+    /// included. Only OpenCode Go's requests carry a limit, so an endpoint
+    /// the user defines keeps its server's own.
+    pub fn set_output_limit(&mut self, tokens: u32) {
+        if self.service == Service::OpencodeGo {
+            self.max_tokens = Some(tokens);
+        }
+    }
+
     /// Usage reported by each reply of the latest turn, in order. `None`
     /// for a reply that reported none.
     pub fn usage(&self) -> &[Option<Usage>] {
@@ -259,7 +282,7 @@ impl Chat {
         }
         let options = Options {
             model: &self.model,
-            max_tokens: None,
+            max_tokens: self.max_tokens,
             reasoning_effort: self.effort.map(super::effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
