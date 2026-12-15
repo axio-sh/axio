@@ -1068,8 +1068,8 @@ the target architecture.
   and statement 1 holds for every class except overlapping, which needs
   several replacements per edit. Each failure starts with its class,
   such as `not-found` or `stale`. Session logs preserve the
-  failure text as tool output. A separate class field and a test of
-  each recorded failure remain open for statement 3.
+  failure text as tool output. A test that checks the recorded class for each
+  failure remains open for statement 3.
   Evidence: `crates/axio-runtime/src/files/tests.rs`
   `a_missing_old_text_fails_with_the_closest_current_text`,
   `several_matches_fail_and_name_their_lines`,

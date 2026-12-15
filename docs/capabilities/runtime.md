@@ -693,10 +693,11 @@ I/O thread carries it out. See the
   `src/interrupt.rs`
   `interrupt_after_first_fragment`; `src/interrupt/stdio.rs`
   `partial_input`, `full_stdout` and
-  `interrupt_terminal_without_another_key_or_mode_change`. The HTTPS
-  part of statement 3 is exercised through a streaming CLI reply in
+  `interrupt_terminal_without_another_key_or_mode_change`. The CLI cancels
+  a streaming loopback reply in
   `tests/cli.rs` (`interrupting_a_streaming_reply_exits_130_with_a_result`)
-  and by transport phase in `crates/axio-runtime/src/tests.rs`
+  and the transport tests cover the HTTPS phases of statement 3 in
+  `crates/axio-runtime/src/tests.rs`
   `cancellation_during_lookup_leaves_only_the_resolver_call`,
   `cancellation_during_connect`, `cancellation_during_the_tls_handshake`,
   `cancellation_while_waiting_for_the_response_head`,
