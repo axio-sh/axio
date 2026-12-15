@@ -55,6 +55,34 @@ fn each_tool_has_running_done_and_approval_wording() {
     assert_eq!(proposal(&saved, None), "Read saved output out-3");
     assert_eq!(failed(&saved), "Could not read saved output out-3");
 
+    let poll = call(
+        "process",
+        r#"{"handle": "bg-2", "action": "poll", "wait": 5}"#,
+    );
+    assert_eq!(running(&poll), "Polling bg-2");
+    assert_eq!(done(&poll, None), "Polled bg-2");
+    assert_eq!(proposal(&poll, None), "Poll bg-2");
+    let write = call(
+        "process",
+        r#"{"handle": "bg-2", "action": "write", "input": "y\n"}"#,
+    );
+    assert_eq!(running(&write), "Sending input to bg-2");
+    assert_eq!(done(&write, None), "Sent input to bg-2");
+    assert_eq!(proposal(&write, None), "Send input to bg-2");
+    assert_eq!(write.input_lines(), ["y"]);
+    let stop = call("process", r#"{"handle": "bg-2", "action": "stop"}"#);
+    assert_eq!(running(&stop), "Stopping bg-2");
+    assert_eq!(done(&stop, None), "Stopped bg-2");
+    assert_eq!(failed(&stop), "Could not stop bg-2");
+
+    let server = call("shell", r#"{"command": "npm run dev", "background": true}"#);
+    assert_eq!(running(&server), "Starting npm run dev in the background");
+    assert_eq!(
+        ran(&server, Duration::from_millis(40), true, false),
+        "Started npm run dev in the background"
+    );
+    assert_eq!(proposal(&server, None), "Run npm run dev in the background");
+
     let shell = call("shell", r#"{"command": "cargo test\necho done"}"#);
     assert_eq!(running(&shell), "Running cargo test");
     assert_eq!(proposal(&shell, None), "Run cargo test");

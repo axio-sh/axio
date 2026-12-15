@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
 use super::{Body, CommandChanges, FileChange, Log, Reasoning, Record, UndoRecord};
+use crate::background;
 use crate::files::{self, Digest, Seen};
 use crate::usage::Totals;
 
@@ -47,6 +48,11 @@ pub struct Branch {
     /// Active (not yet undone) change sets per turn on this branch, oldest
     /// turn first.
     pub changes: Vec<TurnChanges>,
+    /// The highest number of a background handle any result of the log
+    /// names as started, on every branch, or 0 for none. The session's
+    /// next handles count on from it, so a handle the model saw in an
+    /// earlier run or on another branch never names a new command.
+    pub background: u64,
     /// The calls of the latest turn that may have partly run.
     uncertain: Vec<Item>,
     /// Results the latest turn lacks in the log, which
@@ -152,7 +158,27 @@ impl Log {
             next = record.parent;
         }
         chain.reverse();
-        project(&chain)
+        let mut branch = project(&chain);
+        branch.background = self.background();
+        branch
+    }
+
+    fn background(&self) -> u64 {
+        self.records
+            .iter()
+            .filter_map(|record| match &record.body {
+                Body::Item(
+                    Item::ToolResult {
+                        status: Status::Done,
+                        output,
+                        ..
+                    },
+                    _,
+                ) => background::started(output),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
     }
 }
 

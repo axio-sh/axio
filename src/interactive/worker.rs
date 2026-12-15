@@ -17,6 +17,7 @@ use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
     Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
+use axio_runtime::background::Processes;
 use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{
@@ -277,7 +278,7 @@ impl Worker {
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
         let declared = [
             Files::tools(),
-            vec![self.tools.shell.tool(), Outputs::tool()],
+            vec![self.tools.shell.tool(), Processes::tool(), Outputs::tool()],
         ]
         .concat();
         for job in jobs {
@@ -965,6 +966,8 @@ impl Tools {
                     turn_changes,
                     problem,
                 )?;
+            } else if call.is_process() {
+                self.process(batch, index, key, &call)?;
             } else if call.is_saved_output() {
                 self.saved(batch, index, key, &call)?;
             } else {
@@ -1008,6 +1011,10 @@ impl Tools {
             let dir = self.files.root().display();
             rows.push((format!("in {dir}"), Shade::Path));
             rows.push(("no sandbox".into(), Shade::Note));
+        } else if call.is_process() {
+            for line in call.input_lines() {
+                rows.push((format!("  {line}"), Shade::Context));
+            }
         }
         if let Some(rules) = &session {
             rows.push((
@@ -1122,6 +1129,43 @@ impl Tools {
         batch.report(index, result)
     }
 
+    /// Polls, writes to or stops a background command. Esc or stopping
+    /// the turn ends a wait, never the command.
+    fn process(
+        &self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+    ) -> Result<(), Stop> {
+        self.send(Update::Started {
+            key,
+            title: wording::running(call),
+        });
+        let cancel = Cancel::new();
+        let registration = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        })?;
+        self.running.begin(cancel.clone());
+        let result = self.shell.processes().call(&call.arguments, &cancel);
+        self.running.end();
+        drop(registration);
+        let (Ok(text) | Err(text)) = &result;
+        let details = wording::details(call, text, None);
+        match &result {
+            Ok(_) => self.finish(
+                key,
+                wording::done(call, None),
+                false,
+                String::new(),
+                details,
+            ),
+            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone(), details),
+        }
+        batch.report(index, result)
+    }
+
     /// Reads saved output. Stopping the turn stops a search of it.
     fn saved(
         &self,
@@ -1136,6 +1180,7 @@ impl Tools {
             move || cancel.cancel()
         })?;
         let result = self.outputs.call(&call.arguments, &cancel);
+        let result = self.shell.processes().noted(result);
         drop(registration);
         let (Ok(text) | Err(text)) = &result;
         let details = wording::details(call, text, None);
@@ -1236,7 +1281,7 @@ impl Tools {
             .filter(|_| !failed)
             .map(|preview| preview.diff.as_str());
         self.finish(key, title, failed, body, wording::details(call, text, diff));
-        batch.report(index, result)
+        batch.report(index, self.shell.processes().noted(result))
     }
 }
 

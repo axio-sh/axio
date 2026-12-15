@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/background.rs"]
+mod background;
 #[path = "cli/compaction.rs"]
 mod compaction;
 #[path = "cli/context_use.rs"]

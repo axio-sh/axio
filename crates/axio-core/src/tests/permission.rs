@@ -340,6 +340,25 @@ fn saved_output_is_read_by_default_and_rules_without_a_pattern_decide_it() {
 }
 
 #[test]
+fn own_processes_are_polled_by_default_and_rules_without_a_pattern_decide_it() {
+    let none = Rules::default();
+    let verdict = none.check("process", Action::OwnProcess);
+    assert_eq!(verdict.decision, Decision::Allow);
+    assert_eq!(
+        verdict.reason,
+        "polling or stopping a command this session started is allowed by default"
+    );
+    assert_eq!(decide(&none, "process", Action::Other), Decision::Ask);
+    let denied = rules(&[(Decision::Deny, "process")]);
+    assert_eq!(
+        decide(&denied, "process", Action::OwnProcess),
+        Decision::Deny
+    );
+    let asked = rules(&[(Decision::Ask, "process"), (Decision::Allow, "process:x")]);
+    assert_eq!(decide(&asked, "process", Action::OwnProcess), Decision::Ask);
+}
+
+#[test]
 fn rules_for_other_tools_match_by_name_alone() {
     let named = rules(&[(Decision::Allow, "fetch"), (Decision::Allow, "search:x")]);
     assert_eq!(decide(&named, "fetch", Action::Other), Decision::Allow);

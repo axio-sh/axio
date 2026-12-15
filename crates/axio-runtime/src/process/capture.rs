@@ -108,6 +108,9 @@ pub(crate) struct Capture {
     early: Vec<u8>,
     /// The keeper has had everything so far.
     keeping: bool,
+    /// The output since the last [`Capture::take_fresh`], within the same
+    /// limits, for a background child that is read as it runs.
+    fresh: Option<Box<Capture>>,
 }
 
 impl Capture {
@@ -128,7 +131,37 @@ impl Capture {
             keep: None,
             early: Vec::new(),
             keeping: false,
+            fresh: None,
         }
+    }
+
+    /// A capture that also holds the output since it was last taken.
+    pub(crate) fn tracking(self, limits: Limits) -> Capture {
+        Capture {
+            fresh: Some(Box::new(Capture::new(limits))),
+            ..self
+        }
+    }
+
+    /// The output since the last call, cut in the middle like any output
+    /// when it is longer than the limits. Empty for a capture that does
+    /// not track it.
+    pub(crate) fn take_fresh(&mut self) -> Output {
+        match &mut self.fresh {
+            Some(fresh) => {
+                let limits = Limits {
+                    bytes: fresh.head_bytes + fresh.tail_bytes,
+                    lines: fresh.head_lines + fresh.tail_lines,
+                };
+                std::mem::replace(&mut **fresh, Capture::new(limits)).output()
+            }
+            None => Output::default(),
+        }
+    }
+
+    /// Whether output arrived since the last [`Capture::take_fresh`].
+    pub(crate) fn has_fresh(&self) -> bool {
+        self.fresh.as_ref().is_some_and(|fresh| fresh.total > 0)
     }
 
     /// A capture that hands the whole output to `keep` once it is cut.
@@ -155,6 +188,9 @@ impl Capture {
     }
 
     pub(crate) fn push(&mut self, mut data: &[u8]) {
+        if let Some(fresh) = &mut self.fresh {
+            fresh.push(data);
+        }
         self.total += data.len() as u64;
         if let Some(keep) = &mut self.keep {
             if self.keeping {

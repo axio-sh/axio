@@ -1209,7 +1209,8 @@ too noisy to gate them.
 Every child process starts through the
 [process door](../crates/axio-runtime/src/process/mod.rs). Its caller
 names the program, arguments, working directory and the complete
-environment; nothing is inherited from Axio. Standard input is empty.
+environment; nothing is inherited from Axio. Standard input is empty,
+except for a [background command](#background-commands)'s.
 The I/O thread starts and owns the child, reads standard output and
 error as they arrive into one capture, and enforces a timeout of
 120 seconds unless the caller sets another. The capture keeps the
@@ -1422,6 +1423,77 @@ command's output. The command tests run it through
 [`axio ask`](../tests/cli/outputs.rs), across `--continue` and under a
 deny rule, and through the
 [interactive session](../tests/cli/interactive/outputs.rs).
+
+## Background commands
+
+A `shell` call with `background` set starts its command and returns a
+handle such as `bg-1` at once, for servers, watchers and commands that
+wait for input. The mutating
+[`process` tool](../crates/axio-runtime/src/background/mod.rs) works
+with it by handle.
+
+- **Start.** `Runtime::start_process` sends the spec through the same
+  [process door](#process-door-and-shell-tool) as any command, so the
+  child gets its process group or job and registers with the watcher
+  before it runs, and returns a `Background` handle once the child
+  runs, or why it could not start. The child has no timeout. Its
+  standard input is a pipe. The rules judge the command line exactly as
+  for a command run to the end, including approval for the session, and
+  `timeout` with `background` is refused. At most 16 are open at once.
+- **Handles.** A session numbers its handles in one sequence across
+  its runs and branches. Its log keeps every start result, so a
+  continued session reads the highest handle any of them names, on any
+  branch, as `Branch::background` and counts on after it: a handle the
+  model saw before never names a new command, and polling it reports
+  that no command is open by that name. Only a result's first line
+  exactly as `process` writes it counts, so output a command printed is
+  never read as a handle.
+- **Output.** The capture keeps the whole output's start and end as
+  usual, and the whole output goes to the session's
+  [saved output](#saved-output) once it is cut. Beside them it keeps
+  the output since the last poll within the same caps. `poll` returns
+  that, never repeating earlier output, with whether the command runs
+  or how it ended, and can first wait up to 60 seconds for new output
+  or the end. A cut poll says how much it left out; once the command
+  has ended, the poll names the saved output's handle.
+- **Input.** `write` queues text for the child's input, at most 64 KiB
+  a call and 1 MiB waiting, and the I/O thread writes it as the child
+  reads; `end_input` closes the input after it. Input stops once the
+  child ends or is being stopped.
+- **Stop and end.** `stop` ends the command and everything it started
+  as the door ends any command, SIGTERM and SIGCONT to the group, the
+  grace, then SIGKILL, or the job terminated, and waits for that before
+  it reports. Dropping a handle stops its command too. A handle closes
+  once a poll or stop reports how its command ended. A command that
+  ends between calls is announced once, after the next result of any
+  tool, with its handle, command and exit. Stopping the turn or Esc
+  ends a poll's wait, never the command. Every background command ends
+  when the runtime shuts down, when a session closes or `axio ask`
+  exits, and through the watcher or job when Axio dies.
+- **Approval.** `poll` and `stop` are judged as `Action::OwnProcess`:
+  rules without a pattern decide them, and by default they run, since
+  the call that started the command was allowed. `write` is judged as
+  any other call and needs approval by default, since input can make a
+  command do anything; the interactive approval shows the input. A
+  `process` rule allows, asks for or denies them. It takes no pattern,
+  since none could match, so a rule such as `process:write` is refused
+  rather than restricting nothing.
+
+The [background tests](../crates/axio-runtime/tests/children/background.rs)
+check on each platform that polls return only new output, input
+reaches the command and `end_input` closes it, an exit is announced
+once, a stop, the session's end or a dropped handle leaves no process
+of the tree running, a cancelled wait returns within 100 ms and leaves
+the command running, and a cut poll leads to the saved output. A
+[watcher test](../crates/axio-runtime/tests/children/watcher.rs)
+kills a host that started a background command and checks on Unix that
+its group ends. The command tests drive a command through
+[`axio ask`](../tests/cli/background.rs) by handle, check which calls
+need a rule and that a continued session never gives a handle again.
+The [interactive tests](../tests/cli/interactive/background.rs) check
+that input waits for approval with the input shown and is never sent
+when declined, and that Esc ends a poll's wait while the command keeps
+running.
 
 ## Inline renderer
 
@@ -2207,7 +2279,8 @@ also wakes every 250 ms to notice a resize, a resume after a stop and
 the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
 lasts the whole session and starts from the log's when it resumes one,
-the shell tool and the session's [saved output](#saved-output), the
+the shell tool with its [background commands](#background-commands),
+the session's [saved output](#saved-output), the
 runtime and the session writer, the standing instructions and the conversation, runs one turn
 or compaction at a time and sends owned updates back: text as it
 streams, call rows, approvals, compactions and the turn's end.
@@ -2533,8 +2606,8 @@ one stderr line, such as `gpt-5.1 has no reasoning level xhigh, so it
 uses high, the nearest it has.` Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
-current directory with the file tools, the shell tool, `read_output`
-and Core's limit of 50 requests. A file that was cut or left out gets one stderr
+current directory with the file tools, the shell tool, `process`,
+`read_output` and Core's limit of 50 requests. A file that was cut or left out gets one stderr
 line, such as `Skipped AGENTS.md: it links outside its folder, which an
 instruction file may not.`
 
@@ -2598,9 +2671,11 @@ layer and from `--allow`, `--ask` and `--deny`, each naming a tool and
 an optional pattern, such as `edit_file`, `edit_file:src/**` or
 `"shell:cargo test *"`. Deny wins over ask and ask over allow, whatever
 their order or layer. A
-call no rule matches gets the default: reads inside the workspace and
-reads of the session's [saved output](#saved-output) run, and reads
-outside it, edits, writes and commands need approval. A headless run
+call no rule matches gets the default: reads inside the workspace,
+reads of the session's [saved output](#saved-output) and polls and
+stops of its [background commands](#background-commands) run, and
+reads outside it, edits, writes, commands and input to a background
+command need approval. A headless run
 cannot ask, so it refuses those calls.
 
 - **Paths.** A file call's path is resolved as the tools resolve it and

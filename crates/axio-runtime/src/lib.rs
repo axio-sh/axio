@@ -41,6 +41,7 @@ use hyper::{HeaderMap, Method};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+pub mod background;
 mod cancel;
 pub mod environment;
 mod error;

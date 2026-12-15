@@ -24,7 +24,7 @@ the target architecture.
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
 | TOOL-014 | Shell command execution | ✓ | 04 | Implemented |
 | TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Implemented |
-| TOOL-016 | Background and long-running processes | ✓ | 07 | Planned |
+| TOOL-016 | Background and long-running processes | ✓ | 07 | Partially implemented |
 | TOOL-017 | Notices for silent long commands |  | 13 | Planned |
 | TOOL-018 | Steering backgrounds a running command |  | 13 | Deferred |
 | TOOL-019 | Agent-driven interactive terminals |  | 13 | Planned |
@@ -596,7 +596,44 @@ the target architecture.
      exits.
   4. Closing the session leaves no background process running.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Tools](../target-architecture.md#tools)
+- **Stage.** 07 · **Status.** Partially implemented: `shell` with
+  `background` starts a command through the process door and names a
+  handle such as `bg-1`, and the `process` tool polls, writes to and
+  stops it by handle, under the shell's rules; writing input needs
+  approval by default, and a `process` rule takes no pattern. A session
+  numbers handles across its runs and branches, so a continued session
+  never names a new command by a handle it gave before. Statements 1,
+  2 and 4 hold. Statement 3 holds
+  once the model makes another call: the notice follows the next result
+  of any tool, and a command that ends after the turn's last call is
+  announced only at the next call, not before the model's next request.
+  Through the process door, background commands also end when Axio is
+  killed (Unix watcher, Windows job). Evidence:
+  `crates/axio-runtime/tests/children/background.rs`
+  `polls_return_only_new_output_and_input_reaches_the_command`,
+  `an_exit_is_announced_once_after_the_next_result`,
+  `end_input_closes_the_input_and_later_writes_are_refused`,
+  `stopping_ends_the_whole_tree_and_closes_the_handle`,
+  `closing_the_session_ends_every_background_tree`,
+  `dropping_the_handles_stops_their_commands`,
+  `cancelling_a_wait_returns_at_once_and_leaves_the_command_running`
+  and `a_cut_poll_says_so_and_the_end_names_the_saved_output`;
+  `crates/axio-runtime/tests/children/watcher.rs` (Unix)
+  `killing_the_host_ends_its_background_commands`; `tests/cli/background.rs`
+  `a_background_command_is_polled_fed_and_stopped_by_handle`,
+  `writing_input_needs_approval_but_polling_and_stopping_do_not` and
+  `a_continued_session_numbers_its_handles_after_earlier_runs`;
+  `tests/cli/interactive/background.rs` (Unix)
+  `input_for_a_background_command_waits_for_approval` and
+  `escape_ends_a_poll_wait_but_not_the_command`;
+  `crates/axio-runtime/src/session/tests/history.rs`
+  `a_resumed_branch_counts_background_handles_from_every_branch`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `process_rules_do_not_accept_patterns_they_could_never_match`;
+  `crates/axio-core/src/tests/permission.rs`
+  `own_processes_are_polled_by_default_and_rules_without_a_pattern_decide_it` ·
+  **Docs.** [Tools](../target-architecture.md#tools),
+  [Background commands](../architecture.md#background-commands)
 
 ## TOOL-017 · Notices for silent long commands
 

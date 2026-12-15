@@ -12,6 +12,7 @@ use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdi
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
+use axio_runtime::background::{self, Processes};
 use axio_runtime::files::{self, Files, Snapshot};
 use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
@@ -290,6 +291,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     };
     let outputs = store.outputs(&session);
     files.restore(&branch.seen);
+    shell.processes().follow(branch.background);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \
@@ -462,7 +464,7 @@ impl Run {
         });
         let tools = [
             Files::tools(),
-            vec![self.tools.shell.tool(), Outputs::tool()],
+            vec![self.tools.shell.tool(), Processes::tool(), Outputs::tool()],
         ]
         .concat();
         let scope = Cancel::new();
@@ -704,6 +706,16 @@ fn answer(
                 }
             }
             ran?;
+        } else if name == background::NAME {
+            // Interrupting the turn ends a wait, not the command.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = tools.shell.processes().call(call.arguments, &cancel);
+            drop(registration);
+            batch.report(index, result)?;
         } else {
             // Worked out only to word the row, as the interactive session
             // shows an applied change with its counts.
@@ -753,7 +765,7 @@ fn answer(
                 host.borrow_mut()
                     .activity(&wording::failed(&words), failure);
             }
-            batch.report(index, result)?;
+            batch.report(index, tools.shell.processes().noted(result))?;
         }
     }
     Ok(())
@@ -822,6 +834,9 @@ pub(crate) fn gate(
             )
         }
         outputs::NAME => rules.check(name, Action::SavedOutput),
+        // Input can make a command do anything, so it needs approval.
+        background::NAME if text("action") == Some("write") => rules.check(name, Action::Other),
+        background::NAME => rules.check(name, Action::OwnProcess),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)

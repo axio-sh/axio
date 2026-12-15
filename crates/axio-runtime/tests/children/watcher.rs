@@ -20,6 +20,8 @@ use crate::common::{PIDS, REAPED, Scratch, WATCHDOG, alive, helper, runtime, scr
 /// The host's private directory and the command it runs there.
 const HOST: &str = "AXIO_TEST_HOST";
 const COMMAND: &str = "AXIO_TEST_COMMAND";
+/// Set when the host starts its command in the background.
+const BACKGROUND: &str = "AXIO_TEST_BACKGROUND";
 
 /// A host running one command, leading a process group as Axio does in a
 /// terminal. Dropping it kills the host, any watcher, and the command's
@@ -35,6 +37,16 @@ struct Host {
 
 impl Host {
     fn start(scratch: &Scratch, command: &str) -> Host {
+        Host::launch(scratch, command, false)
+    }
+
+    /// A host that starts its command in the background and keeps the
+    /// handle.
+    fn background(scratch: &Scratch, command: &str) -> Host {
+        Host::launch(scratch, command, true)
+    }
+
+    fn launch(scratch: &Scratch, command: &str, background: bool) -> Host {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let token = format!(
             "axio-test-host-{}-{}",
@@ -45,6 +57,7 @@ impl Host {
             .args(["--exact", "watcher::host", &token, "--ignored", "--quiet"])
             .env(HOST, scratch.path())
             .env(COMMAND, command)
+            .env(BACKGROUND, if background { "1" } else { "" })
             .envs([scratch.env()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -206,6 +219,16 @@ fn killing_the_host_ends_the_commands_it_started() {
 }
 
 #[test]
+fn killing_the_host_ends_its_background_commands() {
+    let scratch = Scratch::new();
+    let mut host = Host::background(&scratch, &tree());
+    host.track(scratch.sleepers(1)[0]);
+    host.kill();
+    host.group_ends_within(REAPED);
+    host.assert_alone();
+}
+
+#[test]
 fn a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace() {
     let scratch = Scratch::new();
     let mut host = Host::start(&scratch, &format!("trap '' TERM; {}", tree()));
@@ -289,10 +312,16 @@ fn host() {
     let command = std::env::var(COMMAND).unwrap();
     let pids = std::env::var_os(PIDS).unwrap();
     let runtime = runtime();
+    let background = std::env::var_os(BACKGROUND).is_some_and(|value| value == "1");
     thread::scope(|scope| {
         scope.spawn(|| {
             let spec = script(&dir, &command, "").env(PIDS, &pids);
-            runtime.run_process(spec, &Cancel::new()).unwrap();
+            if background {
+                let handle = runtime.start_process(spec, None).unwrap();
+                handle.wait(WATCHDOG * 3, false, &Cancel::new());
+            } else {
+                runtime.run_process(spec, &Cancel::new()).unwrap();
+            }
             fs::write(dir.join("returned"), "").unwrap();
         });
         // A test that died without ending the host leaves it this long.
