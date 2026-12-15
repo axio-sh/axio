@@ -449,6 +449,8 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/environment.rs"]
+mod environment;
 #[path = "interactive/find.rs"]
 mod find;
 #[path = "interactive/permissions.rs"]

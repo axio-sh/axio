@@ -86,6 +86,14 @@ names, such as `AXIO_DIR`, may change before the first release.
 - `/compact` replaces older turns with a structured summary, while the
   session log keeps everything
   ([#36](https://github.com/axio-sh/axio/pull/36)).
+- Each request tells the model where it is working: the folder,
+  operating system, shell, date, model, what runs without approval, and
+  the Git branch or commit, read from `HEAD` without running Git. In a
+  project whose settings you trust, Git also summarises the working
+  tree, with its configured hooks and filters switched off, as the trust
+  question now says. The section is recorded when the session starts
+  and sent unchanged after resume
+  ([#66](https://github.com/axio-sh/axio/pull/66)).
 - Settings files set the model, approval rules and instruction size
   limits: `user-settings.json` beside the personal instruction file,
   then a project's `.axio/project-settings.json` and

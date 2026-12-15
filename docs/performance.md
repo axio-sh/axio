@@ -174,6 +174,7 @@ guards only the offline core. Values are starting / stretch.
 | Re-encoding long histories for each request | Stored messages keep their encoded bytes, and requests are assembled from them |
 | Large tool output | Bounded buffers, head and tail truncation, stored overflow with a handle |
 | Shell start-up cost | Capture the login environment once per session and reuse it |
+| Environment context at session start | Gathered once per session and recorded. The branch comes from reading `HEAD`, so a project that is not trusted starts no process. Git reads the working tree only in a trusted project, as two processes under a 500 ms cap |
 | Tool servers and their schemas | Start on first use, defer schemas behind search, cap schema bytes |
 | Idle wakeups | Event-driven loops; animation stops when nothing changes or the terminal loses focus |
 | TLS and name lookup on every request | One keep-alive pool per session; connect while the user types |

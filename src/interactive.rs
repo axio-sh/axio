@@ -134,6 +134,8 @@ struct Start {
     places: Places,
     /// The working directory, canonical.
     workspace: PathBuf,
+    /// Whether its project is trusted, so Git may read its working tree.
+    trusted: bool,
 }
 
 /// The session log the worker will record into.
@@ -141,12 +143,14 @@ enum Log {
     /// Create one at the first prompt, with this id if one was chosen.
     New(Option<String>),
     /// Continue an opened session, whose log is in `store`, with what its
-    /// replies used and cost so far.
+    /// replies used and cost so far and the environment section it
+    /// recorded.
     Continue {
         store: Store,
         writer: Box<Writer>,
         branch: Box<Branch>,
         spent: Box<Totals>,
+        environment: Option<String>,
     },
 }
 
@@ -260,6 +264,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         choice,
         places,
         workspace,
+        trusted: loaded.trusted(),
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
@@ -395,6 +400,7 @@ fn setup(
                         writer: Box::new(writer),
                         branch: Box::new(opened.branch),
                         spent: Box::new(opened.spent),
+                        environment: opened.environment,
                     }
                 })
             }
@@ -818,6 +824,11 @@ impl Session {
                 rows.push((format!("  {} = {}", entry.key, entry.value), Shade::Context));
             }
         }
+        // Short enough to show whole in an 80-column terminal.
+        rows.push((
+            "Trusting also lets Axio run Git here, with fsmonitor and filters off.".into(),
+            Shade::Note,
+        ));
         rows.push((
             "A project can choose the model, and with it the provider and API key, and add \
              ask and deny rules. The answer is kept for this folder until what its settings \
@@ -886,6 +897,7 @@ impl Session {
                 Notice::Info,
                 &format!("Trusted this folder. Applying {}.", files.join(" and ")),
             );
+            self.start.trusted = true;
             self.apply(&loaded.settings(true));
         } else if let (Ok(()), Some(trust)) = (saved, &loaded.trust) {
             self.transcript.notice(
@@ -1227,6 +1239,7 @@ impl Session {
             branch,
             writer,
             spent,
+            environment,
         } = opened;
         // A log the listing could read may since be in use or read-only.
         let writer = match writer {
@@ -1246,6 +1259,7 @@ impl Session {
             writer: Box::new(writer),
             branch: Box::new(branch),
             spent: Box::new(spent),
+            environment,
         };
         let next = Box::new(model(
             &self.start,
@@ -1288,21 +1302,37 @@ impl Session {
             ..
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let (store, mut session, branch, spent) = match log {
+        let runtime = Runtime::start(Config::default())
+            .map_err(|_| "Could not start the I/O thread.".to_owned())?;
+        let shell = Shell::new(files.root(), environment);
+        let (store, mut session, branch, spent, environment) = match log {
             Log::Continue {
                 store,
                 writer,
                 branch,
                 spent,
-            } => (store, *writer, *branch, *spent),
+                environment,
+            } => (store, *writer, *branch, *spent, environment),
             Log::New(id) => {
-                let created = match id {
-                    Some(id) => store.create_named(&id, &workspace),
-                    None => store.create(&workspace),
-                };
-                let writer =
-                    created.map_err(|error| format!("Could not start a session: {error}."))?;
-                (store, writer, Branch::default(), Totals::default())
+                // Gathered once, as the session starts, and recorded with it.
+                let environment = context::environment(
+                    files.root(),
+                    self.start.trusted,
+                    false,
+                    &runtime,
+                    &provider,
+                    shell.interpreter(),
+                );
+                let writer = store
+                    .create_with_environment(id.as_deref(), &workspace, &environment)
+                    .map_err(|error| format!("Could not start a session: {error}."))?;
+                (
+                    store,
+                    writer,
+                    Branch::default(),
+                    Totals::default(),
+                    Some(environment),
+                )
             }
         };
         files.restore(&branch.seen);
@@ -1315,8 +1345,6 @@ impl Session {
         }
         let provider = provider.session(session.id());
         self.reasoning = Some(View::of(&provider));
-        let runtime = Runtime::start(Config::default())
-            .map_err(|_| "Could not start the I/O thread.".to_owned())?;
         let (jobs, receiver) = mpsc::channel();
         let worker = Worker {
             provider,
@@ -1327,13 +1355,13 @@ impl Session {
             tools: Tools {
                 rules,
                 approved: Arc::clone(&self.approved),
-                shell: Shell::new(files.root(), environment),
+                shell,
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),
                 next: 0,
             },
-            instructions: context::instructions(&found),
+            instructions: context::instructions(&found, environment.as_deref()),
             spent,
             threshold_setting,
             context: None,
