@@ -193,6 +193,9 @@ pub struct Stream<'a> {
     /// so a plain turn holds nothing once an item completes.
     done: Option<Vec<(ItemId, Item)>>,
     next: u32,
+    /// The first id of the reply in progress: ids from here to `next`
+    /// belong to it.
+    first: u32,
     message: Option<ItemId>,
 }
 
@@ -209,6 +212,7 @@ impl<'a> Stream<'a> {
             open: Vec::new(),
             done: keep.then(Vec::new),
             next,
+            first: next,
             message: None,
         }
     }
@@ -300,6 +304,26 @@ impl<'a> Stream<'a> {
             }
         };
         self.delta(id, text)
+    }
+
+    /// Abandons the reply in progress, so the provider can send its
+    /// request again: every item it started, open or completed, is
+    /// dropped, and the sink gets one [`Event::ReplyDiscarded`] naming
+    /// them. Nothing is reported when it started none. Only a reply that
+    /// has not ended can be discarded; tools run after it ends.
+    pub fn discard(&mut self) -> Result<(), Stop> {
+        self.state.check()?;
+        let ids: Vec<ItemId> = (self.first..self.next).map(ItemId).collect();
+        self.first = self.next;
+        self.open.clear();
+        if let Some(done) = &mut self.done {
+            done.clear();
+        }
+        self.message = None;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.offer(Event::ReplyDiscarded { ids: &ids })
     }
 
     /// Waits for a deadline or a terminal result. None sets no deadline.

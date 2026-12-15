@@ -85,7 +85,9 @@ pub struct Deadlines {
     /// From the established connection to the complete response head.
     pub response: Duration,
     /// Between body frames. Time spent waiting for the caller to read is
-    /// not counted.
+    /// not counted. A model that thinks without streaming its thinking,
+    /// as Anthropic's models do by default, sends nothing for as long as
+    /// it thinks, so this allows a long pause.
     pub idle: Duration,
 }
 
@@ -94,7 +96,7 @@ impl Default for Deadlines {
         Self {
             connect: Duration::from_secs(10),
             response: Duration::from_secs(30),
-            idle: Duration::from_secs(30),
+            idle: Duration::from_secs(120),
         }
     }
 }

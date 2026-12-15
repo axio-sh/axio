@@ -845,6 +845,9 @@ class Watched:
     estimated: int = 0
     # The command of each shell call, by its call id.
     commands: dict = field(default_factory=dict)
+    # The call id of each completed tool call, by its item id, so a call in
+    # a reply that broke off and was discarded is not counted.
+    called: dict = field(default_factory=dict)
     errors: collections.deque = field(default_factory=lambda: collections.deque(maxlen=20))
     # Every line Axio wrote to stdout, kept for a run that does not pass.
     transcript: list = field(default_factory=list)
@@ -967,10 +970,19 @@ def watch(process, plan, allowance, carried=0, tests=None):
                     seen.estimated += picodollars(cost["usd"])
                 spend(reply_tokens(usage, request) if plan.tokens
                       else reply_cost(cost, request))
-            elif kind == "step.retrying" and billed(event):
-                # A turn's request or a compaction's summary request alike.
-                seen.retried += 1
-                spend(request)
+            elif kind == "step.retrying":
+                # The items of a reply that broke off are void: a call
+                # among them never ran.
+                discarded = event.get("discarded")
+                for item_id in discarded if isinstance(discarded, list) else []:
+                    if not isinstance(item_id, int) or item_id not in seen.called:
+                        continue
+                    seen.calls -= 1
+                    seen.commands.pop(seen.called.pop(item_id), None)
+                if billed(event):
+                    # A turn's request or a compaction's summary request alike.
+                    seen.retried += 1
+                    spend(request)
             elif kind == "compaction.started":
                 seen.compacting = True
             elif kind == "compaction.completed":
@@ -986,6 +998,7 @@ def watch(process, plan, allowance, carried=0, tests=None):
                     halt("limit")
             elif kind == "item.completed" and item.get("type") == "tool_call":
                 seen.calls += 1
+                seen.called[event.get("id")] = item.get("call_id")
                 if item.get("name") == "shell":
                     seen.commands[item.get("call_id")] = command_of(item.get("arguments"))
             elif kind == "item.started" and tests and item.get("type") == "tool_result" \

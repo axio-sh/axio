@@ -2,7 +2,12 @@
 //!
 //! A rate limit, an overload, a server or gateway error, a request timeout
 //! or a lost connection before any of the reply reached Core is transient:
-//! the same request may succeed a little later. [`Policy::plan`] decides from the failure,
+//! the same request may succeed a little later. So may a reply that broke
+//! off part-way: its body ended early, its connection failed or fell
+//! silent while it was read, or its stream reported an overload or a
+//! server error. No tool has run then, since tools run only once a reply
+//! is complete, so [`Policy::restart`] plans sending it again once Core
+//! has discarded what it streamed. [`Policy::plan`] decides from the failure,
 //! the server's hint, the attempts made and the time already waited
 //! whether to wait and send it again, and for how long. It is pure: the
 //! caller supplies the jitter and the hint, read against its own clock,
@@ -37,17 +42,22 @@ pub struct Policy {
     pub hint: Duration,
     /// The most all the waits for one request add up to.
     pub window: Duration,
+    /// The most times one request is sent again after its reply broke off
+    /// part-way, within `attempts`.
+    pub restarts: u32,
 }
 
 impl Policy {
     /// Four attempts, backoff from 2 s up to 30 s, hints of up to 60 s and
-    /// two minutes of waiting in all.
+    /// two minutes of waiting in all, of which at most two follow a reply
+    /// that broke off.
     pub const DEFAULT: Policy = Policy {
         attempts: 4,
         first: Duration::from_secs(2),
         most: Duration::from_secs(30),
         hint: Duration::from_secs(60),
         window: Duration::from_secs(120),
+        restarts: 2,
     };
 
     /// The plan after attempt `made` failed with `failure`: wait and send
@@ -70,18 +80,7 @@ impl Policy {
         let delay = match hint {
             Some(hint) if hint > self.hint => return None,
             Some(hint) => hint,
-            None => {
-                let doubled = self
-                    .first
-                    .saturating_mul(1 << made.saturating_sub(1).min(31))
-                    .min(self.most);
-                let share = if jitter.is_nan() {
-                    0.0
-                } else {
-                    jitter.clamp(0.0, 1.0)
-                };
-                doubled.mul_f64(share)
-            }
+            None => self.backoff(made, jitter),
         };
         if waited.saturating_add(delay) > self.window {
             return None;
@@ -90,10 +89,58 @@ impl Policy {
             reason,
             status,
             sent,
+            broken: false,
             attempt: made + 1,
             attempts: self.attempts,
             delay,
         })
+    }
+
+    /// The plan after attempt `made` failed with `failure` once its reply
+    /// may have begun, when `restarted` earlier replies to the request
+    /// broke off: wait with the same backoff as [`Policy::plan`], discard
+    /// what the reply streamed and send the request again, or `None` to
+    /// give up. The attempts and the window bound it as they bound every
+    /// retry.
+    pub fn restart(
+        &self,
+        failure: Failure,
+        made: u32,
+        restarted: u32,
+        waited: Duration,
+        jitter: f64,
+    ) -> Option<Retry> {
+        let reason = broken(failure)?;
+        if restarted >= self.restarts || made >= self.attempts {
+            return None;
+        }
+        let delay = self.backoff(made, jitter);
+        if waited.saturating_add(delay) > self.window {
+            return None;
+        }
+        Some(Retry {
+            reason,
+            status: Some(200),
+            sent: true,
+            broken: true,
+            attempt: made + 1,
+            attempts: self.attempts,
+            delay,
+        })
+    }
+
+    /// Exponential backoff with full jitter after attempt `made`.
+    fn backoff(&self, made: u32, jitter: f64) -> Duration {
+        let doubled = self
+            .first
+            .saturating_mul(1 << made.saturating_sub(1).min(31))
+            .min(self.most);
+        let share = if jitter.is_nan() {
+            0.0
+        } else {
+            jitter.clamp(0.0, 1.0)
+        };
+        doubled.mul_f64(share)
     }
 }
 
@@ -108,15 +155,17 @@ impl Default for Policy {
 pub enum Reason {
     /// Status 429, or a rate limit the stream reported before any output.
     RateLimit,
-    /// Status 503 or 529, or an overload the stream reported before any
-    /// output.
+    /// Status 503 or 529, or an overload the stream reported.
     Overloaded,
     /// Status 500, 502 or 504, from the provider or a gateway in front of
-    /// it, unless the error blames the request.
+    /// it, unless the error blames the request, or a server error the
+    /// stream reported.
     Server,
-    /// The connection failed or timed out before a response head, or the
-    /// server answered 408.
+    /// The connection failed or timed out before a response head or while
+    /// the reply was read, or the server answered 408.
     Network,
+    /// The reply's body ended before the reply was complete.
+    Truncated,
     /// The provider refused the request as too long for the model before
     /// any of the reply, and the host compacted the conversation. The
     /// policy never plans this; the host sends the request once more.
@@ -134,6 +183,9 @@ pub struct Retry {
     /// Only a connection that failed before the request was written was
     /// certainly not sent.
     pub sent: bool,
+    /// Whether the failed attempt's reply broke off once it may have
+    /// begun, so Core discarded what it streamed.
+    pub broken: bool,
     /// The attempt that comes next, from 2, and the most there can be.
     pub attempt: u32,
     pub attempts: u32,
@@ -172,6 +224,29 @@ fn transient(failure: Failure) -> Option<(Reason, Option<u16>, bool)> {
             phase:
                 Some(phase @ (Phase::Lookup | Phase::Connect | Phase::Handshake | Phase::Request)),
         } => Some((Reason::Network, None, phase == Phase::Request)),
+        _ => None,
+    }
+}
+
+/// Why a reply that may have begun broke off, if it did in a way that
+/// sending the request again may mend: the body ended early, the
+/// connection failed or fell silent while the reply was read, or the
+/// stream reported an overload or a server error. Cancellation, refusals,
+/// protocol breaks, limits, an overflow and every error status are not
+/// among them.
+fn broken(failure: Failure) -> Option<Reason> {
+    match failure {
+        Failure::Truncated => Some(Reason::Truncated),
+        Failure::Transport {
+            kind: Kind::Network | Kind::Timeout,
+            phase: Some(Phase::Body),
+        } => Some(Reason::Network),
+        Failure::Broken {
+            class: Class::Overloaded,
+        } => Some(Reason::Overloaded),
+        Failure::Broken {
+            class: Class::Server,
+        } => Some(Reason::Server),
         _ => None,
     }
 }
@@ -249,9 +324,10 @@ fn jitter() -> f64 {
 }
 
 /// Runs `attempt` until it succeeds, fails for good or the policy gives
-/// up, telling `notice` before each wait. The wait is on the turn's stop
-/// token, so stopping the turn ends it at once. `made` ends as the number
-/// of attempts.
+/// up, telling `notice` before each wait. A reply that broke off is
+/// discarded from `stream` before the notice, so hosts drop what it showed
+/// first. The wait is on the turn's stop token, so stopping the turn ends
+/// it at once. `made` ends as the number of attempts.
 pub(super) fn retried(
     policy: &Policy,
     made: &mut u32,
@@ -259,7 +335,7 @@ pub(super) fn retried(
     notice: &mut dyn FnMut(&Retry),
     mut attempt: impl FnMut(&mut Stream<'_>) -> Result<(), Outcome>,
 ) -> Result<(), Outcome> {
-    let mut waited = Duration::ZERO;
+    let (mut waited, mut restarted) = (Duration::ZERO, 0);
     *made = 0;
     loop {
         *made += 1;
@@ -268,8 +344,17 @@ pub(super) fn retried(
             Err(Outcome::Refused(failure, hint)) => (failure, hint),
             other => return other,
         };
-        let Some(retry) = policy.plan(failure, hint, *made, waited, jitter()) else {
-            return Err(Outcome::Failed(failure));
+        let retry = match policy.plan(failure, hint, *made, waited, jitter()) {
+            Some(retry) => retry,
+            None => {
+                let Some(retry) = policy.restart(failure, *made, restarted, waited, jitter())
+                else {
+                    return Err(Outcome::Failed(failure));
+                };
+                restarted += 1;
+                stream.discard().map_err(Outcome::Stopped)?;
+                retry
+            }
         };
         notice(&retry);
         stream

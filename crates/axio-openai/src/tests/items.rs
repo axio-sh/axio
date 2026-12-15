@@ -175,7 +175,7 @@ fn tool_call_arguments_survive_every_split() {
 #[test]
 fn reports_stream_errors_and_incomplete_replies_after_their_prefix() {
     let (result, items) = decoded([ERROR]);
-    assert_eq!(result, Err(Error::Failed));
+    assert_eq!(result, Err(Error::Broken(Busy::Server)));
     assert_eq!(items, [message("Partial ")]);
     let (result, items) = decoded([INCOMPLETE]);
     assert_eq!(result, Err(Error::Incomplete));

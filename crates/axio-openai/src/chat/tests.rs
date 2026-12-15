@@ -245,7 +245,11 @@ fn reports_failures_after_what_they_follow() {
     let hello = || delta(json!({"role": "assistant", "content": "Hello"}));
     let cut = std::str::from_utf8(TEXT).unwrap().find("🌱").unwrap();
     let cases: Vec<(Vec<u8>, Error, Vec<Item>)> = vec![
-        (ERROR.to_vec(), Error::Failed, vec![message("Hel")]),
+        (
+            ERROR.to_vec(),
+            Error::Broken(Busy::Server),
+            vec![message("Hel")],
+        ),
         (LENGTH.to_vec(), Error::Incomplete, vec![message("Hello")]),
         (
             frames(&[hello(), finish("content_filter"), done()]),
@@ -751,15 +755,44 @@ fn a_rate_limit_or_overload_before_any_delta_is_busy() {
             "{body}"
         );
     }
-    // Another error is a failure, and so is any once a delta has arrived.
-    let server = frames(&[error(json!({"message":"synthetic", "type":"server_error"}))]);
-    assert_eq!(decoded([&server[..]]).0, Err(Error::Failed));
-    let late = frames(&[
-        delta(json!({"role": "assistant", "content": "Hel"})),
-        error(json!({"message":"synthetic", "code":"rate_limit_exceeded"})),
-    ]);
-    assert_eq!(
-        decoded([&late[..]]),
-        (Err(Error::Failed), vec![message("Hel")])
-    );
+    // A server error breaks the reply off wherever it comes, and so does
+    // an overload once a delta has arrived. A rate limit then, or any
+    // other error, is a failure.
+    for body in [
+        json!({"message":"synthetic", "type":"server_error"}),
+        json!({"message":"synthetic", "code":502}),
+    ] {
+        let server = frames(&[error(body.clone())]);
+        assert_eq!(
+            decoded([&server[..]]).0,
+            Err(Error::Broken(Busy::Server)),
+            "{body}"
+        );
+    }
+    let hel = || delta(json!({"role": "assistant", "content": "Hel"}));
+    for (body, expected) in [
+        (
+            json!({"message":"synthetic", "type":"overloaded_error"}),
+            Error::Broken(Busy::Overloaded),
+        ),
+        (
+            json!({"message":"synthetic", "code":"rate_limit_exceeded"}),
+            Error::Failed,
+        ),
+        (
+            json!({"message":"synthetic", "type":"invalid_request_error"}),
+            Error::Failed,
+        ),
+    ] {
+        let late = frames(&[hel(), error(body.clone())]);
+        assert_eq!(
+            decoded([&late[..]]),
+            (Err(expected), vec![message("Hel")]),
+            "{body}"
+        );
+    }
+    let other = frames(&[error(
+        json!({"message":"synthetic", "type":"invalid_request_error"}),
+    )]);
+    assert_eq!(decoded([&other[..]]).0, Err(Error::Failed));
 }

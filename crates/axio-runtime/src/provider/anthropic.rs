@@ -304,6 +304,18 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Busy(Busy::Overloaded) => Failure::Busy {
             class: Class::Overloaded,
         },
+        Wire::Busy(Busy::Server) => Failure::Busy {
+            class: Class::Server,
+        },
+        Wire::Broken(Busy::Overloaded) => Failure::Broken {
+            class: Class::Overloaded,
+        },
+        Wire::Broken(Busy::RateLimit) => Failure::Broken {
+            class: Class::RateLimit,
+        },
+        Wire::Broken(Busy::Server) => Failure::Broken {
+            class: Class::Server,
+        },
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,

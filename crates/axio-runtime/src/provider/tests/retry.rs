@@ -238,6 +238,7 @@ fn retry(reason: Reason, status: Option<u16>, attempt: u32, delay: Duration) -> 
         reason,
         status,
         sent: true,
+        broken: false,
         attempt,
         attempts: 4,
         delay,
@@ -391,22 +392,6 @@ fn rejections_quotas_and_keys_are_never_sent_again() {
             assert_eq!(subject.attempts(), 1, "{wire:?}");
         }
         requests(server, count);
-        released(runtime);
-    }
-}
-
-#[test]
-fn a_failure_after_the_reply_began_is_never_sent_again() {
-    for wire in WIRES {
-        let server = Server::start(vec![wire.error_after_output()]);
-        let runtime = Runtime::start(Config::default()).unwrap();
-        let mut subject = wire.provider(&server.url(), QUICK);
-        let (ended, retries, text) = run(&runtime, &mut subject);
-        assert_eq!(ended.outcome, Err(Stop::Provider), "{wire:?}");
-        assert_eq!(subject.failure(), Some(Failure::Failed), "{wire:?}");
-        assert!(!text.is_empty(), "{wire:?}: the reply had begun");
-        assert_eq!(retries, [], "{wire:?}");
-        requests(server, 1);
         released(runtime);
     }
 }
@@ -691,6 +676,206 @@ fn an_overflow_reported_after_output_began_is_a_failure() {
         assert!(!text.is_empty(), "{wire:?}");
         assert_eq!(retries, [], "{wire:?}");
         requests(server, 1);
+        released(runtime);
+    }
+}
+
+impl Wire {
+    /// The start of a reply with some text, ending before its terminal
+    /// event: the error fixture without its error.
+    fn partial(self) -> Vec<u8> {
+        let (stream, end) = match self {
+            Wire::Responses => (ERROR, "event: error"),
+            Wire::Messages => (MESSAGES_ERROR, "event: error"),
+            Wire::Chat => (CHAT_ERROR, "data: {\"error\""),
+        };
+        let stream = std::str::from_utf8(stream).unwrap();
+        stream.as_bytes()[..stream.find(end).unwrap()].to_vec()
+    }
+
+    /// A reply whose body ends after some text, before it completes.
+    fn cut(self) -> Reply {
+        Reply::stream(&self.partial())
+    }
+
+    /// A reply that sends some text and then nothing more.
+    fn stalled(self) -> Reply {
+        let partial = self.partial();
+        let sent = partial.len();
+        Reply::stream(&partial).stall_after(sent)
+    }
+
+    /// The error fixture with an error the provider documents as not
+    /// transient.
+    fn failure_after_output(self) -> Reply {
+        let stream = String::from_utf8(self.error_after_output_bytes().to_vec()).unwrap();
+        let stream = match self {
+            Wire::Messages => stream.replace("overloaded_error", "invalid_request_error"),
+            Wire::Responses => stream.replace("server_error", "invalid_prompt"),
+            Wire::Chat => stream.replace("server_error", "invalid_request_error"),
+        };
+        Reply::stream(stream.as_bytes())
+    }
+
+    fn error_after_output_bytes(self) -> &'static [u8] {
+        match self {
+            Wire::Responses => ERROR,
+            Wire::Messages => MESSAGES_ERROR,
+            Wire::Chat => CHAT_ERROR,
+        }
+    }
+}
+
+/// The text of each message among a turn's items.
+fn messages(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Message { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_reply_that_breaks_off_is_discarded_and_sent_again() {
+    for wire in WIRES {
+        let server = Server::start(vec![wire.cut(), wire.text()]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, text) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Ok(()), "{wire:?} {:?}", subject.failure());
+        assert!(text.contains("Hel"), "{wire:?}: the first reply began");
+        // Only the good reply is in the transcript the next request sends.
+        let said = messages(&ended.items);
+        assert_eq!(said.len(), 1, "{wire:?} {said:?}");
+        assert!(said[0].starts_with("Hello, world."), "{wire:?} {said:?}");
+        assert_eq!(ended.items.len(), 1, "{wire:?} {:?}", ended.items);
+        let shown: Vec<_> = retries
+            .iter()
+            .map(|retry| (retry.status, retry.sent, retry.attempt))
+            .collect();
+        assert_eq!(shown, [(Some(200), true, 2)], "{wire:?}");
+        assert_eq!(subject.attempts(), 2, "{wire:?}");
+        let [first, second] = requests(server, 2).try_into().unwrap();
+        assert_eq!(first, second, "{wire:?}: the same request is sent again");
+        released(runtime);
+    }
+}
+
+#[test]
+fn a_transient_error_reported_after_output_began_is_sent_again() {
+    for wire in WIRES {
+        let server = Server::start(vec![wire.error_after_output(), wire.text()]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, _) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Ok(()), "{wire:?} {:?}", subject.failure());
+        assert_eq!(messages(&ended.items).len(), 1, "{wire:?}");
+        assert_eq!(retries.len(), 1, "{wire:?}");
+        requests(server, 2);
+        released(runtime);
+    }
+}
+
+#[test]
+fn a_body_that_stalls_past_the_idle_deadline_is_sent_again() {
+    let short = crate::Deadlines {
+        connect: Duration::from_secs(5),
+        response: Duration::from_secs(5),
+        idle: Duration::from_millis(200),
+    };
+    for wire in WIRES {
+        let server = Server::start(vec![wire.stalled(), wire.text()]);
+        let runtime = Runtime::start(Config::default().deadlines(short)).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, _) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Ok(()), "{wire:?} {:?}", subject.failure());
+        assert_eq!(messages(&ended.items).len(), 1, "{wire:?}");
+        let shown: Vec<_> = retries
+            .iter()
+            .map(|retry| (retry.reason, retry.status))
+            .collect();
+        assert_eq!(shown, [(Reason::Network, Some(200))], "{wire:?}");
+        requests(server, 2);
+        released(runtime);
+    }
+}
+
+#[test]
+fn three_breaks_in_a_row_end_the_turn_with_the_last_reply() {
+    for wire in WIRES {
+        let server = Server::start(vec![wire.cut(), wire.cut(), wire.cut()]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, _) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Err(Stop::Provider), "{wire:?}");
+        assert_eq!(subject.failure(), Some(Failure::Truncated), "{wire:?}");
+        assert_eq!(subject.attempts(), 3, "{wire:?}");
+        let attempts: Vec<_> = retries.iter().map(|retry| retry.attempt).collect();
+        assert_eq!(attempts, [2, 3], "{wire:?}");
+        // As before, the turn keeps what the last reply streamed.
+        assert_eq!(messages(&ended.items).len(), 1, "{wire:?}");
+        requests(server, 3);
+        released(runtime);
+    }
+}
+
+#[test]
+fn stopping_the_turn_while_a_reply_streams_is_not_sent_again() {
+    for wire in WIRES {
+        let server = Server::start(vec![wire.stalled()]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (turn, cancel) = turn();
+        let mut retries = Vec::new();
+        let ended = turn.run_steps(
+            "Say hello.",
+            &[],
+            4,
+            |request, stream| {
+                subject.step(&runtime, request, stream, &mut |retry| {
+                    retries.push(*retry);
+                })
+            },
+            |_| unreachable!("no tools"),
+            |event| {
+                if let Turned::ItemDelta { .. } = event {
+                    cancel.request();
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(ended.outcome, Err(Stop::Cancelled), "{wire:?}");
+        assert_eq!(retries, [], "{wire:?}");
+        assert_eq!(subject.failure(), None, "{wire:?}");
+        requests(server, 1);
+        released(runtime);
+    }
+}
+
+#[test]
+fn a_failure_after_output_that_is_not_transient_is_never_sent_again() {
+    for wire in WIRES {
+        // A documented error that is not transient, and a broken frame.
+        let broken = [wire.partial(), b"data: {not json\n\n".to_vec()].concat();
+        let cases = [
+            (wire.failure_after_output(), Failure::Failed),
+            (Reply::stream(&broken), Failure::Protocol),
+        ];
+        let count = cases.len();
+        let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
+        let server = Server::start(replies);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        for failure in expected {
+            let (ended, retries, text) = run(&runtime, &mut subject);
+            assert_eq!(ended.outcome, Err(Stop::Provider), "{wire:?}");
+            assert_eq!(subject.failure(), Some(failure), "{wire:?}");
+            assert!(!text.is_empty(), "{wire:?}: the reply had begun");
+            assert_eq!(retries, [], "{wire:?}");
+        }
+        requests(server, count);
         released(runtime);
     }
 }

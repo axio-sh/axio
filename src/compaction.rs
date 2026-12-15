@@ -404,6 +404,7 @@ impl<'t> Automatic<'t> {
             reason: Reason::ContextLength,
             status: Some(status),
             sent: true,
+            broken: false,
             attempt: 2,
             attempts: 2,
             delay: Duration::ZERO,

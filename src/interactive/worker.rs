@@ -127,6 +127,11 @@ pub(super) enum Update {
     Text(String),
     /// The assistant message ended.
     TextEnd,
+    /// A request's reply begins.
+    Step,
+    /// The reply in progress broke off and is sent again: none of it is
+    /// part of the answer.
+    Discarded,
     /// The provider sends its request again after a wait.
     Retrying(Retrying),
     /// A command started; Esc stops it.
@@ -947,9 +952,12 @@ fn retrying(out: &Sender<Message>, name: &str, retry: &Retry) {
     let _ = out.send(Message::Worker(update));
 }
 
-/// Passes assistant text on as it streams.
+/// Passes assistant text on as it streams, with where each reply starts
+/// and whether it was discarded.
 fn show(out: &Sender<Message>, event: Event<'_>) {
     let update = match event {
+        Event::StepStarted { .. } => Update::Step,
+        Event::ReplyDiscarded { .. } => Update::Discarded,
         Event::ItemDelta {
             kind: Kind::Message,
             delta,

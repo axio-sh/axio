@@ -738,3 +738,50 @@ fn every_request_of_a_later_turn_carries_the_earlier_turns() {
     // The turn's own items exclude the earlier turns.
     assert_eq!(ended.items.len(), 3);
 }
+
+#[test]
+fn a_discarded_reply_leaves_nothing_and_its_ids_are_not_reused() {
+    let (turn, _) = turn();
+    let mut events = Vec::new();
+    let mut attempts = 0;
+    let ended = turn.run_steps(
+        "sample",
+        &[read_tool()],
+        4,
+        |request, stream: &mut Stream<'_>| {
+            assert!(request.items.is_empty(), "the discarded reply is not sent");
+            attempts += 1;
+            // A completed item and an open one, then the reply breaks off.
+            let thought = stream.start(Item::reasoning())?;
+            stream.delta(thought, "partial thought")?;
+            stream.complete(thought)?;
+            stream.text("Partial")?;
+            stream.discard()?;
+            // Nothing started, so nothing more to report.
+            stream.discard()?;
+            stream.text("Whole answer.")
+        },
+        |_| unreachable!("no calls"),
+        |event| {
+            events.push(describe(event));
+            Ok(())
+        },
+    );
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        ended.items,
+        [Item::Message {
+            text: "Whole answer.".into()
+        }]
+    );
+    let discarded: Vec<&String> = events
+        .iter()
+        .filter(|event| event.starts_with("discarded"))
+        .collect();
+    assert_eq!(discarded, ["discarded [1, 2]"]);
+    assert!(
+        events.iter().any(|event| event.starts_with("3 started")),
+        "{events:?}"
+    );
+}

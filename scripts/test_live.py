@@ -683,6 +683,22 @@ class Check(Folder):
         self.assertIn("passed in 1 replies, counting 2 retried requests at their worst case. "
                       "Counted $0.0290.", out)
 
+    def test_a_reply_that_broke_off_counts_its_attempt_and_none_of_its_calls(self):
+        # The abandoned reply completed a call before it broke off; Axio
+        # discarded it, so it never ran and the count leaves it out.
+        broken = retrying(200, True)
+        broken["line"].update(reason="ended_early", broken=True, discarded=[1, 2])
+        steps = [STARTED, calling("call_read", "read_file")[0], broken,
+                 *calling("call_read", "read_file"), usage(1, 0.001), {"edit": True},
+                 usage(2, 0.001), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "1",
+                                    steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["replies"], run["tool_calls"]), (2, 1))
+        # The broken attempt at $0.014, and the two replies.
+        self.assertEqual(run["cost_usd"], Decimal("0.016"))
+
     def test_a_request_sent_again_after_an_overflow_counts_its_summary_and_not_the_refusal(self):
         # Refused as too long with status 400, the request was not billed;
         # the summary request that compacted before it is sent again was.
@@ -1418,9 +1434,10 @@ class EndToEnd(Built):
                             for item in after["input"]), after["input"])
 
     def test_a_failed_compaction_counts_at_its_worst_case_and_the_task_goes_on(self):
-        # An empty stream fails the summary request.
-        replies = [fixture("axio-openai", "read-call"), b"", fixture("axio-openai", "edit-call"),
-                   fixture("axio-openai", "answer")]
+        # A stream that breaks the protocol fails the summary request; one
+        # that only ended early would be sent again.
+        replies = [fixture("axio-openai", "read-call"), b"data: {}\n\n",
+                   fixture("axio-openai", "edit-call"), fixture("axio-openai", "answer")]
         code, out, err, requests = self.run_compacting(replies)
         self.assertEqual(code, 0, out + err)
         [run] = self.runs()

@@ -946,6 +946,56 @@ fn a_retry_wait_counts_down_and_escape_stops_the_turn() {
 }
 
 #[test]
+fn a_reply_that_breaks_off_is_marked_discarded_and_its_open_line_dropped() {
+    let workspace = Workspace::new();
+    // A reply that streams one finished line and part of another, then
+    // ends before it completes.
+    let error = std::str::from_utf8(include_bytes!(
+        "../../crates/axio-openai/tests/fixtures/error.sse"
+    ))
+    .unwrap();
+    let cut = error[..error.find("event: error").unwrap()].replace(
+        r#""delta":"Partial ""#,
+        r#""delta":"Abandoned line\nAnd unfin""#,
+    );
+    let server = Server::start(vec![Reply::stream(cut.as_bytes()), Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Say hello\r", "› Say hello");
+    session.shows("Hello, world. 雪🌱");
+    session.idle();
+    // The finished line was in scrollback already; the notice below it
+    // says it is not part of the answer, and the open line is gone.
+    shows_wrapped(
+        &mut session,
+        "the text above is discarded and the reply starts again",
+    );
+    let contents = session.contents();
+    let notice = contents.find("The reply broke off").unwrap();
+    assert!(contents[..notice].contains("Abandoned line"), "{contents}");
+    assert!(
+        contents[notice..].contains("Hello, world. 雪🌱"),
+        "{contents}"
+    );
+    assert!(!contents.contains("And unfin"), "{contents}");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    for _ in 0..2 {
+        server.request();
+        server.closed();
+    }
+    assert!(server.finish().is_empty());
+
+    let records = session_log(&workspace);
+    let items: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["kind"] == "item")
+        .map(|record| &record["body"])
+        .collect();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["text"], "Hello, world. 雪🌱");
+}
+
+#[test]
 fn setup_uses_the_alpha_launcher_in_the_terminal() {
     let workspace = Workspace::new();
     let mut session = Session::launch_as("/example/bin/axio-alpha", &workspace, None, &[], &[]);

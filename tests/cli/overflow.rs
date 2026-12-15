@@ -153,6 +153,8 @@ fn an_overflow_before_output_compacts_once_and_sends_the_request_again() {
                 "reason": "context_length",
                 "status": 400,
                 "sent": true,
+                "broken": false,
+                "discarded": [],
             }),
             "{wire:?}"
         );

@@ -170,8 +170,11 @@ pub(super) fn step_usage(step: u32, spent: &Spent) -> Value {
 /// automatic compaction's summary request, as in `step.usage`, the attempt
 /// that comes next and the most there can be, why, the failed attempt's
 /// status, or null when no response came, and whether that attempt may
-/// have been sent, and so billed.
-pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry) -> Value {
+/// have been sent, and so billed. `broken` says the failed attempt's reply
+/// broke off once it may have begun, and `discarded` lists the ids of the
+/// items it had started: they are void, and every earlier event about
+/// them is superseded.
+pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry, discarded: &[u32]) -> Value {
     json!({
         "type": "step.retrying",
         "step": step,
@@ -184,10 +187,13 @@ pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry) -> Value {
             provider::Reason::Overloaded => "overloaded",
             provider::Reason::Server => "server_error",
             provider::Reason::Network => "network",
+            provider::Reason::Truncated => "ended_early",
             provider::Reason::ContextLength => "context_length",
         },
         "status": retry.status,
         "sent": retry.sent,
+        "broken": retry.broken,
+        "discarded": discarded,
     })
 }
 

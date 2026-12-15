@@ -36,6 +36,11 @@ pub enum Error {
     Incomplete,
     /// The body ended before the terminal event.
     EarlyEof,
+    /// The stream reported an overload or a server error, which the
+    /// provider documents as transient, once the reply may have begun.
+    /// What reached Core is incomplete; once it is discarded, the request
+    /// can be sent again.
+    Broken(Busy),
     /// The turn stopped.
     Stopped(Stop),
 }
@@ -45,6 +50,8 @@ pub enum Error {
 pub enum Busy {
     RateLimit,
     Overloaded,
+    /// An error of the provider's own, such as an internal server error.
+    Server,
 }
 
 impl From<Error> for Stop {

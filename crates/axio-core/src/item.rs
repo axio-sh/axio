@@ -147,6 +147,14 @@ pub enum Event<'a> {
         item: &'a Item,
         stop: Option<Stop>,
     },
+    /// The provider abandoned the reply in progress, which broke off, to
+    /// send its request again. Every item it names was started by that
+    /// reply and is void: earlier events about it, its completion
+    /// included, must be dropped, and it never reaches the transcript.
+    /// Ids are not reused, so later events name only new items.
+    ReplyDiscarded {
+        ids: &'a [ItemId],
+    },
     TurnEnded {
         outcome: Result<(), Stop>,
     },

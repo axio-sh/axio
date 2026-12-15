@@ -250,6 +250,7 @@ fn the_same_inputs_give_the_same_plan() {
             reason: Reason::Overloaded,
             status: Some(529),
             sent: true,
+            broken: false,
             attempt: 3,
             attempts: 4,
             delay: secs(4).mul_f64(0.37),
