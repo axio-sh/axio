@@ -110,9 +110,15 @@ install's data. To move to a newer commit, run `git fetch` and
 ## Run one task
 
 `axio ask "Fix the failing test"` runs one task without a terminal. The
-prompt can also be the first line of stdin. Answer text goes to stdout
-and diagnostics to stderr, including a line for each call, such as
-`Ran cargo test · done in 4.2 s`, unless `--json` is given. By default, reads inside the working
+prompt can also be the first line of stdin. Use `axio -p` or
+`axio --print` to read a whole pipe as one prompt, including internal
+line breaks. End the pipe to submit it. The limit is 65,536 bytes
+excluding one final LF or CRLF. Both forms take the same options and
+single prompt argument as `ask`.
+
+Answer text goes to stdout and diagnostics to stderr, including a line
+for each call, such as `Ran cargo test · done in 4.2 s`, unless `--json`
+is given. By default, reads inside the working
 directory run and every other call needs approval, which a headless run
 cannot give, so it refuses them. Rules widen or narrow that:
 

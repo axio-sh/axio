@@ -25,6 +25,11 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- `axio -p` and `axio --print` run one task with the options of
+  `axio ask`. Without a prompt argument, they read the whole pipe
+  as one prompt, including line breaks
+  ([#75](https://github.com/axio-sh/axio/pull/75)).
+
 - `edit_file` can apply several replacements to one file in a single
   approval and write. Set `replace_all` on a replacement to change every
   occurrence. The model receives counts and the first changed line,

@@ -59,6 +59,8 @@ SESSION chooses the session to record into, for axio and axio ask:
 
   ask              Run one task without a terminal. The prompt is the
                    argument, or the first line of stdin
+  -p, --print      Same options as ask. Without a prompt argument, read
+                   all of stdin as one prompt, up to 65536 bytes
     --json         Write events as JSON Lines (experimental)
     --model ID     Answer with this model instead of AXIO_MODEL. An
                    OpenAI model takes its key from OPENAI_API_KEY. Prefix
@@ -96,8 +98,10 @@ const MAX_PROMPT: usize = 65_536;
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
-    if first.as_ref().is_some_and(|command| command == "ask") {
-        return ask::main(args).into();
+    match first.as_deref().and_then(|arg| arg.to_str()) {
+        Some("ask") => return ask::main(args, false).into(),
+        Some("-p" | "--print") => return ask::main(args, true).into(),
+        _ => {}
     }
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     if first.as_ref().is_some_and(|flag| {
@@ -179,6 +183,20 @@ fn read_prompt(input: impl BufRead) -> Result<String, (u8, &'static str)> {
         input.set_limit(1);
         input.read_until(b'\n', &mut bytes).map_err(read_error)?;
     }
+    decode_prompt(bytes)
+}
+
+fn read_print_prompt(input: impl Read) -> Result<String, (u8, &'static str)> {
+    // Allow a final CRLF and one extra byte to detect an oversized prompt.
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_PROMPT as u64 + 3)
+        .read_to_end(&mut bytes)
+        .map_err(|_| (1, "Could not read stdin."))?;
+    decode_prompt(bytes)
+}
+
+fn decode_prompt(mut bytes: Vec<u8>) -> Result<String, (u8, &'static str)> {
     if bytes.ends_with(b"\n") {
         bytes.pop();
         if bytes.ends_with(b"\r") {
