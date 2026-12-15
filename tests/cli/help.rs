@@ -96,6 +96,7 @@ fn the_helps_together_keep_every_detail() {
         "--new-session ID",
         "65536 bytes",
         "opencode-go:ID",
+        "openai:ID for an ID with a colon",
         "OPENCODE_GO_API_KEY",
         "default for the model's own",
         "Deny wins",

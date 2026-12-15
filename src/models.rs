@@ -213,10 +213,15 @@ fn listing() -> Result<Listing, u8> {
         &provider::has_saved_key,
     );
     let listed = rows.len();
-    let default = settings
-        .model()
-        .and_then(|entry| entry.value.as_str())
-        .map(|given| provider::spec_of(given, &settings));
+    // A default with an unknown provider is reported, not listed as an
+    // OpenAI model.
+    let default = settings.model().and_then(|entry| {
+        let given = entry.value.as_str()?;
+        provider::route(given, &settings, &provider::source(entry))
+            .map(|route| route.spec())
+            .map_err(|problem| stdio::diagnostic(&problem))
+            .ok()
+    });
     if let Some(spec) = &default {
         models::with_active(&mut rows, spec);
         // No other row gave it a key state, so it is read here.

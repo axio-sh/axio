@@ -140,6 +140,19 @@ fn resolve_takes_exact_names_unique_parts_and_named_providers() {
         ambiguous,
         "far matches 2 models: far:far-1 and far:far-2. Give more of the id, or choose with /model."
     );
+    // A provider no row, built-in or endpoint has is refused as a launch
+    // refuses it, unless the text is part of a known model.
+    assert_eq!(
+        resolved("elsewhere:other-model").unwrap_err(),
+        "/model names an unknown provider, elsewhere. Use openai:, anthropic:, opencode-go: \
+         or an endpoint from your user settings. To keep a model ID that contains a colon, \
+         write openai:elsewhere:other-model."
+    );
+    assert_eq!(resolved("ai:gpt-wide-m").unwrap(), "openai:gpt-wide-mini");
+    assert_eq!(
+        resolved("openai:ns:unlisted").unwrap(),
+        "openai:ns:unlisted"
+    );
     let none = resolved("unheard-of").unwrap_err();
     assert_eq!(
         none,

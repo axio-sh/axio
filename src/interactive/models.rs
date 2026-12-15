@@ -254,7 +254,8 @@ pub(crate) fn filter(rows: &[Row], query: &str) -> Vec<usize> {
 /// The spec `/model TEXT` chooses: a row's spec, alias or id, a part of
 /// one that only one row has, or any id given with a built-in provider or
 /// one of the user's `endpoints`, which choosing it then checks. An error
-/// is one line naming the candidates.
+/// is one line naming the candidates, or refusing an unknown provider as
+/// a launch does.
 pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<String, String> {
     if let Some(row) = rows.iter().find(|row| row.spec == text) {
         return Ok(row.spec.clone());
@@ -282,10 +283,18 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
     };
     match &found[..] {
         [row] => Ok(row.spec.clone()),
-        [] => Err(format!(
-            "No model Axio knows matches {text}. To use another, name its provider, such as \
-             openai:{text}."
-        )),
+        // A launch refuses the same provider with the same words.
+        [] => Err(match text.split_once(':') {
+            Some((provider, _))
+                if !BUILT_IN.contains(&provider) && !endpoints.contains(&provider) =>
+            {
+                crate::provider::unknown(provider, text, "/model")
+            }
+            _ => format!(
+                "No model Axio knows matches {text}. To use another, name its provider, such \
+                 as openai:{text}."
+            ),
+        }),
         found => {
             let specs: Vec<&str> = found.iter().take(5).map(|row| row.spec.as_str()).collect();
             let listed = match &specs[..] {

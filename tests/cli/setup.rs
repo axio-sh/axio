@@ -348,6 +348,35 @@ fn doctor_reports_endpoint_and_settings_problems_with_fixes() {
 }
 
 #[test]
+fn doctor_and_models_refuse_an_unknown_provider_without_a_lookup() {
+    let workspace = Workspace::new();
+    let set = [
+        (MODEL, "elsewhere:fixture-model"),
+        (KEY_VARIABLE, OPENAI_SECRET),
+    ];
+    let expected = "AXIO_MODEL names an unknown provider, elsewhere. Use openai:, anthropic:, \
+                    opencode-go: or an endpoint from your user settings. To keep a model ID \
+                    that contains a colon, write openai:elsewhere:fixture-model.";
+    let doctor = run(&workspace, &["doctor", "--json"], &set);
+    assert_eq!(doctor.status.code(), Some(1), "{}", text(&doctor.stdout));
+    let found = findings(&doctor);
+    let models: Vec<&Value> = found
+        .iter()
+        .filter(|finding| finding["check"] == "model")
+        .collect();
+    assert_eq!(models.len(), 1, "{found:?}");
+    assert_eq!(models[0]["status"], "failure");
+    assert_eq!(models[0]["message"], expected);
+
+    let listed = run(&workspace, &["models"], &set);
+    assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stderr), format!("{expected}\n"));
+    let stdout = text(&listed.stdout);
+    assert!(!stdout.contains("elsewhere"), "{stdout}");
+    assert!(!stdout.contains("default"), "{stdout}");
+}
+
+#[test]
 fn doctor_reads_settings_without_writing_anything() {
     let workspace = Workspace::new();
     workspace.put(

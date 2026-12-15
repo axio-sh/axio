@@ -10,10 +10,10 @@ use std::io::{self, Write};
 
 use axio_runtime::models::Catalogue;
 use axio_runtime::places::Places;
-use axio_runtime::settings::{self, Layer, MODEL_LIMIT, Settings};
+use axio_runtime::settings::{self, MODEL_LIMIT, Settings};
 use serde_json::json;
 
-use crate::provider::{self, MODEL_VARIABLE};
+use crate::provider;
 use crate::report;
 use crate::settings::Loaded;
 
@@ -230,11 +230,7 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
     let Some(entry) = settings.model() else {
         return vec![Finding::failure(CHECK, "No model is configured.", CHOOSE)];
     };
-    let source = match (entry.layer, &entry.file) {
-        (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
-        (_, Some(file)) => format!("model in {file}"),
-        (_, None) => "model".to_owned(),
-    };
+    let source = provider::source(entry);
     let given = entry.value.as_str().unwrap_or("");
     if !settings::valid_model(given) {
         return vec![Finding::failure(
@@ -243,8 +239,23 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
             format!("Correct {source}. {CHOOSE}"),
         )];
     }
-    let spec = provider::spec_of(given, settings);
-    let (name, id) = spec.split_once(':').unwrap_or(("", &spec));
+    // Checked before the catalogue, so an unknown provider is not reported
+    // as an OpenAI model the catalogue lacks.
+    let route = match provider::route(given, settings, &source) {
+        Ok(route) => route,
+        Err(problem) => {
+            return vec![Finding::failure(
+                CHECK,
+                problem,
+                format!(
+                    "Correct {source} as the message shows, or add the endpoint to your user \
+                     settings."
+                ),
+            )];
+        }
+    };
+    let spec = route.spec();
+    let (name, id) = (route.provider(), route.id());
     let mut found = Vec::new();
     let key = match settings.endpoint(name) {
         Some(Err(file)) => {

@@ -3,9 +3,11 @@
 //! prefix `anthropic:` runs on Anthropic Messages, and one with the prefix
 //! `openai:` on OpenAI Responses. An id `NAME:MODEL` whose `NAME` is an
 //! endpoint in the user's settings runs on Chat Completions at that
-//! endpoint, and only for a model it lists. Any other id runs on OpenAI
-//! Responses. [`choose`] is the one entry point, shared by every command
-//! that runs turns. It reads only the settings and the environment, so a
+//! endpoint, and only for a model it lists. Any other `NAME:MODEL` is
+//! refused before a key is read or a request sent, and an id without a
+//! colon runs on OpenAI Responses. [`route`] is that reading, shared by
+//! launch, `/model`, `axio models` and `axio doctor`. [`choose`] is the
+//! one entry point, shared by every command that runs turns. It reads only the settings and the environment, so a
 //! command calls it before it reads or creates anything else.
 //!
 //! A built-in provider's key goes only to its official endpoint. The
@@ -35,7 +37,7 @@ use axio_runtime::provider::{
     Class, Failure, KEY_VARIABLE, Key, MAX_OUTPUT_TOKENS, Responses, Retry, check_endpoint,
 };
 use axio_runtime::reasoning::{self, Applied, Level};
-use axio_runtime::settings::{self, Endpoint, Layer, MODEL_LIMIT, Settings};
+use axio_runtime::settings::{self, Endpoint, Entry, Layer, MODEL_LIMIT, Settings};
 use axio_runtime::shell::Environment;
 use axio_runtime::usage::{Spent, Usage};
 
@@ -146,55 +148,60 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
     // checked here, so the error names it. The value is not repeated, in
     // case it was meant as the prompt.
     let given = model.value.as_str().unwrap_or("");
-    let source = match (model.layer, &model.file) {
-        (Layer::Flag, _) => "--model".to_owned(),
-        (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
-        (_, Some(file)) => format!("model in {file}"),
-        (_, None) => "model".to_owned(),
-    };
+    let source = source(model);
     if !settings::valid_model(given) {
         return Err(format!(
             "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
         ));
     }
-    if let Some(id) = given.strip_prefix(GO) {
-        let (key, source) = official_key("opencode-go", GO_KEY)?;
-        let provider = Chat::opencode_go(id, key)
-            .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
-        return Ok(Provider::Chat {
-            provider,
-            model: id.to_owned(),
-            endpoint: "opencode-go".to_owned(),
-            variable: Some(source.to_owned()),
-            levels: None,
-            window: None,
-            applied: UNSET,
-        });
-    }
-    if let Some(id) = given.strip_prefix(ANTHROPIC) {
-        let model = id.to_owned();
-        let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
-        let mut provider = Messages::new(model.clone(), key);
-        if let Some(url) = url {
-            provider = provider
-                .endpoint(&url)
-                .map_err(|failure| format!("Invalid {ANTHROPIC_ENDPOINT_VARIABLE}: {failure}."))?;
+    match route(given, settings, &source)? {
+        Route::OpenAi(id) => openai(id),
+        Route::Anthropic(id) => anthropic(id),
+        Route::Go(id) => go(id),
+        Route::Endpoint { name, id } => {
+            let endpoint = settings
+                .endpoint(name)
+                .ok_or_else(|| unknown(name, given, &source))?;
+            chat(endpoint, name, id, &source)
         }
-        return Ok(Provider::Messages {
-            known: lookup(PROVIDER_ANTHROPIC, &model)?,
-            provider,
-            model,
-            variable,
-            applied: UNSET,
-        });
     }
-    if !given.starts_with(OPENAI)
-        && let Some((name, id)) = given.split_once(':')
-        && let Some(endpoint) = settings.endpoint(name)
-    {
-        return chat(endpoint, name, id, &source);
+}
+
+fn go(id: &str) -> Result<Provider, String> {
+    let (key, source) = official_key(PROVIDER_GO, GO_KEY)?;
+    let provider = Chat::opencode_go(id, key)
+        .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
+    Ok(Provider::Chat {
+        provider,
+        model: id.to_owned(),
+        endpoint: PROVIDER_GO.to_owned(),
+        variable: Some(source.to_owned()),
+        levels: None,
+        window: None,
+        applied: UNSET,
+    })
+}
+
+fn anthropic(id: &str) -> Result<Provider, String> {
+    let model = id.to_owned();
+    let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
+    let mut provider = Messages::new(model.clone(), key);
+    if let Some(url) = url {
+        provider = provider
+            .endpoint(&url)
+            .map_err(|failure| format!("Invalid {ANTHROPIC_ENDPOINT_VARIABLE}: {failure}."))?;
     }
-    let model = given.strip_prefix(OPENAI).unwrap_or(given).to_owned();
+    Ok(Provider::Messages {
+        known: lookup(PROVIDER_ANTHROPIC, &model)?,
+        provider,
+        model,
+        variable,
+        applied: UNSET,
+    })
+}
+
+fn openai(id: &str) -> Result<Provider, String> {
+    let model = id.to_owned();
     let (key, variable, url) = built_in(KEY_VARIABLE, ENDPOINT_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
     if let Some(url) = url {
@@ -288,15 +295,88 @@ pub(crate) fn key_variable(provider: &str) -> Option<&'static str> {
     })
 }
 
-/// What a model setting `given` chooses, as `openai:ID`, `anthropic:ID`
-/// or `NAME:ID` for one of the user's endpoints, as [`pick`] reads it.
-pub(crate) fn spec_of(given: &str, settings: &Settings) -> String {
-    if given.starts_with(ANTHROPIC) || given.starts_with(OPENAI) || given.starts_with(GO) {
-        return given.to_owned();
+/// Where a model setting sends its requests, and the model id there.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Route<'a> {
+    OpenAi(&'a str),
+    Anthropic(&'a str),
+    Go(&'a str),
+    /// One of the user's endpoints, by name, which may have been ignored
+    /// for a mistake.
+    Endpoint {
+        name: &'a str,
+        id: &'a str,
+    },
+}
+
+impl Route<'_> {
+    /// The provider's name: a built-in one or the endpoint's.
+    pub(crate) fn provider(&self) -> &str {
+        match self {
+            Route::OpenAi(_) => PROVIDER_OPENAI,
+            Route::Anthropic(_) => PROVIDER_ANTHROPIC,
+            Route::Go(_) => PROVIDER_GO,
+            Route::Endpoint { name, .. } => name,
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Route::OpenAi(id) | Route::Anthropic(id) | Route::Go(id) => id,
+            Route::Endpoint { id, .. } => id,
+        }
+    }
+
+    /// The model as `PROVIDER:ID`.
+    pub(crate) fn spec(&self) -> String {
+        format!("{}:{}", self.provider(), self.id())
+    }
+}
+
+/// Reads the model setting `given`, from `source`: `openai:`,
+/// `anthropic:` or `opencode-go:` and an id, which may itself hold a
+/// colon, `NAME:ID` for an endpoint in the user's settings, or an id
+/// without a colon for OpenAI. Any other `NAME:ID` is refused, so a
+/// mistyped or unconfigured provider never sends its id to OpenAI.
+pub(crate) fn route<'a>(
+    given: &'a str,
+    settings: &Settings,
+    source: &str,
+) -> Result<Route<'a>, String> {
+    if let Some(id) = given.strip_prefix(OPENAI) {
+        return Ok(Route::OpenAi(id));
+    }
+    if let Some(id) = given.strip_prefix(ANTHROPIC) {
+        return Ok(Route::Anthropic(id));
+    }
+    if let Some(id) = given.strip_prefix(GO) {
+        return Ok(Route::Go(id));
     }
     match given.split_once(':') {
-        Some((name, _)) if settings.endpoint(name).is_some() => given.to_owned(),
-        _ => format!("{OPENAI}{given}"),
+        None => Ok(Route::OpenAi(given)),
+        Some((name, id)) if settings.endpoint(name).is_some() => Ok(Route::Endpoint { name, id }),
+        Some((name, _)) => Err(unknown(name, given, source)),
+    }
+}
+
+/// The refusal of `given`, from `source`, whose provider `name` is
+/// neither built in nor one of the user's endpoints. Model ids are not
+/// secret, so it shows how to keep `given` as an OpenAI id.
+pub(crate) fn unknown(name: &str, given: &str, source: &str) -> String {
+    format!(
+        "{source} names an unknown provider, {name}. Use openai:, anthropic:, opencode-go: or \
+         an endpoint from your user settings. To keep a model ID that contains a colon, write \
+         {OPENAI}{given}."
+    )
+}
+
+/// Where a model setting came from, as its errors name it.
+pub(crate) fn source(entry: &Entry) -> String {
+    match (entry.layer, &entry.file) {
+        (Layer::Flag, _) => "--model".to_owned(),
+        (Layer::Environment, _) => MODEL_VARIABLE.to_owned(),
+        (_, Some(file)) => format!("model in {file}"),
+        (_, None) => "model".to_owned(),
     }
 }
 
@@ -317,6 +397,7 @@ pub(crate) fn scripted() -> bool {
 const CATALOGUE_LIMIT: u64 = 1 << 20;
 pub(crate) const PROVIDER_OPENAI: &str = "openai";
 pub(crate) const PROVIDER_ANTHROPIC: &str = "anthropic";
+const PROVIDER_GO: &str = "opencode-go";
 
 /// The key for a built-in provider, the variable it came from and the
 /// development endpoint, if one is set. With a development endpoint, which
