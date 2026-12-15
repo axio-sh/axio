@@ -243,3 +243,14 @@ pub(crate) fn one_line(text: &str) -> String {
     }
     out
 }
+
+/// Apply a confirmed branch without discarding input typed while it opened.
+pub(super) fn restore_branch(
+    prompts: &mut Vec<String>,
+    index: usize,
+    editor: &mut axio_term::Editor,
+) -> String {
+    let text = prompts.split_off(index).swap_remove(0);
+    editor.put_back(&[&text]);
+    text
+}

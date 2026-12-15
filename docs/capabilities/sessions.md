@@ -552,7 +552,10 @@ Compaction content and the model's view of history are shared with
   `branching_sends_the_earlier_turns_and_the_revised_prompt`). The host
   waits for the worker before changing history or accepting another
   submission. A failed read preserves the original branch for retry
-  (`a_failed_branch_keeps_the_original_history_and_can_be_retried`). A branch
+  (`a_failed_branch_keeps_the_original_history_and_can_be_retried`).
+  On success the editor separates the restored prompt from new input
+  and retains both paste bodies and labels
+  (`a_confirmed_branch_keeps_both_pastes_and_separates_typeahead`). A branch
   that starts before a compaction is rebuilt from the full log, without
   the summary (`branching_before_a_compaction_rebuilds_the_conversation_from_the_log`;
   `crates/axio-runtime/src/session/tests/history.rs`

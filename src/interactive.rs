@@ -2432,7 +2432,11 @@ impl Session {
                 match result {
                     Ok(index) => {
                         self.status.context = None;
-                        let mut text = self.prompts.split_off(index).swap_remove(0);
+                        let text = sessions::restore_branch(
+                            &mut self.prompts,
+                            index,
+                            self.control.editor_mut(),
+                        );
                         let first = text.lines().next().unwrap_or("");
                         self.transcript.notice(
                             Notice::Info,
@@ -2441,11 +2445,6 @@ impl Session {
                                  branch stays in the session log."
                             ),
                         );
-                        let editor = self.control.editor_mut();
-                        if !editor.is_empty() {
-                            text.push_str(&editor.take());
-                        }
-                        editor.set_text(&text);
                     }
                     Err(message) => {
                         self.transcript.notice(Notice::Failure, &message);
