@@ -289,9 +289,10 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
             provider::key_variable(name).map(str::to_owned)
         }
     };
+    let saved = provider::has_saved_key(name);
     if let Some(variable) = key
         .as_deref()
-        .filter(|variable| !provider::is_set(variable))
+        .filter(|variable| !saved && !provider::is_set(variable))
     {
         found.insert(
             0,
@@ -299,8 +300,8 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
                 CHECK,
                 format!("The default model {spec} needs a key in {variable}, which is not set."),
                 format!(
-                    "Set {variable} in the environment axio starts from. Axio reads the key \
-                     only from there and never prints it."
+                    "Set {variable} in the environment axio starts from. Axio \
+                     never prints it."
                 ),
             ),
         );
@@ -320,6 +321,7 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
         return found;
     }
     let keyed = match &key {
+        Some(_) if saved => "it uses a saved key".to_owned(),
         Some(variable) => format!("its key is set in {variable}"),
         None => "it needs no key".to_owned(),
     };

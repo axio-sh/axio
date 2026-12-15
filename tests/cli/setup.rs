@@ -29,6 +29,7 @@ fn run(workspace: &Workspace, args: &[&str], set: &[(&str, &str)]) -> Output {
     let mut command = axio_in(workspace, args);
     command
         .env(MODELS, catalogue())
+        .env_remove("OPENCODE_GO_API_KEY")
         .env_remove(ENDPOINT_VARIABLE);
     command.envs(set.iter().copied());
     let output = start(&mut command).wait_with_output().unwrap();
@@ -312,4 +313,40 @@ fn doctor_reads_settings_without_writing_anything() {
     let output = run(&workspace, &["doctor"], &[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(!workspace.data().exists());
+}
+
+#[test]
+fn go_uses_its_own_key_and_reports_only_the_source() {
+    let workspace = Workspace::new();
+    let model = "opencode-go:kimi-k3";
+    let missing = run(&workspace, &["doctor", "--json"], &[(MODEL, model), (KEY_VARIABLE, OPENAI_SECRET)]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing.stdout).contains("OPENCODE_GO_API_KEY"));
+    let ready = run(&workspace, &["doctor", "--json"], &[(MODEL, model), ("OPENCODE_GO_API_KEY", ENDPOINT_SECRET)]);
+    assert_eq!(ready.status.code(), Some(0), "{}", text(&ready.stdout));
+    assert!(text(&ready.stdout).contains("OPENCODE_GO_API_KEY"));
+}
+
+#[test]
+fn saved_keys_apply_only_to_the_matching_official_provider() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let workspace = Workspace::new();
+    let mut child = start(axio_in(&workspace, &["auth","set","opencode-go","--stdin"])
+        .env("AXIO_DEV_AUTH_FIXTURE", "1").stdin(Stdio::piped()));
+    child.stdin.take().unwrap().write_all(ENDPOINT_SECRET.as_bytes()).unwrap();
+    let saved = child.wait_with_output().unwrap();
+    assert!(saved.status.success());
+    let model = "opencode-go:kimi-k3";
+    let fixture = ("AXIO_DEV_AUTH_FIXTURE", "1");
+    let stored = run(&workspace, &["doctor","--json"], &[fixture,(MODEL,model)]);
+    assert!(stored.status.success());
+    assert!(text(&stored.stdout).contains("saved"));
+    let overridden = run(&workspace, &["doctor","--json"], &[fixture,(MODEL,model),("OPENCODE_GO_API_KEY",OPENAI_SECRET)]);
+    assert!(overridden.status.success());
+    assert!(text(&overridden.stdout).contains("OPENCODE_GO_API_KEY"));
+    let other = run(&workspace, &["doctor","--json"], &[fixture,(MODEL,"openai:fixture-model")]);
+    assert_eq!(other.status.code(),Some(1));
+    let dev = run(&workspace, &["doctor","--json"], &[fixture,(MODEL,"openai:fixture-model"),("AXIO_DEV_OPENAI_ENDPOINT","http://127.0.0.1:1234")]);
+    assert!(text(&dev.stdout).contains("AXIO_DEV_KEY"));
 }

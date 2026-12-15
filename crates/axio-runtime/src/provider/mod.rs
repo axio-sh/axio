@@ -37,7 +37,7 @@ pub const KEY_VARIABLE: &str = "OPENAI_API_KEY";
 
 /// The variables that hold the cloud providers' keys. A local server never
 /// receives them, whatever its configuration.
-pub const CLOUD_KEYS: [&str; 2] = [KEY_VARIABLE, anthropic::KEY_VARIABLE];
+pub const CLOUD_KEYS: [&str; 3] = [KEY_VARIABLE, anthropic::KEY_VARIABLE, "OPENCODE_GO_API_KEY"];
 
 /// The official endpoint, used unless another is configured.
 pub const ENDPOINT: &str = "https://api.openai.com/v1/responses";

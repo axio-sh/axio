@@ -49,7 +49,7 @@ pub(super) enum Action {
 }
 
 /// The providers the registry may list that Axio can send requests to.
-const BUILT_IN: [&str; 2] = ["openai", "anthropic"];
+const BUILT_IN: [&str; 3] = ["openai", "anthropic", "opencode-go"];
 const HINT: &str =
     "Enter uses it for this session · Ctrl+S also saves it as your default · Esc closes";
 
@@ -95,6 +95,7 @@ pub(crate) fn rows(
             });
         }
     }
+    let mut available = std::collections::HashMap::new();
     for model in models
         .iter()
         .filter(|model| BUILT_IN.contains(&model.provider.as_str()))
@@ -123,7 +124,9 @@ pub(crate) fn rows(
                 .map(|known| reasoning(&known.levels)),
         );
         let key = key_variable(&model.provider);
-        let key_set = key.is_none_or(set);
+        let key_set = key.is_none_or(set) || *available.entry(&model.provider).or_insert_with(|| {
+            crate::provider::has_saved_key(&model.provider)
+        });
         rows.push(Row {
             spec: format!("{}:{}", model.provider, model.id),
             provider: model.provider.clone(),
