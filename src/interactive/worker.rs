@@ -828,7 +828,7 @@ impl Tools {
                     None => wording::done(call, preview),
                 };
                 let body = preview
-                    .map(|preview| fold(&preview.diff))
+                    .map(|preview| wording::applied(&preview.diff))
                     .unwrap_or_default();
                 let output = match stopped {
                     true => format!("Stopped by the user.\n{}", done.output),
@@ -845,23 +845,4 @@ impl Tools {
         self.finish(key, title, failed, body, wording::details(call, text, diff));
         batch.report(index, result)
     }
-}
-
-/// Rows of an applied diff shown in the transcript before it folds.
-const APPLIED_ROWS: usize = 20;
-
-/// An applied diff as transcript text, folded after [`APPLIED_ROWS`].
-fn fold(diff: &str) -> String {
-    let rows = wording::diff_rows(diff);
-    let mut text: Vec<&str> = rows
-        .iter()
-        .take(APPLIED_ROWS)
-        .map(|(row, _)| row.as_str())
-        .collect();
-    let more = rows.len().saturating_sub(APPLIED_ROWS);
-    let note = format!("… {more} more lines");
-    if more > 0 {
-        text.push(&note);
-    }
-    text.join("\n")
 }

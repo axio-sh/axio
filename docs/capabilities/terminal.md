@@ -37,7 +37,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
 | TUI-027 | Attach images to prompts |  | 08 | Planned |
 | TUI-028 | Copy replies and code | ✓ | 07 | Planned |
-| TUI-029 | Markdown in replies | ✓ | 05 | Planned |
+| TUI-029 | Markdown in replies | ✓ | 05 | Partially implemented |
 | TUI-030 | Width-adaptive table layouts |  | 13 | Deferred |
 | TUI-031 | Code highlighting in the terminal palette | ✓ | 05 | Planned |
 | TUI-032 | Diagrams in the terminal |  | 13 | Deferred |
@@ -795,7 +795,29 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. A table wider than the window wraps without exceeding the width.
   3. Escape sequences inside model text are not passed to the terminal.
 - **Verification.** Replay (interaction scenario 3); unit test.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Streaming](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented: the interactive
+  session renders assistant text as Markdown as it streams. Headings,
+  emphasis, inline code, lists, task lists, quotes, rules, fenced code
+  and tables render; a link shows its label, then its target. Prose
+  wraps between words at the width of the moment, with list and quote
+  marks beside every row. Code lines stay whole in scrollback, so the
+  terminal wraps them and they copy intact. A table narrows its widest
+  columns, keeping each column's longest word whole where the width
+  allows, and wraps cells within them; a window too narrow for one cell
+  per column shows each row as a line. Statements 1 to 3 hold under
+  replay and unit tests, though the timing of scenario 3 while typing is
+  not measured. Highlighting by language is TUI-031 and not built, and
+  setext headings, indented code blocks, reference links and HTML show
+  as written. Plain mode renders the same structure without styles or
+  wrapping, and session logs, `axio ask` and JSON keep the model's text
+  as written. Evidence: `crates/axio-term/src/inline/tests.rs`
+  (`two_thousand_markdown_lines_in_30_byte_chunks_commit_once_in_order`,
+  `a_table_wider_than_the_window_wraps_within_it` and
+  `escapes_in_markdown_never_reach_the_terminal`),
+  `crates/axio-term/src/markdown/tests.rs`, the `markdown` replay
+  fixture and `tests/cli/interactive/markdown.rs`
+  (`an_answer_renders_its_markdown_as_it_streams_and_the_log_keeps_the_source`).
+  · **Docs.** [Streaming](../interaction.md#showing-work)
 
 ## TUI-030 · Width-adaptive table layouts
 
@@ -880,17 +902,22 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 05 · **Status.** Partially implemented: in the interactive
   session a proposed edit or write shows its path, `+N −M` counts and
   numbered rows with their signs and three lines of context, so
-  statement 1 holds. An applied change shows the same rows in the
-  transcript, folded after 20. A diff that does not fit beside the
+  statement 1 holds. An applied change over 20 rows shows its first
+  hunk, at most 20 rows of it, then how many lines Ctrl+O shows
+  (TUI-037). File tools make one hunk per change, so that is the first
+  20 rows. A diff that does not fit beside the
   editor goes to the transcript whole before the approval opens. Signs
   are text, so they remain without colour, but no test runs a diff with
   `NO_COLOR`. Word-level highlights, the `d` review (statement 3) and
   size and hash for binary files (statement 4) are not built; the file
   tools refuse binary files before any diff. Evidence:
   `tests/cli/interactive.rs`
-  (`an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`) and
-  `src/interactive/wording/tests.rs`
-  (`diff_rows_number_each_line_and_keep_its_sign`).
+  (`an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),
+  `tests/cli/interactive/markdown.rs`
+  (`an_applied_diff_folds_after_twenty_rows_and_its_details_hold_the_rest`)
+  and `src/interactive/wording/tests.rs`
+  (`diff_rows_number_each_line_and_keep_its_sign` and
+  `applied_diffs_over_twenty_lines_fold_after_their_first_hunk`).
   · **Docs.** [Review and permission](../interaction.md#review-and-permission)
 
 ## TUI-035 · Activity rows in plain sentences
@@ -1324,8 +1351,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Need.** Axio must work on terminals with limited or no colour, and
   for users who turn colour off.
 - **Behaviour.** A non-empty `NO_COLOR`, or unreadable colours, leave
-  only bold, dim, underline and reverse. `TERM=dumb` selects plain mode
-  (TUI-062). Truecolour degrades to the palette the terminal supports.
+  only bold, dim, italic, underline, reverse and crossed out.
+  `TERM=dumb` selects plain mode (TUI-062). Truecolour degrades to the
+  palette the terminal supports.
 - **Scope.** All interactive output.
 - **Depends on.** TUI-057
 - **Acceptance.**
@@ -1341,7 +1369,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   eight base colours. Detecting unreadable colours needs the colour
   queries. Evidence: `crates/axio-term/src/style.rs`
   (`environment_selects_colours_and_plain_mode`), `crates/axio-term/src/inline/tests.rs`
-  (`without_colour_only_attributes_are_written`) and `crates/axio-term/tests/replay.rs`
+  (`without_colour_only_attributes_are_written` and
+  `markdown_styles_its_text_and_keeps_marks_without_colour`) and `crates/axio-term/tests/replay.rs`
   (`no_colour`, `plain`). · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-059 · Inline images in the transcript

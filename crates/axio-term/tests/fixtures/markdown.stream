@@ -1,0 +1,14 @@
+# Markdown in an answer at 40 columns, streamed in 9-byte pieces that
+# split marks and lines. Prose wraps between words, lists and quotes keep
+# their marks to the left, a table fits the width, code lines stay whole
+# and links show their target. Escape sequences in the text never reach
+# the terminal.
+size 40 12
+shell "$ axio\n"
+prompt p "Summarise the change"
+text t
+chunks t 9 "## Summary\n\nThe **renderer** now wraps *between words* and shows `code`, [docs](https://example.org/docs) and <https://example.org>.\n\n- [x] parse each line once as it arrives\n- keep \e]52;c;c2VjcmV0\atables until they end\n  1. nested items keep their indent\n\n> A quote that is long enough to wrap keeps its bar.\n\n"
+snapshot
+chunks t 9 "| File | Change | Lines |\n| :--- | :---: | ---: |\n| src/markdown.rs | new module that renders replies | +700 |\n| src/inline.rs | commits rows | +60 |\n\n```rust\nlet width = usize::from(size.cols); // a long code line stays whole\n```\n\n---\nDone."
+snapshot
+finish t

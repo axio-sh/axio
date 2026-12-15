@@ -1306,16 +1306,41 @@ whole, as a command's latest lines are, since it is not committed until
 the result ends.
 
 **Scrollback first.** `Inline::draw` writes finished lines once, in
-transcript order, as logical lines with autowrap on, so the terminal
-keeps them in its scrollback and reflows them. Streaming text commits
-each line when its line feed arrives. Other blocks commit when they
-end, and a block waits until every block before it is committed. What
+transcript order, with autowrap on, so the terminal keeps them in its
+scrollback. Prompts, activity rows, tool output and notices go as
+logical lines the terminal reflows. Assistant text goes as rows laid
+out at the width of the moment, as the next paragraph describes.
+Streaming text commits what each line completes when its line feed
+arrives. Other blocks commit when they end, and a block waits until
+every block before it is committed. What
 remains is the live region: unfinished text, running activity rows, the
 last five lines of a running tool's output and any rows the host adds
 below with `set_footer`, such as a status line. It never takes more than
 half the window, and older rows fold into a count such as
 `… 214 more lines`. Committed blocks leave memory, so a frame costs what
 the live region costs.
+
+**Markdown.** Assistant text is rendered as Markdown a line at a time
+([`markdown.rs`](../crates/axio-term/src/markdown.rs)). Each finished
+line becomes items no later line can change: a paragraph, heading,
+list item, quote, rule or code line. Only what the next line decides is
+held back: a line with a pipe, until the next line shows whether it
+heads a table, and a table's rows until it ends, so its columns can be
+measured. After 64 rows a table keeps its widths and lets each further
+row through, so memory stays bounded. The live region shows what is
+held back, and the unfinished line, as if the text ended there. Prose
+wraps between words, list and quote marks stay beside every row, and a
+link shows its label and then its target, so a label cannot hide where
+it goes. Code lines are committed whole, as logical lines, so copying
+one from scrollback keeps it intact. A table narrows its widest
+columns, keeping each column's longest word whole where it can, and
+wraps cells within them; when even one cell per column does not fit,
+each row is shown as a line. Plain mode keeps the structure without
+styles or wrapping. Setext headings, indented code blocks, reference
+links and HTML show as written, and highlighting by language is not
+built. Rows the live region no longer shows, and committed rows once
+written, go to a pool of at most 64 rows whose buffers later layouts
+reuse, so a frame does not allocate a row buffer per row.
 
 **Frames.** The live region is kept as rows of cells, one per column,
 with a wide cluster in two. A frame compares each row with what the
@@ -1373,7 +1398,8 @@ controls show as `<U+202E>` and similar.
 **Colour and plain mode.** `Capabilities::from_env` reads `TERM` and
 `NO_COLOR`. The theme names only the eight base palette colours, so it
 follows the user's scheme. A non-empty `NO_COLOR` leaves bold, dim,
-underline and reverse, and failures carry a `✗` mark, so colour never
+italic, underline, reverse and crossed out, and failures carry a `✗`
+mark, so colour never
 carries meaning alone. `TERM=dumb`, or the host's flag, selects plain
 mode: each committed line and each running row prints once, ending in a
 line feed, with no escape sequence. Later changes to a running row's
@@ -1451,11 +1477,12 @@ prompt can say where they went.
 **Not built here.** History, pickers, requesting modifyOtherKeys and
 detecting tmux, terminal queries for synchronized output and colours,
 mode 2027, title and progress reports, and a pseudo-console test on
-Windows. Markdown, word-level diff highlights, folding finished output
-and paced reveal are later work.
+Windows. Code highlighting, word-level diff highlights, folding
+finished output and paced reveal are later work.
 
 **Verification.** Unit tests cover the [sanitizer](../crates/axio-term/src/sanitize.rs),
 [width and layout](../crates/axio-term/src/text.rs), the
+[Markdown renderer](../crates/axio-term/src/markdown/tests.rs), the
 [renderer](../crates/axio-term/src/inline/tests.rs), the
 [decoder](../crates/axio-term/src/input/tests.rs), the
 [editor](../crates/axio-term/src/editor/tests.rs), the
@@ -2057,6 +2084,11 @@ succeeds the lines fold away and the row says `Ran cargo test · done in
 4.2 s`; a failed or stopped command keeps the last five lines of its
 result below the row instead.
 
+**Applied diffs.** An applied change shows the rows of its diff below
+its row. One over 20 rows shows its first hunk, at most 20 rows of it,
+then a line such as `… 16 more lines · Ctrl+O shows the whole diff`. The file tools
+make one hunk per change, so that is the first 20 rows.
+
 **Details.** Ctrl+O, between turns or while one runs, lists the
 session's finished call rows, newest first. Arrows choose, Enter writes
 the chosen row's details to the transcript and Esc closes, keeping the
@@ -2191,7 +2223,11 @@ window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, watch a command show
 its last five lines and its seconds while it runs and fold them once it
 succeeds, open its details with Ctrl+O and Enter, and exit with Ctrl+D
-and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
+and Ctrl+C twice. [Markdown tests](../tests/cli/interactive/markdown.rs)
+stream an answer in 13-byte pieces and check its rendered rows, that a
+clipboard sequence inside it never shows and that the session log keeps
+the source, then fold a long applied diff and open it whole with
+Ctrl+O. [Permission tests](../tests/cli/interactive/permissions.rs)
 approve a command for the session and check that it runs again in that
 turn and the next without asking, that a chain with a denied command is
 still refused and other arguments ask, that `y` keeps no rule, that an

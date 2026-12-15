@@ -308,6 +308,23 @@ fn ask_answers_a_prompt_from_the_argument_or_stdin() {
 }
 
 #[test]
+fn ask_prints_markdown_as_the_model_wrote_it() {
+    let workspace = Workspace::new();
+    let answer = "# Plan\n- **first** `step`\n| a | b |\n| - | - |\n";
+    workspace.put(
+        "markdown.json",
+        &serde_json::json!({"replies": [[{"text": answer}]]}).to_string(),
+    );
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("markdown.json")),
+        &["sample-prompt"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stdout), answer);
+}
+
+#[test]
 fn ask_refuses_unusable_prompts_without_echoing_them() {
     let workspace = Workspace::new();
     let script = fixture("answer.json");

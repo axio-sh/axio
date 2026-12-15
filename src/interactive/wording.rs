@@ -326,6 +326,37 @@ pub(crate) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
     rows
 }
 
+/// Rows of an applied diff shown whole; a longer one folds.
+const APPLIED_ROWS: usize = 20;
+
+/// An applied diff as transcript text. One over [`APPLIED_ROWS`] rows
+/// shows its first hunk, at most that many rows of it, and says that
+/// Ctrl+O shows the rest.
+pub(crate) fn applied(diff: &str) -> String {
+    let rows = diff_rows(diff);
+    if rows.len() <= APPLIED_ROWS {
+        let rows: Vec<&str> = rows.iter().map(|(row, _)| row.as_str()).collect();
+        return rows.join("\n");
+    }
+    // The second hunk header ends the first hunk.
+    let first: String = diff
+        .split_inclusive('\n')
+        .scan(0, |hunks, line| {
+            *hunks += usize::from(line.starts_with("@@ "));
+            (*hunks <= 1).then_some(line)
+        })
+        .collect();
+    let shown = diff_rows(&first).len().min(APPLIED_ROWS);
+    let mut text: Vec<&str> = rows[..shown].iter().map(|(row, _)| row.as_str()).collect();
+    let more = rows.len() - shown;
+    let note = format!(
+        "… {} · Ctrl+O shows the whole diff",
+        counted(more, "more line", "more lines")
+    );
+    text.push(&note);
+    text.join("\n")
+}
+
 /// At most the last `count` lines of `text`.
 pub(crate) fn tail(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();

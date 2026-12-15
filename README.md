@@ -60,7 +60,9 @@ and a notice says so.
 ## Work in a session
 
 Run `axio` in a terminal to open an interactive session. Type a prompt
-and press Enter. Axio asks before changing files or running commands,
+and press Enter. Answers render as Markdown as they stream, with
+headings, lists, code and tables fitted to the window, and links that
+show where they go. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. A running
 command shows its latest lines and how long it has run. Esc stops a
 running command, Ctrl+C stops the turn, Ctrl+O opens the details of a

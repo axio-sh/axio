@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 
+use crate::markdown::Markdown;
 use crate::sanitize::{Sanitizer, sanitize};
 
 /// A block in the transcript. Ids are never reused.
@@ -34,7 +35,7 @@ pub enum Notice {
 pub(crate) enum Kind {
     /// The user's prompt. Finished when added.
     Prompt,
-    /// Assistant text, which streams in.
+    /// Assistant text, which streams in and is rendered as Markdown.
     Text,
     /// One activity row whose sentence the host rewrites.
     Activity,
@@ -51,6 +52,9 @@ pub(crate) struct Block {
     /// Text not yet committed.
     pub(crate) body: String,
     sanitizer: Sanitizer,
+    /// For assistant text, what the committed lines leave open, such as a
+    /// code block or a table still being measured.
+    pub(crate) markdown: Markdown,
     pub(crate) outcome: Option<Outcome>,
     /// Lines of the body already committed, which decides the prefix of
     /// the next one.
@@ -68,6 +72,7 @@ impl Block {
             title: one_line(title),
             body: String::new(),
             sanitizer: Sanitizer::new(),
+            markdown: Markdown::new(),
             outcome,
             committed_lines: 0,
             header_committed: false,

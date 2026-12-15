@@ -34,7 +34,9 @@ macro_rules! fixtures {
     };
 }
 
-fixtures!(hostile, no_colour, plain, resize, streaming, tools, wide);
+fixtures!(
+    hostile, markdown, no_colour, plain, resize, streaming, tools, wide
+);
 
 #[test]
 fn every_fixture_has_a_test() {
@@ -621,7 +623,7 @@ fn allowed(bytes: &[u8], caps: Capabilities) {
             // Cursor to a column after the first, which CR reaches.
             (column, 'G') => column.parse::<u16>().is_ok_and(|n| n > 1),
             (params, 'm') => params.split(';').all(|param| match param {
-                "0" | "1" | "2" | "4" | "7" => true,
+                "0" | "1" | "2" | "3" | "4" | "7" | "9" => true,
                 "31" | "32" | "33" | "34" | "35" | "36" => caps.colours == Colours::Palette,
                 _ => false,
             }),

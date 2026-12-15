@@ -198,6 +198,15 @@ names, such as `AXIO_DIR`, may change before the first release.
   `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
   of a failed command's output below it. JSON events are unchanged
   ([#72](https://github.com/axio-sh/axio/pull/72)).
+- The interactive session renders answers as Markdown as they stream:
+  headings, emphasis, inline code, lists and task lists, quotes, rules,
+  fenced code and tables. Prose wraps between words, list and quote
+  marks stay beside every row, tables fit the window, and a link shows
+  its target after its label. Code lines stay whole in scrollback, so
+  they copy intact. Session logs, `axio ask` and JSON keep the model's
+  text as written. An applied diff over 20 lines shows its first hunk,
+  at most 20 rows, and says that Ctrl+O shows the whole diff
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 
 ### Removed
 
