@@ -168,7 +168,7 @@ fn child(case: &str) -> ! {
     let code = if case == "terminal" {
         read_terminal()
     } else {
-        crate::ask::main(std::iter::empty())
+        crate::ask::main(std::iter::empty(), false)
     };
     trigger.join().unwrap();
     // A FIFO that has never been drained must contain exactly its original fill.

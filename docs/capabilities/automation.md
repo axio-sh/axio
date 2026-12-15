@@ -66,7 +66,9 @@ permission modes keep working names until the first terminal release.
 - **Need.** Scripts and CI jobs must run a task without an interactive
   terminal.
 - **Behaviour.** `axio ask` runs a prompt given as an argument or on
-  stdin. It never enters raw mode or prompts. The answer goes to stdout
+  stdin. `ask` reads one line. `-p` and `--print` read through EOF as
+  one prompt and remove one final LF or CRLF. Each form accepts the
+  same options. It never enters raw mode or prompts. The answer goes to stdout
   and diagnostics to stderr. Presentation adapts to whether stdout is a
   terminal.
 - **Scope.** One prompt per run.
@@ -87,6 +89,8 @@ permission modes keep working names until the first terminal release.
   session's words, and with it stderr is unchanged.
   Evidence: `tests/cli.rs`
   `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
+  `print_mode_accepts_an_argument_or_one_complete_piped_prompt` (1),
+  `print_mode_rejects_invalid_input_after_a_valid_first_line` (3),
   `ask_edits_a_file_through_the_responses_provider_under_its_rules`
   (statements 1 and 2),
   `ask_runs_a_task_that_its_rules_allow`,
