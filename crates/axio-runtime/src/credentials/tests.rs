@@ -269,3 +269,16 @@ fn native_failures_are_described_without_secrets() {
         "the macOS keychain failed with status -25308, and Axio does not fall back to a file"
     );
 }
+
+#[test]
+fn go_has_a_separate_credential() {
+    let scratch = Scratch::new();
+    let store = Store::fixture(&scratch.data());
+    store.set("opencode-go", "synthetic-go").unwrap();
+    assert!(store.get("openai").unwrap().is_none());
+    assert_eq!(
+        store.get("opencode-go").unwrap().as_deref(),
+        Some("synthetic-go")
+    );
+    assert!(store.remove("opencode-go").unwrap());
+}

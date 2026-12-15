@@ -124,9 +124,10 @@ pub(crate) fn rows(
                 .map(|known| reasoning(&known.levels)),
         );
         let key = key_variable(&model.provider);
-        let key_set = key.is_none_or(set) || *available.entry(&model.provider).or_insert_with(|| {
-            crate::provider::has_saved_key(&model.provider)
-        });
+        let key_set = key.is_none_or(set)
+            || *available
+                .entry(&model.provider)
+                .or_insert_with(|| crate::provider::has_saved_key(&model.provider));
         rows.push(Row {
             spec: format!("{}:{}", model.provider, model.id),
             provider: model.provider.clone(),

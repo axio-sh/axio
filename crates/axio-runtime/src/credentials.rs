@@ -8,7 +8,7 @@
 //!
 //! Entries in a system store are named after a hash of the data folder,
 //! so each data folder, such as one chosen with `AXIO_DIR`, sees only its
-//! own keys. Only the built-in providers, `openai` and `anthropic`, have
+//! own keys. Only the built-in providers, `openai`, `anthropic` and `opencode-go`, have
 //! saved keys. Errors never include a key or the provider name given.
 
 use std::fmt;
@@ -27,7 +27,7 @@ mod windows;
 mod tests;
 
 /// The providers that can have a saved key.
-pub const PROVIDERS: [&str; 2] = ["openai", "anthropic"];
+pub const PROVIDERS: [&str; 3] = ["openai", "anthropic", "opencode-go"];
 
 /// The longest key accepted, in bytes.
 const KEY_LIMIT: usize = 4096;

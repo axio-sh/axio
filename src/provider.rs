@@ -162,8 +162,13 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
         let provider = Chat::opencode_go(id, key)
             .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
         return Ok(Provider::Chat {
-            provider, model: id.to_owned(), endpoint: "opencode-go".to_owned(),
-            variable: Some(source.to_owned()), levels: None, window: None, applied: UNSET,
+            provider,
+            model: id.to_owned(),
+            endpoint: "opencode-go".to_owned(),
+            variable: Some(source.to_owned()),
+            levels: None,
+            window: None,
+            applied: UNSET,
         });
     }
     if let Some(id) = given.strip_prefix(ANTHROPIC) {
@@ -220,13 +225,21 @@ fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
 /// names another, which must be one this version can read.
 pub(crate) fn catalogue() -> Result<Catalogue, String> {
     let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
-        let mut catalogue = models::bundled().cloned()
+        let mut catalogue = models::bundled()
+            .cloned()
             .map_err(|error| format!("The bundled model catalogue is invalid: {error}."))?;
         // A starting choice for the picker. Other Go IDs work by name.
         catalogue.models.push(Model {
-            provider: "opencode-go".into(), id: "kimi-k3".into(), aliases: vec![],
-            context_window: None, max_input: None, max_output: None, input: None,
-            limits: None, prices: None, reasoning: None,
+            provider: "opencode-go".into(),
+            id: "kimi-k3".into(),
+            aliases: vec![],
+            context_window: None,
+            max_input: None,
+            max_output: None,
+            input: None,
+            limits: None,
+            prices: None,
+            reasoning: None,
         });
         return Ok(catalogue);
     };
@@ -300,7 +313,11 @@ fn built_in(
     endpoint_variable: &str,
 ) -> Result<(Key, &'static str, Option<String>), String> {
     let Some(url) = endpoint(endpoint_variable)? else {
-        let provider = if variable == KEY_VARIABLE { PROVIDER_OPENAI } else { PROVIDER_ANTHROPIC };
+        let provider = if variable == KEY_VARIABLE {
+            PROVIDER_OPENAI
+        } else {
+            PROVIDER_ANTHROPIC
+        };
         let (key, source) = official_key(provider, variable)?;
         return Ok((key, source, None));
     };
@@ -402,8 +419,23 @@ impl Provider {
                 known,
                 applied,
             },
-            Provider::Chat { provider, model, endpoint, variable, levels, window, applied } =>
-                Provider::Chat { provider: provider.session(id), model, endpoint, variable, levels, window, applied },
+            Provider::Chat {
+                provider,
+                model,
+                endpoint,
+                variable,
+                levels,
+                window,
+                applied,
+            } => Provider::Chat {
+                provider: provider.session(id),
+                model,
+                endpoint,
+                variable,
+                levels,
+                window,
+                applied,
+            },
             // The Messages API has no cache key;
             // a cache follows the request prefix alone.
             other => other,

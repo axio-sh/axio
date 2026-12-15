@@ -12,6 +12,7 @@ mod models;
 mod provider;
 mod reasoning;
 mod redact;
+mod saved;
 mod session;
 mod sessions;
 mod settings;
