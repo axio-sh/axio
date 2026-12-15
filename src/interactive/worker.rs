@@ -718,7 +718,7 @@ impl Tools {
         preview: Option<&Preview>,
         session: &RefCell<&mut Writer>,
     ) -> Result<(), Stop> {
-        let search = call.name == files::FIND;
+        let search = [files::FIND, files::SEARCH].contains(&call.name.as_str());
         let cancel = Cancel::new();
         let mut registration = None;
         if search {

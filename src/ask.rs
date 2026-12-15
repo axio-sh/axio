@@ -661,12 +661,16 @@ pub(crate) fn gate(
                 rules.check(name, Action::Change(target))
             }
         }
-        // A search reads names below one folder, so rules judge it as a
-        // read of that folder; no path searches the working directory.
-        files::FIND => {
-            let folder = files
-                .folder(text("path").unwrap_or(""))
-                .map_err(|failure| failure.to_string())?;
+        // A search reads names, or lines, below one folder or of one file,
+        // so rules judge it as a read of that path; no path searches the
+        // working directory.
+        files::FIND | files::SEARCH => {
+            let path = text("path").unwrap_or("");
+            let folder = match name {
+                files::FIND => files.folder(path),
+                _ => files.searched(path),
+            }
+            .map_err(|failure| failure.to_string())?;
             let absolute = files::rule_path(&folder);
             let relative = folder.strip_prefix(files.root()).ok().map(files::rule_path);
             rules.check(

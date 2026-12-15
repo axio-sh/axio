@@ -144,7 +144,8 @@ fn declarations_mark_reads_read_only_and_changes_mutating() {
             (READ, Effect::ReadOnly),
             (EDIT, Effect::Mutating),
             (WRITE, Effect::Mutating),
-            (FIND, Effect::ReadOnly)
+            (FIND, Effect::ReadOnly),
+            (SEARCH, Effect::ReadOnly)
         ]
     );
     assert!(
@@ -162,6 +163,21 @@ fn declarations_mark_reads_read_only_and_changes_mutating() {
     assert!(
         tools[3]
             .validate(r#"{"pattern":"*","count_only":"yes"}"#)
+            .is_err()
+    );
+    assert!(
+        tools[4]
+            .validate(
+                r#"{"pattern":"fn main","literal":true,"ignore_case":false,"path":"src",
+                    "glob":"**/*.rs","context":2,"files_only":false,"count_only":false,
+                    "limit":5,"offset":10}"#
+            )
+            .is_ok()
+    );
+    assert!(tools[4].validate(r#"{"path":"src"}"#).is_err());
+    assert!(
+        tools[4]
+            .validate(r#"{"pattern":"x","context":"2"}"#)
             .is_err()
     );
 }
@@ -991,6 +1007,7 @@ fn a_search_skips_what_git_ignores_and_keeps_hidden_files() {
         Some(Found {
             matched: 6,
             listed: 6,
+            lines: None,
             stopped: None
         })
     );
@@ -1030,6 +1047,7 @@ fn above_the_cap_the_result_says_how_many_were_not_listed() {
         Some(Found {
             matched: 510,
             listed: 500,
+            lines: None,
             stopped: None
         })
     );
@@ -1087,6 +1105,7 @@ fn a_count_returns_only_the_number_of_matches() {
         Some(Found {
             matched: 3,
             listed: 0,
+            lines: None,
             stopped: None
         })
     );
@@ -1274,6 +1293,48 @@ fn a_scripted_turn_finds_a_file_then_reads_it_by_the_path_it_was_given() {
     assert!(results[1].1.contains("     1\tone"), "{results:?}");
 }
 
+#[test]
+fn a_scripted_turn_searches_file_contents_then_reads_the_line_it_found() {
+    let scratch = repository();
+    scratch.put(
+        "src/lib.rs",
+        "pub fn parse() {}\n\npub fn run() {\n    parse();\n}\n",
+    );
+    scratch.put("src/main.rs", "fn main() {}\n");
+    let mut files = scratch.files();
+    let items = scripted(
+        &mut files,
+        vec![
+            vec![call(
+                "s",
+                SEARCH,
+                json!({ "pattern": r"parse\(\)", "glob": "**/*.rs" }),
+            )],
+            vec![call(
+                "r",
+                READ,
+                json!({ "path": "src/lib.rs", "offset": 4, "limit": 1 }),
+            )],
+        ],
+        |_| {},
+    );
+    let results = results(&items);
+    assert_eq!(
+        results[0],
+        (
+            Status::Done,
+            "src/lib.rs\n1:pub fn parse() {}\n4:    parse();\n[2 lines in 1 file match \
+             parse\\(\\).]"
+                .to_owned()
+        )
+    );
+    assert_eq!(results[1].0, Status::Done, "{results:?}");
+    assert!(
+        results[1].1.starts_with("     4\t    parse();"),
+        "{results:?}"
+    );
+}
+
 fn deny(rules: &[&str]) -> Rules {
     Rules::new(
         rules
@@ -1335,7 +1396,7 @@ fn deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole() {
     // The walk never reads the covered folder: the root's four entries
     // and app's two are all it looks at.
     let walk = Walk::new(&scratch.0, "", Limits::SEARCH).unwrap();
-    let withheld = Withheld::new(&rules, walk.root());
+    let withheld = Withheld::new(&rules, walk.root(), FIND);
     let mut seen = Vec::new();
     let ended = walk.run(
         &Cancel::new(),
@@ -1349,6 +1410,41 @@ fn deny_rules_withhold_what_they_cover_and_skip_a_folder_they_cover_whole() {
     );
     assert_eq!(seen, ["a.txt", "app/main.rs"]);
     assert_eq!(ended.entries, 6);
+}
+
+/// A deny rule governs the tool it names, and a `read_file` deny rule
+/// every search too, since a search shows what a read would.
+#[test]
+fn each_search_honours_its_own_deny_rules_and_those_for_reads() {
+    let scratch = repository();
+    scratch.put("notes.txt", "x\n");
+    scratch.put("secret/key.txt", "x\n");
+    let find = |rules: &Rules| search_with(&scratch, json!({"pattern": "**"}), rules);
+    let search = |rules: &Rules| {
+        let arguments = json!({"pattern": "x", "files_only": true}).to_string();
+        Files::new(&scratch.0)
+            .unwrap()
+            .call(SEARCH, &arguments, &Cancel::new(), rules)
+            .unwrap()
+            .unwrap()
+            .output
+    };
+    let found = "notes.txt\nsecret/key.txt\n[2 files match **.]";
+    let found_less = "notes.txt\n[1 file matches **. 1 folder withheld by deny rules.]";
+    let searched = "notes.txt\nsecret/key.txt\n[2 files have lines that match x.]";
+    let searched_less = "notes.txt\n[1 file has lines that match x. 1 folder withheld by deny \
+                         rules was not searched.]";
+    assert_eq!(find(&Rules::default()), found);
+    assert_eq!(search(&Rules::default()), searched);
+    for (rule, find_output, search_output) in [
+        ("read_file:secret/**", found_less, searched_less),
+        ("find_files:secret/**", found_less, searched),
+        ("search_files:secret/**", found, searched_less),
+    ] {
+        let rules = deny(&[rule]);
+        assert_eq!(find(&rules), find_output, "find_files with {rule}");
+        assert_eq!(search(&rules), search_output, "search_files with {rule}");
+    }
 }
 
 #[cfg(unix)]

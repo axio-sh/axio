@@ -1,7 +1,8 @@
 //! `find_files` through `axio ask` with the scripted provider: it runs
 //! without approval inside the workspace, skips what Git ignores, starts
 //! no process, answers to the approval rules by the folder it searches
-//! and never names a path that a deny rule covers.
+//! and never names a path that a `read_file` or `find_files` deny rule
+//! covers.
 
 use std::process::Output;
 
@@ -147,20 +148,24 @@ fn deny_rules_keep_the_paths_they_cover_out_of_every_search() {
         );
     }
 
-    // Listing a name is not reading the file, so an ask rule hides nothing.
-    let output = run(
-        &workspace,
-        "withheld.json",
-        &["--ask", "read_file:secret/**"],
-    );
-    let events = events(&output);
-    assert_eq!(
-        answer(&events, "count")["output"],
-        "3 files match **/*.txt."
-    );
-    let all = answer(&events, "all")["output"].as_str().unwrap();
-    assert!(
-        all.contains("secret/keys.txt\nsecret/nested/deep.txt\n"),
-        "{all}"
-    );
+    // Listing a name is not reading the file, so an ask rule hides
+    // nothing, and a search_files rule governs search_files alone.
+    for rules in [
+        ["--ask", "read_file:secret/**"],
+        ["--deny", "search_files:secret/**"],
+    ] {
+        let output = run(&workspace, "withheld.json", &rules);
+        let events = events(&output);
+        assert!(result(&events)["refusals"].as_array().unwrap().is_empty());
+        assert_eq!(
+            answer(&events, "count")["output"],
+            "3 files match **/*.txt.",
+            "{rules:?}"
+        );
+        let all = answer(&events, "all")["output"].as_str().unwrap();
+        assert!(
+            all.contains("secret/keys.txt\nsecret/nested/deep.txt\n"),
+            "{rules:?}: {all}"
+        );
+    }
 }

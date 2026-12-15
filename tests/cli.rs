@@ -25,6 +25,8 @@ mod reasoning;
 mod resume;
 #[path = "cli/scenario.rs"]
 mod scenario;
+#[path = "cli/search.rs"]
+mod search;
 #[path = "cli/settings.rs"]
 mod settings;
 #[path = "cli/usage.rs"]

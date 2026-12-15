@@ -1,0 +1,11 @@
+{
+  "replies": [
+    [
+      { "tool_call": { "id": "all", "name": "search_files", "arguments": { "pattern": "x" } } },
+      { "tool_call": { "id": "inside", "name": "search_files", "arguments": { "pattern": "x", "path": "secret" } } },
+      { "tool_call": { "id": "file", "name": "search_files", "arguments": { "pattern": "x", "path": "secret/keys.txt" } } },
+      { "tool_call": { "id": "count", "name": "search_files", "arguments": { "pattern": "x", "count_only": true } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

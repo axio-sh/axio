@@ -83,6 +83,7 @@ fn a_search_names_its_pattern_and_folder_and_says_what_it_found() {
     let found = |matched, listed, stopped| Found {
         matched,
         listed,
+        lines: None,
         stopped,
     };
     assert_eq!(
@@ -128,6 +129,59 @@ fn a_search_names_its_pattern_and_folder_and_says_what_it_found() {
     );
     let unnamed = call("find_files", "{}");
     assert_eq!(running(&unnamed), "Searching for files");
+}
+
+#[test]
+fn a_content_search_names_its_pattern_and_says_how_many_lines_it_found() {
+    let search = call("search_files", r#"{"pattern": "fn main", "path": "src"}"#);
+    assert_eq!(running(&search), "Searching files for fn main in src");
+    assert_eq!(proposal(&search, None), "Search files for fn main in src");
+    assert_eq!(action(&search), "search files for fn main in src");
+    assert_eq!(failed(&search), "Could not search files for fn main in src");
+    let found = |matched, listed, lines, stopped| Found {
+        matched,
+        listed,
+        lines,
+        stopped,
+    };
+    assert_eq!(
+        searched(&search, &found(3, 12, Some(12), None), false),
+        "Found 12 lines in 3 files matching fn main in src"
+    );
+    assert_eq!(
+        searched(&search, &found(1, 1, Some(1), None), false),
+        "Found 1 line in 1 file matching fn main in src"
+    );
+    assert_eq!(
+        searched(&search, &found(40, 100, Some(1_250), None), false),
+        "Found 1,250 lines in 40 files matching fn main in src · listed 100"
+    );
+    assert_eq!(
+        searched(&search, &found(0, 0, Some(0), None), false),
+        "Found no lines matching fn main in src"
+    );
+    assert_eq!(
+        searched(
+            &search,
+            &found(2, 5, Some(5), Some(Stopped::Cancelled)),
+            true
+        ),
+        "Found 5 lines in 2 files matching fn main in src · stopped by you"
+    );
+    let files = call("search_files", r#"{"pattern": "todo", "files_only": true}"#);
+    assert_eq!(
+        searched(&files, &found(7, 7, None, None), false),
+        "Found 7 files with lines matching todo"
+    );
+    assert_eq!(
+        searched(&files, &found(0, 0, None, None), false),
+        "Found no files with lines matching todo"
+    );
+    let count = call("search_files", r#"{"pattern": "todo", "count_only": true}"#);
+    assert_eq!(
+        searched(&count, &found(600, 500, Some(2_000), None), false),
+        "Counted 2,000 lines in 600 files matching todo · listed 500"
+    );
 }
 
 #[test]
