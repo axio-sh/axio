@@ -1730,14 +1730,14 @@ impl Session {
     }
 }
 
-/// The note of a `/compact` command, empty when there is none, or `None`
-/// for any other text.
 /// What follows `/reasoning`, trimmed, when the text is that command.
 fn reasoning_level(text: &str) -> Option<&str> {
     let rest = text.trim().strip_prefix(REASONING)?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+/// The note of a `/compact` command, empty when there is none, or `None`
+/// for any other text.
 fn compaction(text: &str) -> Option<&str> {
     let rest = text.trim().strip_prefix(COMPACT)?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
