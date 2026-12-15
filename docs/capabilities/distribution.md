@@ -94,8 +94,9 @@ see [target architecture](../target-architecture.md#distribution).
 - **Stage.** 03 · **Status.** In progress. The `ship` profile in the
   root `Cargo.toml` is the size-optimised shipping profile, and OPS-023
   reports its stripped size nightly and on demand on three platforms
-  ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline
-  exists yet, so neither statement holds. The `stream` example in
+  ([#14](https://github.com/axio-sh/axio/pull/14)). The unsigned
+  [rehearsal](../alpha.md) records executable bytes. The size reports
+  are separate and no release budget is enforced. The `stream` example in
   `crates/axio-runtime`, which links the HTTPS transport, measured
   624,032 bytes with that profile on macOS arm64, against 286,272 bytes
   for a matched program without it. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
@@ -159,7 +160,8 @@ see [target architecture](../target-architecture.md#distribution).
   3. A build that would change the lockfile fails.
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 3
-  hold. The platform jobs in `.github/workflows/ci.yml` run
+  hold. The platform jobs in `.github/workflows/ci.yml` use
+  `.github/ci/verify.py` to run
   `cargo test --locked --workspace` on three platforms with the
   toolchain pinned in `rust-toolchain.toml` on code PRs and nightly on
   main. Documentation-only PRs skip the build. No install
@@ -451,10 +453,10 @@ see [target architecture](../target-architecture.md#distribution).
   4. Each release artefact has verifiable provenance.
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 2
-  hold: `.github/workflows/ci.yml` passes `--locked` to Clippy and tests
-  and pins each action it uses, `actions/checkout` and
-  `actions/upload-artifact`, to a full commit. Dependency updates are
-  proposed weekly by `.github/dependabot.yml`. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  hold. `.github/ci/verify.py` passes `--locked` to Clippy and tests.
+  All three workflows pin their only action, `actions/checkout`, to a
+  full commit. Dependabot proposes weekly updates as configured in
+  `.github/dependabot.yml`. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## DST-024 · Try Axio in a browser
 

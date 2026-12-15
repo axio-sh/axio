@@ -118,9 +118,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      its pull request.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Partially implemented. Statement 1 holds:
-  `.github/workflows/ci.yml` passes `--locked` to every build. Weekly
-  update proposals come from `.github/dependabot.yml`. No advisory or
-  licence check runs. · **Docs.** [Stage 03.2 dependencies](../stage-03-2-dependencies.md)
+  `.github/ci/verify.py` runs Clippy and the workspace tests with
+  `--locked`. The rehearsal build in `scripts/rehearse.py` also uses
+  the lockfile. Dependabot proposes weekly updates as configured in
+  `.github/dependabot.yml`. No advisory or licence check runs. ·
+  **Docs.** [Stage 03.2 dependencies](../stage-03-2-dependencies.md)
 
 ## OPS-004 · Isolated test environment
 
@@ -137,9 +139,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   3. A test that leaves a child process running fails.
 - **Verification.** Manual check of the hosted CI run; unit test.
 - **Stage.** 04 · **Status.** Partially implemented. Statement 1 holds:
-  the step "Test and check for leftover temporary files" in
-  `.github/workflows/ci.yml` sets `TMPDIR`, `TEMP` and `TMP` to a fresh
-  directory and fails on any leftover. · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
+  `.github/ci/verify.py` sets `TMPDIR`, `TEMP` and `TMP` to a fresh
+  directory for the workspace and offline script tests. It fails if
+  the tests leave any entries there. · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 
 ## OPS-005 · Scripted offline provider
 
@@ -169,14 +171,18 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `output_failure_survives_provider_retries_and_cancellation`,
   `cancellation_interrupts_a_scripted_pause`,
   `a_scripted_failure_keeps_the_partial_message`,
-  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`),
-  `src/tests.rs` (`scripted_tool_calls_are_named_but_not_run`) and
-  `crates/axio-openai/src/tests.rs`
+  `a_script_returns_text_reasoning_and_tool_calls_as_separate_items`)
+  and `crates/axio-openai/src/tests.rs`
   (`escaped_unicode_and_additive_fields_survive_every_split`).
-  Statement 4 is partly met: the transport's loopback server in
-  `crates/axio-runtime/src/tests/server.rs` serves chunked bodies over
-  plain HTTP and private-authority TLS and stalls at each phase, but
-  speaks no wire format yet. · **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
+  Both `crates/axio-openai/src/chat/tests.rs` and
+  `crates/axio-anthropic/src/tests.rs` run
+  `a_split_at_every_byte_boundary_reports_the_same_events`.
+  Statement 4 is partly met. The transport tests in
+  `crates/axio-runtime/src/tests.rs` cover chunked HTTP, private-authority
+  TLS and stalls. Separate loopback fixtures in `tests/cli.rs` and
+  `tests/cli/endpoints.rs` exercise Responses, Messages and Chat
+  Completions. Coverage of every format over both transports remains
+  open. · **Docs.** [Offline Responses codec](../architecture.md#offline-responses-codec)
 
 ## OPS-006 · Terminal end-to-end suite
 
@@ -195,11 +201,14 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      approval and interruption against the scripted provider.
   3. A test that passes only on retry is marked in the run summary.
 - **Verification.** Pseudo-terminal script.
-- **Stage.** 05 · **Status.** Planned. Groundwork on main:
-  `interrupt_terminal_without_another_key_or_mode_change` in
-  `src/interrupt/stdio.rs` drives a test child of the stdio layer in a
-  pseudo-terminal, not the `axio` executable, and `tests/cli.rs` drives
-  the executable through pipes. · **Docs.** [Verification](../architecture.md#verification)
+- **Stage.** 05 · **Status.** Planned. The Unix tests in
+  `tests/cli/interactive.rs` already drive the Cargo test build of
+  `axio` in a private pseudo-terminal and check the terminal modes on
+  exit. They cover approval, resize and interruption, including
+  `ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on`.
+  The console check `interrupt_terminal_without_another_key_or_mode_change`
+  in `src/interrupt/stdio.rs` exercises a test child. The full release
+  suite across platforms and retry reporting remain planned. · **Docs.** [Verification](../architecture.md#verification)
 
 ## OPS-007 · Golden replay fixtures
 
