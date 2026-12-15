@@ -6,6 +6,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 
 import terminal_latency
 
@@ -65,10 +66,29 @@ class Harness(unittest.TestCase):
         import json
         return json.loads(self.report.read_text())
 
+    def test_spawn_excludes_preparing_the_fixture_environment(self):
+        clock = 0
+
+        def prepare(home):
+            nonlocal clock
+            clock += 5
+            return {}
+
+        with patch("terminal_latency.environment", side_effect=prepare), \
+                patch("terminal_latency.time.perf_counter", side_effect=lambda: clock), \
+                patch("terminal_latency.subprocess.Popen"):
+            terminal = terminal_latency.Terminal(self.root / "axio", self.root, 5)
+            self.addCleanup(os.close, terminal.master)
+            self.assertEqual(terminal.spawned - terminal.start, 0)
+
     def test_measures_first_frame_and_echo_then_cleans_up(self):
         result = terminal_latency.measure(self.fake(), launches=2, keys=3, timeout=5)
         self.assertEqual(len(result["first_frame"]), 2)
         self.assertEqual(len(result["echo"]), 6)
+        for index, elapsed in enumerate(result["first_frame"]):
+            parts = [result[name][index] for name in terminal_latency.PHASES]
+            self.assertTrue(all(part >= 0 for part in parts))
+            self.assertAlmostEqual(sum(parts), elapsed)
         for value in result["first_frame"] + result["echo"]:
             self.assertGreater(value, 0)
             self.assertLess(value, 5)
@@ -142,6 +162,29 @@ class Summary(unittest.TestCase):
         values = [i / 1000 for i in range(1, 21)]
         result = terminal_latency.summary(values)
         self.assertEqual(result, dict(count=20, median=10.0, p95=19.0, max=20.0))
+
+    def test_setup_marker_can_span_reads_or_share_the_first_frame(self):
+        for chunks, expected in [
+            ([b"notice", b"\x1b[?20", b"04h", b"Ask Axio"], 3),
+            ([b"\x1b[?2004hAsk Axio"], 1),
+        ]:
+            terminal = object.__new__(terminal_latency.Terminal)
+            terminal.master, terminal.data, terminal.answered = 1, b"", 0
+            terminal.start, terminal.timeout, terminal.entered = 0, 30, None
+            times = [0] + [tick for i in range(len(chunks)) for tick in (i, i + 1)]
+            with patch("terminal_latency.time.perf_counter", side_effect=times), \
+                    patch("terminal_latency.select.select", return_value=([1], [], [])), \
+                    patch("terminal_latency.os.read", side_effect=chunks):
+                self.assertEqual(terminal.first_frame(), len(chunks))
+                self.assertEqual(terminal.entered, expected)
+
+    def test_p95_breakdown_uses_one_launch_even_when_phase_peaks_differ(self):
+        result = dict(first_frame=[0.020, 0.019] + [0.010] * 18,
+                      spawn=[0.018, 0.001] + [0.002] * 18,
+                      setup_wait=[0.001, 0.018] + [0.002] * 18,
+                      remaining_frame=[0.001, 0.0] + [0.006] * 18)
+        self.assertEqual(terminal_latency.p95_launch(result),
+                         "launch=2 spawn=1.0 setup_wait=18.0 remaining_frame=0.0 ms")
 
     def test_target_check_reports_each_miss(self):
         result = dict(first_frame=[0.005] * 18 + [0.030] * 2, echo=[0.001] * 20)

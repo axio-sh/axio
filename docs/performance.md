@@ -141,11 +141,20 @@ provider is chosen before any key lookup, so no keys, saved credentials,
 system secret store, user settings or network are read, in any build.
 No prompt is submitted.
 
-- **First frame** runs from just before spawn until the read that
+- **First frame** excludes preparation of the fixture environment. It
+  runs from just before spawn until the read that
   completes a frame with bracketed paste on and the `Ask Axio`
   placeholder visible, outside any open synchronized update. The harness
   answers the device attributes query as a terminal without the kitty
   keyboard protocol would. The first launch counts, with no warm-up.
+- **Startup breakdown** uses the same clock and reads. `spawn` ends
+  when Python returns from `Popen`. `setup_wait` then runs until the
+  read that completes the bracketed paste sequence. It includes OS
+  scheduling and application setup. `remaining_frame` covers the rest
+  until the editor appears and can be zero if one read contains both.
+  The `first_frame_p95` line reports the three intervals from the same
+  launch (numbered from 1). Individual phase percentiles can come from
+  different launches and should not be added together.
 - **Echo** waits until the session has written nothing for 100 ms, then
   runs from writing a single `^` until the read that shows it. The probe
   must be absent from the idle frame. Backspace must restore the empty
@@ -184,6 +193,9 @@ new runs.
 | 14 December 2026 | `axio ask` replaces `demo` as the launch workload | `aade16d` | [49290001442](https://github.com/axio-sh/axio/actions/runs/49290001442/attempts/1) | Median (p95). Warm help launch: Linux X64 1.53 (1.66) ms, macOS ARM64 5.33 (8.86) ms, Windows X64 5.07 (5.39) ms. `axio ask` first output byte: 3.57, 12.3 and 8.81 ms. Peak memory: 6.9, 7.5 and 6.2 MB. Idle CPU 0 on all three; growth across 100 turns 0 on Linux and Windows, 80–115 KB on macOS |
 | 14 December 2026 | Dependency cache trial | `fd296b9` | [49299107754](https://github.com/axio-sh/axio/actions/runs/49299107754) cold, [49301851214](https://github.com/axio-sh/axio/actions/runs/49301851214) warm | A Cargo registry and dependency-output cache of 55 to 76 MiB per platform. Warm runs compiled no dependency for lint and tests, and Cargo's build time for both fell by 16 s on Linux, 19 s on Windows and about 12 to 22 s on macOS, where runner speed varied twice as much. That is about 10% of a macOS job, which first queued for 600 s in both runs, so routine CI does not cache |
 | 15 December 2026 | Content search, `regex-lite` | `4b66817` | None; local macOS, Rust 1.98.1 | Stripped `axio`, `ship` profile, against `d3b1128`: macOS ARM64 1,541,792 to 1,608,384 bytes (+66,592, +4.3%) and macOS X64 1,723,952 to 1,814,448 bytes (+90,496, +5.2%). With `regex-lite` replaced by a stub, it accounts for 49,888 and 53,520 bytes of that. Adds `regex-lite` 0.1.9. Over 100,000 synthetic files with a warm cache on macOS ARM64, a literal search took a median of 1.8 s, where walking alone took 62 ms and a plain open and read of every file about 1.55 s; a regular expression that requires no literal text took 3.6 s; a cancelled search returned in a median of 0.02 ms, at most 0.06 ms in 18 runs |
+| 15 December 2026 | Unsigned alpha rehearsal, macOS ARM64 | [`7a58c96`](https://github.com/axio-sh/axio/commit/7a58c9659cbe58df893ebccfc9beff72883b42cc) | [49576683065](https://github.com/axio-sh/axio/actions/runs/49576683065/job/152656626965) | Executable 2,158,416 bytes, archive 1,199,111 bytes. First frame median 9.767 ms, p95 31.583 ms over 30 launches, above the 20 ms target. Idle echo median 0.177 ms, p95 0.477 ms over 600 keys. |
+| 15 December 2026 | Unsigned alpha rehearsal, Linux X64 | [`7a58c96`](https://github.com/axio-sh/axio/commit/7a58c9659cbe58df893ebccfc9beff72883b42cc) | [49576683065](https://github.com/axio-sh/axio/actions/runs/49576683065/job/152656627642) | Executable 2,791,400 bytes, archive 1,330,428 bytes. First frame median 2.037 ms, p95 2.226 ms over 30 launches. Idle echo median 0.128 ms, p95 0.203 ms over 600 keys. |
+| 15 December 2026 | Unsigned alpha rehearsal, Windows X64 | [`7a58c96`](https://github.com/axio-sh/axio/commit/7a58c9659cbe58df893ebccfc9beff72883b42cc) | [49576683065](https://github.com/axio-sh/axio/actions/runs/49576683065/job/152656627978) | Executable 3,164,160 bytes (18 KiB above 3 MiB), archive 1,300,671 bytes. Terminal timing unmeasured. |
 
 ## Earlier targets
 

@@ -40,6 +40,11 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- The optional terminal rehearsal breaks down the p95 launch into
+  process creation, time to terminal setup and time to the first editable
+  frame. It excludes test environment preparation
+  ([#91](https://github.com/axio-sh/axio/pull/91)).
+
 - The provider picker shows where a key comes from. It saves a default
   with Ctrl+S only when a model has focus. The picker, `axio providers`
   and `axio doctor` clarify that local checks cannot confirm account
