@@ -68,6 +68,19 @@ CATALOGUE = {
         {"provider": "openai", "id": "unpriced-model"},
         {"provider": "anthropic", "id": "windowless-model",
          "prices": {"input": 3, "output": 15, **SOURCE}},
+        # A window of a million tokens, with dearer rates above 100,000
+        # input tokens, as Anthropic's long-context models have.
+        {
+            "provider": "anthropic", "id": "long-model", "context_window": 1_000_000,
+            "max_output": 64_000, "input": ["text"], "limits": LIMITS,
+            "prices": {
+                "input": 1, "output": 5, "cache_read": 0.1, "cache_write": 1.25,
+                "cache_write_minutes": 5,
+                "tiers": [{"above": 100_000, "input": 2, "output": 10, "cache_read": 0.2,
+                           "cache_write": 2.5}],
+                **SOURCE,
+            },
+        },
     ],
 }
 OPENAI_REQUEST = 14 * 10**9
@@ -1502,6 +1515,43 @@ def chat(number, *parts):
         + b"data: [DONE]\n\n"
 
 
+def message(number, *parts):
+    """Reply `number` as a Messages event stream, shaped as the codec's
+    recorded fixtures are: its text, then its tool calls, and 400 input and
+    20 output tokens."""
+    events = [("message_start", {
+        "type": "message_start",
+        "message": {"id": f"msg_{number}", "type": "message", "role": "assistant",
+                    "model": "long-model", "content": [], "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 400, "cache_creation_input_tokens": 0,
+                              "cache_read_input_tokens": 0, "output_tokens": 1}}})]
+    text = " ".join(part for part in parts if isinstance(part, str))
+    blocks = ([({"type": "text", "text": ""}, {"type": "text_delta", "text": text})]
+              if text else [])
+    calls = [part for part in parts if not isinstance(part, str)]
+    blocks += [({"type": "tool_use", "id": call_id, "name": name, "input": {}},
+                {"type": "input_json_delta", "partial_json": arguments})
+               for call_id, name, arguments in calls]
+    for index, (start, delta) in enumerate(blocks):
+        events += [
+            ("content_block_start", {"type": "content_block_start", "index": index,
+                                     "content_block": start}),
+            ("content_block_delta", {"type": "content_block_delta", "index": index,
+                                     "delta": delta}),
+            ("content_block_stop", {"type": "content_block_stop", "index": index}),
+        ]
+    events += [
+        ("message_delta", {"type": "message_delta",
+                           "delta": {"stop_reason": "tool_use" if calls else "end_turn",
+                                     "stop_sequence": None},
+                           "usage": {"output_tokens": 20}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return b"".join(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode()
+                    for name, data in events)
+
+
 def call(call_id, name, **arguments):
     return call_id, name, json.dumps(arguments)
 
@@ -1688,6 +1738,7 @@ class FirstUsable(Built):
 
 
 PAST_TASK = ["--task", "past-fixes"]
+ANTHROPIC_PAST = [*PAST_TASK, "--provider", "anthropic", "--anthropic-model", "claude-haiku-5-5"]
 # The past-fixes task's stand-in: a tiny Rust crate with no dependencies,
 # in a Git repository of its own. Its second commit fixes a bug and adds a
 # regression test, and a third mentions the fix.
@@ -1856,6 +1907,31 @@ class PastFixesTable(unittest.TestCase):
                                              "--token-allowance", "1000"]), {})
         self.assertEqual((plan.fix["name"], plan.worst), ("launcher-name", 1000 + 2 * 160_768))
 
+    def test_an_anthropic_fixs_bound_is_its_dollar_allowance_and_two_requests(self):
+        # A request of claude-haiku-5-5 is bounded by the 128,000-token
+        # context limit at the long-context tier's dearest input rate, its
+        # cache write price of 0.625, and 32,768 output tokens at 2.5:
+        # $0.08 + $0.08192. Its million-token window would make it $0.71.
+        plans = live.make_plans(live.parse(ANTHROPIC_PAST), {})
+        request = 128_000 * 625_000 + 32_768 * 2_500_000
+        self.assertEqual(request, pico(0.16192))
+        self.assertEqual([(plan.fix["name"], plan.allowance, plan.worst) for plan in plans], [
+            (name, live.DOLLAR, live.DOLLAR + 2 * request)
+            for name in ("terminal-controls", "resume-read-state", "killed-commands",
+                         "launcher-name")])
+        self.assertEqual(sum(plan.worst for plan in plans), pico(5.29536))
+        for plan in plans:
+            self.assertEqual((plan.provider.name, plan.model, plan.request, plan.tokens,
+                              plan.threshold, plan.limit),
+                             ("anthropic", "claude-haiku-5-5", request, False,
+                              live.CONTEXT_LIMIT, live.PAST_TIMEOUT))
+        # The default model is the edit task's, and --allowance sets every
+        # fix's allowance.
+        [plan] = live.make_plans(live.parse([*PAST_TASK, "--provider", "anthropic", "--fix",
+                                             "launcher-name", "--allowance", "0.25"]), {})
+        self.assertEqual((plan.model, plan.allowance, plan.worst),
+                         ("claude-haiku-5-5", pico(0.25), pico(0.25) + 2 * request))
+
     def test_each_fix_is_in_this_checkout_when_its_history_is(self):
         fixes = live.load_fixes(live.PAST_FIXES)
         try:
@@ -1906,7 +1982,13 @@ class PastFixesTable(unittest.TestCase):
                      ["--task", "first-usable", "--verify-tasks"],
                      [*PAST_TASK, "--model", "kimi-k3"], [*PAST_TASK, "--provider", "openai"],
                      [*PAST_TASK, "--verify-tasks", "--dry-run"],
-                     [*PAST_TASK, "--verify-tasks", "--token-allowance", "5"]):
+                     [*PAST_TASK, "--verify-tasks", "--token-allowance", "5"],
+                     [*PAST_TASK, "--provider", "anthropic", "--provider", "openai"],
+                     [*PAST_TASK, "--allowance", "1"], [*PAST_TASK, "--anthropic-model", "x"],
+                     [*PAST_TASK, "--openai-model", "x"],
+                     [*ANTHROPIC_PAST, "--token-allowance", "5"],
+                     [*ANTHROPIC_PAST, "--usage-threshold", "50"],
+                     [*ANTHROPIC_PAST, "--verify-tasks"]):
             with self.subTest(args=args), self.assertRaises(SystemExit) as exited, \
                     contextlib.redirect_stderr(io.StringIO()):
                 live.parse(args)
@@ -1939,6 +2021,147 @@ class PastFixesTable(unittest.TestCase):
             code = live.main([*PAST_TASK, "--dry-run"], {}, lambda: NOW, out, err)
         self.assertEqual(code, 2)
         self.assertIn("The past-fixes task runs on Linux and macOS", err.getvalue())
+
+
+# The stand-in's fix as the fake axio writes it on Anthropic, with each
+# reply's estimated cost.
+PAID_FIX_STEPS = [STARTED, usage(1, 0.0005, tokens=(400, 20)),
+                  {"write": ["src/lib.rs", LIB.replace(RUST_BUG, RUST_FIX)]},
+                  usage(2, 0.0006, tokens=(500, 20)), result()]
+LONG = ["--provider", "anthropic", "--anthropic-model", "long-model"]
+# One request of long-model: the 128,000-token context limit at the tier's
+# cache write price of 2.5, and 32,768 output tokens at its 10.
+LONG_REQUEST = 128_000 * 2_500_000 + 32_768 * 10_000_000
+
+
+class AnthropicPastFixes(StandIn):
+    """The past-fixes task on Anthropic with the fake axio: charged to the
+    cap per token, with no subscription usage to read."""
+
+    def test_a_dry_run_shows_each_fixs_dollar_bound_and_the_months_spending(self):
+        self.write_record(entry("2026-12-02T09:00:00Z", 1.5))
+        self.write_table(self.entry(), self.entry(name="same-day-again", pull_request=8))
+        code, out, err = self.past(*LONG, "--dry-run")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(LONG_REQUEST, pico(0.64768))
+        for line in (
+            "Cap: $10.00 a calendar month (UTC), shared by every provider.",
+            f"Spending record: {self.record}",
+            "December 2026: $1.50 spent, $8.50 left.",
+            # Not the million-token window's $2.83.
+            "anthropic long-model: a request costs at most $0.6477: the 128,000-token context "
+            "limit and 32,768 output tokens at the dearest rates. Each past fix stops once its "
+            "requests cost its allowance, and costs at most that and two requests.",
+            "same-day (#7): at most $2.30, with an allowance of $1.00.",
+            "same-day-again (#8): at most $2.30, with an allowance of $1.00.",
+            "This check could cost at most $4.60 across 2 past fixes.",
+            "Dry run: nothing was started or recorded.",
+        ):
+            self.assertIn(line + "\n", out)
+        self.assertNotIn("OpenCode Go", out)
+        self.assertEqual(err, "")
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIsNone(self.seen(0))
+        code, out, err = self.past(*LONG, "--allowance", "0.1", "--dry-run")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("same-day (#7): at most $1.40, with an allowance of $0.1000.", out)
+        self.assert_cleaned()
+
+    def test_a_fix_passes_charged_to_the_cap_with_only_the_anthropic_key(self):
+        code, out, err = self.past(*LONG, steps=PAID_FIX_STEPS)
+        self.assertEqual(code, 0, out + err)
+        child = self.seen(0)["env"]
+        self.assertEqual([value for value in child.values() if value in KEYS], [ANTHROPIC_KEY])
+        self.assertEqual(child["ANTHROPIC_API_KEY"], ANTHROPIC_KEY)
+        self.assertEqual(self.seen(0)["argv"][:4],
+                         ["ask", "--json", "--model", "anthropic:long-model"])
+        self.assertEqual(self.seen(0)["settings"],
+                         {"compaction": {"thresholds": {"anthropic:long-model": 128_000}}})
+        run, summary = self.runs()
+        self.assertEqual({name: run.get(name) for name in (
+            "task", "provider", "model", "fix", "outcome", "tests", "changed", "cost_usd",
+            "worst_case_usd", "estimated_usd", "billing", "counted_tokens", "usage_before",
+            "usage_after")}, {
+            "task": "past-fixes", "provider": "anthropic", "model": "long-model",
+            "fix": "same-day", "outcome": "passed", "tests": {SAME_DAY: "ok"},
+            "changed": ["src/lib.rs"], "cost_usd": Decimal("0.0011"),
+            "worst_case_usd": Decimal("2.29536"), "estimated_usd": Decimal("0.0011"),
+            "billing": None, "counted_tokens": None, "usage_before": None, "usage_after": None})
+        self.assertEqual((run["input_tokens"], run["output_tokens"]), (900, 40))
+        # The fix's own entry carries its cost, so the summary adds nothing
+        # to the month's spending.
+        self.assertEqual({name: summary.get(name) for name in (
+            "summary", "provider", "model", "outcome", "reason", "billing", "cost_usd",
+            "counted_usd")}, {
+            "summary": True, "provider": "anthropic", "model": "long-model",
+            "outcome": "passed", "reason": "1 of 1 passed", "billing": None,
+            "cost_usd": 0, "counted_usd": Decimal("0.0011")})
+        self.assertEqual(live.month_spent({"runs": self.runs()}, NOW), pico(0.0011))
+        self.assertIn("same-day (#7): passed in 2 replies and 0 tool calls, with its regression "
+                      "tests passing in the check's own run. 900 input and 40 output tokens. "
+                      "Counted $0.0011.\n", out)
+        self.assertIn("December 2026: $0.0011 spent, $9.99 left.\n", out)
+        self.assertIn("Past fixes: 1 of 1 passed.\n", out)
+        # No usage endpoint was read, with any key.
+        self.assertEqual(self.server.requests, [])
+        self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+        self.assert_cleaned()
+
+    def test_a_fix_stopped_at_its_allowance_counts_the_request_it_cut_off(self):
+        spent = [STARTED, usage(1, 0.06, tokens=(400, 20)), {"sleep": 0.05},
+                 usage(2, 0.05, tokens=(500, 30)), {"sleep": 30}, result()]
+        code, out, err = self.past(*LONG, "--allowance", "0.1", steps=spent)
+        self.assertEqual(code, 1, out + err)
+        run, summary = self.runs()
+        self.assertEqual(run["outcome"], "stopped")
+        self.assertEqual(run["reason"], "stopped once its requests cost $0.1100, past its "
+                                        "allowance of $0.1000, with one request that may have "
+                                        "been cut off counted at its worst case")
+        self.assertEqual(run["cost_usd"], Decimal("0.75768"))
+        self.assertEqual(summary["counted_usd"], Decimal("0.75768"))
+        self.assertIn("Counted $0.7577.", out)
+        self.assertTrue(Path(run["transcript"]).is_file())
+        self.assert_cleaned()
+
+    def test_a_compaction_left_over_the_context_limit_stops_the_fix(self):
+        over = [STARTED, usage(1, 0.001, tokens=(400, 20)),
+                *compacting(2, usd=0.001, outcome="over"), {"sleep": 30}, result()]
+        code, out, err = self.past(*LONG, steps=over)
+        self.assertEqual(code, 1, out + err)
+        run, _ = self.runs()
+        self.assertEqual(run["outcome"], "stopped")
+        self.assertTrue(run["reason"].startswith(
+            "stopped once a compaction left its context over the 128,000-token limit"),
+            run["reason"])
+        self.assert_cleaned()
+
+    def test_a_check_that_could_pass_the_cap_is_refused_before_anything_starts(self):
+        self.write_record(entry("2026-12-02T09:00:00Z", 8))
+        code, out, err = self.past(*LONG, steps=PAID_FIX_STEPS)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("This check could cost at most $2.30 across 1 past fix.\n", out)
+        self.assertIn("Refused: that is more than the $2.00 left this month. Run fewer fixes "
+                      "with --fix, lower --allowance or wait for next month (UTC).", err)
+        self.assertIsNone(self.seen(0))
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(self.server.requests, [])
+        # A lower allowance fits.
+        code, out, err = self.past(*LONG, "--allowance", "0.5", steps=PAID_FIX_STEPS)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.runs()), 3)
+        self.assert_cleaned()
+
+    def test_a_missing_anthropic_key_is_reported_and_the_go_key_is_not_needed(self):
+        code, out, err = self.past(*LONG, steps=PAID_FIX_STEPS,
+                                   env=self.env(ANTHROPIC_API_KEY=None))
+        self.assertEqual(code, 2)
+        self.assertIn("ANTHROPIC_API_KEY is not set, and the anthropic run needs it.", err)
+        self.assertIsNone(self.seen(0))
+        code, out, err = self.past(*LONG, steps=PAID_FIX_STEPS,
+                                   env=self.env(OPENCODE_GO_API_KEY=None))
+        self.assertEqual(code, 0, out + err)
+        self.assert_cleaned()
 
 
 @unittest.skipIf(os.name == "nt", "sessions and process groups are Unix-only")
@@ -2338,18 +2561,61 @@ class PastFixesBuilt(StandIn):
                                         "folder: sentinel.txt")
 
 
-def fixing(*changes, fix=RUST_FIX, reads=()):
+class AnthropicPastFixesBuilt(StandIn):
+    """The past-fixes task with the built axio on Anthropic, its model a
+    scripted loopback Messages endpoint, against the stand-in."""
+
+    def setUp(self):
+        super().setUp()
+        self.axio = binary()
+        if self.axio is None:
+            self.skipTest("no built axio: run cargo build --locked")
+
+    def test_a_past_fix_is_found_and_fixed_at_its_estimated_cost(self):
+        server = Loopback({"/v1/messages": fixing(reply=message)})
+        self.addCleanup(server.close)
+        env = self.env(AXIO_DEV_KEY=DEV_KEY, AXIO_DEV_MODELS=str(self.catalogue),
+                       AXIO_DEV_ANTHROPIC_ENDPOINT=server.url("/v1/messages"))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(live, "axio_command", lambda path: [str(path)]):
+            code = live.main([*PAST_TASK, *LONG, "--axio", str(self.axio)], env, lambda: NOW,
+                             out, err)
+        out, err = out.getvalue(), err.getvalue()
+        self.assertEqual(code, 0, out + err)
+        run, summary = self.runs()
+        self.assertEqual((run["outcome"], run["tests"], run["changed"]),
+                         ("passed", {SAME_DAY: "ok"}, ["src/lib.rs"]))
+        # Five replies of 400 input tokens at 1 and 20 output tokens at 5
+        # per million tokens.
+        self.assertEqual((run["cost_usd"], run["estimated_usd"], run["worst_case_usd"]),
+                         (Decimal("0.0025"), Decimal("0.0025"), Decimal("2.29536")))
+        self.assertEqual((summary["cost_usd"], summary["counted_usd"]), (0, Decimal("0.0025")))
+        self.assertIn("anthropic long-model, development endpoint: a request costs at most "
+                      "$0.6477", out)
+        requests = server.requests
+        self.assertEqual(len(requests), 5)
+        for request in requests:
+            self.assertIn(DEV_KEY, request)
+            for key in (OPENAI_KEY, ANTHROPIC_KEY, GO_KEY, OTHER_SECRET):
+                self.assertNotIn(key, request)
+            self.assertLessEqual(sent(request)["max_tokens"], live.OUTPUT_LIMIT)
+        self.assertIn(f"test {SAME_DAY} ... ok", json.dumps(sent(requests[4])))
+        self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+        self.assert_cleaned()
+
+
+def fixing(*changes, fix=RUST_FIX, reads=(), reply=chat):
     """The scripted model's replies for the stand-in's fix: it runs the
     tests, reads the source and `reads`, makes the fix and `changes`, runs
     the tests again and answers."""
     run = lambda call_id: call(call_id, "shell", command=DAYS_COMMAND)  # noqa: E731
     return [
-        chat(1, run("run-1")),
-        chat(2, read("read-lib", "src/lib.rs"),
-             *(read(f"read-{n}", path) for n, path in enumerate(reads))),
-        chat(3, edit("fix", "src/lib.rs", RUST_BUG, fix), *changes),
-        chat(4, run("run-2")),
-        chat(5, "Fixed: the same day now counts as no days."),
+        reply(1, run("run-1")),
+        reply(2, read("read-lib", "src/lib.rs"),
+              *(read(f"read-{n}", path) for n, path in enumerate(reads))),
+        reply(3, edit("fix", "src/lib.rs", RUST_BUG, fix), *changes),
+        reply(4, run("run-2")),
+        reply(5, "Fixed: the same day now counts as no days."),
     ]
 
 
