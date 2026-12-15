@@ -7,7 +7,7 @@ use axio_core::{Item as Core, ItemId};
 use serde::Deserialize;
 
 use super::fields::{Empty, Object, Str, get, optional};
-use super::{Error, Reply, Stream, Thinking, Usage, valid_id, valid_name};
+use super::{Busy, Error, Reply, Stream, Thinking, Usage, valid_id, valid_name};
 
 /// Streamed output of one reply, counting text, call input, thinking,
 /// signatures and redacted thinking together.
@@ -179,7 +179,7 @@ impl State {
         }
         let open = self.open.is_some();
         match event.kind.as_ref() {
-            "error" => return Err(Error::Failed),
+            "error" => return Err(self.fault(data)),
             "message_start" if self.phase == Start => {
                 let message = event.message.ok_or(Error::Protocol)?;
                 if !valid_id(&message.id)
@@ -248,6 +248,29 @@ impl State {
             _ => {}
         }
         Ok(Continue(()))
+    }
+
+    /// An error event. A rate limit or an overload before any block began
+    /// left nothing in Core, so the request can be sent again; anything
+    /// else is a failure. Only the error's type is read, never its message.
+    fn fault(&self, data: &str) -> Error {
+        #[derive(Deserialize)]
+        struct Reported<'a> {
+            #[serde(borrow)]
+            error: Option<Fault<'a>>,
+        }
+        #[derive(Deserialize)]
+        struct Fault<'a> {
+            #[serde(rename = "type", borrow)]
+            kind: Option<Str<'a>>,
+        }
+        let reported = serde_json::from_str::<Reported<'_>>(data).ok();
+        let kind = reported.and_then(|reported| reported.error?.kind);
+        match (self.blocks, kind.as_ref().map(|kind| kind.0.as_ref())) {
+            (0, Some("overloaded_error")) => Error::Busy(Busy::Overloaded),
+            (0, Some("rate_limit_error")) => Error::Busy(Busy::RateLimit),
+            _ => Error::Failed,
+        }
     }
 
     fn start(&mut self, event: Event<'_>, stream: &mut Stream<'_>) -> Result<(), Error> {

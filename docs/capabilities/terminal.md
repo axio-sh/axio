@@ -1034,9 +1034,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Need.** Users need to know whether Axio is working, waiting or stuck.
 - **Behaviour.** The live region shows the current state in words, such
   as `Waiting for the model · 3 s` or
-  `Retrying in 8 s (2nd try): rate limited`. Elapsed time updates at most
-  once a second and is the only motion. A running command shows its last
-  five lines.
+  `Rate limited by openai · retrying in 8 s (attempt 2 of 4)`. Elapsed
+  time updates at most once a second and is the only motion. A running
+  command shows its last five lines.
 - **Scope.** All waits and running tools.
 - **Depends on.** TUI-035, RUN-033
 - **Acceptance.**

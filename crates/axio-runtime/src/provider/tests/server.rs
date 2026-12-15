@@ -21,6 +21,8 @@ pub(super) struct Reply {
     chunk: usize,
     /// Send only this many body bytes, then wait for the client to close.
     stall: Option<usize>,
+    /// Read the request, then close the connection without answering.
+    drop: bool,
 }
 
 impl Reply {
@@ -31,6 +33,7 @@ impl Reply {
             body: body.to_vec(),
             chunk: 7,
             stall: None,
+            drop: false,
         }
     }
 
@@ -41,6 +44,7 @@ impl Reply {
             body: body.as_bytes().to_vec(),
             chunk: usize::MAX,
             stall: None,
+            drop: false,
         }
     }
 
@@ -54,6 +58,15 @@ impl Reply {
         Reply {
             stall: Some(0),
             status: 0,
+            ..Reply::stream(b"")
+        }
+    }
+
+    /// Read the request, then close the connection without a response,
+    /// as a server that went away mid-request would.
+    pub(super) fn dropped() -> Reply {
+        Reply {
+            drop: true,
             ..Reply::stream(b"")
         }
     }
@@ -188,6 +201,9 @@ fn serve(listener: &TcpListener, reply: &Reply, events: &Sender<Event>) -> io::R
     tcp.set_write_timeout(Some(BOUND))?;
     let request = read_request(&mut tcp)?;
     let _ = events.send(Event::Request(request));
+    if reply.drop {
+        return Ok(());
+    }
     if reply.status == 0 {
         return watch(tcp, events);
     }

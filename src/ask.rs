@@ -14,6 +14,7 @@ use axio_core::{
 };
 use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
+use axio_runtime::provider::Retry;
 use axio_runtime::session::{Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
@@ -446,21 +447,31 @@ impl Run {
             history: self.history.entries(),
             text: prompt,
         };
+        let name = self.provider.name().to_owned();
         let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
             |request, stream| {
+                let step = request.step;
                 automatic.check(
                     request,
                     stream,
                     &mut self.provider,
                     &session,
                     &mut |progress| host.borrow_mut().compaction(progress),
+                    &mut |retry| {
+                        host.borrow_mut()
+                            .retrying(step, usage::COMPACTION, &name, retry);
+                    },
                 )?;
-                self.provider
-                    .step(&self.runtime, &automatic.request(request), stream)?;
+                self.provider.step(
+                    &self.runtime,
+                    &automatic.request(request),
+                    stream,
+                    &mut |retry| host.borrow_mut().retrying(step, usage::TURN, &name, retry),
+                )?;
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
                 if let Some(spent) = spent {
@@ -872,6 +883,15 @@ impl Host<'_> {
             return Err(io::Error::other("the session could not be recorded"));
         }
         shown
+    }
+
+    /// Reports that the step's request is sent again after a wait.
+    fn retrying(&mut self, step: u32, purpose: &str, name: &str, retry: &Retry) {
+        if self.json {
+            let _ = self.replied();
+            let _ = self.out.line(&json::step_retrying(step, purpose, retry));
+        }
+        stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
     }
 
     /// Reports a refusal to the user and returns what the model is told.

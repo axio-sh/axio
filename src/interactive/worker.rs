@@ -17,6 +17,7 @@ use axio_core::{
 };
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Files, Preview};
+use axio_runtime::provider::Retry;
 use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
 use axio_runtime::shell::Shell;
@@ -57,6 +58,8 @@ pub(super) enum Update {
     Text(String),
     /// The assistant message ended.
     TextEnd,
+    /// The provider sends its request again after a wait.
+    Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
     /// A call ended, or was refused or declined, with text below its row.
@@ -93,6 +96,14 @@ pub(super) enum Update {
         failure: Option<String>,
         spent: Option<String>,
     },
+}
+
+/// A request the provider sends again: its name, the wait and when the
+/// wait ends.
+pub(super) struct Retrying {
+    pub(super) name: String,
+    pub(super) retry: Retry,
+    pub(super) until: Instant,
 }
 
 /// A call that needs the user's approval.
@@ -277,6 +288,7 @@ impl Worker {
         } = self;
         let mut replies = Totals::default();
         let out = tools.out.clone();
+        let name = provider.name().to_owned();
         let runtime = &*runtime;
         let problem = RefCell::new(None);
         let mut ended = false;
@@ -301,10 +313,17 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(request, stream, provider, &writer, &mut |progress| {
-                    compacting(&out, progress, &mut replies, &problem);
+                automatic.check(
+                    request,
+                    stream,
+                    provider,
+                    &writer,
+                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
+                    &mut |retry| retrying(&out, &name, retry),
+                )?;
+                provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
+                    retrying(&out, &name, retry)
                 })?;
-                provider.step(runtime, &automatic.request(request), stream)?;
                 let reply = provider.spent(usage::TURN);
                 automatic.replied(request.items, reply.as_ref());
                 if let Some(reply) = reply {
@@ -408,13 +427,17 @@ impl Worker {
                 Some(format!("Could not record the session: {error}.")),
             );
         }
+        let name = self.provider.name().to_owned();
+        let out = &self.tools.out;
+        let recorder = RefCell::new(&mut self.session);
         let compaction = compaction::compact(
             &self.branch.history,
             note,
             turn,
             &mut self.provider,
             &self.runtime,
-            &mut self.session,
+            &|| RefMut::map(recorder.borrow_mut(), |writer| &mut **writer),
+            &mut |retry| retrying(out, &name, retry),
         );
         if let Some(used) = &compaction.used {
             self.spent.add(used);
@@ -492,6 +515,16 @@ fn compacting(
             }
         }
     };
+    let _ = out.send(Message::Worker(update));
+}
+
+/// Tells the interface that the request is sent again after a wait.
+fn retrying(out: &Sender<Message>, name: &str, retry: &Retry) {
+    let update = Update::Retrying(Retrying {
+        name: name.to_owned(),
+        retry: *retry,
+        until: Instant::now() + retry.delay,
+    });
     let _ = out.send(Message::Worker(update));
 }
 

@@ -162,6 +162,19 @@ names, such as `AXIO_DIR`, may change before the first release.
   room for it, while a summary request reasons at high at most. The
   JSON result gains `reasoning`, and session logs record each change
   ([#64](https://github.com/axio-sh/axio/pull/64)).
+- A rate limit, an overload, a server or gateway error (500, 502 or 504)
+  or a dropped connection before any of the reply arrives no longer ends
+  the turn. Axio waits and sends the
+  request again, up to four attempts, honouring the provider's
+  `Retry-After` up to 60 seconds. Each wait counts down in the
+  interactive session, is written to `axio ask`'s stderr and, with
+  `--json`, is a `step.retrying` event. Esc or Ctrl+C stops it at once.
+  A compaction's summary request is sent again the same way, and its
+  waits show as the compaction's.
+  When the attempts run out, the error says how many were made. Quota,
+  key and rejected-request errors, including a server error that blames
+  the request, still end the turn at once
+  ([#67](https://github.com/axio-sh/axio/pull/67)).
 
 ### Removed
 

@@ -465,8 +465,11 @@ router is set out in
   `a_split_at_every_byte_boundary_reports_the_same_events`,
   `decodes_every_fixture_at_every_chunk_size`,
   `rejects_events_out_of_order_or_with_the_wrong_shape`,
-  `rejects_inconsistent_calls_and_thinking` and
-  `reports_errors_and_unfinished_replies_after_their_prefix`; in
+  `rejects_inconsistent_calls_and_thinking`,
+  `reports_errors_and_unfinished_replies_after_their_prefix` and
+  `a_rate_limit_or_overload_before_any_block_is_busy`, which tells an
+  overload or rate limit before any block, sent again under RUN-033,
+  from a failure after one; in
   `crates/axio-anthropic/src/tests/request.rs`,
   `encodes_a_transcript_with_tools_in_order`,
   `the_system_prompt_ends_the_stable_prefix`,
@@ -518,7 +521,9 @@ router is set out in
   Evidence: in `crates/axio-openai/src/tests.rs`, `bounded_text_request`,
   `split_unicode_deltas_and_optional_usage`,
   `rejects_wrong_identity_order_and_actions` and
-  `rejects_malformed_frames_and_duplicate_sequence_numbers`; in
+  `rejects_malformed_frames_and_duplicate_sequence_numbers` and
+  `a_rate_limit_before_any_item_is_busy`, a rate limit the stream
+  reports first, which RUN-033 sends again; in
   `crates/axio-openai/src/tests/transcript.rs`,
   `encodes_a_transcript_with_tools_in_order`,
   `a_longer_transcript_extends_the_earlier_request_byte_for_byte` and
@@ -571,6 +576,8 @@ router is set out in
   `decodes_every_fixture_at_every_chunk_size`,
   `a_split_at_every_byte_boundary_reports_the_same_events`,
   `reports_failures_after_what_they_follow`,
+  `a_rate_limit_or_overload_before_any_delta_is_busy`, an error chunk
+  before any delta that RUN-033 sends again, and
   `encodes_a_transcript_with_tools_in_order` and
   `sends_the_reasoning_effort_before_the_tools_and_messages`; in
   `crates/axio-runtime/src/provider/tests/chat.rs`,

@@ -32,14 +32,17 @@ use axio_runtime::models::{self, Catalogue, Model};
 use axio_runtime::provider::anthropic::{self, Messages};
 use axio_runtime::provider::chat::Chat;
 use axio_runtime::provider::{
-    Class, Failure, KEY_VARIABLE, Key, MAX_OUTPUT_TOKENS, Responses, check_endpoint,
+    Class, Failure, KEY_VARIABLE, Key, MAX_OUTPUT_TOKENS, Responses, Retry, check_endpoint,
 };
 use axio_runtime::reasoning::{self, Applied, Level};
 use axio_runtime::settings::{self, Endpoint, Layer, MODEL_LIMIT, Settings};
 use axio_runtime::shell::Environment;
 use axio_runtime::usage::{Spent, Usage};
 
+mod retry;
 mod script;
+
+pub(crate) use retry::retrying;
 
 /// Names the model over the settings files and below the flag. A working
 /// name.
@@ -314,12 +317,14 @@ impl Provider {
         }
     }
 
-    /// Runs one step of `Turn::run_steps`.
+    /// Runs one step of `Turn::run_steps`, telling `notice` before each
+    /// wait to send its request again.
     pub(crate) fn step(
         &mut self,
         runtime: &Runtime,
         request: &Request<'_>,
         stream: &mut Stream<'_>,
+        notice: &mut dyn FnMut(&Retry),
     ) -> Result<(), Stop> {
         match self {
             Provider::Script {
@@ -337,9 +342,13 @@ impl Provider {
                     }
                 }
             }
-            Provider::Responses { provider, .. } => provider.step(runtime, request, stream),
-            Provider::Messages { provider, .. } => provider.step(runtime, request, stream),
-            Provider::Chat { provider, .. } => provider.step(runtime, request, stream),
+            Provider::Responses { provider, .. } => {
+                provider.step_with(runtime, request, stream, notice)
+            }
+            Provider::Messages { provider, .. } => {
+                provider.step_with(runtime, request, stream, notice)
+            }
+            Provider::Chat { provider, .. } => provider.step_with(runtime, request, stream, notice),
         }
     }
 
@@ -566,48 +575,53 @@ impl Provider {
             }
             Provider::Responses {
                 provider, variable, ..
-            } => provider.failure().map(|f| explain(f, Some(variable))),
+            } => (provider.failure()).map(|f| explain(f, Some(variable), provider.attempts())),
             Provider::Messages {
                 provider, variable, ..
-            } => provider.failure().map(|f| explain(f, Some(variable))),
+            } => (provider.failure()).map(|f| explain(f, Some(variable), provider.attempts())),
             Provider::Chat {
                 provider, variable, ..
-            } => provider.failure().map(|f| explain(f, variable.as_deref())),
+            } => (provider.failure()).map(|f| explain(f, variable.as_deref(), provider.attempts())),
         }
     }
 }
 
-/// One line for a failure. `variable` holds the provider's key, if any.
-fn explain(failure: Failure, variable: Option<&str>) -> String {
-    let Failure::Status { status, class } = failure else {
-        return format!("The provider failed: {failure}.");
+/// One line for a failure. `variable` holds the provider's key, if any,
+/// and `attempts` how often the request was sent.
+fn explain(failure: Failure, variable: Option<&str>, attempts: u32) -> String {
+    let after = match attempts {
+        0 | 1 => String::new(),
+        attempts => format!(" after {attempts} attempts"),
     };
+    let (code, class) = match failure {
+        Failure::Status { status, class } => (status, class),
+        // A limit the stream reported has no status to name.
+        Failure::Busy {
+            class: Class::RateLimit,
+        } => return format!("The provider's rate limit was reached{after}. Try again later."),
+        Failure::Busy { .. } => {
+            return format!("The provider is overloaded{after}. Try again later.");
+        }
+        _ => return format!("The provider failed{after}: {failure}."),
+    };
+    let status = format!("(status {code}){after}");
     match class {
         Class::Authentication => match variable {
-            Some(variable) => {
-                format!("The provider refused the API key in {variable} (status {status}).")
+            Some(variable) => format!("The provider refused the API key in {variable} {status}."),
+            None => {
+                format!("The provider refused the request, which carried no API key {status}.")
             }
-            None => format!(
-                "The provider refused the request, which carried no API key (status {status})."
-            ),
         },
         Class::RateLimit => {
-            format!("The provider's rate limit was reached (status {status}). Try again later.")
+            format!("The provider's rate limit was reached {status}. Try again later.")
         }
-        Class::Quota => format!("The provider account has no quota left (status {status})."),
-        Class::ContextLength => {
-            format!("The conversation is too long for the model (status {status}).")
+        Class::Quota => format!("The provider account has no quota left {status}."),
+        Class::ContextLength => format!("The conversation is too long for the model {status}."),
+        Class::Invalid => {
+            format!("The provider rejected the request {status}. Check that the model id is right.")
         }
-        Class::Invalid => format!(
-            "The provider rejected the request (status {status}). Check that the model id is \
-             right."
-        ),
-        Class::Overloaded => {
-            format!("The provider is overloaded (status {status}). Try again later.")
-        }
-        Class::Server => {
-            format!("The provider had a server error (status {status}). Try again later.")
-        }
-        _ => format!("The provider answered with status {status}."),
+        Class::Overloaded => format!("The provider is overloaded {status}. Try again later."),
+        Class::Server => format!("The provider had a server error {status}. Try again later."),
+        _ => format!("The provider answered with status {code}{after}."),
     }
 }

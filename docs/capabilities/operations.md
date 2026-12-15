@@ -23,7 +23,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-012 | Limit on sleeps in tests | | 04 | Planned |
 | OPS-013 | Model evaluation suites | | 13 | Planned |
 | OPS-014 | Enforced module boundaries | | 04 | Planned |
-| OPS-015 | Deterministic recovery planner | | 03 | Planned |
+| OPS-015 | Deterministic recovery planner | | 03 | Partially implemented |
 | OPS-016 | Launch budget | | 05 | Partially implemented |
 | OPS-017 | Launch phase timings | | 13 | Planned |
 | OPS-018 | Interactive latency budgets | | 05 | Planned |
@@ -360,7 +360,17 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. Repeated runs with the same inputs give the same plan.
   3. Every error class has a test of the planner's decision.
 - **Verification.** Unit test.
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 to 3
+  hold for provider retries. `Policy::plan` decides from the failure,
+  the server's hint, the attempts made, the time already waited and a
+  jitter share its caller supplies, with no I/O and no clock of its own,
+  and `retry_after` reads a hint against a clock it is given.
+  Continuation and resume have no planner yet. Evidence: in
+  `crates/axio-runtime/src/provider/retry/tests.rs`,
+  `every_failure_has_one_decision`, `the_same_inputs_give_the_same_plan`
+  and `retry_after_reads_an_http_date_against_the_clock` · **Docs.**
+  [Execution model](../target-architecture.md#execution-model),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## OPS-016 · Launch budget
 
@@ -815,7 +825,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
   compaction too: a summary request's usage counts toward the allowance
-  and the record, and one that failed counts at its worst case.
+  and the record, and one that failed counts at its worst case. Each
+  attempt Axio sent again that may have been billed, a turn's request
+  or a summary request, counts at its worst case toward both.
   Evidence: in `scripts/test_live.py`,
   `test_a_dry_run_spends_nothing`,
   `test_a_request_costs_at_most_its_largest_input_and_output_at_the_dearest_rates`,
@@ -830,7 +842,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_the_run_is_recorded_at_its_worst_case_before_axio_starts`,
   `test_a_crash_leaves_the_run_counted_at_its_worst_case`,
   `test_a_run_cut_off_mid_reply_counts_that_request_at_its_worst_case`,
+  `test_a_retried_attempt_that_may_have_been_billed_counts_at_its_worst_case`,
+  `test_a_retried_attempt_counts_toward_the_allowance`,
+  `test_a_retried_summary_request_counts_with_its_compaction`,
   `test_axio_does_the_task_with_each_provider_at_its_estimated_cost`,
+  `test_a_request_dropped_after_it_was_sent_counts_at_its_worst_case`,
+  `test_a_summary_request_dropped_after_it_was_sent_counts_at_its_worst_case`,
   `test_a_compaction_request_counts_toward_the_spend_the_allowance_and_the_record`,
   `test_a_failed_compaction_counts_its_request_at_its_worst_case`,
   `test_axio_compacts_within_the_bound_and_the_record_counts_the_summary`,

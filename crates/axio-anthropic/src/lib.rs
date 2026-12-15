@@ -28,6 +28,9 @@ pub enum Error {
     Refusal,
     /// The stream reported an error.
     Failed,
+    /// The stream reported a rate limit or an overload before any block
+    /// began, so nothing reached Core and the request can be sent again.
+    Busy(Busy),
     /// The reply stopped before it was complete, for example at the
     /// output limit.
     Incomplete,
@@ -35,6 +38,13 @@ pub enum Error {
     EarlyEof,
     /// The turn stopped.
     Stopped(Stop),
+}
+
+/// Why the provider could not take the request for now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    RateLimit,
+    Overloaded,
 }
 
 impl From<Error> for Stop {

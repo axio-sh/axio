@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use axio_core::{Entry, History, Item, Measure, Prompt, Request, Stop, Stream, Turn, summary};
 use axio_runtime::Runtime;
+use axio_runtime::provider::Retry;
 use axio_runtime::session::{Checkpoint, Writer};
 use axio_runtime::usage::{self, Spent};
 
@@ -61,14 +62,17 @@ pub(crate) struct Compaction {
 /// Replaces older entries of `history` with a summary the model writes,
 /// with the user's `note` on what to keep, and records the checkpoint and
 /// what the summary request used. `turn` runs the request, and is rejected
-/// when there is nothing to compact.
-pub(crate) fn compact(
+/// when there is nothing to compact. `session` reaches the writer only to
+/// record, so `notice`, told before each wait to send the request again,
+/// may reach what holds it.
+pub(crate) fn compact<'w>(
     history: &History,
     note: &str,
     turn: Turn,
     provider: &mut Provider,
     runtime: &Runtime,
-    session: &mut Writer,
+    session: &dyn Fn() -> RefMut<'w, Writer>,
+    notice: &mut dyn FnMut(&Retry),
 ) -> Compaction {
     let started = Instant::now();
     let finish = |result, outcome, used, unrecorded| Compaction {
@@ -100,7 +104,7 @@ pub(crate) fn compact(
         &[],
         1,
         |request, stream| {
-            provider.step(runtime, request, stream)?;
+            provider.step(runtime, request, stream, &mut *notice)?;
             used = provider.spent(usage::COMPACTION);
             Ok(())
         },
@@ -110,7 +114,7 @@ pub(crate) fn compact(
     provider.summarising(false);
     // A summary request costs the same whether or not it is kept.
     if let Some(used) = &used {
-        session.usage(used);
+        session().usage(used);
     }
     let reply = ended.items.iter().rev().find_map(|item| match item {
         Item::Message { text } if !text.trim().is_empty() => Some(text.as_str()),
@@ -131,20 +135,20 @@ pub(crate) fn compact(
                 ),
                 Err(stop) => Uncompacted::Failed(ask::stopped(stop, provider)),
             };
-            let unrecorded = commit(session);
+            let unrecorded = commit(&mut session());
             let outcome = outcome.and(Err(Stop::Provider));
             return finish(Err(why), outcome, used, unrecorded);
         }
     };
     let text = summary::summary(reply, previous);
-    let mark = session.next_seq();
+    let mark = session().next_seq();
     let boundary = history.marks().get(cut).copied().unwrap_or(mark);
     let mut after = history.clone();
     after.compact(cut, mark, text.clone());
     // A summary that outweighs what it replaces would only lengthen every
     // later request.
     if after.tokens() >= before {
-        let unrecorded = commit(session);
+        let unrecorded = commit(&mut session());
         let outcome = match unrecorded {
             Some(_) => Err(Stop::Output),
             None => Ok(()),
@@ -157,9 +161,12 @@ pub(crate) fn compact(
         after: after.tokens(),
         summary: text,
     };
-    let recorded = session
-        .compaction(&checkpoint)
-        .and_then(|_| session.commit());
+    let recorded = {
+        let mut session = session();
+        session
+            .compaction(&checkpoint)
+            .and_then(|_| session.commit())
+    };
     if let Err(error) = recorded {
         let unrecorded = Some(error.to_string());
         return finish(
@@ -307,7 +314,8 @@ impl<'t> Automatic<'t> {
     }
 
     /// Call it before each request. When the request would carry more
-    /// than the threshold, it compacts first and tells `progress`.
+    /// than the threshold, it compacts first and tells `progress`, and
+    /// `notice` before each wait to send the summary request again.
     /// `session` reaches the writer, whose latest items are the request's.
     /// A compaction that does not happen leaves the request as it was. An
     /// interruption stops the turn, and so does a session that cannot
@@ -319,6 +327,7 @@ impl<'t> Automatic<'t> {
         provider: &mut Provider,
         session: &dyn Fn() -> RefMut<'w, Writer>,
         progress: &mut dyn FnMut(Progress<'_>),
+        notice: &mut dyn FnMut(&Retry),
     ) -> Result<(), Stop> {
         if let Some((conversation, synced)) = &mut self.compacted {
             sync(conversation, synced, request.items, session().turn_items());
@@ -363,7 +372,8 @@ impl<'t> Automatic<'t> {
             summary,
             provider,
             self.runtime,
-            &mut session(),
+            session,
+            notice,
         );
         drop(registration);
         let mut report = Report {

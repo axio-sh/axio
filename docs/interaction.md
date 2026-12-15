@@ -145,8 +145,8 @@ it runs, past tense when done, with counts.
 
 Consecutive reads and searches group into one row. Waits name their
 reason, such as `Waiting for the model · 3 s` or
-`Retrying in 8 s (2nd try): rate limited`. Elapsed time, once per
-second, is the only motion.
+`Rate limited by openai · retrying in 8 s (attempt 2 of 4)`. Elapsed
+time, once per second, is the only motion.
 
 **Streaming.** Text is revealed in word steps, but nothing is held back
 more than 100 ms after it arrives. A burst taller than the live region

@@ -297,6 +297,18 @@ fn classifies_failures_without_bodies_or_the_key() {
                 class: Class::Server,
             },
         ),
+        // A server error that blames the request would fail again.
+        (
+            Reply::status(
+                500,
+                "application/json",
+                r#"{"error":{"code":500,"message":"synthetic","type":"invalid_request_error"}}"#,
+            ),
+            Failure::Status {
+                status: 500,
+                class: Class::Invalid,
+            },
+        ),
         (
             Reply::status(503, "text/plain", "loading model"),
             Failure::Status {
@@ -316,7 +328,7 @@ fn classifies_failures_without_bodies_or_the_key() {
     let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     let server = Server::start(replies);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = local(&server, Some(LOCAL_KEY));
+    let mut provider = local(&server, Some(LOCAL_KEY)).retries(ONCE);
     for failure in expected {
         let ended = ask(&runtime, &mut provider);
         assert_eq!(ended.outcome, Err(Stop::Provider));

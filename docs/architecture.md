@@ -365,13 +365,48 @@ describes.
   and `failure` says why: a missing key or refused endpoint, a request
   that cannot be encoded, a transport failure by kind and phase, a
   redirect, an error status, a success without an event stream, a
-  refusal, an incomplete reply, a failure the stream reported, a
-  protocol break, a size limit or a body that ended early. An error
-  status is classified as authentication, rate limit, quota, context
-  length, invalid request, overload, server error or other, from the
-  status and the error's structured code in the first 16 KiB of the
-  body. The message text is never read, and nothing reported holds the
+  refusal, an incomplete reply, a failure the stream reported, a rate
+  limit or overload the stream reported before any output, a protocol
+  break, a size limit or a body that ended early. An error status is
+  classified as authentication, rate limit, quota, context length,
+  invalid request, overload, server error or other, from the status and
+  the error's structured code, or its type when it has none, in the
+  first 16 KiB of the body. A 5xx whose code or type blames the request,
+  such as `invalid_request_error`, `not_found_error` or
+  `request_too_large` in any of the three formats, is an invalid
+  request. A `rate_limit_exceeded` error event before any output item is
+  a rate limit. The message text is never read, and nothing reported holds the
   body or the key.
+- **Retries.** A transient failure before any of the reply reached Core
+  sends the same request again: status 408, a 429 that is not a used-up
+  quota, 503 and 529, a server or gateway error with status 500, 502 or
+  504 that does not blame the request, a rate limit or overload the
+  stream reported before any output, and a connection that failed or
+  timed out before the response head. One [`Policy`](../crates/axio-runtime/src/provider/retry.rs),
+  shared by every provider, decides from the failure, the server's
+  hint, the attempts made and the time already waited. It is pure: the
+  caller supplies the jitter and reads the hint against its own clock.
+  A `Retry-After` hint, in seconds or as an HTTP date, is waited for as
+  given up to 60 s; a longer one ends the turn at once, since sending
+  sooner would only fail again. Without one, the wait is exponential
+  backoff with full jitter, a random share of 2 s doubled for each
+  attempt up to 30 s. A request is sent at most four times, with at
+  most 120 s of waiting in all. The body is encoded once, so every
+  attempt sends the same bytes, and the wait is on the turn's stop
+  token, so stopping the turn ends it at once. Before each wait the
+  host is told the reason, the failed attempt's status, whether that
+  attempt may have reached the provider, the next attempt and the wait.
+  Only a connection that failed before the request was written was
+  certainly not sent. When the attempts or the window run out, the turn
+  fails with the last failure, and `failure` adds how many attempts were
+  made. Nothing is sent again once any part of the reply has reached
+  Core, nor after an authentication, quota, context-length or other
+  4xx failure, a 5xx that blames the request, or any other 5xx, such as
+  501. A failed attempt reports no usage and Core sees
+  only the attempt that succeeded, so the session log and the usage
+  totals count the step once, and a retry never runs a tool again.
+  A [compaction](#instructions-and-compaction)'s summary request is
+  sent again by the same policy.
 
 The [tests](../crates/axio-runtime/src/provider/tests.rs) run a loopback
 server that replays the synthetic streams in small chunks. One runs the
@@ -380,6 +415,18 @@ request's headers and body, the reasoning replay and the byte-stable
 prefix. Others cancel during lookup, while waiting for the head and
 while reading the body, refuse a redirect and unsafe endpoints, classify
 each failure and check that no failure or debug output shows the key.
+The [retry tests](../crates/axio-runtime/src/provider/tests/retry.rs)
+run each wire format against the same server with millisecond waits: a
+429 with its hint, then a reply sent from the same bytes; 503 then 529;
+the format's own 500, a gateway's 502 page and an empty 504, then a
+reply; four overloads that end the turn with the count; a bad request,
+a refused key, a used-up quota, a too-long conversation, a 500 that
+blames the request, a 501 and a hint past the cap, each sent once; a failure after output began;
+a limit the stream reported first; a connection dropped after the
+request and one refused before it; and stopping during a 30-second
+wait. The [planner's tests](../crates/axio-runtime/src/provider/retry/tests.rs)
+decide every failure class and check the backoff, the jitter, the
+hint's cap, both bounds and `Retry-After` dates against a chosen clock.
 No test reads the environment's key or leaves loopback.
 
 ## Messages provider
@@ -412,10 +459,13 @@ cancellation and failure handling.
 - **Credentials.** The key comes from `ANTHROPIC_API_KEY`, which only
   this provider reads, under the same rules, and travels only in the
   `x-api-key` header. The endpoint rule is the same.
-- **Failures.** The same kinds. An error status is classified from the
-  status and the error's `type`: `billing_error` is a used-up quota, 529
-  an overload. The API reports a too-long conversation only in message
-  text, which is never read, so it counts as an invalid request.
+- **Failures.** The same kinds, sent again by the same rules. An error
+  status is classified from the status and the error's `type`:
+  `billing_error` is a used-up quota, 529 an overload. An
+  `overloaded_error` or `rate_limit_error` event before any content
+  block is an overload or rate limit the stream reported. The API
+  reports a too-long conversation only in message text, which is never
+  read, so it counts as an invalid request.
 
 The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
 replay the Messages fixtures from the same loopback server: the file
@@ -452,9 +502,12 @@ cancellation and failure handling.
   so the server's own applies, since local models differ in what they
   accept. A [reasoning level](#reasoning-levels) is sent only from the
   levels the endpoint lists. The API has no prompt cache key.
-- **Failures.** The same kinds and classes, plus `NotLoopback` for a
-  local endpoint that resolved elsewhere. Some servers send a numeric
-  `code`; the error's `type` classifies it then.
+- **Failures.** The same kinds and classes, sent again by the same
+  rules, plus `NotLoopback` for a local endpoint that resolved
+  elsewhere. Some servers send a numeric `code`; the error's `type`
+  classifies it then. An error chunk before any delta whose code is
+  429, 503 or 529, or names a rate limit or an overload, is one the
+  stream reported.
 
 The [tests](../crates/axio-runtime/src/provider/tests/chat.rs) replay
 the Chat fixtures from the loopback server: a keyless file task across
@@ -1583,8 +1636,11 @@ compare the request's context use with the model's threshold, and
   so and does not compact on its own again, so it never repeats a
   compaction that cannot help. A failed summary request leaves the
   conversation as it was, and the request goes ahead without
-  compacting: it may still fit, and the turn keeps its work. Ctrl+C
-  during the summary request stops the turn as it would stop a reply;
+  compacting: it may still fit, and the turn keeps its work. A summary
+  request that is limited, overloaded or dropped is first sent again,
+  as any request is, and fails only once its attempts run out. Ctrl+C
+  during the summary request, or during a wait to send it again, stops
+  the turn as it would stop a reply;
   the log has the request's usage and no checkpoint, and the next turn
   compacts first if it is still over. A compaction the session cannot
   record stops the turn, as any record does.
@@ -1595,9 +1651,13 @@ compare the request's context use with the model's threshold, and
   nothing changed, with a line below it when the turn will not compact
   on its own again. `axio ask` writes the same lines to stderr, or with
   `--json` the `compaction.started` and `compaction.completed` events
-  ([below](#event-stream)). The summary request's usage counts toward
+  ([below](#event-stream)). A wait to send the summary request again
+  shows as a turn's request's does, as the footer's countdown, the
+  stderr line or a `step.retrying` event with `purpose` `compaction`
+  between those two. The summary request's usage counts toward
   the turn and the session in both, and toward a
-  [live check](#live-checks)'s allowance and record.
+  [live check](#live-checks)'s allowance and record, as does each
+  attempt sent again that may have been billed.
 
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
@@ -1620,9 +1680,11 @@ its provider, that one for another model changes nothing, that a
 project cannot set one, and that an endpoint's model compacts only
 with an override. A compaction that leaves the context over the
 threshold is not repeated, a failed summary request lets the request
-go ahead whole and says why, and, on Unix, Ctrl+C during the summary
-request stops the run without a checkpoint, after which the continued
-session compacts before its first request.
+go ahead whole and says why, a rate-limited summary request is sent
+again with its stderr line and its `step.retrying` event within the
+compaction's and its usage recorded once, and, on Unix, Ctrl+C during
+the summary request stops the run without a checkpoint, after which
+the continued session compacts before its first request.
 [Environment tests](../crates/axio-runtime/src/environment/tests.rs)
 read `HEAD` in a repository, a linked worktree, a submodule-style
 `gitdir:` file, both object formats and a folder outside Git, and check
@@ -1990,6 +2052,14 @@ settings may set, and every rule while the folder is not trusted. A
 last line says that reads inside the workspace run and the rest asks
 when no rule matches.
 
+**Waiting to retry.** While the provider waits to send a request
+again, the footer row that says `Working · Esc stops` names the wait
+instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
+of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
+the wait at once and the turn stops as any other. A compaction's
+summary request waits the same way, whether `/compact` or the turn
+sent it.
+
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
 `Stopped by the user`, and the row says `stopped by you after 1.2 s`.
@@ -2084,7 +2154,11 @@ again. They list `/permissions` before and after a session rule, with
 the folder declined and then trusted, and check that the log holds no
 `/permissions` prompt. Against the loopback Messages server, Ctrl+C during a
 streamed reply stops the turn, closes the connection and records the
-stop, and the next prompt runs. Against the loopback Responses server they check that
+stop, and the next prompt runs. Against the loopback Responses server,
+a rate limit's 30-second wait counts down in the footer, and Esc stops
+the turn without sending the request again, both for a turn's request
+and for an automatic compaction's summary request, which records no
+checkpoint. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
 and the transcript in a request without tools, that the next request
 holds the prompt, the final answer and the summary and no tool call,
@@ -2318,14 +2392,21 @@ exits 0 when the turn completes, 1 for a provider, tool, output, session
 or step-limit failure, and 2 for usage, setup and input errors before
 the run starts.
 
-**Provider failures.** A failed request ends the run with exit code 1
-and one stderr line, which is also the result's `error`. A rejected key
-(401 or 403) names the provider's key variable. A rate limit, a used-up quota, a
-too-long conversation, a rejected request, an overload and a server
-error each name their status, and say whether trying again later may
-help. Other failures, such as a lost connection or a broken stream,
-name their kind. No line holds the key, a header or the response
-body.
+**Provider failures.** A request the provider [sends
+again](#responses-provider) writes one stderr line before each wait,
+such as `Rate limited by openai (status 429) · retrying in 8 s (attempt
+2 of 4)` or `openai had a server error (status 502) · retrying in 3 s
+(attempt 2 of 4)`, and with `--json` a `step.retrying` event. Ctrl+C during the
+wait ends the run at once with exit code 130. A failed request ends the
+run with exit code 1 and one stderr line, which is also the result's
+`error`. A rejected key (401 or 403) names the provider's key variable.
+A rate limit, a used-up quota, a too-long conversation, a rejected
+request, an overload and a server error each name their status, and say
+whether trying again later may help. Other failures, such as a lost
+connection or a broken stream, name their kind. A request sent more
+than once says how many attempts were made, as in `The provider is
+overloaded (status 529) after 4 attempts. Try again later.` No line
+holds the key, a header or the response body.
 
 **Session.** The run is recorded through the [session store](#session-log)
 with its prompt and every item, refusals included. A step that cannot
@@ -2366,6 +2447,7 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
+| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
 | `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
 | `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
@@ -2441,13 +2523,22 @@ test server, which replays the codec's
 [fixtures](../crates/axio-openai/tests/fixtures), with a synthetic key:
 an edit under approval rules across three requests, the model and usage
 in the result, the session log of the turn, a missing key, an invalid
-model or endpoint, replies with status 401, 429 and 500 and, on Unix,
-Ctrl+C during a streaming reply. They check that the key reaches only
+model or endpoint, replies with status 401, a used-up quota's 429, a
+500 that blames the request and 501 and, on Unix, Ctrl+C during a
+streaming reply. The [retry tests](../tests/cli/retry.rs) send a
+rate-limited request again and check its stderr line, its
+`step.retrying` event and a session log and usage that count the turn
+once; send a request again after a 500, a gateway's 502 and an empty
+504; send a request again after two tool calls without running either
+again; run out of attempts against the
+Messages provider; send a rejected request once; and, on Unix, end a
+30-second wait with Ctrl+C. They check that the key reaches only
 the authorization header. The Messages provider's command tests replay
 its [fixtures](../crates/axio-anthropic/tests/fixtures) the same way:
 the edit with a model chosen by flag and by variable, summed usage, a
 key from the other provider that is never sent, missing keys, invalid
-models and endpoints, and replies with status 401, 429 and 529. The
+models and endpoints, and replies with status 401, 402 and a 500 that
+blames the request. The
 [usage tests](../tests/cli/usage.rs) price the Responses edit task and
 an Anthropic edit with cache writes from a
 [test catalogue](../tests/fixtures/models.json), with one reply over a
@@ -2551,16 +2642,20 @@ therefore costs at most W: that input at the dearest input, cache read
 or cache write rate of any price tier, plus the output limit, or the
 model's `max_output` if smaller, at the dearest output rate. A model
 whose entry lacks input and output prices or a context window has no
-bound, and the check refuses it. The check reads each `step.usage` event
-as it arrives and stops Axio once the replies' estimated costs reach the
-run's allowance A. Axio writes a reply's `step.usage` before it sends
-the next request, so when the check stops it, at most one more request
-is on its way. That includes an
+bound, and the check refuses it. The check reads each `step.usage` and
+`step.retrying` event as it arrives and stops Axio once its requests'
+costs reach the run's allowance A: each reply at its estimated cost,
+and each attempt Axio sends again that may have been billed at W. Axio
+writes a reply's `step.usage`, and a failed attempt's `step.retrying`,
+before it sends the next request, so when the check stops it, at most
+one more request is on its way. That includes an
 [automatic compaction](#instructions-and-compaction)'s summary request,
 whose `step.usage`, with purpose `compaction`, comes before the request
-it shortens and counts like any reply. A run therefore costs less than
-A + 2W, for what it spent before the reply that reached A, that reply
-and the request after it, however many requests the turn sends. This holds while the check handles
+it shortens and counts like any reply, and whose attempts sent again
+count like any others. A run therefore costs less than
+A + 2W, for what it spent before the request that reached A, that
+request and the one after it, however many requests the turn sends or
+sends again. This holds while the check handles
 an event faster than a model can reply, which takes at least a network
 round trip. With the defaults, A is US$0.05 and the larger W, for
 `claude-haiku-5-5`, is about US$0.71, most of it the input bound of a
@@ -2569,8 +2664,12 @@ run's estimated cost, not its bound. The check refuses to start when the
 sum of its runs' worst cases is more than the month has left.
 
 **Settling.** A reply whose cost Axio could not estimate counts as W. A
-run that may have been cut off mid-reply counts one more W, since a
-cut-off reply reports no usage: one the check stopped, one that ended
+failed attempt reports no usage either, so each one Axio sent again
+counts as W unless it certainly cost nothing: its `step.retrying` says
+it was never sent, or names an error status, which providers do not
+bill. The check names how many it counted. A run that may have been
+cut off mid-reply counts one more W, since a cut-off reply reports no
+usage: one the check stopped, one that ended
 without a `result` event, and one whose result stopped for a provider
 failure or an interruption. A compaction whose summary request failed
 also counts W, toward the allowance as well: that request reports no
@@ -2603,19 +2702,24 @@ catalogue in `AXIO_DEV_MODELS` when it is set. The check then requires
 The [tests](../scripts/test_live.py) run offline. A fake `axio` plays
 scripted events to cover the bound, the refusal over budget, the month's
 rollover, a model without prices, a run stopped at its allowance or time
-limit, the record before Axio starts and after the check is killed, the
-lock, and the keys each run receives and the output never shows. The
-built `axio` then runs the task against loopback servers that replay the
-[Responses](#offline-responses-codec) and
+limit, attempts sent again that count at W or at nothing and one that
+reaches the allowance, the record before Axio starts and after the check
+is killed, the lock, and the keys each run receives and the output never
+shows. The built `axio` then runs the task against loopback servers that
+replay the [Responses](#offline-responses-codec) and
 [Messages](#offline-messages-codec) fixtures as development endpoints,
-once to completion at the costs worked out by hand and once stopped at
-its allowance. With a task file long enough to pass the compaction
-threshold of the test catalogue's model, it compacts before its second
-request and the record counts the summary request; a failed summary
-request counts at W while the task goes on; and a summary that reaches
-the allowance stops the run. The fake `axio` also checks that a
-summary's usage counts once and that an interrupted compaction counts
-once. CI runs them on all three platforms after the workspace
+once to completion at the costs worked out by hand, once stopped at its
+allowance, and once with a first request that is read and dropped
+unanswered, sent again and counted at W. With a task file long enough
+to pass the compaction threshold of the test catalogue's model, it
+compacts before its second request and the record counts the summary
+request; a failed summary request counts at W while the task goes on;
+a summary request read and dropped unanswered is sent again and counted
+at W; and a summary that reaches the allowance stops the run. The fake
+`axio` also checks that a summary's usage counts once, that an
+interrupted compaction counts once, and that a summary request sent
+again counts at W with its compaction, whether that replies, fails or
+is stopped at the allowance. CI runs them on all three platforms after the workspace
 tests; the test killed by a signal runs on Unix only.
 
 ## Verification
