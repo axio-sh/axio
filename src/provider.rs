@@ -128,12 +128,40 @@ const REASONING_OUTPUT: u32 = 65_536;
 /// error is one line for stderr and means exit code 2: no model, an
 /// invalid setting or no usable key.
 pub(crate) fn choose(settings: &Settings) -> Result<Provider, String> {
+    select(settings).map_err(|e| e.message())
+}
+
+/// Only an absent official key can be supplied in the interactive picker.
+/// Malformed keys and store failures must still stop startup.
+pub(crate) enum SelectionError {
+    MissingKey(&'static str, &'static str),
+    Other(String),
+}
+
+impl From<String> for SelectionError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl SelectionError {
+    fn message(self) -> String {
+        match self {
+            Self::MissingKey(provider, variable) => format!(
+                "{variable} is not set to a usable API key. Run axio auth set {provider} in your shell."
+            ),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+pub(crate) fn select(settings: &Settings) -> Result<Provider, SelectionError> {
     let mut provider = pick(settings)?;
     provider.set_reasoning(settings.reasoning());
     Ok(provider)
 }
 
-fn pick(settings: &Settings) -> Result<Provider, String> {
+fn pick(settings: &Settings) -> Result<Provider, SelectionError> {
     if let Some(replies) = script::load()? {
         return Ok(Provider::Script {
             replies,
@@ -142,7 +170,7 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
         });
     }
     let Some(model) = settings.model() else {
-        return Err(NO_MODEL.into());
+        return Err(NO_MODEL.to_owned().into());
     };
     // A file's model was checked when it was read; a flag or variable is
     // checked here, so the error names it. The value is not repeated, in
@@ -152,7 +180,8 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
     if !settings::valid_model(given) {
         return Err(format!(
             "Invalid {source}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters."
-        ));
+        )
+        .into());
     }
     match route(given, settings, &source)? {
         Route::OpenAi(id) => openai(id),
@@ -162,12 +191,12 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
             let endpoint = settings
                 .endpoint(name)
                 .ok_or_else(|| unknown(name, given, &source))?;
-            chat(endpoint, name, id, &source)
+            chat(endpoint, name, id, &source).map_err(Into::into)
         }
     }
 }
 
-fn go(id: &str) -> Result<Provider, String> {
+fn go(id: &str) -> Result<Provider, SelectionError> {
     let (key, source) = official_key(PROVIDER_GO, GO_KEY)?;
     let provider = Chat::opencode_go(id, key)
         .map_err(|failure| format!("Invalid OpenCode Go model: {failure}."))?;
@@ -182,7 +211,7 @@ fn go(id: &str) -> Result<Provider, String> {
     })
 }
 
-fn anthropic(id: &str) -> Result<Provider, String> {
+fn anthropic(id: &str) -> Result<Provider, SelectionError> {
     let model = id.to_owned();
     let (key, variable, url) = built_in(anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE)?;
     let mut provider = Messages::new(model.clone(), key);
@@ -200,7 +229,7 @@ fn anthropic(id: &str) -> Result<Provider, String> {
     })
 }
 
-fn openai(id: &str) -> Result<Provider, String> {
+fn openai(id: &str) -> Result<Provider, SelectionError> {
     let model = id.to_owned();
     let (key, variable, url) = built_in(KEY_VARIABLE, ENDPOINT_VARIABLE)?;
     let mut provider = Responses::new(model.clone(), key);
@@ -420,7 +449,7 @@ const PROVIDER_GO: &str = "opencode-go";
 fn built_in(
     variable: &'static str,
     endpoint_variable: &str,
-) -> Result<(Key, &'static str, Option<String>), String> {
+) -> Result<(Key, &'static str, Option<String>), SelectionError> {
     let Some(url) = endpoint(endpoint_variable)? else {
         let provider = if variable == KEY_VARIABLE {
             PROVIDER_OPENAI
@@ -435,14 +464,15 @@ fn built_in(
 }
 
 /// A malformed explicit key must not silently switch accounts.
-fn official_key(provider: &str, variable: &'static str) -> Result<(Key, &'static str), String> {
+fn official_key(
+    provider: &'static str,
+    variable: &'static str,
+) -> Result<(Key, &'static str), SelectionError> {
     if is_set(variable) {
         return Ok((key(variable)?, variable));
     }
     let Some(value) = crate::saved::get(provider)? else {
-        return Err(format!(
-            "{variable} is not set to a usable API key. Run axio auth set {provider} in your shell."
-        ));
+        return Err(SelectionError::MissingKey(provider, variable));
     };
     let key = Key::new(value).map_err(|_| format!("The saved {provider} key is unusable."))?;
     Ok((key, "the saved credentials"))

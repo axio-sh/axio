@@ -185,6 +185,22 @@ Examples:
   --json       One JSON object per line
   -h, --help   Show this help";
 
+pub(crate) const CONFIG: &str = "Usage: axio config [--json]
+       axio config get NAME [--json]
+
+Show the settings that apply in this folder, the layer and file each
+comes from, the order of the layers and whether the project's settings
+apply. Endpoints and approval rules are counted, not shown. Reads the
+settings files only, writes nothing and opens no connection.
+
+Examples:
+  axio config                  List every setting and its origin
+  axio config get model        Show the model that applies, and why
+  axio config --json           One JSON object with the whole report
+
+  --json       Print JSON
+  -h, --help   Show this help";
+
 pub(crate) const SESSIONS: &str = "Usage: axio sessions [--search TEXT] [--limit N] [--json]
        axio sessions export (ID | --latest) [--full] [--output FILE]
 
@@ -239,6 +255,7 @@ pub(crate) fn topic(words: &[&str]) -> Option<&'static str> {
         ["models"] => MODELS,
         ["providers"] => PROVIDERS,
         ["doctor"] => DOCTOR,
+        ["config"] => CONFIG,
         ["sessions"] => SESSIONS,
         ["sessions", "export"] => EXPORT,
         _ => return None,

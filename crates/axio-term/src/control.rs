@@ -19,7 +19,9 @@
 //!
 //! A second Esc within a second of stopping a tool stops the turn. Ctrl+D
 //! exits when the draft is empty, Ctrl+O asks for an activity row's
-//! details, keeping the draft, and Ctrl+Z suspends. While the host
+//! details, keeping the draft, Ctrl+R asks to search earlier prompts and
+//! Ctrl+Z suspends. Up and Down past the draft's first or last row ask
+//! for an older or newer prompt. While the host
 //! shows a menu beside the draft ([`Control::set_menu`]), Up, Down, Tab,
 //! Enter and Esc are the menu's, after any picker or prompt.
 //!
@@ -51,6 +53,7 @@ const CTRL_C: Key = Key::ctrl('c');
 const CTRL_D: Key = Key::ctrl('d');
 const CTRL_J: Key = Key::ctrl('j');
 const CTRL_O: Key = Key::ctrl('o');
+const CTRL_R: Key = Key::ctrl('r');
 const CTRL_Z: Key = Key::ctrl('z');
 
 /// What the host is doing.
@@ -94,9 +97,15 @@ pub enum Command {
     /// Ctrl+C on an empty idle draft: say that a second press exits.
     Warn,
     Exit,
-    /// Up on an empty draft with nothing to restore: the host may put the
-    /// latest queued message back with [`Editor::set_text`].
+    /// Up with no row above the cursor and nothing to restore: the host
+    /// may put the latest queued message back with [`Editor::set_text`],
+    /// or an older prompt.
     Recall,
+    /// Down with no row below the cursor: the host may show a newer
+    /// prompt, or the draft kept while browsing.
+    Newer,
+    /// Ctrl+R: search earlier prompts.
+    Search,
     /// Suspend, as Ctrl+Z asks.
     Suspend,
     /// Ctrl+O: open the details of an activity row. The draft is kept.
@@ -287,6 +296,8 @@ impl Control {
             }
         } else if key == CTRL_O {
             out.push(Command::Details);
+        } else if key == CTRL_R {
+            out.push(Command::Search);
         } else if key == CTRL_D && self.editor.is_empty() {
             out.push(Command::Exit);
         } else if key == ENTER && self.editor.backslash_newline() {
@@ -311,13 +322,21 @@ impl Control {
     /// A key for the draft.
     fn draft_key(&mut self, key: Key, now: Instant, out: &mut Vec<Command>) {
         let up = key == Key::plain(KeyCode::Up) || key == Key::ctrl('p');
+        let down = key == Key::plain(KeyCode::Down) || key == Key::ctrl('n');
         if key == SHIFT_ENTER || key == CTRL_J {
             self.editor.newline();
         } else if !self.editor.key(key) {
-            if !up || !self.editor.is_empty() || self.layer != Layer::None {
+            if self.layer != Layer::None {
                 return;
             }
-            if !self.editor.restore() {
+            if down {
+                out.push(Command::Newer);
+                return;
+            }
+            if !up {
+                return;
+            }
+            if !self.editor.is_empty() || !self.editor.restore() {
                 out.push(Command::Recall);
                 return;
             }

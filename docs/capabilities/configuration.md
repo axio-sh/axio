@@ -16,7 +16,7 @@ live is part of the open data-location decision under
 | CFG-005 | Environment variable overrides | ✓ | 04 | Partially implemented |
 | CFG-006 | Settings validation with suggestions | ✓ | 04 | Partially implemented |
 | CFG-007 | Published settings schema |  | 12 | Planned |
-| CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
+| CFG-008 | Read and change settings from the command line | ✓ | 07 | Partially implemented |
 | CFG-009 | Safe concurrent settings writes | ✓ | 07 | Partially implemented |
 | CFG-010 | Settings file permission hardening |  | 09 | Partially implemented |
 | CFG-011 | Experimental feature switches |  | 13 | Deferred |
@@ -267,7 +267,27 @@ live is part of the open data-location decision under
   4. The command meets the local command launch budget and opens no
      connection.
 - **Verification.** Unit test; hosted benchmark
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 07 · **Status.** Partially implemented: reading only.
+  `axio config [--json]` lists every supported setting that applies in
+  the folder with its layer and file, the order of the layers, the
+  settings files found and whether the project's files apply, and
+  `axio config get NAME [--json]` shows one setting. Both read what a run
+  loads, write nothing, read no key and open no connection. The settings
+  listed, and the names `get` accepts, come from the same definition
+  that settings files are checked against, so they cannot drift apart.
+  Endpoints and approval rules, like compaction thresholds, are shown as
+  counts with their layers, never their URLs, key variables or patterns.
+  An unknown name is refused with the closest setting and is not echoed.
+  Setting and unsetting values (acceptance 2) and the launch benchmark
+  (acceptance 4) remain. Evidence: `tests/cli/config.rs`
+  `config_lists_each_setting_with_its_origin_and_the_project_trust`,
+  `config_json_and_get_report_the_same_settings`,
+  `config_and_get_report_every_supported_setting_in_its_shape` and
+  `config_refuses_unknown_settings_and_arguments_without_echoing_them`;
+  `src/config.rs` `a_misspelt_setting_names_the_closest`.
+  The session view includes model changes. See
+  `setup_config_shows_the_current_session_override_without_a_request`. ·
+  **Docs.** [Configuration](../target-architecture.md#configuration)
 
 ## CFG-009 · Safe concurrent settings writes
 

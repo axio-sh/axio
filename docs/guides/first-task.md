@@ -41,6 +41,11 @@ Enter on one to use it for the session. Use ← to change providers.
 **Authenticated** means a key is present. Account access is checked
 only when you send a request.
 
+If a model or built-in key is missing, press Enter on the empty prompt
+to open setup. Already typing? Ctrl+G keeps your draft while you choose.
+Esc closes the picker. Choosing a model never submits the draft.
+Review it and press Enter to send.
+
 For shell setup, run `axio providers` and `axio models --provider opencode-go`.
 Choose a model your account allows. For example:
 
@@ -69,6 +74,8 @@ proposal check the entire command and its working directory. Declining
 a call leaves that operation unperformed. `/undo` covers file tools and
 cannot reverse a shell command.
 
+Use Ctrl+R to find a prompt on the current branch. Enter copies it
+into the editor for changes. Esc leaves your original draft alone.
 Check `/status` for the current workspace, model and resume command.
 Use `/usage` for costs and token counts. Exit with `/exit` or Ctrl+D
 while idle. In the same folder, `axio --continue`

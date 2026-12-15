@@ -11,3 +11,4 @@
 /status             Show workspace, model and session recovery
 /usage              Show the latest turn and session totals
 /exit               Close this session and return to the shell
+/config             Inspect settings and their sources

@@ -17,6 +17,11 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Open provider setup with Ctrl+G while keeping a draft. Recall prompts
+  with ↑ and ↓ or search this branch with Ctrl+R. Inspect settings and
+  their sources with `axio config`, `axio config get NAME` or `/config`
+  ([#83](https://github.com/axio-sh/axio/pull/83)).
+
 - Use `/status` to check the workspace, model and resume command,
   `/usage` to inspect turn and session totals and `/exit` to leave
   an idle session ([#82](https://github.com/axio-sh/axio/pull/82)).

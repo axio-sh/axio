@@ -2357,10 +2357,13 @@ and its turn's items and commits as `axio ask` does. The provider comes from the
 flag: the development script when one is named, otherwise the provider
 for the `model` setting, from `AXIO_MODEL` or a [settings
 file](#settings-and-trust), with the session id as its prompt cache key.
-Without a configured model the session opens, says so, and keeps a
-sent draft in the editor; nothing is created on disk. Any other
-provider setting it cannot use, such as a missing key, ends it before
-the terminal changes, with exit code 2, as `axio ask` does. A draft sent
+When the initial selection lacks a model or built-in key, the terminal
+opens with the draft intact. Enter on an empty prompt or Ctrl+G opens
+provider selection. Selection retries setup with the original session
+choice. Invalid settings that prevent selection still fail before
+terminal entry. Headless runs never open setup. The [configuration
+report](../src/config.rs) uses the loaded settings in both hosts.
+`/config` includes session overrides at the flag layer. A draft sent
 while Axio works, with Enter or Alt+Enter, waits in the live region as
 `queued` and is sent as the next prompt when the turn ends, because a
 turn cannot take steering yet. If the turn stops, the queued drafts
