@@ -177,16 +177,17 @@ router is set out in
   inline picker of the registry's models for the built-in providers and
   the models of the user's endpoints, with the context window, prices
   and reasoning levels where known and `local` or the key variable a
-  model still needs. The current model leads even if unlisted, then
-  usable models, then models needing keys. Typing filters the list. Statement 2 holds: the choice
+  model still needs. The active model leads its provider even if
+  unlisted. Typing filters both panes. For statement 2, the choice
   applies from the next request, for the session only, keeping the
   conversation, and requests and usage records name the new model
   (`tests/cli/interactive/commands.rs`
   `the_model_picker_changes_the_next_request_and_keeps_the_conversation`;
   `src/interactive/models/tests.rs`). No separate model-change record is
-  written. Choosing a model whose key is missing changes nothing and
-  says which variable it needs; Axio opens no key or sign-in prompt, so
-  statement 3 is not built. Statement 1 is not measured · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
+  written. Statement 3 holds for built-in providers with `/provider`
+  and `/model`. Custom endpoints use environment variables. See
+  `browse_providers_add_a_hidden_key_and_select_a_model_without_sending`
+  in the same CLI tests. Statement 1 is not measured · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Commands and keys](../interaction.md#the-prompt-editor)
 
 ## PRV-005 · Choose a model on the command line
@@ -296,8 +297,9 @@ router is set out in
   built-in providers and the models of the user's endpoints, with the
   context window, prices and reasoning levels where known and whether
   a key is available. The default leads even when unlisted. Statements
-  1 and 2 hold. Local checks include saved keys. Words narrow the list,
-  and `--json`
+  1 and 2 hold. Local checks include saved keys. `axio providers` reports
+  availability and model counts. Words, `--provider NAME` and `--ready`
+  narrow the model list. `--json`
   writes one object per model
   ([setup tests](../../tests/cli/setup.rs)). Statement 3 has no hosted
   benchmark yet. · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
@@ -1073,7 +1075,7 @@ router is set out in
   4. Without a terminal, sign-in never prompts: it prints one line naming
      the setup command and exits with status 2.
 - **Verification.** Unit test; PTY script; scripted provider fixture
-- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. Device sign-in and revocation remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. In-session entry, cancellation and timeout use `tests/cli/interactive/commands.rs`. Device sign-in and revocation remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## PRV-044 · Secure credential storage
 

@@ -28,6 +28,13 @@ replace existing installations. Names marked as working names, such as
 
 ### Added
 
+- Browse providers and models side by side with `/provider` and `/model`.
+  Add a missing built-in key without leaving the session. In the shell,
+  try `axio providers`, `axio models --ready --provider NAME` and
+  `axio help auth set` ([#80](https://github.com/axio-sh/axio/pull/80)).
+- Command cleanup now waits for the process group to end after a kill,
+  including tracked descendants on Windows
+  ([#80](https://github.com/axio-sh/axio/pull/80)).
 - See the active model, context and estimated spend beside the prompt.
   Waits show elapsed time. Reviews and pickers take focus, and blank
   lines separate prompts, activity and answers. The model list puts the

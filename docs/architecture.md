@@ -1230,7 +1230,13 @@ private to its owner on Unix, and refuses with exit 2 to replace one.
 
 ## Provider credentials
 
-`auth set` accepts hidden terminal input or an explicit pipe. The CLI
+`auth set` accepts hidden terminal input or an explicit pipe. The
+provider picker shares its key editor, validation and store. Hidden
+entry consumes input before search and the composer. After timeout or
+failure it discards input until dismissal. Saving a key refreshes the
+provider group locally without selecting a model or sending a prompt.
+`providers` and `models` share catalogue rows and key availability
+with the picker. None of these lists tests a key online. The CLI
 looks up the provider variable first and uses the corresponding saved
 key only when the variable is absent. An invalid value stops selection.
 Development and custom endpoints never receive saved credentials.

@@ -361,8 +361,9 @@ permission modes keep working names until the first terminal release.
   made with `just build`, which stamps the commit into `--version`; a
   plain `cargo build` has no build script to find it and shows the
   package version alone. The first screen groups common tasks.
-  Command help has options and examples (`tests/cli/help.rs`,
-  `each_command_has_its_own_help`). Evidence:
+  Command help has options and examples. `axio help COMMAND` and
+  subcommand topics match their scoped help (`tests/cli/help.rs`,
+  `help_command_shows_the_help_of_a_command_or_subcommand`). Evidence:
   `src/tests.rs` (`the_version_names_the_commit_a_build_was_stamped_with`),
   `tests/cli.rs`
   (`version_matches_the_package`,
