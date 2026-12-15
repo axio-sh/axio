@@ -6,13 +6,14 @@ use std::cell::{RefCell, RefMut};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
 use axio_runtime::files::{self, Files, Snapshot};
+use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
 use axio_runtime::provider::Retry;
 use axio_runtime::session::{CommandChanges, Store, Writer};
@@ -23,7 +24,8 @@ use axio_runtime::{Cancel, Config, Runtime};
 use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
-use crate::compaction::{Automatic, Progress};
+use crate::compaction::{Automatic, Context, Hooks, Progress};
+use crate::interactive::wording::{self, Call};
 use crate::provider::{self, Provider};
 use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
@@ -286,6 +288,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         }
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
+    let outputs = store.outputs(&session);
     files.restore(&branch.seen);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
@@ -337,7 +340,10 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         seq,
         rules: Rules::new(applied.rules()),
         store,
-        shell,
+        tools: Tools {
+            shell: shell.outputs(outputs.clone()),
+            outputs,
+        },
         files,
         runtime,
         provider: provider.session(session.id()),
@@ -356,7 +362,7 @@ struct Run {
     rules: Rules,
     store: Store,
     files: Files,
-    shell: Shell,
+    tools: Tools,
     runtime: Runtime,
     provider: Provider,
     /// The conversation a continued session holds, with its compactions
@@ -366,6 +372,13 @@ struct Run {
     threshold: Option<u64>,
     /// The sequence number of the prompt's record.
     seq: u64,
+}
+
+/// The tools besides the file tools.
+struct Tools {
+    shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    outputs: Outputs,
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
@@ -447,7 +460,11 @@ impl Run {
             spent: output.spent,
             replies: Vec::new(),
         });
-        let tools = [Files::tools(), vec![self.shell.tool()]].concat();
+        let tools = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         let scope = Cancel::new();
         // A run has no count from a provider yet, so its first request is
         // estimated whole.
@@ -465,6 +482,7 @@ impl Run {
             text: prompt,
         };
         let name = self.provider.name().to_owned();
+        let window = self.provider.window();
         let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
@@ -472,27 +490,27 @@ impl Run {
             STEP_LIMIT,
             |request, stream| {
                 let step = request.step;
-                automatic.check(
+                automatic.step(
                     request,
                     stream,
                     &mut self.provider,
                     &session,
-                    &mut |progress| host.borrow_mut().compaction(progress),
-                    &mut |retry| {
-                        host.borrow_mut()
-                            .retrying(step, usage::COMPACTION, &name, retry);
+                    &mut Hooks {
+                        progress: &mut |progress| host.borrow_mut().compaction(progress),
+                        retry: &mut |retry| {
+                            host.borrow_mut().retrying(step, usage::TURN, &name, retry);
+                        },
+                        summary_retry: &mut |retry| {
+                            host.borrow_mut()
+                                .retrying(step, usage::COMPACTION, &name, retry);
+                        },
                     },
-                )?;
-                self.provider.step(
-                    &self.runtime,
-                    &automatic.request(request),
-                    stream,
-                    &mut |retry| host.borrow_mut().retrying(step, usage::TURN, &name, retry),
                 )?;
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
                 if let Some(spent) = spent {
-                    host.borrow_mut().spent(request.step, &spent);
+                    let context = automatic.context(request.items, window);
+                    host.borrow_mut().spent(request.step, &spent, &context);
                 }
                 Ok(())
             },
@@ -501,7 +519,7 @@ impl Run {
                     batch,
                     &self.rules,
                     &mut self.files,
-                    &self.shell,
+                    &self.tools,
                     &self.runtime,
                     &scope,
                     &host,
@@ -509,6 +527,11 @@ impl Run {
             },
             |event| host.borrow_mut().event(event),
         );
+        // The script has no model, so no context to fill.
+        let context =
+            (self.provider.model().is_some()).then(|| automatic.context(&ended.items, window));
+        let overflow = automatic.failure().map(str::to_owned);
+        drop(automatic);
         let mut host = host.into_inner();
         if !host.ended {
             // A turn stopped before it started reports no events.
@@ -527,6 +550,7 @@ impl Run {
             Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, &self.provider))),
             Err(Stop::Output) if host.out.broken => (1, None),
             Err(Stop::Output) if host.session_error.is_some() => (1, None),
+            Err(Stop::Provider) if overflow.is_some() => (1, overflow),
             Err(stop) => (1, Some(stopped(stop, &self.provider))),
         };
         let mut error = message.clone();
@@ -541,20 +565,21 @@ impl Run {
         if lingering {
             stdio::diagnostic("Some commands were still stopping when Axio exited.");
         }
-        if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent) {
+        if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent, context.as_ref()) {
             stdio::diagnostic(&line);
         }
         if let Some(message) = &message {
             stdio::diagnostic(message);
         }
         if json && !host.out.broken {
-            let result = host.result(
+            let mut result = host.result(
                 ended.outcome,
                 ended.steps,
                 code,
                 error.as_deref(),
                 &self.provider,
             );
+            result["context"] = context.as_ref().map_or(Value::Null, json::context);
             let mut bytes = std::mem::take(&mut host.out.held);
             bytes.extend_from_slice(&json::line(&result));
             match stdio::finish(&bytes, FINISH_LIMIT) {
@@ -605,13 +630,18 @@ pub(crate) fn refusal(call_id: &str, tool: &str, verdict: &Verdict) -> (String, 
     }
 }
 
+/// Lines of a failed command's result shown below its row on stderr, as
+/// below its row in the interactive session.
+const RESULT_TAIL: usize = 5;
+
 /// The executor: checks each call against the rules, refuses what they do
-/// not allow and runs the rest.
+/// not allow and runs the rest. Without `--json`, each call is reported on
+/// stderr in the interactive session's words.
 fn answer(
     batch: &mut Batch<'_>,
     rules: &Rules,
     files: &mut Files,
-    shell: &Shell,
+    tools: &Tools,
     runtime: &Runtime,
     scope: &Cancel,
     host: &RefCell<Host<'_>>,
@@ -620,10 +650,13 @@ fn answer(
         batch.check()?;
         let call = batch.calls()[index];
         let (call_id, name) = (call.call_id.to_owned(), call.name.to_owned());
+        let words = Call::new(&call_id, &name, call.arguments);
         let verdict = match gate(rules, files, &name, call.arguments) {
             Ok(verdict) => verdict,
             // The path is unusable; the tool would fail the same way.
             Err(failure) => {
+                host.borrow_mut()
+                    .activity(&wording::failed(&words), &failure);
                 batch.report(index, Err(failure))?;
                 continue;
             }
@@ -633,10 +666,27 @@ fn answer(
             batch.refuse(index, message)?;
             continue;
         }
+        let search = [files::FIND, files::SEARCH].contains(&name.as_str());
+        if name == shell::NAME || search {
+            host.borrow_mut().activity(&wording::running(&words), "");
+        }
         if name == shell::NAME {
             let ledger_paths = files.seen_paths();
             let before = Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new());
-            let ran = shell.answer(runtime, batch, index, scope);
+            let started = Instant::now();
+            let ran =
+                tools
+                    .shell
+                    .answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
+                        let stopped = result.is_err() && stopped;
+                        let title =
+                            wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
+                        let body = match result {
+                            Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
+                            _ => String::new(),
+                        };
+                        host.borrow_mut().activity(&title, &body);
+                    });
             let after = if batch.check().is_err() {
                 Snapshot::capture_ledger_only(&ledger_paths)
             } else {
@@ -655,6 +705,12 @@ fn answer(
             }
             ran?;
         } else {
+            // Worked out only to word the row, as the interactive session
+            // shows an applied change with its counts.
+            let preview = match host.borrow().json {
+                true => None,
+                false => files.preview(&name, call.arguments).and_then(Result::ok),
+            };
             // A search stops early when the turn is interrupted.
             let cancel = Cancel::new();
             let registration = batch.stop_token().register({
@@ -662,6 +718,13 @@ fn answer(
                 move || cancel.cancel()
             })?;
             let result = match files.call(&name, call.arguments, &cancel, rules) {
+                None if name == outputs::NAME => {
+                    let result = tools.outputs.call(call.arguments, &cancel);
+                    if result.is_ok() {
+                        host.borrow_mut().activity(&wording::done(&words, None), "");
+                    }
+                    result
+                }
                 Some(Ok(done)) => {
                     let mut host = host.borrow_mut();
                     if let Some(seen) = &done.seen {
@@ -675,12 +738,21 @@ fn answer(
                             host.session_error.get_or_insert_with(|| error.to_string());
                         }
                     }
+                    let title = match &done.found {
+                        Some(found) => wording::searched(&words, found, false),
+                        None => wording::done(&words, preview.as_ref()),
+                    };
+                    host.activity(&title, "");
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
             drop(registration);
+            if let Err(failure) = &result {
+                host.borrow_mut()
+                    .activity(&wording::failed(&words), failure);
+            }
             batch.report(index, result)?;
         }
     }
@@ -749,6 +821,7 @@ pub(crate) fn gate(
                 }),
             )
         }
+        outputs::NAME => rules.check(name, Action::SavedOutput),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
@@ -793,12 +866,14 @@ fn inside(root: &Path, folder: &str) -> bool {
 impl Host<'_> {
     /// Records one reply's usage and cost, and holds its `step.usage`
     /// event until the reply's items are written.
-    fn spent(&mut self, step: u32, spent: &Spent) {
+    fn spent(&mut self, step: u32, spent: &Spent, context: &Context) {
         self.session.usage(spent);
         self.turn.add(spent);
         self.spent.add(spent);
         if self.json {
-            self.replies.push(json::step_usage(step, spent));
+            let mut reply = json::step_usage(step, spent);
+            reply["context"] = json::context(context);
+            self.replies.push(reply);
         }
     }
 
@@ -810,6 +885,7 @@ impl Host<'_> {
                 step,
                 tokens,
                 threshold,
+                trigger,
             } => {
                 if self.json {
                     let _ = self.replied();
@@ -817,6 +893,7 @@ impl Host<'_> {
                         "type": "compaction.started",
                         "step": step,
                         "automatic": true,
+                        "trigger": trigger.name(),
                         "tokens": tokens,
                         "threshold": threshold,
                     }));
@@ -928,6 +1005,27 @@ impl Host<'_> {
             return Err(io::Error::other("the session could not be recorded"));
         }
         shown
+    }
+
+    /// Reports a call's row on stderr without `--json`, with `body`
+    /// indented below it. On a terminal, an answer line still open on
+    /// stdout ends first, so the row does not run into it.
+    fn activity(&mut self, title: &str, body: &str) {
+        if self.json {
+            return;
+        }
+        if self.out.terminal.is_some() && self.out.last.is_some_and(|last| last != b'\n') {
+            let _ = self.out.write(b"\n");
+        }
+        let mut text = title.to_owned();
+        for line in body.lines() {
+            text.push('\n');
+            if !line.is_empty() {
+                text.push_str("  ");
+                text.push_str(line);
+            }
+        }
+        stdio::diagnostic(&text);
     }
 
     /// Reports that the step's request is sent again after a wait.

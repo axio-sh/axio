@@ -49,6 +49,12 @@ fn each_tool_has_running_done_and_approval_wording() {
         "Wrote new.txt +2 −1"
     );
 
+    let saved = call("read_output", r#"{"handle": "out-3", "pattern": "error"}"#);
+    assert_eq!(running(&saved), "Reading saved output out-3");
+    assert_eq!(done(&saved, None), "Read saved output out-3");
+    assert_eq!(proposal(&saved, None), "Read saved output out-3");
+    assert_eq!(failed(&saved), "Could not read saved output out-3");
+
     let shell = call("shell", r#"{"command": "cargo test\necho done"}"#);
     assert_eq!(running(&shell), "Running cargo test");
     assert_eq!(proposal(&shell, None), "Run cargo test");
@@ -221,4 +227,41 @@ fn tail_keeps_the_last_lines() {
     assert_eq!(tail("a\nb\nc\nd\n", 2), "c\nd");
     assert_eq!(tail("a", 5), "a");
     assert_eq!(tail("", 5), "");
+}
+
+#[test]
+fn a_running_row_counts_whole_seconds_then_minutes() {
+    let row = |secs| running_for("Running cargo test", Duration::from_secs(secs));
+    assert_eq!(row(0), "Running cargo test");
+    assert_eq!(row(1), "Running cargo test · 1 s");
+    assert_eq!(row(59), "Running cargo test · 59 s");
+    assert_eq!(row(60), "Running cargo test · 1 min");
+    assert_eq!(row(75), "Running cargo test · 1 min 15 s");
+    assert_eq!(
+        running_for("Running a", Duration::from_millis(1_999)),
+        "Running a · 1 s"
+    );
+}
+
+#[test]
+fn details_name_the_call_and_hold_what_the_model_received() {
+    let command = Call::new("c1", "shell", r#"{"command": "make\nmake test"}"#);
+    assert_eq!(
+        details(&command, "Exit code 0 after 0.10 s.\n\nok\n", None),
+        "$ make\n  make test\n\nExit code 0 after 0.10 s.\n\nok\n"
+    );
+    let read = Call::new("r1", "read_file", r#"{"path": "notes.txt"}"#);
+    assert_eq!(
+        details(&read, "1\ta draft\n", None),
+        "read_file notes.txt\n\n1\ta draft\n"
+    );
+    let edit = Call::new("e1", "edit_file", r#"{"path": "notes.txt"}"#);
+    assert_eq!(
+        details(
+            &edit,
+            "Edited notes.txt.",
+            Some("@@ -1 +1 @@\n-a draft\n+a final\n")
+        ),
+        "edit_file notes.txt\n\n   1 - a draft\n   1 + a final\n\nEdited notes.txt."
+    );
 }

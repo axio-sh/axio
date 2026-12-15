@@ -15,10 +15,15 @@ use std::time::Instant;
 
 use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
-    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
+    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Tool,
+    Turn,
 };
+use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
-use axio_runtime::files::{self, Files, Preview, Snapshot, UndoChoice, UndoOutcome, UndoPlan};
+use axio_runtime::files::{
+    self, Files, Preview, Seen, Snapshot, UndoChoice, UndoOutcome, UndoPlan,
+};
+use axio_runtime::outputs::Outputs;
 use axio_runtime::provider::Retry;
 use axio_runtime::reasoning::Level;
 use axio_runtime::session::{
@@ -32,7 +37,7 @@ use super::Message;
 use super::permissions::Approved;
 use super::undo;
 use super::wording::{self, Call, Shade};
-use crate::compaction::{self, Automatic, Progress, Uncompacted};
+use crate::compaction::{self, Automatic, Hooks, Progress, Trigger, Uncompacted};
 use crate::provider::Provider;
 use crate::{ask, context, reasoning, session};
 
@@ -42,11 +47,62 @@ const DECLINED: &str = "Declined: the user said no to this call, so nothing ran.
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
 
+/// Why a mention was not attached.
+enum AttachError {
+    /// The user stopped while a read was waiting for approval.
+    Stopped,
+    /// Tell the user this, and send nothing.
+    Failed(String),
+}
+
+/// A mention read, kept so the session log can record what the model saw.
+struct Attached {
+    spec: Spec,
+    output: String,
+    seen: Seen,
+}
+
+/// Records each attached read on the session, as a `read_file` result, so
+/// a later resume still refuses an edit of a file that changed since.
+fn record_mentions(
+    session: &mut Writer,
+    branch: &mut Branch,
+    reads: &[Attached],
+) -> Result<(), axio_runtime::session::Error> {
+    if reads.is_empty() {
+        return Ok(());
+    }
+    for read in reads {
+        let id = format!("mention-{}", session.next_seq());
+        session.seen(&id, &read.seen);
+        let call = Item::ToolCall {
+            call_id: id.clone(),
+            name: files::READ.to_owned(),
+            arguments: read.spec.arguments(),
+        };
+        let result = Item::ToolResult {
+            call_id: id,
+            status: Status::Done,
+            output: read.output.clone(),
+        };
+        let call_seq = session.item(&call)?;
+        let result_seq = session.item(&result)?;
+        branch.history.push(call_seq, Entry::Item(call));
+        branch.history.push(result_seq, Entry::Item(result));
+    }
+    session.commit()
+}
+
 /// Work for the worker. A prompt and a compaction come with the turn
 /// that can stop them.
 pub(super) enum Job {
-    /// A prompt to run as one turn after the earlier ones.
-    Prompt { prompt: String, turn: Turn },
+    /// A prompt to run as one turn after the earlier ones. `reads` are the
+    /// `@path` mentions to attach as real reads before the model is asked.
+    Prompt {
+        prompt: String,
+        reads: Vec<Spec>,
+        turn: Turn,
+    },
     /// Compact the conversation, with the user's note on what to keep.
     Compact { note: String, turn: Turn },
     /// Go back to just before the prompt at this position of the active
@@ -97,12 +153,16 @@ pub(super) enum Update {
     Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
-    /// A call ended, or was refused or declined, with text below its row.
+    /// A running command's latest lines, which replace those shown.
+    Progress { key: u64, lines: String },
+    /// A call ended, or was refused or declined, with text below its row
+    /// and the details its row opens to.
     Finished {
         key: u64,
         title: String,
         failed: bool,
         body: String,
+        details: String,
     },
     /// A call waits for the user.
     Approval(Approval),
@@ -121,6 +181,12 @@ pub(super) enum Update {
         outcome: Result<(), Stop>,
         failure: Option<String>,
         usage: Option<String>,
+    },
+    /// A prompt was not sent. `message` is why, or `None` when the user
+    /// stopped it. The draft is `prompt`.
+    Refused {
+        prompt: String,
+        message: Option<String>,
     },
     /// Something failed outside a turn.
     Failure(String),
@@ -229,6 +295,8 @@ pub(super) struct Tools {
     pub(super) approved: Arc<Approved>,
     pub(super) files: Files,
     pub(super) shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    pub(super) outputs: Outputs,
     pub(super) running: Arc<Running>,
     pub(super) out: Sender<Message>,
     /// The key of the latest call's row.
@@ -239,10 +307,36 @@ impl Worker {
     /// Runs jobs until the interface closes the channel, then stops the
     /// runtime's commands and commits the session.
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
-        let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
+        let declared = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         for job in jobs {
             let (outcome, failure, usage) = match job {
-                Job::Prompt { prompt, turn } => self.turn(prompt, turn, &declared),
+                Job::Prompt {
+                    prompt,
+                    reads,
+                    turn,
+                } => match self.attach(&turn, &prompt, &reads) {
+                    Ok((model_prompt, attached)) => {
+                        self.turn(model_prompt, attached, turn, &declared)
+                    }
+                    Err(AttachError::Stopped) => {
+                        let _ = turn.reject();
+                        self.tools.send(Update::Refused {
+                            prompt,
+                            message: None,
+                        });
+                        continue;
+                    }
+                    Err(AttachError::Failed(message)) => {
+                        let stop = turn.reject();
+                        let message = (stop != Stop::Cancelled).then_some(message);
+                        self.tools.send(Update::Refused { prompt, message });
+                        continue;
+                    }
+                },
                 Job::Compact { note, turn } => {
                     let (outcome, failure) = self.compact(&note, turn);
                     (outcome, failure, None)
@@ -297,11 +391,74 @@ impl Worker {
         });
     }
 
+    /// Reads each selected mention through the file tools. A deny rule or a
+    /// failed read returns [`AttachError::Failed`] and reads nothing
+    /// further. Asking is declined the same way. Stopping returns
+    /// [`AttachError::Stopped`].
+    fn attach(
+        &mut self,
+        turn: &Turn,
+        prompt: &str,
+        specs: &[Spec],
+    ) -> Result<(String, Vec<Attached>), AttachError> {
+        if specs.is_empty() {
+            return Ok((prompt.to_owned(), Vec::new()));
+        }
+        let rules = self.tools.approved.with(&self.tools.rules);
+        let mut attached = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let arguments = spec.arguments();
+            let verdict = ask::gate(&rules, &self.tools.files, files::READ, &arguments)
+                .map_err(|failure| AttachError::Failed(format!("{failure} Nothing was sent.")))?;
+            if verdict.decision == Decision::Deny {
+                return Err(AttachError::Failed(format!(
+                    "{} Nothing was sent.",
+                    verdict.reason
+                )));
+            }
+            if verdict.decision == Decision::Ask {
+                let call = Call::new("mention", files::READ, &arguments);
+                match self.tools.ask(&turn.stop_token(), &call, None, None) {
+                    Ok(Answer::Yes) => {}
+                    Ok(Answer::No) => {
+                        return Err(AttachError::Failed(format!(
+                            "Declined reading {}. Nothing was sent.",
+                            spec.path
+                        )));
+                    }
+                    Ok(Answer::Stopped) | Err(_) => return Err(AttachError::Stopped),
+                }
+            }
+            let read = mention::read(&mut self.tools.files, spec)
+                .map_err(|failure| AttachError::Failed(format!("{failure} Nothing was sent.")))?;
+            attached.push(Attached {
+                spec: spec.clone(),
+                output: read.output,
+                seen: read.seen,
+            });
+        }
+        let pairs: Vec<_> = attached
+            .iter()
+            .map(|read| (&read.spec, read.output.as_str()))
+            .collect();
+        let model = mention::with_reads(prompt, &pairs);
+        if model.len() > crate::MAX_PROMPT {
+            return Err(AttachError::Failed(
+                "The attached file makes the prompt longer than 65,536 bytes. Mention a shorter \
+                 range, then send it again. Nothing was sent."
+                    .into(),
+            ));
+        }
+        Ok((model, attached))
+    }
+
     /// Runs one prompt and returns how it ended, why it failed and what
-    /// its replies used and cost.
+    /// its replies used and cost. `attached` was read before the model was
+    /// asked; it is recorded on the session once the prompt is.
     fn turn(
         &mut self,
         prompt: String,
+        attached: Vec<Attached>,
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>, Option<String>) {
@@ -371,17 +528,19 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(
+                automatic.step(
                     request,
                     stream,
                     provider,
                     &writer,
-                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
-                    &mut |retry| retrying(&out, &name, retry),
+                    &mut Hooks {
+                        progress: &mut |progress| {
+                            compacting(&out, progress, &mut replies, &problem);
+                        },
+                        retry: &mut |retry| retrying(&out, &name, retry),
+                        summary_retry: &mut |retry| retrying(&out, &name, retry),
+                    },
                 )?;
-                provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
-                    retrying(&out, &name, retry)
-                })?;
                 let reply = provider.spent(usage::TURN);
                 automatic.replied(request.items, reply.as_ref());
                 if let Some(reply) = reply {
@@ -422,6 +581,10 @@ impl Worker {
         // The next turn continues from what the log holds, with what the
         // turn compacted.
         *context = Some(automatic.tokens(&result.items));
+        // The script has no model, so no context to fill.
+        let used = (provider.model().is_some())
+            .then(|| automatic.context(&result.items, provider.window()));
+        let overflow = automatic.failure().map(str::to_owned);
         let synced = match automatic.into_compacted() {
             Some((history, synced)) => {
                 branch.history = history;
@@ -440,13 +603,18 @@ impl Worker {
         if let Some(collected) = turn_changes.into_inner().finish() {
             branch.changes.push(collected);
         }
+        if let Err(error) = record_mentions(session, branch, &attached) {
+            problem.get_or_insert(format!("Could not record the attached read: {error}."));
+        }
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,
+            (None, Err(Stop::Provider)) if overflow.is_some() => overflow,
             (None, Err(stop)) => Some(ask::stopped(stop, provider)),
         };
         spent.merge(&replies);
-        (result.outcome, failure, crate::usage::line(&replies, spent))
+        let line = crate::usage::line(&replies, spent, used.as_ref());
+        (result.outcome, failure, line)
     }
 
     /// Goes back to just before the prompt at `index` of the active branch.
@@ -655,12 +823,21 @@ fn compacting(
 ) {
     let update = match progress {
         Progress::Started {
-            tokens, threshold, ..
-        } => Update::Compacting(format!(
-            "Compacting automatically: ~{} tokens, over the threshold of {}",
-            context::grouped(tokens),
-            context::grouped(threshold)
-        )),
+            tokens,
+            threshold,
+            trigger,
+            ..
+        } => Update::Compacting(match (trigger, threshold) {
+            (Trigger::Threshold, Some(threshold)) => format!(
+                "Compacting automatically: ~{} tokens, over the threshold of {}",
+                context::grouped(tokens),
+                context::grouped(threshold)
+            ),
+            _ => format!(
+                "Compacting automatically: the request was too long for the model at ~{} tokens",
+                context::grouped(tokens)
+            ),
+        }),
         Progress::Ended(report) => {
             if let Some(used) = &report.used {
                 replies.add(used);
@@ -713,12 +890,13 @@ impl Tools {
         let _ = self.out.send(Message::Worker(update));
     }
 
-    fn finish(&self, key: u64, title: String, failed: bool, body: String) {
+    fn finish(&self, key: u64, title: String, failed: bool, body: String, details: String) {
         self.send(Update::Finished {
             key,
             title,
             failed,
             body,
+            details,
         });
     }
 
@@ -744,7 +922,8 @@ impl Tools {
                 Ok(verdict) => verdict,
                 // The path is unusable; the tool would fail the same way.
                 Err(failure) => {
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -752,7 +931,8 @@ impl Tools {
             if verdict.decision == Decision::Deny {
                 let (_, model) = ask::refusal(&call.id, &call.name, &verdict);
                 let title = format!("Refused: {} · {}", wording::action(&call), verdict.reason);
-                self.finish(key, title, false, String::new());
+                let details = wording::details(&call, &model, None);
+                self.finish(key, title, false, String::new(), details);
                 batch.refuse(index, model)?;
                 continue;
             }
@@ -762,7 +942,8 @@ impl Tools {
                 Some(Ok(preview)) => Some(preview),
                 Some(Err(failure)) => {
                     let failure = failure.to_string();
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -773,7 +954,8 @@ impl Tools {
                     Answer::Yes => {}
                     Answer::No => {
                         let title = format!("Declined: {}", wording::action(&call));
-                        self.finish(key, title, false, String::new());
+                        let details = wording::details(&call, DECLINED, None);
+                        self.finish(key, title, false, String::new(), details);
                         batch.refuse(index, DECLINED.into())?;
                         continue;
                     }
@@ -786,12 +968,13 @@ impl Tools {
                 if let Some(shown) = &preview
                     && self.files.preview(&call.name, &call.arguments) != Some(Ok(shown.clone()))
                 {
-                    self.finish(key, wording::withdrawn(&call), true, String::new());
                     let message = format!(
                         "{} changed after the user was shown this change, so nothing was \
                          written. Read it again before changing it.",
                         call.path()
                     );
+                    let details = wording::details(&call, &message, None);
+                    self.finish(key, wording::withdrawn(&call), true, String::new(), details);
                     batch.report(index, Err(message))?;
                     continue;
                 }
@@ -808,6 +991,8 @@ impl Tools {
                     turn_changes,
                     problem,
                 )?;
+            } else if call.is_saved_output() {
+                self.saved(batch, index, key, &call)?;
             } else {
                 self.file(
                     batch,
@@ -907,12 +1092,20 @@ impl Tools {
             Ok(registration) => registration,
             Err(stop) => {
                 let title = wording::ran(call, started.elapsed(), false, true);
-                self.finish(key, title, false, String::new());
+                self.finish(key, title, false, String::new(), String::new());
                 return Err(stop);
             }
         };
         self.running.begin(cancel.clone());
-        let result = self.shell.run(runtime, &call.arguments, &cancel);
+        let mut show = |lines: &str| {
+            self.send(Update::Progress {
+                key,
+                lines: lines.to_owned(),
+            });
+        };
+        let result = self
+            .shell
+            .run_watched(runtime, &call.arguments, &cancel, &mut show);
         let by_user = self.running.end();
         drop(registration);
         let elapsed = started.elapsed();
@@ -945,11 +1138,43 @@ impl Tools {
                 wording::tail(text, RESULT_TAIL),
             ),
         };
-        self.finish(key, title, result.is_err() && !stopped, body);
+        let failed = result.is_err() && !stopped;
         let result = match result {
             Err(text) if stopped && by_user => Err(format!("Stopped by the user. {text}")),
             result => result,
         };
+        let (Ok(text) | Err(text)) = &result;
+        self.finish(key, title, failed, body, wording::details(call, text, None));
+        batch.report(index, result)
+    }
+
+    /// Reads saved output. Stopping the turn stops a search of it.
+    fn saved(
+        &self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+    ) -> Result<(), Stop> {
+        let cancel = Cancel::new();
+        let registration = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        })?;
+        let result = self.outputs.call(&call.arguments, &cancel);
+        drop(registration);
+        let (Ok(text) | Err(text)) = &result;
+        let details = wording::details(call, text, None);
+        match &result {
+            Ok(_) => self.finish(
+                key,
+                wording::done(call, None),
+                false,
+                String::new(),
+                details,
+            ),
+            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone(), details),
+        }
         batch.report(index, result)
     }
 
@@ -1011,9 +1236,9 @@ impl Tools {
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
-        let mut stopped = false;
-        match &result {
+        let (title, failed, body, result) = match result {
             Ok(done) => {
+                let mut stopped = false;
                 let title = match &done.found {
                     Some(found) => {
                         stopped = by_user && found.stopped == Some(Stopped::Cancelled);
@@ -1024,14 +1249,19 @@ impl Tools {
                 let body = preview
                     .map(|preview| fold(&preview.diff))
                     .unwrap_or_default();
-                self.finish(key, title, false, body);
+                let output = match stopped {
+                    true => format!("Stopped by the user.\n{}", done.output),
+                    false => done.output,
+                };
+                (title, false, body, Ok(output))
             }
-            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
-        }
-        let result = result.map(|done| match stopped {
-            true => format!("Stopped by the user.\n{}", done.output),
-            false => done.output,
-        });
+            Err(failure) => (wording::failed(call), true, failure.clone(), Err(failure)),
+        };
+        let (Ok(text) | Err(text)) = &result;
+        let diff = preview
+            .filter(|_| !failed)
+            .map(|preview| preview.diff.as_str());
+        self.finish(key, title, failed, body, wording::details(call, text, diff));
         batch.report(index, result)
     }
 }

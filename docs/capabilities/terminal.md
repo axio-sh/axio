@@ -33,7 +33,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-022 | Compose in an external editor |  | 07 | Planned |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
 | TUI-024 | Command list | ✓ | 05 | Partially implemented |
-| TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Planned |
+| TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Partially implemented |
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
 | TUI-027 | Attach images to prompts |  | 08 | Planned |
 | TUI-028 | Copy replies and code | ✓ | 07 | Planned |
@@ -45,14 +45,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-034 | Diffs for file changes | ✓ | 05 | Partially implemented |
 | TUI-035 | Activity rows in plain sentences | ✓ | 05 | Partially implemented |
 | TUI-036 | Grouped reads and searches |  | 05 | Planned |
-| TUI-037 | Detail view | ✓ | 07 | Planned |
+| TUI-037 | Detail view | ✓ | 07 | Partially implemented |
 | TUI-038 | Styled prompt cards |  | 13 | Deferred |
 | TUI-039 | Reasoning display control |  | 05 | Planned |
 | TUI-040 | Search the session in the detail view |  | 07 | Planned |
 | TUI-041 | Mouse wheel in full-screen views |  | 13 | Planned |
 | TUI-042 | Jump between prompts |  | 13 | Planned |
 | TUI-043 | Terminal hyperlinks |  | 07 | Planned |
-| TUI-044 | Live activity with elapsed time | ✓ | 05 | Planned |
+| TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
 | TUI-045 | Status line | ✓ | 05 | Planned |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
 | TUI-047 | Session status summary |  | 13 | Planned |
@@ -721,10 +721,27 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Building the index starts no child process.
   3. `@path:10-40` sends exactly lines 10 to 40.
 - **Verification.** Unit test; hosted benchmark; PTY script.
-- **Stage.** 08 · **Status.** Planned. Groundwork on main: the walker
-  that `find_files` uses (TOOL-011) lists workspace files with ignore
-  rules and without starting a process; the index, ranking and picker
-  are not built · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+- **Stage.** 08 · **Status.** Partially implemented. `@` opens a picker
+  over an index built by the same walker as `find_files`, in this
+  process, leaving out ignored paths and paths a `read_file` deny rule
+  covers. Changed files, by modification time, come first. Up and down
+  move, Tab completes and Enter inserts the path; Enter sends only when
+  the draft already names that path. On send, `@path` or `@path:10-40`
+  is read through `read_file`, so an edit of a file that changed since
+  is refused as stale. A prefix or a highlighted row that was not
+  inserted is not read. Statement 2 holds
+  (`crates/axio-runtime/src/files/mention/tests.rs`
+  `the_index_lists_the_walk_and_withholds_ignored_and_denied_paths`).
+  Statement 3 holds
+  (`a_range_reads_those_lines_and_a_changed_file_is_stale`;
+  `tests/cli/interactive/mentions.rs`
+  `a_typed_range_sends_those_lines_and_not_other_files`). The same read
+  guards a later edit
+  (`an_unchanged_file_can_be_edited_after_it_was_attached`;
+  `an_attached_file_is_stale_after_it_changes`). Statement 1 is the
+  ignored release test `querying_one_hundred_thousand_paths`, which
+  fails above 16 ms p95, or 24 ms on Windows. It is not part of routine
+  CI · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
 
 ## TUI-026 · Run your own shell command from the prompt
 
@@ -914,10 +931,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   runs and past tense with counts when done, such as `Edited notes.txt
   +1 −1` and `Ran cargo test · done in 4.2 s`, so statement 1 holds for
   the four tools. A failed call names the call and shows the tool's
-  message below it. Grouping, elapsed time while running, the next key
-  in failure rows and the redacted local record are not built. Evidence:
-  `src/interactive/wording/tests.rs`
-  (`each_tool_has_running_done_and_approval_wording`).
+  message below it. `axio ask` writes the same rows to stderr without
+  `--json`, and running rows count their seconds (TUI-044). Grouping,
+  the next key in failure rows and the redacted local record are not
+  built. Evidence: `src/interactive/wording/tests.rs`
+  (`each_tool_has_running_done_and_approval_wording`) and `tests/cli.rs`
+  (`ask_runs_a_task_that_its_rules_allow`).
   · **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## TUI-036 · Grouped reads and searches
@@ -952,7 +971,22 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Closing the view restores the inline screen and terminal modes.
   3. Every folded block can be expanded to its full content.
 - **Verification.** PTY script (interaction scenario 16).
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+- **Stage.** 07 · **Status.** Partially implemented: a running command
+  shows its last five lines inline and folds them when it succeeds.
+  Ctrl+O lists the session's latest 32 finished call rows, newest
+  first, and Enter writes the chosen row's details to the transcript:
+  the call, any diff it applied and the result exactly as the model
+  received it, cut at 64 KiB. Statement 3 holds for those rows, not
+  for compactions, resumed history or model requests. The full-screen
+  view that pages the session from disk (statement 1) is not built, so
+  statement 2 does not apply yet; Esc closes the list and keeps the
+  draft. Evidence: `tests/cli/interactive.rs`
+  (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`),
+  `crates/axio-term/src/control/tests.rs`
+  (`ctrl_o_asks_for_details_unless_a_picker_or_prompt_is_open`) and
+  `src/interactive/wording/tests.rs`
+  (`details_name_the_call_and_hold_what_the_model_received`).
+  · **Docs.** [Surfaces](../interaction.md#surfaces)
 
 ## TUI-038 · Styled prompt cards
 
@@ -1059,7 +1093,20 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. While waiting, at most one update is written per second.
   3. A running command shows at most its last five lines.
 - **Verification.** Unit test; PTY script (interaction scenario 4).
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented: a running command
+  or search counts its whole seconds in its row, such as `Running cargo
+  test · 12 s`, rewritten only when the count changes, and a command
+  shows at most its last five lines (statement 3). A retry wait names
+  its reason and counts down once a second. Statements 1 and 2 hold for
+  those; waiting for the model still says `Working`, without a reason
+  or time. Evidence: `tests/cli/interactive.rs`
+  (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`
+  and `a_retry_wait_counts_down_and_escape_stops_the_turn`),
+  `src/interactive/wording/tests.rs`
+  (`a_running_row_counts_whole_seconds_then_minutes`) and
+  `crates/axio-term/src/inline/tests.rs`
+  (`replaced_output_shows_its_last_lines_live_and_folds_when_cleared`).
+  · **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## TUI-045 · Status line
 

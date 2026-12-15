@@ -5,6 +5,8 @@
 //! arguments, working directory and complete environment; nothing is
 //! inherited from Axio. Standard input is empty. Standard output and
 //! error are read as they arrive into one [`Output`] bounded by [`Limits`].
+//! [`Runtime::run_process_keeping`] also hands the whole of a cut output
+//! to a [`Keep`] as it arrives, so the caller can store it elsewhere.
 //!
 //! On Unix the child leads a new session, so it and everything it starts
 //! share a process group and have no controlling terminal. On Windows it
@@ -31,6 +33,11 @@
 //!
 //! On Unix a descendant that starts a session or group of its own leaves
 //! the group and is not ended. Containment closes that gap later.
+//!
+//! [`Runtime::watch_process`] also shows the caller the latest output
+//! while the child runs, at most once an interval, on the caller's own
+//! thread, so how often it is told depends on the interval and not on
+//! how fast the child writes.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -55,7 +62,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-pub use capture::{Limits, Output};
+pub use capture::{Keep, Kept, Limits, Output};
 
 use capture::Capture;
 #[cfg(unix)]
@@ -75,6 +82,8 @@ const REAP: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 /// The most read from one pipe at a time.
 const READ: usize = 16 * 1024;
+/// The most output a [`Progress`] report holds.
+pub const RECENT: usize = 4 * 1024;
 
 /// What the child reads from standard input.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -230,7 +239,27 @@ pub struct Outcome {
     pub elapsed: Duration,
     pub output: Output,
     pub cleanup: Cleanup,
+    /// Where the whole output went, for a cut output of a child run with
+    /// a keeper. `None` when nothing was cut or no keeper was given.
+    pub kept: Option<Kept>,
 }
+
+/// What a running child has written so far, as
+/// [`Runtime::watch_process`] reports it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Progress<'a> {
+    /// Since the call started the child.
+    pub elapsed: Duration,
+    /// Every byte the child has written so far, kept or not.
+    pub written: u64,
+    /// The latest output kept, at most [`RECENT`] bytes. It may begin
+    /// inside a line or a character.
+    pub recent: &'a [u8],
+}
+
+/// What [`Runtime::watch_process`] calls with each report.
+type Watcher<'w> = dyn FnMut(Progress<'_>) + 'w;
 
 #[derive(Debug)]
 pub enum StartError {
@@ -266,8 +295,49 @@ impl Runtime {
     /// far and [`Cleanup::Pending`]; one cancelled before the child starts
     /// starts nothing.
     pub fn run_process(&self, spec: Spec, cancel: &Cancel) -> Result<Outcome, StartError> {
+        self.run_child(spec, None, cancel, None)
+    }
+
+    /// Runs a child as [`run_process`](Self::run_process) does, and calls
+    /// `watch` on this thread with the latest output whenever the child
+    /// has written more, at most once each `every`. Nothing it sees
+    /// changes the outcome.
+    pub fn watch_process(
+        &self,
+        spec: Spec,
+        cancel: &Cancel,
+        every: Duration,
+        watch: &mut dyn FnMut(Progress<'_>),
+    ) -> Result<Outcome, StartError> {
+        self.run_child(spec, None, cancel, Some((every, watch)))
+    }
+
+    /// Runs a child as [`Runtime::run_process`] does and, when its output
+    /// is cut, hands all of it to `keep` as it arrives, so the outcome can
+    /// say where the whole output went. A cancelled call keeps the output
+    /// read so far.
+    pub fn run_process_keeping(
+        &self,
+        spec: Spec,
+        keep: Box<dyn Keep>,
+        cancel: &Cancel,
+    ) -> Result<Outcome, StartError> {
+        self.run_child(spec, Some(keep), cancel, None)
+    }
+
+    pub(crate) fn run_child(
+        &self,
+        spec: Spec,
+        keep: Option<Box<dyn Keep>>,
+        cancel: &Cancel,
+        mut watch: Option<(Duration, &mut Watcher<'_>)>,
+    ) -> Result<Outcome, StartError> {
         let started = Instant::now();
-        let handoff = Arc::new(Handoff::new(spec.limits));
+        let capture = match keep {
+            Some(keep) => Capture::keeping(spec.limits, keep),
+            None => Capture::new(spec.limits),
+        };
+        let handoff = Arc::new(Handoff::new(capture));
         let stop = Cancel::new();
         let wake: Arc<Wake> = {
             let (handoff, stop) = (handoff.clone(), stop.clone());
@@ -287,17 +357,57 @@ impl Runtime {
         };
         jobs.send(Work::Process(job))
             .map_err(|_| StartError::Closed)?;
-        match handoff.wait(cancel) {
-            Waited::Done(result) => result.map_err(StartError::Os),
+        let mut seen = 0;
+        let mut recent = Vec::new();
+        let mut next = None;
+        let waited = loop {
+            if let Some((every, _)) = &watch {
+                next = Some(next.unwrap_or(started) + *every);
+            }
+            if let Some(waited) = handoff.wait(cancel, next) {
+                break waited;
+            }
+            let Some((_, watch)) = &mut watch else {
+                continue;
+            };
+            let written = {
+                let capture = handoff.capture.lock().unwrap();
+                let written = capture.written();
+                if written > seen {
+                    capture.recent(RECENT, &mut recent);
+                }
+                written
+            };
+            if written > seen {
+                seen = written;
+                watch(Progress {
+                    elapsed: started.elapsed(),
+                    written,
+                    recent: &recent,
+                });
+                // The next report is an interval after this one, however
+                // long the watcher took.
+                next = Some(Instant::now());
+            }
+        };
+        match waited {
+            Waited::Done(result) => {
+                let mut outcome = result.map_err(StartError::Os)?;
+                let keep = handoff.capture.lock().unwrap().take_keep();
+                outcome.kept = keep.map(|keep| keep.finish());
+                Ok(outcome)
+            }
             Waited::Cancelled => {
                 // The wake may not have run yet, and once this call returns
                 // it never will, so stop the child here as well.
                 stop.cancel();
+                let (output, keep) = handoff.cancelled_output();
                 Ok(Outcome {
                     end: End::Cancelled,
                     elapsed: started.elapsed(),
-                    output: handoff.capture.lock().unwrap().output(),
+                    output,
                     cleanup: Cleanup::Pending,
+                    kept: keep.map(|keep| keep.finish()),
                 })
             }
             Waited::Gone => Err(StartError::Closed),
@@ -312,6 +422,7 @@ impl Outcome {
             elapsed: Duration::ZERO,
             output: Output::default(),
             cleanup: Cleanup::Done,
+            kept: None,
         }
     }
 }
@@ -337,29 +448,46 @@ enum Waited {
 }
 
 impl Handoff {
-    fn new(limits: Limits) -> Handoff {
+    // The process may still be draining. Detach the keeper at exactly the
+    // same byte as the inline result, then finish it outside the lock.
+    fn cancelled_output(&self) -> (Output, Option<Box<dyn Keep>>) {
+        let mut capture = self.capture.lock().unwrap();
+        (capture.output(), capture.take_keep())
+    }
+
+    fn new(capture: Capture) -> Handoff {
         Handoff {
             slot: Mutex::default(),
             changed: Condvar::new(),
-            capture: Mutex::new(Capture::new(limits)),
+            capture: Mutex::new(capture),
         }
     }
 
     /// Blocks until the result, cancellation or the I/O thread dropping
-    /// the job. A result already waiting wins over cancellation.
-    fn wait(&self, cancel: &Cancel) -> Waited {
+    /// the job, or returns `None` once `until` has passed. A result
+    /// already waiting wins over cancellation.
+    fn wait(&self, cancel: &Cancel, until: Option<Instant>) -> Option<Waited> {
         let mut slot = self.slot.lock().unwrap();
         loop {
             if let Some(result) = slot.result.take() {
-                return Waited::Done(result);
+                return Some(Waited::Done(result));
             }
             if cancel.is_cancelled() {
-                return Waited::Cancelled;
+                return Some(Waited::Cancelled);
             }
             if slot.gone {
-                return Waited::Gone;
+                return Some(Waited::Gone);
             }
-            slot = self.changed.wait(slot).unwrap();
+            slot = match until {
+                None => self.changed.wait(slot).unwrap(),
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    self.changed.wait_timeout(slot, left).unwrap().0
+                }
+            };
         }
     }
 
@@ -526,6 +654,7 @@ async fn supervise(spec: Spec, stop: &Cancel, closing: &Cancel, handoff: &Handof
             elapsed,
             output,
             cleanup,
+            kept: None,
         }),
         (None, Some(Err(error))) => Err(error),
         (None, _) => Err(io::Error::other("the child's exit status was lost")),

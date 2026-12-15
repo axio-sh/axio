@@ -647,3 +647,23 @@ fn plain_mode_ignores_the_cursor_and_leaving() {
     assert!(!inline.is_pending());
     assert!(draw(&mut inline, &mut transcript).is_empty());
 }
+
+#[test]
+fn replaced_output_shows_its_last_lines_live_and_folds_when_cleared() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(40, 20), Capabilities::default());
+    let mut out = Vec::new();
+    let tool = transcript.output("Running make");
+    transcript.replace(tool, "1\n2\n3\n4\n5\n6\n7");
+    out.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(
+        emulate(&out, inline.size()),
+        ["• Running make", "  3", "  4", "  5", "  6", "  7"]
+    );
+    transcript.replace(tool, "");
+    transcript.set_title(tool, "Ran make · done in 1.0 s");
+    transcript.finish(tool, Outcome::Done);
+    out.extend(draw(&mut inline, &mut transcript));
+    assert!(transcript.is_empty());
+    assert_eq!(emulate(&out, inline.size()), ["• Ran make · done in 1.0 s"]);
+}

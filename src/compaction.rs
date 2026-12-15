@@ -1,17 +1,19 @@
 //! Compaction for both hosts. `/compact` replaces older entries of the
 //! conversation between turns. Before each request of a turn whose context
 //! use is over the model's threshold, [`Automatic`] compacts the
-//! conversation, the turn's items included, first. Either way a summary
-//! request goes to the session's model with no tools and no part in the
-//! conversation, at the turn's reasoning level up to high and the usual
-//! output limit, and the session records its checkpoint and what it used.
+//! conversation, the turn's items included, first, and after a request
+//! the provider refused as too long it compacts and sends it once more.
+//! Either way a summary request goes to the session's model with no tools
+//! and no part in the conversation, at the turn's reasoning level up to
+//! high and the usual output limit, and the session records its
+//! checkpoint and what it used.
 
 use std::cell::RefMut;
 use std::time::{Duration, Instant};
 
 use axio_core::{Entry, History, Item, Measure, Prompt, Request, Stop, Stream, Turn, summary};
 use axio_runtime::Runtime;
-use axio_runtime::provider::Retry;
+use axio_runtime::provider::{Reason, Retry};
 use axio_runtime::session::{Checkpoint, Writer};
 use axio_runtime::usage::{self, Spent};
 
@@ -248,6 +250,11 @@ pub(crate) fn done(
 /// or leaves the context over the threshold, says so and turns automatic
 /// compaction off for the rest of the turn, so it never repeats one that
 /// cannot help.
+///
+/// A request the provider refuses as too long, before any of its reply,
+/// compacts the conversation whatever the threshold and is sent once
+/// more, once in a turn. Nothing of the refused attempt reached Core, so
+/// nothing of it is sent again or recorded, and no tool runs again.
 pub(crate) struct Automatic<'t> {
     /// The context use over which a request compacts first, or `None` for
     /// a model without one.
@@ -262,14 +269,42 @@ pub(crate) struct Automatic<'t> {
     /// record sequence numbers, and how many of the turn's items it has.
     compacted: Option<(History, usize)>,
     off: bool,
+    /// Whether the turn has recovered from an overflow, which it does once.
+    recovered: bool,
+    /// Why the turn stopped, when an overflow it could not recover from
+    /// ended it. A summary request made in between may have replaced the
+    /// provider's own account of the failure.
+    failure: Option<String>,
+}
+
+/// What made a compaction start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trigger {
+    /// The request's context use was over the threshold.
+    Threshold,
+    /// The provider refused the request as too long for the model.
+    Overflow,
+}
+
+impl Trigger {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Trigger::Threshold => "threshold",
+            Trigger::Overflow => "overflow",
+        }
+    }
 }
 
 /// One automatic compaction, as the hosts show it.
 pub(crate) struct Report {
     /// The request it came before.
     pub(crate) step: u32,
-    pub(crate) threshold: u64,
-    /// The context use that crossed the threshold.
+    pub(crate) trigger: Trigger,
+    /// The threshold, or `None` for a model without one, which compacts
+    /// only after an overflow.
+    pub(crate) threshold: Option<u64>,
+    /// The context use that crossed the threshold, or the refused
+    /// request's.
     pub(crate) before: u64,
     /// The estimated context use after it, when it compacted.
     pub(crate) after: Option<u64>,
@@ -287,9 +322,20 @@ pub(crate) enum Progress<'a> {
     Started {
         step: u32,
         tokens: u64,
-        threshold: u64,
+        threshold: Option<u64>,
+        trigger: Trigger,
     },
     Ended(&'a Report),
+}
+
+/// How a host hears of a turn's requests and their compactions.
+pub(crate) struct Hooks<'h> {
+    pub(crate) progress: &'h mut dyn FnMut(Progress<'_>),
+    /// Told before each wait to send the turn's request again, and before
+    /// it is sent once more after an overflow.
+    pub(crate) retry: &'h mut dyn FnMut(&Retry),
+    /// Told before each wait to send a summary request again.
+    pub(crate) summary_retry: &'h mut dyn FnMut(&Retry),
 }
 
 impl<'t> Automatic<'t> {
@@ -310,24 +356,69 @@ impl<'t> Automatic<'t> {
             prompt,
             compacted: None,
             off: false,
+            recovered: false,
+            failure: None,
         }
     }
 
-    /// Call it before each request. When the request would carry more
-    /// than the threshold, it compacts first and tells `progress`, and
-    /// `notice` before each wait to send the summary request again.
-    /// `session` reaches the writer, whose latest items are the request's.
-    /// A compaction that does not happen leaves the request as it was. An
+    /// Runs one step of the turn: compacts first when the request is over
+    /// the threshold, sends it, and when the provider refuses it as too
+    /// long before any reply, compacts and sends it once more. `session`
+    /// reaches the writer, whose latest items are the request's. An
     /// interruption stops the turn, and so does a session that cannot
-    /// record the compaction.
-    pub(crate) fn check<'w>(
+    /// record a compaction.
+    pub(crate) fn step<'w>(
+        &mut self,
+        request: &Request<'_>,
+        stream: &mut Stream<'_>,
+        provider: &mut Provider,
+        session: &dyn Fn() -> RefMut<'w, Writer>,
+        hooks: &mut Hooks<'_>,
+    ) -> Result<(), Stop> {
+        self.check(request, stream, provider, session, hooks)?;
+        let runtime = self.runtime;
+        let sent = provider.step(runtime, &self.request(request), stream, hooks.retry);
+        let Err(Stop::Provider) = sent else {
+            return sent;
+        };
+        let Some(failure) = provider.too_long() else {
+            return sent;
+        };
+        let why = provider.failure();
+        if !self.overflowed(request, stream, provider, session, hooks)? {
+            self.failure = why;
+            return sent;
+        }
+        let status = match failure {
+            axio_runtime::provider::Failure::Status { status, .. } => status,
+            _ => 200,
+        };
+        (hooks.retry)(&Retry {
+            reason: Reason::ContextLength,
+            status: Some(status),
+            sent: true,
+            attempt: 2,
+            attempts: 2,
+            delay: Duration::ZERO,
+        });
+        provider.step(runtime, &self.request(request), stream, hooks.retry)
+    }
+
+    /// Why an overflow the turn could not recover from ended it, when one
+    /// did.
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    /// Compacts first when the request would carry more than the
+    /// threshold.
+    fn check<'w>(
         &mut self,
         request: &Request<'_>,
         stream: &Stream<'_>,
         provider: &mut Provider,
         session: &dyn Fn() -> RefMut<'w, Writer>,
-        progress: &mut dyn FnMut(Progress<'_>),
-        notice: &mut dyn FnMut(&Retry),
+        hooks: &mut Hooks<'_>,
     ) -> Result<(), Stop> {
         if let Some((conversation, synced)) = &mut self.compacted {
             sync(conversation, synced, request.items, session().turn_items());
@@ -339,6 +430,56 @@ impl<'t> Automatic<'t> {
         if tokens <= threshold {
             return Ok(());
         }
+        self.compact_now(
+            Trigger::Threshold,
+            tokens,
+            request,
+            stream,
+            provider,
+            session,
+            hooks,
+        )
+        .map(|_| ())
+    }
+
+    /// After the provider refused the request as too long: compacts, once
+    /// in a turn, and says whether the request should go once more.
+    fn overflowed<'w>(
+        &mut self,
+        request: &Request<'_>,
+        stream: &Stream<'_>,
+        provider: &mut Provider,
+        session: &dyn Fn() -> RefMut<'w, Writer>,
+        hooks: &mut Hooks<'_>,
+    ) -> Result<bool, Stop> {
+        if std::mem::replace(&mut self.recovered, true) {
+            return Ok(false);
+        }
+        let tokens = self.measure.tokens(request.items);
+        self.compact_now(
+            Trigger::Overflow,
+            tokens,
+            request,
+            stream,
+            provider,
+            session,
+            hooks,
+        )
+    }
+
+    /// Compacts the conversation, the turn's items included, and tells
+    /// `hooks`. Returns whether it compacted.
+    #[allow(clippy::too_many_arguments)]
+    fn compact_now<'w>(
+        &mut self,
+        trigger: Trigger,
+        tokens: u64,
+        request: &Request<'_>,
+        stream: &Stream<'_>,
+        provider: &mut Provider,
+        session: &dyn Fn() -> RefMut<'w, Writer>,
+        hooks: &mut Hooks<'_>,
+    ) -> Result<bool, Stop> {
         let earlier = self.compacted.take();
         let again = earlier.is_some();
         let (mut conversation, mut synced) = earlier.unwrap_or_else(|| {
@@ -356,12 +497,13 @@ impl<'t> Automatic<'t> {
             if again {
                 self.compacted = Some((conversation, synced));
             }
-            return Ok(());
+            return Ok(false);
         }
-        progress(Progress::Started {
+        (hooks.progress)(Progress::Started {
             step: request.step,
             tokens,
-            threshold,
+            threshold: self.threshold,
+            trigger,
         });
         // The summary request stops when the turn does.
         let (summary, cancel) = axio_core::turn();
@@ -373,12 +515,13 @@ impl<'t> Automatic<'t> {
             provider,
             self.runtime,
             session,
-            notice,
+            hooks.summary_retry,
         );
         drop(registration);
         let mut report = Report {
             step: request.step,
-            threshold,
+            trigger,
+            threshold: self.threshold,
             before: tokens,
             after: None,
             result: Ok(0),
@@ -387,7 +530,7 @@ impl<'t> Automatic<'t> {
             unrecorded: compaction.unrecorded,
         };
         self.off = true;
-        match compaction.result {
+        let compacted = match compaction.result {
             Ok(done) => {
                 let measure = Measure::estimated(
                     request.instructions,
@@ -398,10 +541,11 @@ impl<'t> Automatic<'t> {
                 );
                 let after = measure.tokens(request.items);
                 self.measure = measure;
-                self.off = after > threshold;
+                self.off = self.threshold.is_some_and(|threshold| after > threshold);
                 self.compacted = Some((done.history, synced));
                 report.after = Some(after);
                 report.result = Ok(done.dropped);
+                true
             }
             Err(why) => {
                 // A compaction earlier in the turn still stands.
@@ -409,21 +553,22 @@ impl<'t> Automatic<'t> {
                     self.compacted = Some((conversation, synced));
                 }
                 report.result = Err(why);
+                false
             }
-        }
-        progress(Progress::Ended(&report));
+        };
+        (hooks.progress)(Progress::Ended(&report));
         if report.unrecorded.is_some() {
             return Err(Stop::Output);
         }
         match compaction.outcome {
             Err(Stop::Cancelled) => Err(Stop::Cancelled),
-            _ => Ok(()),
+            _ => Ok(compacted),
         }
     }
 
     /// The request to send: as Core made it, or from the conversation as
-    /// compacted during the turn. Call it after [`Automatic::check`].
-    pub(crate) fn request<'s>(&'s self, request: &Request<'s>) -> Request<'s> {
+    /// compacted during the turn.
+    fn request<'s>(&'s self, request: &Request<'s>) -> Request<'s> {
         match &self.compacted {
             Some((conversation, _)) => request.compacted(conversation.entries()),
             None => *request,
@@ -442,6 +587,16 @@ impl<'t> Automatic<'t> {
     /// The context use of a request that would carry the turn's `items`.
     pub(crate) fn tokens(&self, items: &[Item]) -> u64 {
         self.measure.tokens(items)
+    }
+
+    /// The context use of a request that would carry the turn's `items`,
+    /// against `window`: the latest reply's count, or an estimate.
+    pub(crate) fn context(&self, items: &[Item], window: Option<u64>) -> Context {
+        Context {
+            tokens: self.measure.tokens(items),
+            window,
+            estimated: !self.measure.reported(items),
+        }
     }
 
     /// The conversation as compacted during the turn, and how many of the
@@ -464,17 +619,26 @@ impl Report {
     /// Whether the context stays over the threshold, so the turn compacts
     /// automatically no more.
     pub(crate) fn over(&self) -> bool {
-        self.after.is_none_or(|after| after > self.threshold)
+        self.threshold
+            .is_some_and(|threshold| self.after.is_none_or(|after| after > threshold))
     }
 
     /// The row's title, the text below it and whether it failed, as the
     /// interactive session shows it and `axio ask` writes it.
     pub(crate) fn row(&self) -> (String, String, bool) {
-        let over = format!(
-            "The conversation is still over the threshold of {} tokens, so Axio will not \
-             compact it automatically again in this turn.",
-            grouped(self.threshold)
-        );
+        let over = match self.threshold.filter(|_| self.over()) {
+            Some(threshold) => format!(
+                "The conversation is still over the threshold of {} tokens, so Axio will not \
+                 compact it automatically again in this turn.",
+                grouped(threshold)
+            ),
+            None => String::new(),
+        };
+        let stops = "The request is too long for the model, so the turn stops.";
+        let unhelped = match self.trigger {
+            Trigger::Threshold => over.clone(),
+            Trigger::Overflow => stops.to_owned(),
+        };
         let failed = "Did not compact the conversation".to_owned();
         if self.unrecorded.is_some() {
             return (failed, String::new(), true);
@@ -489,28 +653,69 @@ impl Report {
                     self.elapsed,
                     self.used.as_ref(),
                 );
-                let body = if self.over() { over } else { String::new() };
-                (title, body, false)
+                (title, over, false)
             }
             Err(Uncompacted::Nothing) => (
                 "Not compacted: nothing older than the recent work could go.".into(),
-                over,
+                unhelped,
                 false,
             ),
             Err(Uncompacted::Larger) => (
                 "Not compacted: the summary would not be smaller than what it replaces.".into(),
-                over,
+                unhelped,
                 false,
             ),
-            Err(Uncompacted::Failed(reason)) => (
-                failed,
-                format!(
-                    "{reason} The request goes ahead without compacting, and Axio will not \
-                     compact automatically again in this turn."
-                ),
-                true,
-            ),
+            Err(Uncompacted::Failed(reason)) => {
+                let next = match self.trigger {
+                    Trigger::Threshold => {
+                        "The request goes ahead without compacting, and Axio will not compact \
+                         automatically again in this turn."
+                    }
+                    Trigger::Overflow => stops,
+                };
+                (failed, format!("{reason} {next}"), true)
+            }
             Err(Uncompacted::Stopped) => (failed, String::new(), true),
+        }
+    }
+}
+
+/// How much of the model's context window a request carries: the latest
+/// reply's reported input and output, or an estimate, marked as one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Context {
+    pub(crate) tokens: u64,
+    /// The model's context window, or `None` when it is unknown.
+    pub(crate) window: Option<u64>,
+    pub(crate) estimated: bool,
+}
+
+impl Context {
+    /// The whole percentage of the window used, rounded down, or `None`
+    /// for an unknown window.
+    pub(crate) fn percent(&self) -> Option<u64> {
+        let window = self.window.filter(|window| *window > 0)?;
+        Some((u128::from(self.tokens) * 100 / u128::from(window)) as u64)
+    }
+
+    /// As the usage line shows it, such as `context 529 of 2,000 tokens
+    /// (26%)`, with `~` and `estimated` for an estimate.
+    pub(crate) fn shown(&self) -> String {
+        let about = if self.estimated { "~" } else { "" };
+        let tokens = grouped(self.tokens);
+        match (self.window, self.percent(), self.estimated) {
+            (Some(window), Some(percent), false) => {
+                format!(
+                    "context {tokens} of {} tokens ({percent}%)",
+                    grouped(window)
+                )
+            }
+            (Some(window), Some(percent), true) => format!(
+                "context ~{tokens} of {} tokens ({percent}%, estimated)",
+                grouped(window)
+            ),
+            (_, _, false) => format!("context {tokens} tokens (window unknown)"),
+            (_, _, true) => format!("context {about}{tokens} tokens (estimated, window unknown)"),
         }
     }
 }

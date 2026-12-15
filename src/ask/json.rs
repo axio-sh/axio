@@ -13,7 +13,7 @@ use axio_runtime::settings::Entry;
 use axio_runtime::usage::{Spent, Usage};
 use serde_json::{Value, json};
 
-use crate::compaction::{Report, Uncompacted};
+use crate::compaction::{Context, Report, Uncompacted};
 use crate::context;
 use crate::session::display_path;
 
@@ -184,6 +184,7 @@ pub(super) fn step_retrying(step: u32, purpose: &str, retry: &Retry) -> Value {
             provider::Reason::Overloaded => "overloaded",
             provider::Reason::Server => "server_error",
             provider::Reason::Network => "network",
+            provider::Reason::ContextLength => "context_length",
         },
         "status": retry.status,
         "sent": retry.sent,
@@ -210,6 +211,7 @@ pub(super) fn compaction(report: &Report) -> Value {
         "type": "compaction.completed",
         "step": report.step,
         "automatic": true,
+        "trigger": report.trigger.name(),
         "outcome": outcome,
         "reason": reason,
         "items": report.result.as_ref().map_or(0, |dropped| *dropped),
@@ -319,6 +321,18 @@ pub(super) fn event(event: Event<'_>, session: &str) -> Option<Value> {
             "stop": outcome.err().map(stop_name),
         }),
         _ => return None,
+    })
+}
+
+/// Context use against the model's window: `tokens`, `window` and
+/// `percent`, null when the window is unknown, and whether the count is
+/// `estimated` rather than the latest reply's.
+pub(super) fn context(context: &Context) -> Value {
+    json!({
+        "tokens": context.tokens,
+        "window": context.window,
+        "percent": context.percent(),
+        "estimated": context.estimated,
     })
 }
 

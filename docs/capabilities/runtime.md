@@ -24,7 +24,7 @@ I/O thread carries it out. See the
 | RUN-013 | Structured tool results |  | 13 | Deferred |
 | RUN-014 | Tools that end the turn |  | 13 | Deferred |
 | RUN-015 | Nested tool calls |  | 14 | Deferred |
-| RUN-016 | Live tool progress | ✓ | 04 | Planned |
+| RUN-016 | Live tool progress | ✓ | 04 | Partially implemented |
 | RUN-017 | Tool set changes during a session |  | 10 | Planned |
 | RUN-018 | Bounded tool output with full-result retrieval | ✓ | 04 | Partially implemented |
 | RUN-019 | Image budget per request |  | 08 | Planned |
@@ -46,7 +46,7 @@ I/O thread carries it out. See the
 | RUN-035 | Resend after a content-filter block |  | 13 | Deferred |
 | RUN-036 | Nudge after an empty reply |  | 13 | Deferred |
 | RUN-037 | Continue after an output-limit cut |  | 08 | Planned |
-| RUN-038 | Recover from context overflow | ✓ | 07 | Planned |
+| RUN-038 | Recover from context overflow | ✓ | 07 | Implemented |
 | RUN-039 | Automatic compaction threshold | ✓ | 07 | Implemented |
 | RUN-040 | Token usage accounting | ✓ | 04 | Implemented |
 | RUN-041 | Spend estimates from model prices | ✓ | 08 | Partially implemented |
@@ -473,7 +473,23 @@ I/O thread carries it out. See the
      output rate.
   3. The next model request contains only the final, bounded result.
 - **Verification.** Unit test; scripted provider fixture; PTY script
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+- **Stage.** 04 · **Status.** Partially implemented for the shell tool:
+  the runtime's process door reports a running command's latest output
+  to its host at most once an interval, and the shell tool turns it into
+  at most five lines, which the interactive session shows below the
+  command's row. Statement 1 holds for that progress, which reaches the
+  host before the command completes but is not yet an event on its item,
+  so JSON events and other hosts do not see it; statement 2 holds, since
+  each report comes at least an interval after the one before however
+  fast the command writes; statement 3 holds, since the result the
+  model receives is unchanged. Searches report no counts while they run.
+  Evidence: `crates/axio-runtime/tests/children/door.rs`
+  (`a_watched_child_shows_its_latest_output_while_it_runs`),
+  `crates/axio-runtime/tests/children/shell.rs`
+  (`a_watched_command_shows_its_latest_lines_and_the_model_gets_only_its_result`),
+  `crates/axio-runtime/src/shell/tests.rs` and `tests/cli/interactive.rs`
+  (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`).
+  · **Docs.** [Showing work](../interaction.md#showing-work)
 
 ## RUN-017 · Tool set changes during a session
 
@@ -516,23 +532,42 @@ I/O thread carries it out. See the
   4. Output captured before an interruption is kept.
 - **Verification.** Unit test; scripted provider fixture; hosted benchmark
 - **Stage.** 04 · **Status.** Partially implemented for shell commands:
-  the process door keeps the first and last half of a byte cap and a
-  line cap, so memory stays within the caps however much a child
-  writes, and the shell tool adds a hint on what was cut. A command
-  cancelled by its host returns the output read so far. Not yet done:
-  the handle to the full output (statement 2), a measured 100 MB run
-  and the output of a call interrupted by turn cancellation, which Core
-  records as interrupted without it. Evidence:
-  `crates/axio-runtime/src/process/tests.rs`
+  statements 1 and 2 hold, statement 4 holds when the host stops the
+  command, and statement 3 is bounded by construction but not measured.
+  The process door keeps the first and last half of a byte cap and a
+  line cap in memory. When the output is cut, the door hands every byte
+  to a keeper as it arrives, which saves it in the session's private
+  folder of saved output. Memory stays within the caps, a copy of the
+  output's start held until it passes the byte cap and a 64 KiB write
+  buffer, however much a child writes. The shell result names the
+  handle, and `read_output` reads the saved copy by line range or
+  searches it, in later runs of the session and on every branch. Each
+  output saves at most 128 MiB and each session 1 GiB; past either the
+  result says what was kept. File tools page their own sources, so
+  only shell output is saved. Not yet done: a measured 100 MB run, and
+  the output of a call interrupted by turn cancellation, which is saved
+  but which Core records as interrupted without naming the handle.
+  Evidence: `crates/axio-runtime/src/process/tests.rs`
   `the_byte_cap_bounds_memory_however_much_is_written`,
-  `the_line_cap_keeps_whole_lines_from_each_end` and
+  `cut_output_is_kept_whole_while_memory_stays_bounded`,
+  `output_cut_by_the_line_cap_alone_is_kept_too` and
   `a_cut_never_splits_a_character`;
+  `crates/axio-runtime/src/outputs/tests.rs`
+  `a_saved_output_is_kept_byte_for_byte_and_read_by_range`,
+  `a_search_lists_matching_lines_from_an_offset`,
+  `the_session_budget_refuses_output_past_it` and
+  `saved_output_is_private_and_links_are_refused`;
+  `crates/axio-runtime/src/session/tests.rs`
+  `saved_output_survives_a_resume_and_a_branch`;
   `crates/axio-runtime/tests/children/door.rs`
   `output_past_the_limits_keeps_its_start_and_its_end`;
   `crates/axio-runtime/tests/children/shell.rs`
-  `long_output_keeps_its_start_and_end_with_a_hint` and
-  `cancelling_the_scope_reports_the_output_so_far` ·
-  **Docs.** [Tools](../target-architecture.md#tools)
+  `cut_output_is_saved_whole_behind_a_handle`,
+  `a_cancelled_command_keeps_the_output_saved_so_far` and
+  `cancelling_the_scope_reports_the_output_so_far`; `tests/cli/outputs.rs`
+  `cut_output_is_read_back_by_range_and_search_and_after_a_resume` ·
+  **Docs.** [Saved output](../architecture.md#saved-output),
+  [Tools](../target-architecture.md#tools)
 
 ## RUN-019 · Image budget per request
 
@@ -1015,7 +1050,36 @@ I/O thread carries it out. See the
   4. Overflow is detected from status codes and structured error fields
      before message text, for each supported wire format.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 07 · **Status.** Implemented: in the interactive session
+  and `axio ask`, a request refused as too long before any of its reply
+  compacts the conversation once, whatever the threshold, and is sent
+  once more, reported as a compaction with `trigger` `overflow` and a
+  `step.retrying` with reason `context_length` (statement 1). The
+  refused attempt reached nothing in Core, so it has no items, usage or
+  record, is never sent again and runs no tool again (statement 2). A
+  second refusal, a refusal with nothing to compact and a compaction
+  that does not happen each end the turn with the context-length
+  failure, without a loop (statement 3). Responses and Chat Completions
+  are known by the code `context_length_exceeded`, or a local server's
+  type `exceed_context_size_error`, by status or in the stream before
+  output; Messages, which has no such field, and servers with only a
+  generic type are known by their message, read only when no
+  structured field says more (statement 4). Evidence: `tests/cli/overflow.rs`
+  `an_overflow_before_output_compacts_once_and_sends_the_request_again`
+  (each wire format),
+  `a_second_overflow_after_compaction_ends_the_turn_with_the_context_length_class`,
+  `an_overflow_with_nothing_to_compact_ends_the_turn_at_once`,
+  `a_failed_summary_after_an_overflow_ends_the_turn_with_the_overflow`
+  and `an_overflow_after_output_began_is_never_sent_again`;
+  `tests/cli/interactive.rs`
+  `an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows`;
+  `crates/axio-runtime/src/provider/tests/retry.rs`
+  `an_overflow_is_known_from_status_and_fields_before_text_in_each_wire_format`
+  and `an_overflow_reported_after_output_began_is_a_failure`;
+  `scripts/test_live.py`
+  `test_a_request_sent_again_after_an_overflow_counts_its_summary_and_not_the_refusal` ·
+  **Docs.** [Context](../target-architecture.md#context),
+  [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## RUN-039 · Automatic compaction threshold
 
@@ -1044,8 +1108,15 @@ I/O thread carries it out. See the
   call and its result, and a request compacted inside a turn keeps each
   call with its result (statement 2). The user's
   `compaction.thresholds` changes a model's threshold, and gives one to
-  a model the registry lacks (statement 3). Showing context use outside
-  compaction waits for CTX-018. Evidence: `tests/cli/compaction.rs`
+  a model the registry lacks (statement 3). An endpoint's
+  `context_windows` gives its model a window, and with it a threshold of
+  nine tenths of the window less a quarter of it, at most 32,768
+  tokens, for the reply; the user's threshold still wins. Context use
+  is shown as CTX-018 describes. Evidence: `tests/cli/context_use.rs`
+  `an_endpoint_window_gives_its_model_a_threshold_and_a_share_and_an_override_still_wins`,
+  `crates/axio-runtime/src/settings/tests.rs`
+  `an_endpoint_may_give_each_of_its_models_a_context_window`,
+  `tests/cli/compaction.rs`
   `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`,
   `a_per_model_override_changes_the_threshold`,
   `a_model_without_a_window_compacts_only_with_an_override`,

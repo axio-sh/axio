@@ -35,7 +35,7 @@ use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
 use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
-use crate::{files, shell};
+use crate::{files, outputs, shell};
 
 mod save;
 #[cfg(test)]
@@ -75,15 +75,23 @@ const VARIABLE_LIMIT: usize = 128;
 /// The largest compaction threshold, in tokens.
 const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
-const FIELDS: [&str; 5] = ["base_url", "models", "key_variable", "local", "reasoning"];
+const FIELDS: [&str; 6] = [
+    "base_url",
+    "models",
+    "key_variable",
+    "local",
+    "reasoning",
+    "context_windows",
+];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 6] = [
+pub const TOOLS: [&str; 7] = [
     files::READ,
     files::EDIT,
     files::WRITE,
     files::FIND,
     files::SEARCH,
     shell::NAME,
+    outputs::NAME,
 ];
 
 /// Where a value comes from, lowest first. A higher layer wins.
@@ -198,10 +206,13 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     let rule = Rule::parse(decision, text)?;
     if !TOOLS.contains(&rule.tool()) {
         return Err(
-            "the tool must be read_file, edit_file, write_file, find_files, search_files or \
-             shell"
+            "the tool must be read_file, edit_file, write_file, find_files, search_files, \
+             shell or read_output"
                 .into(),
         );
+    }
+    if rule.tool() == outputs::NAME && rule.pattern().is_some() {
+        return Err("read_output does not take a pattern, use read_output alone".into());
     }
     Ok(rule)
 }
@@ -406,6 +417,20 @@ impl File {
                     };
                     match checked {
                         Ok(()) => keep(item),
+                        // Settings errors are normally ignored. Dropping a restriction
+                        // would instead allow the read, so retain it for all handles.
+                        Err(_)
+                            if decision != Decision::Allow
+                                && item
+                                    .as_str()
+                                    .and_then(|s| s.split_once(':'))
+                                    .is_some_and(|(tool, _)| tool == outputs::NAME) =>
+                        {
+                            keep(Value::String(outputs::NAME.to_owned()));
+                            problem(format!(
+                                "a pattern on read_output in {name} in {place}. The rule applies to all saved output"
+                            ));
+                        }
                         Err(why) => problem(format!("a rule in {name} in {place}: {why}")),
                     }
                 }
@@ -540,8 +565,8 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
     };
     if let Some(field) = spec.keys().find(|field| !FIELDS.contains(&field.as_str())) {
         return Err(format!(
-            "there is no field {}; an endpoint has base_url, models, key_variable, local and \
-             reasoning",
+            "there is no field {}; an endpoint has base_url, models, key_variable, local, \
+             reasoning and context_windows",
             shown(field)
         ));
     }
@@ -612,6 +637,13 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
             reasoning::listed(&Level::ALL)
         ))?),
     };
+    let windows = match spec.get("context_windows") {
+        None => serde_json::Map::new(),
+        Some(windows) => endpoint_windows(windows, &models).ok_or(
+            "context_windows is an object of the endpoint's model ids and each one's context \
+             window, a whole number of tokens from 1 to 100,000,000",
+        )?,
+    };
     Ok(json!({
         "name": name,
         "base_url": base,
@@ -619,7 +651,21 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
         "key_variable": variable,
         "local": local,
         "reasoning": levels,
+        "context_windows": windows,
     }))
+}
+
+/// The context windows of an endpoint's `models`, each 1 to
+/// [`THRESHOLD_LIMIT`] tokens, for models it lists.
+fn endpoint_windows(value: &Value, models: &[&str]) -> Option<serde_json::Map<String, Value>> {
+    let windows = value.as_object()?;
+    let valid = windows.iter().all(|(model, tokens)| {
+        models.contains(&model.as_str())
+            && tokens
+                .as_u64()
+                .is_some_and(|tokens| (1..=THRESHOLD_LIMIT).contains(&tokens))
+    });
+    valid.then(|| windows.clone())
 }
 
 /// The level names of a list, in increasing order and each once.
@@ -958,11 +1004,22 @@ pub struct Endpoint {
     /// The reasoning levels its models accept, in increasing order, or
     /// `None` when the user's settings do not say.
     pub reasoning: Option<Vec<Level>>,
+    /// The context window, in tokens, the user gave each model that has
+    /// one.
+    pub context_windows: Vec<(String, u64)>,
     /// The file it came from, named as people read it.
     pub file: Option<String>,
 }
 
 impl Endpoint {
+    /// The context window the user gave `model`, in tokens, if any.
+    pub fn window(&self, model: &str) -> Option<u64> {
+        self.context_windows
+            .iter()
+            .find(|(id, _)| id == model)
+            .map(|(_, tokens)| *tokens)
+    }
+
     fn stored(entry: &Entry) -> Option<Endpoint> {
         let value = &entry.value;
         let text = |field: &str| value.get(field)?.as_str().map(str::to_owned);
@@ -989,6 +1046,14 @@ impl Endpoint {
                         .map(|name| Level::parse(name.as_str()?))
                         .collect::<Option<_>>()?,
                 ),
+            },
+            context_windows: match value.get("context_windows") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(windows) => windows
+                    .as_object()?
+                    .iter()
+                    .map(|(model, tokens)| Some((model.clone(), tokens.as_u64()?)))
+                    .collect::<Option<_>>()?,
             },
             file: entry.file.clone(),
         })

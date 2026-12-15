@@ -121,6 +121,18 @@ impl Measure {
         self.counted.saturating_add(estimated)
     }
 
+    /// Whether [`Measure::tokens`] for a request that carries the turn's
+    /// `items` is a provider's count alone, with nothing estimated: the
+    /// latest reply reported its usage and no tool result came after it.
+    pub fn reported(&self, items: &[Item]) -> bool {
+        self.replied
+            && items
+                .get(self.from..)
+                .unwrap_or_default()
+                .iter()
+                .all(|item| item.kind() != crate::Kind::ToolResult)
+    }
+
     /// Takes account of the reply to a request that carried the turn's
     /// `items`. `reported` is the reply's input and output tokens as its
     /// provider reported them, or `None` when it reported none.

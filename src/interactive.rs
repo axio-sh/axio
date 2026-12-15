@@ -7,8 +7,9 @@
 //! answer, the session asks: the approval shows the command, or the diff
 //! of the change, and is answered with keys after a 300 ms guard. Keys
 //! mean what [`Control`] says: Esc stops a command and the turn goes on,
-//! Ctrl+C stops the turn, Ctrl+D or Ctrl+C twice exits and Ctrl+Z
-//! suspends.
+//! Ctrl+C stops the turn, Ctrl+O lists finished calls to open their
+//! details, Ctrl+D or Ctrl+C twice exits and Ctrl+Z suspends. A running
+//! command shows its latest lines and its seconds.
 //!
 //! Three threads share the work. This one owns the terminal and draws.
 //! An input thread reads standard input, so a lone Esc can time out on
@@ -35,14 +36,18 @@
 //! One registry ([`commands`]) drives the menu that opens on a draft of
 //! `/` and the start of a name, `/help` and what a sent draft means. A
 //! command never reaches the model, and neither does an unknown one: it
-//! stays in the editor with the closest known command named. `/model`
+//! stays in the editor with the closest known command named. `@` opens a
+//! picker ([`mentions`]) over an index of the workspace's files. Enter
+//! inserts the highlighted path, and sending `@path` or `@path:10-40`
+//! reads that file or line range so a later edit of a changed file is
+//! refused as stale. A path that was not selected is not read. `/model`
 //! opens a picker of the models the registry and the user's endpoints
 //! list ([`models`]); the choice applies from the next request, for this
 //! session only, unless Ctrl+S also saves it as the default in the user's
 //! settings. `/new` closes the session as on exit, so it can be resumed,
 //! and starts a new one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,6 +57,7 @@ use std::time::{Duration, Instant};
 
 use axio_core::permission::{Rule, Rules};
 use axio_core::{Entry, Item, Stop};
+use axio_runtime::files::mention::{self, Index};
 use axio_runtime::files::{self, Files};
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
@@ -72,11 +78,12 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod commands;
+mod mentions;
 mod models;
 mod permissions;
 mod sessions;
 mod undo;
-mod wording;
+pub(crate) mod wording;
 mod worker;
 
 use commands::{Name, Parsed, Spec};
@@ -105,6 +112,10 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Lines of the last answer a resumed session shows.
 const RESUMED_LINES: usize = 12;
 const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hides";
+/// The finished activity rows whose details Ctrl+O can open, newest last.
+const DETAILED_ROWS: usize = 32;
+/// The most of one row's details kept, cut at a character boundary.
+const DETAILS_BYTES: usize = 64 * 1024;
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -119,6 +130,12 @@ enum Message {
     Worker(Update),
     /// This folder's sessions, for the `/resume` picker.
     Sessions(Result<Listing, String>),
+    /// The workspace file index, or why it could not be built. `generation`
+    /// drops a result from an index that was cancelled.
+    Index {
+        generation: u64,
+        result: Result<Index, String>,
+    },
 }
 
 /// The provider and tools before the first prompt starts the worker.
@@ -231,6 +248,8 @@ impl Pending {
 enum Picker {
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
+    /// Ctrl+O: the picked activity row, newest first.
+    Details(usize),
     Sessions(Sessions),
     Models(models::Picker),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
@@ -317,6 +336,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         turn: None,
         text: None,
         rows: HashMap::new(),
+        details: VecDeque::new(),
         compacting: None,
         retrying: None,
         approval: None,
@@ -334,6 +354,12 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         approved: Arc::default(),
         unapplied,
         menu: Menu::default(),
+        mentions: mentions::List::default(),
+        index: Index::default(),
+        indexing: false,
+        index_generation: 0,
+        index_cancel: None,
+        pending_prompt: None,
         running_model: None,
     };
     let result = session.run();
@@ -574,7 +600,9 @@ struct Session {
     /// The assistant text being streamed.
     text: Option<BlockId>,
     /// The rows of running calls, by the worker's key.
-    rows: HashMap<u64, BlockId>,
+    rows: HashMap<u64, LiveRow>,
+    /// Finished activity rows and their details, oldest first.
+    details: VecDeque<(String, String)>,
     /// The row of the compaction under way.
     compacting: Option<BlockId>,
     /// The wait before the provider sends its request again.
@@ -605,8 +633,30 @@ struct Session {
     /// What `/permissions` says about the project rules that do not apply.
     unapplied: Vec<String>,
     menu: Menu,
+    /// The `@` picker beside a mention being typed.
+    mentions: mentions::List,
+    /// Workspace files for that picker, filled in the background.
+    index: Index,
+    /// A build is still walking the workspace.
+    indexing: bool,
+    /// The build whose result is still wanted. A newer one cancels the last.
+    index_generation: u64,
+    index_cancel: Option<axio_runtime::Cancel>,
+    /// A prompt shown in the transcript that the session has not recorded
+    /// yet. It is kept once the turn starts, or put back if the send is refused.
+    pending_prompt: Option<String>,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
+}
+
+/// The row of a running call, whose sentence counts the seconds.
+struct LiveRow {
+    id: BlockId,
+    /// The sentence without the time.
+    title: String,
+    started: Instant,
+    /// The whole seconds the row shows.
+    shown: u64,
 }
 
 /// The command menu's state beside a draft that starts with `/`.
@@ -634,6 +684,7 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
+        self.reindex();
         if self.trust.is_some() {
             self.ask_trust();
         } else {
@@ -670,6 +721,7 @@ impl Session {
                             *sessions = Sessions::listed(listed);
                         }
                     }
+                    Message::Index { generation, result } => self.indexed(generation, result),
                 }
                 next = self.messages.try_recv().ok();
             }
@@ -779,6 +831,7 @@ impl Session {
             }
             Command::PickerKey(key) => self.pick(key),
             Command::MenuKey(key) => self.menu_key(key.code),
+            Command::Details => self.open_details(),
             Command::Redraw => {}
         }
         Ok(false)
@@ -947,6 +1000,7 @@ impl Session {
             );
             self.start.trusted = true;
             self.apply(&loaded.settings(true));
+            self.reindex();
         } else if let (Ok(()), Some(trust)) = (saved, &loaded.trust) {
             self.transcript.notice(
                 Notice::Info,
@@ -1073,6 +1127,17 @@ impl Session {
             );
             return;
         }
+        let reads = if note.is_none() {
+            match self.mention_reads(&text) {
+                Ok(reads) => reads,
+                Err(message) => {
+                    self.refuse(&text, Notice::Info, &message);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let (turn, cancel) = axio_core::turn();
         let job = match &note {
             Some(note) => Job::Compact {
@@ -1081,6 +1146,7 @@ impl Session {
             },
             None => Job::Prompt {
                 prompt: text.clone(),
+                reads,
                 turn,
             },
         };
@@ -1092,7 +1158,7 @@ impl Session {
             self.compacting = Some(self.transcript.output("Compacting the conversation"));
         } else {
             self.transcript.prompt(&text);
-            self.prompts.push(text);
+            self.pending_prompt = Some(text);
         }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
@@ -1116,7 +1182,8 @@ impl Session {
     }
 
     /// Opens or closes the menu for the draft as it is now, and starts the
-    /// highlight over when the draft changed.
+    /// highlight over when the draft changed. A command menu wins over a
+    /// file mention.
     fn refresh_menu(&mut self) {
         let draft = self.control.editor().text();
         if !draft.starts_with('/') {
@@ -1126,13 +1193,36 @@ impl Session {
             self.menu.draft = draft.to_owned();
             self.menu.picked = 0;
         }
-        let open = self.menu().is_some();
-        self.control.set_menu(open);
+        if self.picker.is_some() || self.approval.is_some() {
+            self.control.set_menu(false);
+            return;
+        }
+        let query = self
+            .mention_token()
+            .map(|token| token.query.to_owned())
+            .unwrap_or_default();
+        self.mentions.sync(&query);
+        let files =
+            self.menu().is_none() && !self.mentions.hidden && self.mention_token().is_some();
+        self.control.set_menu(self.menu().is_some() || files);
+    }
+
+    /// The `@` token the cursor is in, when no picker or question is open.
+    fn mention_token(&self) -> Option<mention::Token<'_>> {
+        if self.picker.is_some() || self.approval.is_some() {
+            return None;
+        }
+        let editor = self.control.editor();
+        mention::token_at(editor.text(), editor.cursor())
     }
 
     /// Moves through the menu, completes the highlighted command with
     /// Tab, runs it with Enter, or hides the menu with Esc.
     fn menu_key(&mut self, code: KeyCode) {
+        if self.menu().is_none() {
+            self.mention_key(code);
+            return;
+        }
         let Some(specs) = self.menu() else {
             return;
         };
@@ -1159,6 +1249,101 @@ impl Session {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Moves through the file picker, inserts the highlighted path, or
+    /// sends the draft when it already names that path.
+    fn mention_key(&mut self, code: KeyCode) {
+        let draft = self.control.editor().text().to_owned();
+        let cursor = self.control.editor().cursor();
+        let Some(token) = mention::token_at(&draft, cursor) else {
+            return;
+        };
+        let hits: Vec<String> = self
+            .index
+            .query(token.query, mention::HITS)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+        let action = self.mentions.key(code, &token, &hits, &draft);
+        match action {
+            mentions::Action::Stay | mentions::Action::Hide => {}
+            mentions::Action::Insert { draft, cursor } => {
+                self.control.editor_mut().set_text_at(&draft, cursor);
+            }
+            mentions::Action::Send => {
+                let text = self.control.editor_mut().take();
+                if self.control.work() == Work::Idle {
+                    self.submit(text);
+                } else {
+                    self.busy(text);
+                }
+            }
+        }
+    }
+
+    /// The mentions a prompt will attach, or why it cannot be sent yet.
+    fn mention_reads(&self, text: &str) -> Result<Vec<mention::Spec>, String> {
+        if !mention::has_token(text) {
+            return Ok(Vec::new());
+        }
+        if self.indexing && self.index.is_empty() {
+            return Err("Still indexing this folder's files. Send again in a moment.".into());
+        }
+        Ok(mention::specs(text, &self.index))
+    }
+
+    /// The approval rules the index should withhold paths for.
+    fn index_rules(&self) -> axio_core::permission::Rules {
+        match &self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => model.rules.clone(),
+            _ => axio_core::permission::Rules::new(self.settings.rules()),
+        }
+    }
+
+    /// Walks the workspace again. An earlier walk is cancelled.
+    fn reindex(&mut self) {
+        if let Some(cancel) = &self.index_cancel {
+            cancel.cancel();
+        }
+        self.index_generation = self.index_generation.saturating_add(1);
+        let generation = self.index_generation;
+        self.indexing = true;
+        let cancel = axio_runtime::Cancel::new();
+        self.index_cancel = Some(cancel.clone());
+        let root = self.start.workspace.clone();
+        let rules = self.index_rules();
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("axio-index".into())
+            .spawn(move || {
+                let result = mention::Index::build(&root, &rules, &cancel)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(Message::Index { generation, result });
+            });
+        if spawned.is_err() {
+            self.indexing = false;
+            self.transcript.notice(
+                Notice::Failure,
+                "Could not index this folder's files, so @ will not list them.",
+            );
+        }
+    }
+
+    /// Keeps a finished index when it is the one still wanted.
+    fn indexed(&mut self, generation: u64, result: Result<Index, String>) {
+        if generation != self.index_generation {
+            return;
+        }
+        self.indexing = false;
+        match result {
+            Ok(index) => self.index = index,
+            Err(error) => {
+                self.transcript
+                    .notice(Notice::Failure, &format!("Could not index files: {error}"));
+            }
         }
     }
 
@@ -1623,9 +1808,69 @@ impl Session {
         self.transcript.finish(id, Outcome::Done);
     }
 
+    /// Keeps a finished row's details for Ctrl+O, within the bounds.
+    fn keep_details(&mut self, title: &str, mut details: String) {
+        if details.is_empty() {
+            return;
+        }
+        if details.len() > DETAILS_BYTES {
+            let mut end = DETAILS_BYTES;
+            while !details.is_char_boundary(end) {
+                end -= 1;
+            }
+            details.truncate(end);
+            details.push_str("\n… cut at 64 KiB");
+        }
+        if self.details.len() == DETAILED_ROWS {
+            self.details.pop_front();
+        }
+        self.details.push_back((title.to_owned(), details));
+    }
+
+    /// Opens the list of finished activity rows, newest first.
+    fn open_details(&mut self) {
+        if self.picker.is_some() || self.approval.is_some() {
+            return;
+        }
+        if self.details.is_empty() {
+            self.transcript
+                .notice(Notice::Info, "No activity has finished yet.");
+            return;
+        }
+        self.picker = Some(Picker::Details(0));
+        self.control.open_picker();
+    }
+
+    /// Moves through the list of rows, or shows the picked row's details
+    /// in the transcript.
+    fn pick_details(&mut self, row: usize, code: KeyCode) {
+        let count = self.details.len();
+        match code {
+            KeyCode::Up => self.picker = Some(Picker::Details(row.saturating_sub(1))),
+            KeyCode::Down => {
+                self.picker = Some(Picker::Details((row + 1).min(count.saturating_sub(1))));
+            }
+            KeyCode::Enter => {
+                self.picker = None;
+                self.control.close();
+                if let Some((title, details)) = self.details.get(count - 1 - row) {
+                    let id = self.transcript.output(&format!("Details: {title}"));
+                    self.transcript.append(id, details);
+                    self.transcript.finish(id, Outcome::Done);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
+            Some(Picker::Details(row)) => {
+                let row = *row;
+                self.pick_details(row, key.code);
+                return;
+            }
             Some(Picker::Models(picker)) => {
                 let (spec, save) = match picker.key(key) {
                     models::Action::Stay => return,
@@ -1818,6 +2063,8 @@ impl Session {
             }
         };
         files.restore(&branch.seen);
+        let outputs = store.outputs(&session);
+        let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());
         let listing = context::listing(&found);
         if !listing.is_empty() {
@@ -1839,6 +2086,7 @@ impl Session {
                 rules,
                 approved: Arc::clone(&self.approved),
                 shell,
+                outputs,
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),
@@ -1872,19 +2120,34 @@ impl Session {
             }
             Update::Started { key, title } => {
                 let id = self.transcript.output(&title);
-                self.rows.insert(key, id);
+                let row = LiveRow {
+                    id,
+                    title,
+                    started: Instant::now(),
+                    shown: 0,
+                };
+                self.rows.insert(key, row);
                 self.control.set_work(Work::Tool);
+            }
+            Update::Progress { key, lines } => {
+                if let Some(row) = self.rows.get(&key) {
+                    self.transcript.replace(row.id, &lines);
+                }
             }
             Update::Finished {
                 key,
                 title,
                 failed,
                 body,
+                details,
             } => {
+                self.keep_details(&title, details);
                 let id = match self.rows.remove(&key) {
-                    Some(id) => {
-                        self.transcript.set_title(id, &title);
-                        id
+                    Some(row) => {
+                        // The latest lines go; only the result stays.
+                        self.transcript.replace(row.id, "");
+                        self.transcript.set_title(row.id, &title);
+                        row.id
                     }
                     None => self.transcript.output(&title),
                 };
@@ -1936,6 +2199,7 @@ impl Session {
                 self.transcript.notice(Notice::Failure, &failure);
             }
             Update::Undo(update) => self.undo_update(update),
+            Update::Refused { prompt, message } => self.refused(prompt, message),
             Update::Ended {
                 outcome,
                 failure,
@@ -2047,6 +2311,10 @@ impl Session {
             self.transcript.append(id, &text.join("\n"));
             self.transcript.finish(id, Outcome::Done);
         }
+        // An approval needs the keys, so a list of details gives way.
+        if matches!(self.picker, Some(Picker::Details(_))) {
+            self.picker = None;
+        }
         self.approval = Some(Pending {
             title,
             rows,
@@ -2063,12 +2331,32 @@ impl Session {
 
     /// Ends the turn's rows and shows what its replies used and cost, and
     /// how it stopped.
+    /// Puts a prompt back when its files could not be attached, or when the
+    /// user stopped before it was sent. It was not recorded.
+    fn refused(&mut self, prompt: String, message: Option<String>) {
+        self.pending_prompt = None;
+        self.turn = None;
+        self.control.set_work(Work::Idle);
+        if self.approval.take().is_some() {
+            self.control.close();
+        }
+        self.control.editor_mut().set_text(&prompt);
+        match message {
+            Some(message) => self.transcript.notice(Notice::Failure, &message),
+            None => self.transcript.notice(Notice::Info, "Stopped."),
+        };
+    }
+
     fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
+        if let Some(text) = self.pending_prompt.take() {
+            self.prompts.push(text);
+        }
         if let Some(id) = self.text.take() {
             self.transcript.finish(id, Outcome::Done);
         }
-        for (_, id) in self.rows.drain() {
-            self.transcript.finish(id, Outcome::Done);
+        for (_, row) in self.rows.drain() {
+            self.transcript.replace(row.id, "");
+            self.transcript.finish(row.id, Outcome::Done);
         }
         if let Some(id) = self.compacting.take() {
             self.transcript.finish(id, Outcome::Failed);
@@ -2113,6 +2401,9 @@ impl Session {
     /// session, and leaves the transcript in scrollback.
     fn close(&mut self) -> io::Result<()> {
         self.closing = true;
+        if let Some(cancel) = &self.index_cancel {
+            cancel.cancel();
+        }
         if let Some(turn) = self.turn.take() {
             turn.request();
         }
@@ -2158,6 +2449,7 @@ impl Session {
 
     /// Lays out the footer, then draws.
     fn draw(&mut self) -> io::Result<()> {
+        self.count_seconds();
         let size = self.inline.size();
         let cols = usize::from(size.cols);
         let half = self.half();
@@ -2176,6 +2468,20 @@ impl Session {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
             above.extend(sessions.rows(space, std::time::SystemTime::now()));
+        } else if let Some(Picker::Details(picked)) = self.picker {
+            above.push(vec![("Open which activity?".into(), BOLD)]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            let count = self.details.len();
+            for row in start..count.min(start + room) {
+                let (title, _) = &self.details[count - 1 - row];
+                let style = if row == picked { CHOSEN } else { Style::PLAIN };
+                above.push(vec![(format!("  {title}"), style)]);
+            }
+            above.push(vec![(
+                "↑ ↓ choose · Enter shows its details · Esc closes".into(),
+                DIM,
+            )]);
         } else if let Some(Picker::Branch(picked)) = self.picker {
             above.push(vec![("Branch before which prompt?".into(), BOLD)]);
             let room = half.saturating_sub(above.len() + 2).max(1);
@@ -2300,6 +2606,25 @@ impl Session {
                 ]);
             }
             above.push(vec![(MENU_HINT.into(), DIM)]);
+        } else if self.mention_token().is_some() && !self.mentions.hidden {
+            let draft = self.control.editor().text();
+            let cursor = self.control.editor().cursor();
+            if let Some(token) = mention::token_at(draft, cursor) {
+                let hits = self.index.query(token.query, mention::HITS);
+                let picked = self.mentions.picked.min(hits.len().saturating_sub(1));
+                let exact = hits
+                    .get(picked)
+                    .is_some_and(|path| mentions::sends(&token, path));
+                let room = half.saturating_sub(above.len() + 1).max(1);
+                above.extend(mentions::rows(
+                    self.mentions.picked,
+                    &hits,
+                    room,
+                    self.indexing,
+                    exact,
+                    self.index.stopped().is_some(),
+                ));
+            }
         }
         if self.warned.is_some_and(|warned| warned.elapsed() < WARNING) {
             above.push(vec![("Press Ctrl+C again to exit".into(), DIM)]);
@@ -2325,6 +2650,19 @@ impl Session {
             column: cursor.column,
         }));
         self.draw_frame()
+    }
+
+    /// Rewrites each running row whose whole seconds have changed, so
+    /// its time moves at most once a second.
+    fn count_seconds(&mut self) {
+        for row in self.rows.values_mut() {
+            let elapsed = row.started.elapsed();
+            if elapsed.as_secs() != row.shown {
+                row.shown = elapsed.as_secs();
+                let title = wording::running_for(&row.title, elapsed);
+                self.transcript.set_title(row.id, &title);
+            }
+        }
     }
 
     fn draw_frame(&mut self) -> io::Result<()> {

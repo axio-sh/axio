@@ -1,0 +1,99 @@
+use axio_runtime::files::mention::{self, Index};
+use axio_term::KeyCode;
+
+use super::{Action, List, rows};
+
+fn index() -> Index {
+    Index::from_listed(
+        vec![
+            ("notes/a.txt".into(), std::time::UNIX_EPOCH),
+            ("notes/b.txt".into(), std::time::UNIX_EPOCH),
+            ("secret/key.txt".into(), std::time::UNIX_EPOCH),
+        ],
+        None,
+    )
+}
+
+#[test]
+fn enter_inserts_the_highlighted_path_and_does_not_send_a_prefix() {
+    let mut list = List::default();
+    let draft = "@notes";
+    let token = mention::token_at(draft, draft.len()).unwrap();
+    let index = index();
+    let hits = index.query(token.query, 8);
+    assert_eq!(hits, ["notes/a.txt", "notes/b.txt"]);
+    list.key(KeyCode::Down, &token, &hits, draft);
+    match list.key(KeyCode::Enter, &token, &hits, draft) {
+        Action::Insert { draft, cursor } => {
+            assert_eq!(draft, "@notes/b.txt");
+            assert_eq!(cursor, draft.len());
+            // The other file is not part of the draft, so it will not be read.
+            assert!(!draft.contains("secret"));
+            assert!(!draft.contains("notes/a.txt"));
+        }
+        other => panic!("expected an insert, got {other:?}"),
+    }
+    assert!(list.hidden);
+}
+
+#[test]
+fn enter_sends_only_when_the_typed_path_is_the_highlighted_file() {
+    let mut list = List::default();
+    let index = index();
+    let draft = "see @notes/a.txt:2-3";
+    let token = mention::token_at(draft, draft.len()).unwrap();
+    let hits = index.query(token.query, 8);
+    assert_eq!(list.key(KeyCode::Enter, &token, &hits, draft), Action::Send);
+    // A highlighted file that was not typed is not a reason to send.
+    let partial = "@n";
+    let token = mention::token_at(partial, partial.len()).unwrap();
+    let hits = index.query(token.query, 8);
+    assert!(matches!(
+        list.key(KeyCode::Enter, &token, &hits, partial),
+        Action::Insert { .. }
+    ));
+}
+
+#[test]
+fn escape_hides_the_list_and_tab_completes_without_sending() {
+    let mut list = List::default();
+    let index = index();
+    let draft = "@notes/a";
+    let token = mention::token_at(draft, draft.len()).unwrap();
+    let hits = index.query(token.query, 8);
+    match list.key(KeyCode::Tab, &token, &hits, draft) {
+        Action::Insert { draft, .. } => assert_eq!(draft, "@notes/a.txt"),
+        other => panic!("expected a completion, got {other:?}"),
+    }
+    assert_eq!(
+        list.key(KeyCode::Escape, &token, &hits, draft),
+        Action::Hide
+    );
+    assert!(list.hidden);
+}
+
+#[test]
+fn an_unselected_prefix_is_not_an_attachment() {
+    let found = mention::specs("@notes", &index());
+    assert!(found.is_empty());
+    let selected = mention::specs("@notes/a.txt", &index());
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].path, "notes/a.txt");
+    assert!(mention::specs("@secret/key.txt", &index()).len() == 1);
+}
+
+#[test]
+fn the_rows_name_the_matches_and_how_to_choose() {
+    let lines = rows(0, &["notes/a.txt", "notes/b.txt"], 4, false, false, false);
+    let text: Vec<String> = lines
+        .iter()
+        .map(|line| line.iter().map(|(text, _)| text.as_str()).collect())
+        .collect();
+    assert!(text.iter().any(|line| line.contains("notes/a.txt")));
+    assert!(text.last().unwrap().contains("Enter inserts"));
+    let exact = rows(0, &["notes/a.txt"], 4, false, true, false);
+    let hint = &exact.last().unwrap()[0].0;
+    assert!(hint.contains("Enter sends"));
+    let waiting = rows(0, &[], 4, true, false, false);
+    assert!(waiting[0][0].0.contains("Indexing"));
+}
