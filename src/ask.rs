@@ -47,6 +47,7 @@ const FINISH_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 struct Options {
+    strict: bool,
     help: bool,
     json: bool,
     /// The model and rules the flags set: the highest settings layer.
@@ -63,6 +64,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
         .into_owned()
     };
     let mut options = Options {
+        strict: false,
         help: false,
         json: false,
         flags: Vec::new(),
@@ -101,6 +103,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                 "--help" | "-h" if inline.is_none() => {
                     options.help = true;
                     return Ok(options);
+                }
+                "--strict" if inline.is_none() => {
+                    options.strict = true;
+                    continue;
                 }
                 "--json" if inline.is_none() => {
                     options.json = true;
@@ -378,6 +384,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     };
     let instructions = context::instructions(&found, environment.as_deref());
     let output = Output {
+        strict: options.strict,
         json: options.json,
         listed,
         spent,
@@ -411,6 +418,7 @@ struct Tools {
 /// How the run reports: as text, or as JSON events starting with `listed`
 /// after `turn.started`. `spent` is what the session spent before.
 struct Output {
+    strict: bool,
     json: bool,
     listed: Vec<Value>,
     spent: Totals,
@@ -428,6 +436,22 @@ struct Called {
     call_id: String,
     name: String,
     status: Option<Status>,
+}
+
+/// Check every attempt. A later success cannot prove it repaired an earlier failure.
+fn strict_error(calls: &[Called], lingering: bool) -> Option<String> {
+    let incomplete = calls
+        .iter()
+        .filter(|call| call.status != Some(Status::Done))
+        .count();
+    if incomplete > 0 {
+        return Some(format!(
+            "Strict mode: {incomplete} of {} tool {} did not succeed.",
+            calls.len(),
+            if calls.len() == 1 { "call" } else { "calls" }
+        ));
+    }
+    lingering.then(|| "Strict mode: command cleanup was incomplete.".to_owned())
 }
 
 /// What the run reports and records, shared by the event sink and the
@@ -592,6 +616,14 @@ impl Run {
         if lingering {
             stdio::diagnostic("Some commands were still stopping when Axio exited.");
         }
+        if output.strict
+            && code == 0
+            && let Some(problem) = strict_error(&host.calls, lingering)
+        {
+            code = 1;
+            stdio::diagnostic(&problem);
+            error = Some(problem);
+        }
         if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent, context.as_ref()) {
             stdio::diagnostic(&line);
         }
@@ -606,6 +638,9 @@ impl Run {
                 error.as_deref(),
                 &self.provider,
             );
+            result["strict"] = output.strict.into();
+            result["turn_outcome"] = json::outcome_name(ended.outcome).into();
+            result["cleanup"] = if lingering { "lingering" } else { "complete" }.into();
             result["context"] = context.as_ref().map_or(Value::Null, json::context);
             let mut bytes = std::mem::take(&mut host.out.held);
             bytes.extend_from_slice(&json::line(&result));
@@ -1238,6 +1273,30 @@ impl Out<'_> {
                 }
                 Err(error)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Called, Status, strict_error};
+    #[test]
+    fn strict_requires_finished_tools_and_complete_cleanup() {
+        let mut call = Called {
+            call_id: "example".into(),
+            name: "read_file".into(),
+            status: Some(Status::Done),
+        };
+        assert!(strict_error(std::slice::from_ref(&call), false).is_none());
+        assert!(strict_error(&[], true).unwrap().contains("cleanup"));
+        for status in [
+            Some(Status::Running),
+            Some(Status::Failed),
+            Some(Status::Interrupted),
+            None,
+        ] {
+            call.status = status;
+            assert!(strict_error(std::slice::from_ref(&call), false).is_some());
         }
     }
 }

@@ -23,6 +23,10 @@ SESSION chooses the session to record into, for axio and axio ask:
 
 Options:
   --json           Write events as JSON Lines (experimental)
+  --strict         Exit 1 if any tool call failed, was refused or did
+                   not finish, or if command cleanup was incomplete.
+                   A later success does not clear an earlier failure.
+                   Completed edits stay in place.
   --model ID       Answer with this model instead of AXIO_MODEL.
                    Use openai:ID, anthropic:ID, opencode-go:ID or
                    NAME:ID for a configured endpoint. Any other NAME is

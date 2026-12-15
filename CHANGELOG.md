@@ -17,6 +17,12 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Use `axio ask --strict` or `axio -p --strict` to exit 1 if a tool
+  failed, was refused or did not finish, or command cleanup was
+  incomplete. Completed edits stay in place. The JSON result includes
+  `turn_outcome`, `strict` and `cleanup`
+  ([#88](https://github.com/axio-sh/axio/pull/88)).
+
 - Browse this branch's changes with `/undo list`, or use `/undo 1`
   to preview the latest set. The review lists files to restore or
   remove. Press `r` to confirm or Esc to cancel. An earlier set can

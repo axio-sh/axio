@@ -122,7 +122,15 @@ permission modes keep working names until the first terminal release.
      documentation.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 06 · **Status.** Partially implemented: statements 1 and 4
-  hold for `axio ask`. Evidence: `tests/cli.rs`
+  hold for `axio ask`. With `--strict`, an otherwise successful run exits
+  1 for any unsuccessful tool attempt or incomplete cleanup. An interrupt
+  still exits 130. See `strict_preserves_the_interrupt_exit_code_and_tool_status`,
+  `strict_keeps_completed_edits_when_a_later_command_is_refused`,
+  `strict_partial_edits_remain_reviewable_on_interactive_resume`,
+  `strict_keeps_failed_attempts_even_after_a_successful_retry`,
+  `strict_clean_run_succeeds_and_unsupported_forms_are_usage_errors`
+  and the unit test `strict_requires_finished_tools_and_complete_cleanup`.
+  Evidence: `tests/cli.rs`
   (`ask_runs_a_task_that_its_rules_allow` for 0,
   `ask_stops_quietly_on_a_closed_pipe` for 1,
   `unsupported_input_fails_without_echoing_it` and
@@ -229,7 +237,10 @@ permission modes keep working names until the first terminal release.
 - **Need.** Scripts need the outcome of a run in a form they can parse.
 - **Behaviour.** With `--json`, the last line of the stream is a result
   object with the final text, model, provider, session id, step count,
-  usage, tool calls, refusals and any interruption details.
+  usage, tool calls, refusals and any interruption details. The result
+  separates `turn_outcome` from the process `outcome` and reports
+  `cleanup` and `strict`. See the CLI test
+  `strict_refusals_keep_the_answer_and_distinguish_the_turn_from_the_exit`.
 - **Scope.** Every headless run, including failed and interrupted ones.
 - **Depends on.** AUT-001, AUT-008
 - **Acceptance.**

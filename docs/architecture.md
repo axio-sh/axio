@@ -2832,7 +2832,7 @@ cannot ask, so it refuses those calls.
   `refused` and text that tells the model why and not to retry. The user
   sees one stderr line per refusal, such as
   `Refused edit_file (edit-1): changing files needs approval by default, and a headless run cannot ask.`
-  A refusal does not end the run, which exits 0 if it completes.
+  A refusal does not end the run. By default a completed turn exits 0.
 - **Protected paths.** Rules never widen the file tools' own refusals.
   Writes inside `.git`, `.hg`, `.jj` and `.svn`, to links and to
   hard-linked files fail even when a rule allows the call.
@@ -2874,6 +2874,15 @@ through the batch's stop token, and the runtime shuts down, with a
 exits 0 when the turn completes, 1 for a provider, tool, output, session
 or step-limit failure, and 2 for usage, setup and input errors before
 the run starts.
+
+**Strict automation.** A failed tool result can reach the model and
+leave the turn free to continue. With `--strict`, after session commit
+and shutdown, an otherwise successful run exits 1 if any call lacks
+a final `done` status or cleanup exceeded the grace period. This includes
+refused calls and failures followed by successful retries. No attempt
+is made to infer recovery from a later call. Completed changes stay in
+place. The answer stays on stdout in text mode and the failure summary
+goes to stderr. The policy preserves existing errors and interruptions.
 
 **Provider failures.** A request the provider [sends
 again](#responses-provider) writes one stderr line before each wait,
@@ -2952,7 +2961,10 @@ completes.
 | `result` field | Meaning |
 | --- | --- |
 | `version` | The stream's version |
-| `outcome` | `completed`, `interrupted` or `failed` |
+| `outcome` | Run result after session errors and strict checks, `completed`, `interrupted` or `failed` |
+| `turn_outcome` | Core turn result before session and strict checks, as in `turn.ended` |
+| `strict` | Whether `--strict` was requested |
+| `cleanup` | `complete` or `lingering` if runtime shutdown exceeded its grace period |
 | `stop` | Core's stop, named as in the session log, or null |
 | `error` | The failure's message, or null |
 | `exit_code` | The process's exit code |
