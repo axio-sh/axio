@@ -213,8 +213,8 @@ they start.
     [interactive session](../tests/cli/interactive/scenario.rs) runs it
     on Linux and macOS with key approvals, Ctrl+C and `axio --continue`.
     Both use the loopback Responses server.
-  - **Before real-repository acceptance.** Finish recovery from a
-    context overflow (33) and local model selection (34). Choose an
+  - **Before real-repository acceptance.** With overflow recovery
+    (33) and local model selection (34) in place, choose an
     evaluation build and an authorised provider, then exercise the
     scenario in a real repository. The scripted provider supplies
     the diagnosis and edits, so the fixture cannot measure whether
@@ -339,8 +339,8 @@ prompt templates, images, the context view and Gemini.
 ### Everyday coding
 
 Axio can find files, search their contents and retry a busy provider.
-Users can approve a command for the session. The remaining work includes
-recovering from context overflow and choosing a model in the session.
+Users can approve a command for the session. The model picker shows known
+context windows. A turn can recover once from a context overflow.
 The last column lists the work each change depends on.
 
 | # | Pull request | Outcome | After |
@@ -353,8 +353,8 @@ The last column lists the work each change depends on.
 | 30 | `feat(permission): approve commands for the session`, merged as [#61](https://github.com/axio-sh/axio/pull/61) | `s` approves a command for the rest of the session, exactly as written, and `/permissions` lists every rule that applies and where it comes from | 28 |
 | 31 | `feat(tools): search file contents`, merged as [#65](https://github.com/axio-sh/axio/pull/65) | `search_files` searches by literal text or regular expression on 26's walker, with paging, totals and cancellation. `regex-lite` is its one new dependency | 26 |
 | 32 | `feat(provider): retry rate limits and transient failures`, merged as [#67](https://github.com/axio-sh/axio/pull/67) | Bounded backoff that honours `Retry-After`, only before any output streams, with a visible countdown that can be cancelled | 25 |
-| 33 | `feat(context): recover from an overflow and show context use` | A request rejected as too long compacts and retries once, and the usage line shows context used against the window | 24, 32 |
-| 34 | `feat(interactive): run slash commands locally` | A menu on `/`, with local `/help`, `/model`, `/new` and `--model`. An unknown command never reaches the model | 25, 30 |
+| 33 | `feat(context): recover from an overflow and show context use` ([#71](https://github.com/axio-sh/axio/pull/71)) | A request rejected as too long compacts and retries once, and the usage line shows context used against the window | 24, 32 |
+| 34 | `feat(interactive): run slash commands locally and choose models`, merged as [#70](https://github.com/axio-sh/axio/pull/70) | A menu on `/`, with local `/help`, `/model`, `/new` and `--model`. An unknown command never reaches the model | 25, 30 |
 | 35 | `feat(interactive): show command output live` | Show bounded output and elapsed time while a command runs. Open an activity row for details and report activity on stderr in `ask` text mode | 34 |
 | 36 | `feat(tools): keep full tool output retrievable` | Keep the head and tail inline. Save full output for reading by range or search across resume and fork | 31 |
 | 37 | `feat(tools): make several edits in one call` | Apply multiple replacements or replace all matches. Refuse placeholders, preserve untouched bytes and return a compact result | 30 |

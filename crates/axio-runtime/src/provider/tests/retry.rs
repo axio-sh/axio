@@ -534,3 +534,163 @@ fn stopping_the_turn_during_a_wait_ends_it_at_once() {
         released(runtime);
     }
 }
+
+impl Wire {
+    /// A stream that reports, before any output, that the request is too
+    /// long for the model, in the format's structured fields. Messages has
+    /// no such field in a stream, so it has none.
+    fn overflow_stream(self) -> Option<Reply> {
+        match self {
+            Wire::Responses => Some(Reply::stream(
+                b"event: response.created\n\
+                  data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_long\",\
+                  \"object\":\"response\",\"status\":\"in_progress\",\"model\":\"fixture-model\",\
+                  \"output\":[],\"usage\":null},\"sequence_number\":0}\n\n\
+                  event: response.failed\n\
+                  data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_long\",\
+                  \"object\":\"response\",\"status\":\"failed\",\"model\":\"fixture-model\",\
+                  \"output\":[],\"usage\":null,\"error\":{\"code\":\"context_length_exceeded\",\
+                  \"message\":\"synthetic\"}},\"sequence_number\":1}\n\n",
+            )),
+            Wire::Chat => Some(Reply::stream(
+                b"data: {\"error\":{\"message\":\"synthetic\",\"type\":\"invalid_request_error\",\
+                  \"code\":\"context_length_exceeded\"}}\n\n",
+            )),
+            Wire::Messages => None,
+        }
+    }
+
+    /// An error response whose only sign of an overflow is its message.
+    fn overflow_text(self) -> Reply {
+        let body = match self {
+            Wire::Messages => {
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#
+            }
+            Wire::Responses => {
+                r#"{"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","code":null}}"#
+            }
+            // A server that puts the error at the top level.
+            Wire::Chat => {
+                r#"{"object":"error","message":"This model's maximum context length is 4096 tokens.","type":"BadRequestError","param":null,"code":400}"#
+            }
+        };
+        Reply::status(400, "application/json", body)
+    }
+
+    /// An error response whose structured fields say something else, with
+    /// a message that mentions the context length.
+    fn misleading(self, status: u16, code: &str) -> Reply {
+        let body = match self {
+            Wire::Messages => format!(
+                r#"{{"type":"error","error":{{"type":"{code}","message":"prompt is too long"}}}}"#
+            ),
+            Wire::Responses | Wire::Chat => format!(
+                r#"{{"error":{{"message":"maximum context length","type":"{code}","code":"{code}"}}}}"#
+            ),
+        };
+        Reply::status(status, "application/json", &body)
+    }
+}
+
+#[test]
+fn an_overflow_is_known_from_status_and_fields_before_text_in_each_wire_format() {
+    for wire in WIRES {
+        let too_long = |status| Failure::Status {
+            status,
+            class: Class::ContextLength,
+        };
+        let mut cases = vec![
+            (wire.overflow_text(), too_long(400)),
+            (
+                wire.misleading(401, "authentication_error"),
+                Failure::Status {
+                    status: 401,
+                    class: Class::Authentication,
+                },
+            ),
+            (
+                match wire {
+                    Wire::Messages => wire.misleading(400, "not_found_error"),
+                    _ => wire.misleading(400, "unsupported_value"),
+                },
+                Failure::Status {
+                    status: 400,
+                    class: Class::Invalid,
+                },
+            ),
+        ];
+        if !matches!(wire, Wire::Messages) {
+            cases.push((wire.error(400, "context_length_exceeded"), too_long(400)));
+            cases.push((wire.overflow_stream().unwrap(), Failure::ContextLength));
+        }
+        if matches!(wire, Wire::Chat) {
+            // A local server's own type, with the status as a number.
+            cases.push((
+                Reply::status(
+                    400,
+                    "application/json",
+                    r#"{"error":{"code":400,"message":"synthetic","type":"exceed_context_size_error"}}"#,
+                ),
+                too_long(400),
+            ));
+        }
+        let count = cases.len();
+        let (replies, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
+        let server = Server::start(replies);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        for failure in expected {
+            let (ended, retries, text) = run(&runtime, &mut subject);
+            assert_eq!(ended.outcome, Err(Stop::Provider), "{wire:?}");
+            assert_eq!(subject.failure(), Some(failure), "{wire:?}");
+            assert_eq!(
+                subject.failure().is_some_and(Failure::is_context_length),
+                matches!(
+                    failure,
+                    Failure::ContextLength
+                        | Failure::Status {
+                            class: Class::ContextLength,
+                            ..
+                        }
+                ),
+                "{wire:?}"
+            );
+            // An overflow is never sent again as it is.
+            assert_eq!(retries, [], "{wire:?}");
+            assert!(text.is_empty(), "{wire:?}");
+        }
+        requests(server, count);
+        released(runtime);
+    }
+}
+
+#[test]
+fn an_overflow_reported_after_output_began_is_a_failure() {
+    let streams = [
+        (
+            Wire::Responses,
+            String::from_utf8(ERROR.to_vec())
+                .unwrap()
+                .replace("server_error", "context_length_exceeded"),
+        ),
+        (
+            Wire::Chat,
+            String::from_utf8(CHAT_ERROR.to_vec())
+                .unwrap()
+                .replace("\"code\":null", "\"code\":\"context_length_exceeded\""),
+        ),
+    ];
+    for (wire, stream) in streams {
+        assert!(stream.contains("context_length_exceeded"), "{wire:?}");
+        let server = Server::start(vec![Reply::stream(stream.as_bytes())]);
+        let runtime = Runtime::start(Config::default()).unwrap();
+        let mut subject = wire.provider(&server.url(), QUICK);
+        let (ended, retries, text) = run(&runtime, &mut subject);
+        assert_eq!(ended.outcome, Err(Stop::Provider), "{wire:?}");
+        assert_eq!(subject.failure(), Some(Failure::Failed), "{wire:?}");
+        assert!(!text.is_empty(), "{wire:?}");
+        assert_eq!(retries, [], "{wire:?}");
+        requests(server, 1);
+        released(runtime);
+    }
+}

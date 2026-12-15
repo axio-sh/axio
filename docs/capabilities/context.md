@@ -28,7 +28,7 @@ and the session records behind the model input are in
 | CTX-015 | Provider prompt-cache controls | ✓ | 08 | Planned |
 | CTX-016 | Prompt cache warming |  | 13 | Planned |
 | CTX-017 | Server-side conversation continuation |  | 13 | Deferred |
-| CTX-018 | Context use reporting | ✓ | 07 | Planned |
+| CTX-018 | Context use reporting | ✓ | 07 | Partially implemented |
 | CTX-019 | Context view |  | 08 | Planned |
 | CTX-020 | Reviewable persistent memory |  | 13 | Deferred |
 | CTX-021 | Ranked repository map |  | 13 | Research required |
@@ -413,7 +413,28 @@ and the session records behind the model input are in
   2. Before the first response, the estimate is marked as estimated.
   3. The same value appears in the JSON event stream.
 - **Verification.** Scripted provider fixture; replay.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Status line](../interaction.md#showing-work)
+- **Stage.** 07 · **Status.** Partially implemented. Context use is
+  the latest reply's reported input and output, not the turn's sum,
+  against the model's window from the registry or an endpoint's
+  `context_windows`. Each turn's usage line, in the interactive session
+  and on `axio ask`'s stderr, ends with it, such as `context 529 of
+  2,000 tokens (26%)`; the persistent status line of statement 1 waits
+  for TUI-045. An estimate is marked with `~` and `estimated`: before
+  any reply, after a reply without usage and once tool results follow
+  the latest count (statement 2). `axio ask --json` reports the same
+  value as `context` in each turn reply's `step.usage` and in the
+  result, with `estimated`, and a null window and share where the
+  window is unknown (statement 3). Evidence: `tests/cli/context_use.rs`
+  `context_use_is_the_latest_reply_against_the_window_in_the_line_and_the_events`
+  and
+  `context_use_is_estimated_before_any_reply_or_without_a_count_and_an_unknown_window_says_so`;
+  `tests/cli/interactive.rs`
+  `the_turn_line_shows_context_use_against_the_window` and
+  `switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation`;
+  `crates/axio-core/src/tests/context.rs`
+  `context_use_is_reported_only_while_nothing_after_the_count_is_estimated` ·
+  **Docs.** [Status line](../interaction.md#showing-work),
+  [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-019 · Context view
 

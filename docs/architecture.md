@@ -375,8 +375,21 @@ describes.
   such as `invalid_request_error`, `not_found_error` or
   `request_too_large` in any of the three formats, is an invalid
   request. A `rate_limit_exceeded` error event before any output item is
-  a rate limit. The message text is never read, and nothing reported holds the
-  body or the key.
+  a rate limit. A request too long for the model is known from the
+  status and structured fields first: the code `context_length_exceeded`,
+  or a local server's type `exceed_context_size_error`, at any 4xx or
+  5xx status. Only a 400 or 413 with no structured code and at most a
+  generic type, `invalid_request_error` or `BadRequestError`, is judged
+  by its message, and then only as too long for the model: when it says
+  `prompt is too long`, `context length`, `context window` or `context
+  size`, in any case. The error may sit under `error` or, as some
+  compatible servers send it, at the top of the body. The message is
+  read for nothing else, and nothing reported holds it, the body or the
+  key. A `response.failed` event or error event whose code is
+  `context_length_exceeded`, before any output item, is a too-long
+  request the stream reported, `Failure::ContextLength`.
+  `Failure::is_context_length` covers both, and the
+  [hosts](#instructions-and-compaction) recover from either.
 - **Retries.** A transient failure before any of the reply reached Core
   sends the same request again: status 408, a 429 that is not a used-up
   quota, 503 and 529, a server or gateway error with status 500, 502 or
@@ -400,8 +413,9 @@ describes.
   certainly not sent. When the attempts or the window run out, the turn
   fails with the last failure, and `failure` adds how many attempts were
   made. Nothing is sent again once any part of the reply has reached
-  Core, nor after an authentication, quota, context-length or other
-  4xx failure, a 5xx that blames the request, or any other 5xx, such as
+  Core, nor after an authentication, quota or other 4xx failure, a
+  request the stream reported as too long, which the hosts compact
+  before sending once more, a 5xx that blames the request, or any other 5xx, such as
   501. A failed attempt reports no usage and Core sees
   only the attempt that succeeded, so the session log and the usage
   totals count the step once, and a retry never runs a tool again.
@@ -422,6 +436,10 @@ the format's own 500, a gateway's 502 page and an empty 504, then a
 reply; four overloads that end the turn with the count; a bad request,
 a refused key, a used-up quota, a too-long conversation, a 500 that
 blames the request, a 501 and a hint past the cap, each sent once; a failure after output began;
+a too-long request known in each format from its message alone, from
+its code, from a local server's type and from the stream before any
+output, never from a message when a structured field says more, and
+one the stream reported after output began, which is a failure;
 a limit the stream reported first; a connection dropped after the
 request and one refused before it; and stopping during a 30-second
 wait. The [planner's tests](../crates/axio-runtime/src/provider/retry/tests.rs)
@@ -464,8 +482,9 @@ cancellation and failure handling.
   `billing_error` is a used-up quota, 529 an overload. An
   `overloaded_error` or `rate_limit_error` event before any content
   block is an overload or rate limit the stream reported. The API
-  reports a too-long conversation only in message text, which is never
-  read, so it counts as an invalid request.
+  reports a too-long conversation only in its message, a 400
+  `invalid_request_error` that says `prompt is too long`, so that
+  message is read, as above, and nothing else in it.
 
 The [tests](../crates/axio-runtime/src/provider/tests/anthropic.rs)
 replay the Messages fixtures from the same loopback server: the file
@@ -507,7 +526,11 @@ cancellation and failure handling.
   elsewhere. Some servers send a numeric `code`; the error's `type`
   classifies it then. An error chunk before any delta whose code is
   429, 503 or 529, or names a rate limit or an overload, is one the
-  stream reported.
+  stream reported. One whose code or type is `context_length_exceeded`
+  or `exceed_context_size_error` is a too-long request the stream
+  reported. A server that puts the error at the top of the body, with
+  a numeric `code` and a generic type, is judged by its message, as
+  above.
 
 The [tests](../crates/axio-runtime/src/provider/tests/chat.rs) replay
 the Chat fixtures from the loopback server: a keyless file task across
@@ -587,6 +610,16 @@ left over absorbs the error of the measure and the step that crosses
 the threshold, so the summary request, which is no larger than the
 conversation it replaces, fits too. A model without a context window,
 or with no room left, has no threshold.
+
+An endpoint's model has no registry entry, so its window is the one
+the user gives it in the endpoint's `context_windows`
+([below](#settings-and-trust)), or unknown. The endpoint's server
+decides how long a reply may be, so the room for one is a quarter of
+the window, at most 32,768 tokens, and the threshold is nine tenths of
+what is left: 5,400 for a window of 8,000. `Provider::window` gives the
+window either way, for [context use](#instructions-and-compaction), and
+`Provider::threshold` the threshold, with the user's
+`compaction.thresholds` still first.
 
 **Accounting.** After each step, the host takes the reply's usage from
 its provider as a `Spent`: its purpose, `turn` or `compaction`, the
@@ -1674,10 +1707,12 @@ compare the request's context use with the model's threshold, and
   reasoning, which later turns do not send back, so a count carried to
   the next turn errs high, toward compacting early.
 - **Threshold.** The registry's, [above](#model-registry-and-usage),
-  or the user's `compaction.thresholds` for the model
-  ([below](#settings-and-trust)), which may lower or raise it. A model
-  without a registry entry, such as an endpoint's, compacts on its own
-  only when the user sets a threshold for it. Only the user's file sets
+  or the one an endpoint's model's `context_windows` entry gives, or
+  the user's `compaction.thresholds` for the model
+  ([below](#settings-and-trust)), which may lower or raise either and
+  always wins. A model without a registry entry or a window, such as
+  an endpoint's model by default, compacts before a request only when
+  the user sets a threshold for it. Only the user's file sets
   thresholds, because a low one compacts before every request, which
   costs a summary request each time and loses detail.
 - **Compacting.** The conversation compacts as `/compact` does, with
@@ -1710,6 +1745,46 @@ compare the request's context use with the model's threshold, and
   the log has the request's usage and no checkpoint, and the next turn
   compacts first if it is still over. A compaction the session cannot
   record stops the turn, as any record does.
+- **Overflow.** A request the provider refuses as too long for the
+  model before any of its reply, by status or by the stream
+  ([Responses provider](#responses-provider)), compacts the
+  conversation as above, whatever the threshold and even for a model
+  without one, and is sent once more. Nothing of the refused attempt
+  reached Core: it has no items, no usage and no record, so it is
+  neither sent again nor shown, and no tool runs again. A turn recovers
+  once. A second refusal, in the same request or a later one, ends the
+  turn with the provider's context-length failure, `The conversation is
+  too long for the model (status 400).` So does a refusal with nothing
+  older than the newest work to compact, which sends no summary request,
+  and a compaction that does not happen; then the turn names the
+  refusal, not the summary request's own failure. A refusal after any
+  of the reply reached Core is a failure like any other and is never
+  sent again. Before sending once more the host is told, as for a wait
+  to send a request again, with the reason `context_length`, the
+  refusal's status, or 200 when the stream reported it, attempt 2 of 2
+  and no wait: a `step.retrying` event, a stderr line such as `The
+  request was too long for openai (status 400) · retrying now (attempt
+  2 of 2)`, or the interactive footer. The summary request counts as
+  any compaction's does, and a [live check](#live-checks) counts the
+  refused attempt at its worst case only when the stream reported it
+  with status 200, since a refusal with an error status was not
+  billed.
+- **Context use.** At the end of each turn, and in `axio ask`'s events
+  after each reply, the host reports how much of the model's window the
+  context fills: the measure above, the latest reply's reported input
+  and output rather than the turn's sum, with the window from
+  `Provider::window`. It is estimated, and says so, before any reply,
+  after a reply that reported no usage, and once tool results follow
+  the latest count. The usage line ends with it, such as `830 tokens in
+  (420 cached) · 49 out · ~$0.0016 · context 529 of 2,000 tokens
+  (26%)`, `context ~1,204 of 2,000 tokens (60%, estimated)`, or
+  `context 529 tokens (window unknown)` for a model whose window is
+  unknown, which shows no share. The line shows only after a reply
+  reported usage, so a turn that fails first still says why in one
+  line; the JSON result always carries the value, estimated if need be.
+  The script has no model and reports none. A persistent status line
+  ([TUI-045](capabilities/terminal.md#tui-045--status-line)) waits for
+  later work.
 - **Reporting.** The interactive session shows a row,
   `Compacting automatically: ~7,972 tokens, over the threshold of
   6,300`, that ends as `Compacted 3 items automatically · ~7,972 →
@@ -1717,7 +1792,11 @@ compare the request's context use with the model's threshold, and
   nothing changed, with a line below it when the turn will not compact
   on its own again. `axio ask` writes the same lines to stderr, or with
   `--json` the `compaction.started` and `compaction.completed` events
-  ([below](#event-stream)). A wait to send the summary request again
+  ([below](#event-stream)), whose `trigger` says whether the threshold
+  or an overflow started it. After an overflow the row starts as
+  `Compacting automatically: the request was too long for the model at
+  ~9,120 tokens`, and one that does not happen says the turn stops. A
+  wait to send the summary request again
   shows as a turn's request's does, as the footer's countdown, the
   stderr line or a `step.retrying` event with `purpose` `compaction`
   between those two. The summary request's usage counts toward
@@ -1751,6 +1830,27 @@ again with its stderr line and its `step.retrying` event within the
 compaction's and its usage recorded once, and, on Unix, Ctrl+C during
 the summary request stops the run without a checkpoint, after which
 the continued session compacts before its first request.
+The [overflow tests](../tests/cli/overflow.rs) refuse a request as too
+long in each wire format, by the OpenAI code for Responses and Chat
+Completions and by Anthropic's message for Messages, after a call has
+run: the conversation compacts once, with `trigger` `overflow` and no
+threshold, the request goes once more after a `step.retrying` with
+reason `context_length`, the read runs once, the resent request carries
+the summary and nothing of the refused attempt, and the log has one
+checkpoint and the three replies' usage. A second refusal ends the turn
+with the context-length failure after four requests, as do a refusal
+with nothing to compact, after one, and a summary request that fails,
+after three. A refusal the stream reported after output began is never
+sent again. The [context use tests](../tests/cli/context_use.rs) check
+each reply's own count against `fixture-model`'s window in
+`step.usage` and the result, and the same value at the end of the
+stderr line; an estimate, marked as one, before any reply and after a
+reply that reported no usage, with an unknown window shown as unknown
+and a failure still one line; and an endpoint's window that gives its
+model a threshold of 5,400 and a share, while the user's threshold for
+it still wins. [Pseudo-terminal tests](../tests/cli/interactive.rs)
+recover from a refusal in the interactive session and show context use
+on the turn's line.
 [Environment tests](../crates/axio-runtime/src/environment/tests.rs)
 read `HEAD` in a repository, a linked worktree, a submodule-style
 `gitdir:` file, both object formats and a folder outside Git, and check
@@ -1853,7 +1953,12 @@ Chat Completions, each named by its key in `endpoints`:
 ```json
 {
   "endpoints": {
-    "local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true},
+    "local": {
+      "base_url": "http://127.0.0.1:8080/v1",
+      "models": ["coder"],
+      "local": true,
+      "context_windows": {"coder": 32768}
+    },
     "gateway": {
       "base_url": "https://gateway.example.test/v1",
       "models": ["model-a"],
@@ -1869,7 +1974,11 @@ model ids the endpoint serves. `key_variable` names the environment
 variable that holds the endpoint's key; without it no key is sent.
 `reasoning` lists the [reasoning levels](#reasoning-levels) the
 endpoint accepts as `reasoning_effort`, such as `["low", "medium",
-"high"]`, for all its models; without it none is sent. An
+"high"]`, for all its models; without it none is sent.
+`context_windows` gives models it lists a context window, from 1 to
+100,000,000 tokens, for automatic compaction's
+[threshold](#model-registry-and-usage) and context use; a model
+without one has an unknown window. An
 endpoint must use HTTPS unless `local` is true. A local endpoint may not
 take its key from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or the variable
 of an endpoint that is not local, so a cloud credential never reaches
@@ -2514,11 +2623,11 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
-| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
+| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`, or `context_length` when the request was refused as too long and goes once more after a compaction, as attempt 2 of 2 with no wait; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
-| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
-| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
-| `compaction.completed` | `step`, `automatic`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
+| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, `cost`, and `context`, as in the result, after this reply. An automatic compaction's summary request has one too, with `purpose` `compaction` and no `context`, just before its `compaction.completed`. Not written for the script |
+| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold, or after the provider refused the request as too long, and something older than the newest work could go: `step`, `automatic` (true), `trigger`: `threshold` or `overflow`, `tokens`: the context use, and `threshold`, null for a model without one |
+| `compaction.completed` | `step`, `automatic`, `trigger`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
 | `result` | As below |
 
@@ -2551,6 +2660,7 @@ completes.
 | `cost` | This turn's [estimated cost](#model-registry-and-usage): `usd`, a number of US dollars, and `source`, `estimate`. Null for the script and when any reply's cost is unknown: the reply reported no usage or left out a count its price needs, or the model has no prices in the registry, as for an endpoint's model |
 | `session_usage` | As `usage`, over every reply the session has recorded, this turn's included |
 | `session_cost` | As `cost`, over the same replies |
+| `context` | How much of the model's context window the context fills when the turn ends: `tokens`, the latest reply's reported input and output, not the turn's sum, or an estimate; `window`, the model's context window, or null when it is unknown; `percent`, the whole percentage of the window used, rounded down, or null without a window; and `estimated`, true before any reply, after a reply that reported no usage or once tool results follow the latest count. Null for the script |
 | `reasoning` | The [reasoning level](#reasoning-levels): `requested`, the level the flag or setting asked for, or null for the model's own; `level`, the level requests carried, or else the model's default where the registry records it, or null; and `levels`, the levels the model has, empty for a model without any, or null where they are unknown, as for the script |
 
 Events are written as they happen. Once the turn has stopped, its last
