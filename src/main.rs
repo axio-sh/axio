@@ -24,56 +24,53 @@ mod usage;
 
 const HELP: &str = "Axio
 
-Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
+Usage: axio [SESSION] [--model ID] | axio [--help | --version]
+       axio ask [OPTIONS] [PROMPT]
        axio COMMAND [OPTIONS]
+       axio help [COMMAND [SUBCOMMAND]]
 
 Get started:
+  axio providers              See which providers are ready to use
   axio auth set openai        Save a key, or set OPENAI_API_KEY; also
                               anthropic and opencode-go
-  axio models                 Find a model and check which keys are set
+  axio models --ready         List the models you can use now
   axio doctor                 Check the setup, with a fix for each problem
   axio --model ID             Start a session with a model from the list
   axio ask \"Fix the tests\"    Run one task without a terminal
   axio --continue             Continue this folder's latest session
-  axio sessions               List this folder's sessions
   axio sessions export --latest -o session.md
                               Save the latest session as Markdown
 
 Commands:
   ask, -p, --print  Run one task without a terminal
   auth              Save, list or remove provider keys
+  providers         Show whether each provider is ready, and its models
   models            List the models Axio knows, with prices and windows
   doctor            Check folders, settings, the default model and keys
   sessions          List sessions; sessions export writes one as Markdown
+  help              Show a command's help, as axio COMMAND --help does
   -h, --help        Show this help
   -V, --version     Print the version, and the commit of a stamped build
 
-Run axio COMMAND --help for its options and examples. axio ask --help
-also covers sessions, approval rules, AGENTS.md and settings.
+In an interactive session (no arguments, stdin and stdout terminals):
+  Enter             Send the prompt; Axio asks before changing files or
+                    running commands
+  /model [ID]       Pick a model, or choose ID; Enter uses it for this
+                    session and Ctrl+S also saves it as your default
+  /provider [NAME]  Pick a provider, or NAME, to narrow the models
+  /                 List the commands as you type; /help explains each
+  Esc, Ctrl+C       Stop a command, or the turn
+  Ctrl+D            Exit, as does Ctrl+C twice
 
-With no arguments, when stdin and stdout are both terminals, axio opens
-an interactive session: type a prompt and press Enter. It asks before
-changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, Ctrl+O opens the details of a finished call, and Ctrl+D or
-Ctrl+C twice exits. --model ID chooses the model for the session, as
-axio ask's flag does, and SESSION is --continue, --session ID or
---new-session ID. Otherwise it shows this help.
+SESSION is --continue, --session ID or --new-session ID; see axio help
+ask. Ctrl+O opens the details of a finished call. /new and /resume start
+or reopen sessions, /branch revises an earlier prompt, /undo reverts the
+latest turn's file changes after checking their hashes, /compact
+summarises older work, and a turn near a known model's context limit
+does so first. /reasoning [LEVEL] shows or changes reasoning and
+/permissions lists the approval rules.
 
-A draft that starts with / and a command name runs the command and is
-never sent to the model; / alone lists them, and the list filters as
-you type. /help lists the commands. /model opens a picker of known
-models with their context windows, prices and reasoning levels, and
-/model ID chooses one; the choice applies from the next request, for
-the session only, unless Ctrl+S in the picker also saves it as your
-default. /new starts a new session and keeps the current one to resume.
-/resume lists this folder's other sessions to continue one. /branch
-goes back to before an earlier prompt to revise it. /undo reverts the
-latest turn's file changes after checking their hashes. /compact, with an
-optional note on what to keep, summarises older work, and a turn near a
-known model's context limit does so on its own first. /reasoning shows
-the model's reasoning levels and the one in effect, and /reasoning
-LEVEL changes it from the next request. /permissions lists the approval
-rules that apply.
+Run axio COMMAND --help or axio help COMMAND for options and examples.
 
 Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 
@@ -86,16 +83,36 @@ fn main() -> ExitCode {
     match command {
         Some("ask") => return ask::main(args, false).into(),
         Some("-p" | "--print") => return ask::main(args, true).into(),
-        Some("auth") => return auth::main(args).into(),
+        Some("auth") => {
+            let args: Vec<OsString> = args.collect();
+            let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+            return match help::asked("auth", &words) {
+                Some(text) => print(text),
+                None => auth::main(args.into_iter()),
+            }
+            .into();
+        }
         Some("models") => return models::main(args).into(),
+        Some("providers") => return models::providers_main(args).into(),
+        Some("help") => {
+            let args: Vec<OsString> = args.collect();
+            let words: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+            return match words.as_deref().and_then(help::topic) {
+                Some(text) => print(text),
+                None => report(
+                    2,
+                    "No help for that command. Run axio help to list the commands.",
+                ),
+            }
+            .into();
+        }
         Some("doctor") => return doctor::main(args).into(),
         Some("sessions") => {
             let args: Vec<OsString> = args.collect();
             let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
-            return match words.as_slice() {
-                [Some("-h" | "--help")] => print(help::SESSIONS),
-                [Some("export"), Some("-h" | "--help")] => print(help::EXPORT),
-                _ => sessions::main(args.into_iter()),
+            return match help::asked("sessions", &words) {
+                Some(text) => print(text),
+                None => sessions::main(args.into_iter()),
             }
             .into();
         }
@@ -132,7 +149,14 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--version" || flag == "-V" => {
             return print(&version(option_env!("AXIO_REVISION"))).into();
         }
-        _ => return report(2, "Unsupported arguments. Run axio --help for usage.").into(),
+        _ => {
+            return report(
+                2,
+                "Unsupported arguments. Run axio --help for the commands, axio help COMMAND for one, or \
+                 axio ask PROMPT to run one task.",
+            )
+            .into();
+        }
     };
     print(text).into()
 }
