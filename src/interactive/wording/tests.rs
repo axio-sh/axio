@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use axio_runtime::files::{Digest, Preview};
+use axio_runtime::files::walk::Stopped;
+use axio_runtime::files::{Digest, Found, Preview};
 
 use super::*;
 
@@ -69,6 +70,117 @@ fn each_tool_has_running_done_and_approval_wording() {
     assert_eq!(
         withdrawn(&edit),
         "notes.txt changed since this edit was proposed. Nothing was written."
+    );
+}
+
+#[test]
+fn a_search_names_its_pattern_and_folder_and_says_what_it_found() {
+    let search = call("find_files", r#"{"pattern": "**/*.rs", "path": "src"}"#);
+    assert_eq!(running(&search), "Searching for **/*.rs in src");
+    assert_eq!(proposal(&search, None), "Search for **/*.rs in src");
+    assert_eq!(action(&search), "search for **/*.rs in src");
+    assert_eq!(failed(&search), "Could not search for **/*.rs in src");
+    let found = |matched, listed, stopped| Found {
+        matched,
+        listed,
+        lines: None,
+        stopped,
+    };
+    assert_eq!(
+        searched(&search, &found(12, 12, None), false),
+        "Found 12 files matching **/*.rs in src"
+    );
+    assert_eq!(
+        searched(&search, &found(1_250, 500, None), false),
+        "Found 1,250 files matching **/*.rs in src · listed 500"
+    );
+    assert_eq!(
+        searched(&search, &found(3, 3, Some(Stopped::Cancelled)), true),
+        "Found 3 files matching **/*.rs in src · stopped by you"
+    );
+    assert_eq!(
+        searched(&search, &found(3, 3, Some(Stopped::Cancelled)), false),
+        "Found 3 files matching **/*.rs in src · stopped"
+    );
+    assert_eq!(
+        searched(&search, &found(9, 9, Some(Stopped::Entries)), false),
+        "Found 9 files matching **/*.rs in src · stopped at the entry limit"
+    );
+    assert_eq!(
+        searched(&search, &found(9, 9, Some(Stopped::Time)), false),
+        "Found 9 files matching **/*.rs in src · stopped at the time limit"
+    );
+
+    // The working directory goes unnamed.
+    let everywhere = call("find_files", r#"{"pattern": "*.md", "path": "."}"#);
+    assert_eq!(running(&everywhere), "Searching for *.md");
+    assert_eq!(
+        searched(&everywhere, &found(0, 0, None), false),
+        "Found no files matching *.md"
+    );
+    assert_eq!(
+        searched(&everywhere, &found(1, 1, None), false),
+        "Found 1 file matching *.md"
+    );
+    let count = call("find_files", r#"{"pattern": "*.md", "count_only": true}"#);
+    assert_eq!(
+        searched(&count, &found(2_000, 0, None), false),
+        "Counted 2,000 files matching *.md"
+    );
+    let unnamed = call("find_files", "{}");
+    assert_eq!(running(&unnamed), "Searching for files");
+}
+
+#[test]
+fn a_content_search_names_its_pattern_and_says_how_many_lines_it_found() {
+    let search = call("search_files", r#"{"pattern": "fn main", "path": "src"}"#);
+    assert_eq!(running(&search), "Searching files for fn main in src");
+    assert_eq!(proposal(&search, None), "Search files for fn main in src");
+    assert_eq!(action(&search), "search files for fn main in src");
+    assert_eq!(failed(&search), "Could not search files for fn main in src");
+    let found = |matched, listed, lines, stopped| Found {
+        matched,
+        listed,
+        lines,
+        stopped,
+    };
+    assert_eq!(
+        searched(&search, &found(3, 12, Some(12), None), false),
+        "Found 12 lines in 3 files matching fn main in src"
+    );
+    assert_eq!(
+        searched(&search, &found(1, 1, Some(1), None), false),
+        "Found 1 line in 1 file matching fn main in src"
+    );
+    assert_eq!(
+        searched(&search, &found(40, 100, Some(1_250), None), false),
+        "Found 1,250 lines in 40 files matching fn main in src · listed 100"
+    );
+    assert_eq!(
+        searched(&search, &found(0, 0, Some(0), None), false),
+        "Found no lines matching fn main in src"
+    );
+    assert_eq!(
+        searched(
+            &search,
+            &found(2, 5, Some(5), Some(Stopped::Cancelled)),
+            true
+        ),
+        "Found 5 lines in 2 files matching fn main in src · stopped by you"
+    );
+    let files = call("search_files", r#"{"pattern": "todo", "files_only": true}"#);
+    assert_eq!(
+        searched(&files, &found(7, 7, None, None), false),
+        "Found 7 files with lines matching todo"
+    );
+    assert_eq!(
+        searched(&files, &found(0, 0, None, None), false),
+        "Found no files with lines matching todo"
+    );
+    let count = call("search_files", r#"{"pattern": "todo", "count_only": true}"#);
+    assert_eq!(
+        searched(&count, &found(600, 500, Some(2_000), None), false),
+        "Counted 2,000 lines in 600 files matching todo · listed 500"
     );
 }
 

@@ -37,6 +37,8 @@ evidence behind them.
 | 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided. [Decision 24](#24--equivalent-runs-on-main) lets pushes to `main` reuse full platform evidence | Documentation pull requests |
 | 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
 | 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | Decided | Faster pushes to `main` |
+| 25 | [Content search backend](#25--content-search-backend) | Decided | Content search (TOOL-012) |
+| 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | Decided. Rolled back on any condition it lists | macOS results without a re-run by hand |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -69,7 +71,8 @@ budget is raised and the ledger says why.
 **Still needs approval.** Any crate outside this set.
 [Decision 17](#17--terminal-text-tables-and-test-emulator) adds the
 Unicode tables for `axio-term` and a terminal emulator for its tests.
-Every addition is recorded in the size ledger.
+[Decision 25](#25--content-search-backend) adds `regex-lite` for content
+search. Every addition is recorded in the size ledger.
 
 ## 2 · First provider and live testing
 
@@ -376,3 +379,33 @@ Recorded 14 December 2026.
 - **Nothing else changes.** Pull requests, the required checks, every correctness gate, the owner-only approval labels, cancellation of superseded runs, read-only permissions, pinned actions and disabled caching stay as they are. CI uses only standard GitHub-hosted runners.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the rules, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records them.
+
+## 25 · Content search backend
+
+Recorded 15 December 2026.
+
+**Decision.** Content search ([TOOL-012](capabilities/tools.md#tool-012--search-file-contents)) runs on Axio's own file walker, the one `find_files` uses, with `regex-lite` 0.1 as its regular expression engine. `regex-lite` is the only runtime crate it adds.
+
+- **Why.** The size budget is part of what Axio is. Most searches look for a literal identifier, which the standard library finds without a regular expression engine. The walker, with its ignore rules, limits and cancellation, already exists.
+- **Literal text first.** Literal text, and a regular expression made only of literal characters, is found with the standard library's substring search and never compiled. Another regular expression gives `regex-lite` only the lines that hold text every match must contain, when the pattern shows such text plainly.
+- **Rejected: the `ignore`, `grep-searcher` and `grep-regex` crates.** They would add about 1.13 MB and about 15 crates.
+- **Rejected: bundling `rg` or starting it.** TOOL-011 and TOOL-012 require a search that starts no child process, and [TOOL-013](capabilities/tools.md#tool-013--automatic-search-binary-provisioning) rules out fetching executables.
+- **Way out.** Switch to the `ignore` and `grep` crates if a search over 100,000 files misses its budget, or if closing gaps between the walker's ignore rules and Git's proves costly.
+
+**Changes.** [Decision 1](#1--foundation-dependencies-and-size-budget) points here for `regex-lite`. The regular expression syntax has no Unicode classes or case folding beyond ASCII, which the tool's description tells the model. The pull request that adds the tool records `regex-lite`'s size in the ledger.
+
+## 26 · Re-runs after runner shortages
+
+Recorded 15 December 2026.
+
+**Decision.** When the first attempt of a CI or Resume timing run fails only because GitHub-hosted runners never acquired some of its jobs, a separate workflow re-runs those jobs once. Nothing else is re-run automatically.
+
+- **Why.** GitHub's hosted macOS arm64 runners are short of capacity. On 14 December 2026 about half of the macOS jobs at US peak hours ended with the annotation "The job was not acquired by Runner of type hosted even after multiple attempts". Each cost a re-run by hand, and on `main`, where nobody watches, left commits without macOS results. GitHub expects capacity to recover over January and February 2027.
+- **What counts as never acquired.** A job with no runner id or name, no steps and that failure annotation from GitHub. The job fields alone are not enough: a queued job that a newer run cancels also has no runner or steps, with "Canceling since a higher priority waiting request" as its annotation instead. A step can write any annotation, but a job that ran has a runner and steps.
+- **Limits.** Only a run that concluded `failure` on attempt 1 is considered, so a re-run, attempt 2 or later, is never re-run again and no loop can form. Every job of that attempt that did not pass must be one that was never acquired. If any job started and failed or was cancelled, nothing is re-run. The re-run uses GitHub's re-run of failed jobs, which also re-runs the jobs that depend on them. Runs started by hand are left to whoever started them.
+- **Current heads only.** CI cancels an older run in its concurrency group when a newer one starts, so re-running an older head could cancel the newer head's run. A pull request's run is re-run only while the pull request is open and its head is still the run's head. A push or nightly run is re-run only while `main`'s head is still the run's; once `main` moves, the newer head's own run is the result that counts. Resume timing has no concurrency group, and each timing is the only timing of its commit, so its runs are re-run whatever `main`'s head.
+- **Permission.** The workflow's one job has `actions: write` to request the re-run and `checks: read` to read the annotation, which only the Checks API serves. It runs `.github/ci/rerun.py` from the default branch, checked out alone, with no ref from the triggering run and without saving the token. It never checks out or runs code from the run or pull request it inspects. CI and Resume timing stay read-only.
+- **Visible.** Each run's summary says what it re-ran or why it re-ran nothing. Any doubt or API error re-runs nothing and says why. The job itself never fails, since its run reports on the default branch's head commit.
+- **Roll back.** Remove the workflow if it ever re-runs a job that did start, acts on attempt 2 or later, needs a broader permission or a checkout of untrusted code, or if a re-run loop appears.
+
+**Changes.** [Verification](../CONTRIBUTING.md#verification) describes the re-run, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) and [OPS-002](capabilities/operations.md#ops-002--guards-on-ci-configuration) record it.

@@ -605,3 +605,30 @@ fn a_stop_ends_decoding_before_the_next_event() {
     );
     assert_eq!(outcome.unwrap(), Err(Error::Stopped(Stop::Cancelled)));
 }
+
+#[test]
+fn a_rate_limit_or_overload_before_any_block_is_busy() {
+    let start = events(ERROR)[0].clone();
+    for (kind, busy) in [
+        ("overloaded_error", Busy::Overloaded),
+        ("rate_limit_error", Busy::RateLimit),
+    ] {
+        let error = json!({"type":"error", "error":{"type":kind, "message":"Synthetic."}});
+        for stream in [vec![error.clone()], vec![start.clone(), error]] {
+            assert_eq!(
+                decoded(&wire(&stream)),
+                (Err(Error::Busy(busy)), vec![]),
+                "{kind}"
+            );
+        }
+    }
+    // Another error is a failure, and so is any once a block has begun.
+    let api = json!({"type":"error", "error":{"type":"api_error", "message":"Synthetic."}});
+    assert_eq!(decoded(&wire(&[start, api])).0, Err(Error::Failed));
+    let mut begun = events(ERROR);
+    begun.remove(2);
+    assert_eq!(
+        decoded(&wire(&begun)),
+        (Err(Error::Failed), vec![message("")])
+    );
+}

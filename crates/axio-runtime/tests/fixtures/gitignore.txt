@@ -1,0 +1,309 @@
+# Gitignore cases for the file walker, read by
+# crates/axio-runtime/src/files/walk/tests.rs. Each case was checked with
+# `git -c core.ignorecase=false check-ignore` by gitignore.py beside this
+# file, which builds every case in a new repository.
+#
+# "== TITLE" starts a case; "== [unix] TITLE" marks one whose names are
+# not valid on Windows. "@ root DIR" walks from DIR instead of the case's
+# top, as a working directory inside a repository. "-- PATH" starts a
+# file whose lines follow until the next directive, with "␠" for a space
+# and "␍" for a carriage return. "+ PATH" is a file the walk returns and
+# "- PATH" one it leaves out, by path from the case's top. Every file is
+# listed. The case's top is a repository: it holds an empty .git folder.
+
+== a pattern without a slash matches a name at any depth
+-- .gitignore
+*.log
++ .gitignore
++ a.txt
+- debug.log
+- sub/debug.log
+- sub/deep/trace.log
++ sub/notes.txt
+
+== the last matching pattern wins and a negation re-includes
+-- .gitignore
+*.log
+!keep.log
++ .gitignore
++ keep.log
++ sub/keep.log
+- other.log
+
+== a negation before the pattern it would undo does nothing
+-- .gitignore
+!keep.log
+*.log
++ .gitignore
+- keep.log
+- other.log
+
+== a leading slash anchors a pattern to its folder
+-- .gitignore
+/build
++ .gitignore
+- build/a.txt
++ src/build/a.txt
+
+== a pattern without a slash matches folders and files anywhere
+-- .gitignore
+build
++ .gitignore
+- build/a.txt
+- src/build/a.txt
+- lib/build
+
+== a slash in the middle anchors a pattern
+-- .gitignore
+doc/frotz
++ .gitignore
+- doc/frotz/a.txt
++ doc/other.txt
++ a/doc/frotz/a.txt
+
+== a trailing slash matches only folders
+-- .gitignore
+out/
++ .gitignore
+- out/a.txt
+- lib/out/b.txt
++ src/out
+
+== a leading double star matches in every folder
+-- .gitignore
+**/logs
+**/foo/bar
++ .gitignore
+- logs/a.txt
+- x/y/logs/b.txt
+- foo/bar
+- a/foo/bar
++ foo/x/bar
+
+== a trailing double star matches everything inside
+-- .gitignore
+abc/**
++ .gitignore
+- abc/a.txt
+- abc/d/e.txt
++ x/abc/a.txt
+
+== a trailing double star does not match the name itself
+-- .gitignore
+abc/**
++ .gitignore
++ abc
+
+== a double star between slashes matches zero or more folders
+-- .gitignore
+a/**/b
++ .gitignore
+- a/b
+- a/x/b
+- a/x/y/b
++ a/bb
++ x/a/b
+
+== other double stars are single stars
+-- .gitignore
+foo**bar
+a/**b
++ .gitignore
+- foobar
+- fooxbar
++ foo/bar
+- a/xb
++ a/x/b
+
+== a star in an anchored pattern stays within a folder
+-- .gitignore
+src/*.o
++ .gitignore
+- src/a.o
++ src/sub/b.o
+
+== a backslash escapes a leading hash or exclamation mark
+-- .gitignore
+\#hash
+\!bang
++ .gitignore
+- #hash
+- !bang
++ hash
++ bang
+
+== [unix] an escaped star matches only a star
+-- .gitignore
+star\*
++ .gitignore
+- star*
++ starx
+
+== comments and blank lines match nothing and trailing spaces are trimmed
+-- .gitignore
+#notes
+␠␠
+spaced␠␠
+my file.txt
++ .gitignore
++ #notes
+- spaced
+- my file.txt
+
+== [unix] an escaped trailing space is kept
+-- .gitignore
+name\␠
++ .gitignore
+- name␠
++ name
+
+== carriage returns before line ends are ignored
+-- .gitignore
+*.tmp␍
+dist/␍
++ .gitignore
+- a.tmp
+- dist/x.js
++ a.txt
+
+== a deeper ignore file wins over a shallower one
+-- .gitignore
+*.gen
+-- keep/.gitignore
+!*.gen
++ .gitignore
++ keep/.gitignore
+- a.gen
++ keep/b.gen
+- other/c.gen
+
+== a deeper ignore file applies below its own folder
+-- .gitignore
+-- sub/.gitignore
+*.txt
+/only
++ .gitignore
++ sub/.gitignore
++ a.txt
+- sub/b.txt
+- sub/deep/c.txt
+- sub/only/x.md
++ sub/deep/only/y.md
+
+== a file inside an ignored folder cannot be re-included
+-- .gitignore
+build/
+!build/keep.txt
++ .gitignore
+- build/keep.txt
+- build/other.txt
+
+== an ignore file inside an ignored folder is never read
+-- .gitignore
+vendor
+-- vendor/.gitignore
+!*
++ .gitignore
+- vendor/.gitignore
+- vendor/lib.c
+
+== everything can be ignored and chosen folders brought back
+-- .gitignore
+/*
+!/foo
+/foo/*
+!/foo/bar
+- .gitignore
+- a.txt
+- other/x.txt
+- foo/a.txt
++ foo/bar/x.txt
+- foo/baz/y.txt
+
+== a negated folder pattern re-includes folders only
+-- .gitignore
+*
+!*/
+!*.rs
+- .gitignore
++ lib.rs
++ src/main.rs
+- src/notes.txt
+
+== the repository's exclude file applies below every ignore file
+-- .git/info/exclude
+*.bak
+secret/
+-- .gitignore
+!keep.bak
++ .gitignore
+- a.bak
++ keep.bak
+- secret/s.txt
++ sub/b.txt
+
+== brackets match one character from a set or range
+-- .gitignore
+file[0-2].txt
+[!a]*.md
+[^ab].cfg
+[]x].c
+v[[:digit:]].txt
++ .gitignore
+- file0.txt
+- file2.txt
++ file3.txt
++ a.md
+- b.md
++ a.cfg
+- c.cfg
+- ].c
+- x.c
++ y.c
+- v1.txt
++ va.txt
+
+== an unclosed bracket matches nothing
+-- .gitignore
+[abc
++ .gitignore
++ [abc
++ a
+
+== braces are literal in ignore files
+-- .gitignore
+*.{js,ts}
++ .gitignore
++ a.js
+- b.{js,ts}
+
+== hidden files are kept unless a pattern ignores them
+-- .gitignore
+.cache/
++ .gitignore
++ .env
++ .github/workflows/ci.yml
+- .cache/x
+
+== matching is case sensitive
+-- .gitignore
+*.LOG
+Build/
++ .gitignore
++ a.log
+- b.LOG
++ build/x.txt
+
+== a working directory below the top keeps the rules above it
+@ root app
+-- .gitignore
+*.log
+/app/tmp/
+-- app/.gitignore
+!keep.log
++ .gitignore
++ app/.gitignore
+- app/a.log
++ app/keep.log
+- app/tmp/x.txt
++ app/src/main.rs

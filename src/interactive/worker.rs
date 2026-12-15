@@ -15,7 +15,10 @@ use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
     Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
-use axio_runtime::files::{Files, Preview};
+use axio_runtime::files::walk::Stopped;
+use axio_runtime::files::{self, Files, Preview};
+use axio_runtime::provider::Retry;
+use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
 use axio_runtime::shell::Shell;
 use axio_runtime::usage::{self, Totals};
@@ -26,7 +29,7 @@ use super::permissions::Approved;
 use super::wording::{self, Call, Shade};
 use crate::compaction::{self, Automatic, Progress, Uncompacted};
 use crate::provider::Provider;
-use crate::{ask, context};
+use crate::{ask, context, reasoning};
 
 /// What the model is told when the user declines a call.
 const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
@@ -44,6 +47,9 @@ pub(super) enum Job {
     /// Go back to just before the prompt at this position of the active
     /// branch. The next prompt starts a branch there.
     Branch(usize),
+    /// Reason at this level, or the model's own with `None`, from the next
+    /// request on.
+    Reasoning(Option<Level>),
 }
 
 /// What the worker tells the interface.
@@ -52,6 +58,8 @@ pub(super) enum Update {
     Text(String),
     /// The assistant message ended.
     TextEnd,
+    /// The provider sends its request again after a wait.
+    Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
     /// A call ended, or was refused or declined, with text below its row.
@@ -88,6 +96,14 @@ pub(super) enum Update {
         failure: Option<String>,
         spent: Option<String>,
     },
+}
+
+/// A request the provider sends again: its name, the wait and when the
+/// wait ends.
+pub(super) struct Retrying {
+    pub(super) name: String,
+    pub(super) retry: Retry,
+    pub(super) until: Instant,
 }
 
 /// A call that needs the user's approval.
@@ -157,8 +173,9 @@ pub(super) struct Worker {
     pub(super) instructions: String,
     /// What every reply of the session used and cost, earlier runs too.
     pub(super) spent: Totals,
-    /// The context use over which a turn compacts first, if any.
-    pub(super) threshold: Option<u64>,
+    /// The user's compaction threshold for the model, if any. Without one
+    /// the threshold follows the output limit of the turn's level.
+    pub(super) threshold_setting: Option<u64>,
     /// The context use the latest turn ended with, as its replies counted
     /// it. `None` until a turn ends, and after a compaction or a branch,
     /// when the next turn's first request is estimated whole.
@@ -200,6 +217,10 @@ impl Worker {
                     }
                     continue;
                 }
+                Job::Reasoning(level) => {
+                    self.provider.set_reasoning(level);
+                    continue;
+                }
             };
             self.tools.send(Update::Ended {
                 outcome,
@@ -228,6 +249,19 @@ impl Worker {
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>, Option<String>) {
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+                None,
+            );
+        }
         let parent = self.session.head();
         let seq = match self.session.prompt(&prompt) {
             Ok(seq) => seq,
@@ -248,12 +282,13 @@ impl Worker {
             tools,
             instructions,
             spent,
-            threshold,
+            threshold_setting,
             context,
             ..
         } = self;
         let mut replies = Totals::default();
         let out = tools.out.clone();
+        let name = provider.name().to_owned();
         let runtime = &*runtime;
         let problem = RefCell::new(None);
         let mut ended = false;
@@ -263,7 +298,8 @@ impl Worker {
                 Measure::estimated(instructions, declared, branch.history.entries(), &prompt, 0)
             }
         };
-        let mut automatic = Automatic::new(*threshold, &branch.history, runtime, measure, seq);
+        let threshold = provider.threshold(*threshold_setting);
+        let mut automatic = Automatic::new(threshold, &branch.history, runtime, measure, seq);
         // The executor notes what each file call saw, and the events write
         // it with the call's result, so both need the writer.
         let recorder = RefCell::new(&mut *session);
@@ -277,10 +313,17 @@ impl Worker {
             declared,
             STEP_LIMIT,
             |request, stream| {
-                automatic.check(request, stream, provider, &writer, &mut |progress| {
-                    compacting(&out, progress, &mut replies, &problem);
+                automatic.check(
+                    request,
+                    stream,
+                    provider,
+                    &writer,
+                    &mut |progress| compacting(&out, progress, &mut replies, &problem),
+                    &mut |retry| retrying(&out, &name, retry),
+                )?;
+                provider.step(runtime, &automatic.request(request), stream, &mut |retry| {
+                    retrying(&out, &name, retry)
                 })?;
-                provider.step(runtime, &automatic.request(request), stream)?;
                 let reply = provider.spent(usage::TURN);
                 automatic.replied(request.items, reply.as_ref());
                 if let Some(reply) = reply {
@@ -365,13 +408,36 @@ impl Worker {
     /// model writes, and records the checkpoint. The summary request has
     /// no tools and no part in the conversation.
     fn compact(&mut self, note: &str, turn: Turn) -> (Result<(), Stop>, Option<String>) {
+        // A level chosen since the last request is recorded before the
+        // summary request, which carries it, at most high.
+        let recorded = reasoning::record(
+            &self.provider,
+            &mut self.session,
+            &mut self.branch.reasoning,
+        );
+        if let Err(error) = recorded {
+            let stop = turn.reject();
+            self.tools.send(Update::Compacted {
+                title: "Did not compact the conversation".into(),
+                body: String::new(),
+                failed: true,
+            });
+            return (
+                Err(stop),
+                Some(format!("Could not record the session: {error}.")),
+            );
+        }
+        let name = self.provider.name().to_owned();
+        let out = &self.tools.out;
+        let recorder = RefCell::new(&mut self.session);
         let compaction = compaction::compact(
             &self.branch.history,
             note,
             turn,
             &mut self.provider,
             &self.runtime,
-            &mut self.session,
+            &|| RefMut::map(recorder.borrow_mut(), |writer| &mut **writer),
+            &mut |retry| retrying(out, &name, retry),
         );
         if let Some(used) = &compaction.used {
             self.spent.add(used);
@@ -449,6 +515,16 @@ fn compacting(
             }
         }
     };
+    let _ = out.send(Message::Worker(update));
+}
+
+/// Tells the interface that the request is sent again after a wait.
+fn retrying(out: &Sender<Message>, name: &str, retry: &Retry) {
+    let update = Update::Retrying(Retrying {
+        name: name.to_owned(),
+        retry: *retry,
+        until: Instant::now() + retry.delay,
+    });
     let _ = out.send(Message::Worker(update));
 }
 
@@ -663,7 +739,9 @@ impl Tools {
         batch.report(index, result)
     }
 
-    /// Runs a file call and shows an applied change as its diff.
+    /// Runs a file call and shows an applied change as its diff. A search
+    /// shows a row while it runs, and Esc stops it through [`Running`] as
+    /// it stops a command.
     fn file(
         &mut self,
         batch: &mut Batch<'_>,
@@ -673,23 +751,56 @@ impl Tools {
         preview: Option<&Preview>,
         session: &RefCell<&mut Writer>,
     ) -> Result<(), Stop> {
-        let result = match self.files.call(&call.name, &call.arguments) {
+        let search = [files::FIND, files::SEARCH].contains(&call.name.as_str());
+        let cancel = Cancel::new();
+        let mut registration = None;
+        if search {
+            registration = Some(batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?);
+            self.send(Update::Started {
+                key,
+                title: wording::running(call),
+            });
+            self.running.begin(cancel.clone());
+        }
+        let result = self
+            .files
+            .call(&call.name, &call.arguments, &cancel, &self.rules);
+        let by_user = search && self.running.end();
+        drop(registration);
+        let result = match result {
             Some(Ok(done)) => {
-                session.borrow_mut().seen(&call.id, &done.seen);
-                Ok(done.output)
+                if let Some(seen) = &done.seen {
+                    session.borrow_mut().seen(&call.id, seen);
+                }
+                Ok(done)
             }
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
+        let mut stopped = false;
         match &result {
-            Ok(_) => {
+            Ok(done) => {
+                let title = match &done.found {
+                    Some(found) => {
+                        stopped = by_user && found.stopped == Some(Stopped::Cancelled);
+                        wording::searched(call, found, stopped)
+                    }
+                    None => wording::done(call, preview),
+                };
                 let body = preview
                     .map(|preview| fold(&preview.diff))
                     .unwrap_or_default();
-                self.finish(key, wording::done(call, preview), false, body);
+                self.finish(key, title, false, body);
             }
             Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
         }
+        let result = result.map(|done| match stopped {
+            true => format!("Stopped by the user.\n{}", done.output),
+            false => done.output,
+        });
         batch.report(index, result)
     }
 }

@@ -7,7 +7,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use crate::fields::{ITEM_LIMIT, Object, Str, nullable, optional};
-use crate::{Error, Reply, Stream, Usage, valid_id};
+use crate::{Busy, Error, Reply, Stream, Usage, valid_id};
 
 /// Streamed output of one reply, counting text, reasoning and call
 /// arguments together.
@@ -176,7 +176,7 @@ impl State {
         let Object(chunk) =
             serde_json::from_str::<Object<Chunk<'_>>>(data).map_err(|_| Error::Protocol)?;
         if chunk.error.is_some() {
-            return Err(Error::Failed);
+            return Err(self.fault(data));
         }
         if let Some(usage) = chunk.usage.map(Tokens::usage).transpose()?.flatten() {
             self.usage = Some(usage);
@@ -202,6 +202,46 @@ impl State {
             self.finish(reason, stream)?;
         }
         Ok(Continue(()))
+    }
+
+    /// An error chunk. A rate limit or an overload before any delta left
+    /// nothing in Core, so the request can be sent again; anything else is
+    /// a failure. The error's string code is read, or else its type, and
+    /// a numeric code as the status some servers give; never its message.
+    fn fault(&self, data: &str) -> Error {
+        #[derive(Deserialize)]
+        struct Reported {
+            error: Option<Fault>,
+        }
+        #[derive(Deserialize)]
+        struct Fault {
+            #[serde(default)]
+            code: Option<serde_json::Value>,
+            #[serde(rename = "type", default)]
+            kind: Option<serde_json::Value>,
+        }
+        let fault = serde_json::from_str::<Reported>(data)
+            .ok()
+            .and_then(|reported| reported.error);
+        let (code, kind) = fault.map_or((None, None), |fault| (fault.code, fault.kind));
+        let status = code.as_ref().and_then(serde_json::Value::as_u64);
+        let name = code
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .or(kind.as_ref().and_then(serde_json::Value::as_str));
+        let busy = match (status, name) {
+            (Some(429), _) | (_, Some("rate_limit_exceeded" | "rate_limit_error")) => {
+                Busy::RateLimit
+            }
+            (Some(503 | 529), _) | (_, Some("overloaded_error")) => Busy::Overloaded,
+            _ => return Error::Failed,
+        };
+        let begun = self.reasoning.is_some() || self.message.is_some() || !self.calls.is_empty();
+        if begun {
+            Error::Failed
+        } else {
+            Error::Busy(busy)
+        }
     }
 
     fn delta(&mut self, delta: &Delta<'_>, stream: &mut Stream<'_>) -> Result<(), Error> {

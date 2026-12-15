@@ -10,7 +10,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
 | OPS-001 | Cross-platform CI | | 03 | Implemented |
-| OPS-002 | Guards on CI configuration | | 04 | Planned |
+| OPS-002 | Guards on CI configuration | | 04 | Partially implemented |
 | OPS-003 | Dependency checks | | 03 | Partially implemented |
 | OPS-004 | Isolated test environment | | 04 | Partially implemented |
 | OPS-005 | Scripted offline provider | | 03 | Partially implemented |
@@ -23,7 +23,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | OPS-012 | Limit on sleeps in tests | | 04 | Planned |
 | OPS-013 | Model evaluation suites | | 13 | Planned |
 | OPS-014 | Enforced module boundaries | | 04 | Planned |
-| OPS-015 | Deterministic recovery planner | | 03 | Planned |
+| OPS-015 | Deterministic recovery planner | | 03 | Partially implemented |
 | OPS-016 | Launch budget | | 05 | Partially implemented |
 | OPS-017 | Launch phase timings | | 13 | Planned |
 | OPS-018 | Interactive latency budgets | | 05 | Planned |
@@ -60,7 +60,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   scripts on Linux and lists in each job summary what it skipped. A push
   to main does the same, unless the same tree on the same runner images
   already passed in full, or only documentation was added to such a
-  tree. A nightly run then checks main's head in full.
+  tree. A nightly run then checks main's head in full. A first attempt
+  that fails only because hosted runners never acquired some of its
+  jobs re-runs those jobs once.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -78,6 +80,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      such a run's tree only in documentation counts too, and is never
      itself evidence. Any doubt runs everything, and main's head gets a
      full run of its own each night unless it has one.
+  7. A CI or Resume timing run whose first attempt failed only because
+     hosted runners never acquired some jobs re-runs those jobs once,
+     while CI's run still has its pull request's or branch's head. A job
+     that started, a later attempt, a run started by hand or any doubt
+     re-runs nothing.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
@@ -92,7 +99,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   cover what counts as full platform evidence, its cross-checks against
   the API and runner logs, jobs carried over from an earlier attempt
   when failed jobs are re-run, the image comparison, documentation on top
-  of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  of a verified commit, the nightly run and the fallback to full CI.
+  Statement 7: `.github/workflows/rerun.yml` runs `.github/ci/rerun.py`
+  when a run completes. Tests in `.github/ci/test_rerun.py` cover a job
+  never acquired, one beside a job that started and failed or was
+  cancelled, a queued job that a newer run cancelled, later attempts,
+  runs that did not fail or were started by hand, superseded heads, API
+  errors and Resume timing. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
@@ -101,7 +114,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Behaviour.** A test compares the commands in the local check script
   with those in the workflow. Workflow changes need a maintainer's
   review. Instruction and documentation files have size limits checked
-  in CI.
+  in CI. Tests keep every action pinned to a commit and caching off, and
+  only the re-run workflow may write, and only to Actions.
 - **Scope.** Workflow files, local check scripts and instruction files.
 - **Depends on.** OPS-001
 - **Acceptance.**
@@ -109,8 +123,16 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      fails CI.
   2. A workflow change cannot merge without a maintainer's approval.
   3. An instruction file over its size limit fails CI.
+  4. A workflow file outside the guards, an action not pinned to a
+     commit, a cache, or any write permission but the re-run workflow's
+     `actions: write` fails CI.
 - **Verification.** Unit test; manual check.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
+- **Stage.** 04 · **Status.** Partially implemented. Statement 4 holds:
+  `WorkflowTests` in `.github/ci/test_rerun.py` require every workflow
+  file to be one of `ci.yml`, `resume.yml` and `rerun.yml`, with pinned
+  actions and no cache, and check the re-run workflow's trigger,
+  checkout and permissions. `.github/ci/test_resume.py` keeps CI and
+  Resume timing read-only. · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
 
 ## OPS-003 · Dependency checks
 
@@ -360,7 +382,17 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. Repeated runs with the same inputs give the same plan.
   3. Every error class has a test of the planner's decision.
 - **Verification.** Unit test.
-- **Stage.** 03 · **Status.** Planned · **Docs.** [Execution model](../target-architecture.md#execution-model)
+- **Stage.** 03 · **Status.** Partially implemented: statements 1 to 3
+  hold for provider retries. `Policy::plan` decides from the failure,
+  the server's hint, the attempts made, the time already waited and a
+  jitter share its caller supplies, with no I/O and no clock of its own,
+  and `retry_after` reads a hint against a clock it is given.
+  Continuation and resume have no planner yet. Evidence: in
+  `crates/axio-runtime/src/provider/retry/tests.rs`,
+  `every_failure_has_one_decision`, `the_same_inputs_give_the_same_plan`
+  and `retry_after_reads_an_http_date_against_the_clock` · **Docs.**
+  [Execution model](../target-architecture.md#execution-model),
+  [Responses provider](../architecture.md#responses-provider)
 
 ## OPS-016 · Launch budget
 
@@ -815,7 +847,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
   compaction too: a summary request's usage counts toward the allowance
-  and the record, and one that failed counts at its worst case.
+  and the record, and one that failed counts at its worst case. Each
+  attempt Axio sent again that may have been billed, a turn's request
+  or a summary request, counts at its worst case toward both.
   Evidence: in `scripts/test_live.py`,
   `test_a_dry_run_spends_nothing`,
   `test_a_request_costs_at_most_its_largest_input_and_output_at_the_dearest_rates`,
@@ -830,7 +864,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_the_run_is_recorded_at_its_worst_case_before_axio_starts`,
   `test_a_crash_leaves_the_run_counted_at_its_worst_case`,
   `test_a_run_cut_off_mid_reply_counts_that_request_at_its_worst_case`,
+  `test_a_retried_attempt_that_may_have_been_billed_counts_at_its_worst_case`,
+  `test_a_retried_attempt_counts_toward_the_allowance`,
+  `test_a_retried_summary_request_counts_with_its_compaction`,
   `test_axio_does_the_task_with_each_provider_at_its_estimated_cost`,
+  `test_a_request_dropped_after_it_was_sent_counts_at_its_worst_case`,
+  `test_a_summary_request_dropped_after_it_was_sent_counts_at_its_worst_case`,
   `test_a_compaction_request_counts_toward_the_spend_the_allowance_and_the_record`,
   `test_a_failed_compaction_counts_its_request_at_its_worst_case`,
   `test_axio_compacts_within_the_bound_and_the_record_counts_the_summary`,

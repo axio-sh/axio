@@ -57,6 +57,12 @@ fn trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows() {
     // The allow rule is not offered, and one notice says why.
     assert!(!contents.contains("permissions.allow ="), "{contents}");
     assert!(contents.contains("Ignored permissions.allow"), "{contents}");
+    // The question says that trust also lets Git run, and how.
+    assert!(
+        contents
+            .contains("\nTrusting also lets Axio run Git here, with fsmonitor and filters off.\n"),
+        "{contents}"
+    );
     assert_eq!(recorded(&workspace), None);
 
     std::thread::sleep(AFTER_GUARD);

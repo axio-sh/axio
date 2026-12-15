@@ -56,6 +56,7 @@ use axio_term::{
 };
 
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
@@ -68,7 +69,7 @@ mod worker;
 use permissions::{Approved, PERMISSIONS};
 use sessions::{RESUME, Sessions};
 use wording::Shade;
-use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
+use worker::{Answer, Approval, Job, Retrying, Running, Tools, Update, Worker};
 
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
@@ -92,6 +93,9 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Lines of the last answer a resumed session shows.
 const RESUMED_LINES: usize = 12;
 const BRANCH: &str = "/branch";
+const REASONING: &str = "/reasoning";
+const REASONING_BUSY: &str =
+    "The reasoning level changes once the turn ends. Send /reasoning again when it has.";
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -119,8 +123,8 @@ struct Model {
     limits: Limits,
     /// The environment for commands, without any key's variable.
     environment: Environment,
-    /// The context use over which a turn compacts first, if any.
-    threshold: Option<u64>,
+    /// The user's compaction threshold for the model, if any.
+    threshold_setting: Option<u64>,
     log: Log,
 }
 
@@ -130,6 +134,8 @@ struct Start {
     places: Places,
     /// The working directory, canonical.
     workspace: PathBuf,
+    /// Whether its project is trusted, so Git may read its working tree.
+    trusted: bool,
 }
 
 /// The session log the worker will record into.
@@ -137,12 +143,14 @@ enum Log {
     /// Create one at the first prompt, with this id if one was chosen.
     New(Option<String>),
     /// Continue an opened session, whose log is in `store`, with what its
-    /// replies used and cost so far.
+    /// replies used and cost so far and the environment section it
+    /// recorded.
     Continue {
         store: Store,
         writer: Box<Writer>,
         branch: Box<Branch>,
         spent: Box<Totals>,
+        environment: Option<String>,
     },
 }
 
@@ -256,6 +264,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         choice,
         places,
         workspace,
+        trusted: loaded.trusted(),
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
@@ -291,6 +300,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         text: None,
         rows: HashMap::new(),
         compacting: None,
+        retrying: None,
         approval: None,
         queued: Vec::new(),
         warned: None,
@@ -301,6 +311,7 @@ pub(crate) fn main(choice: Choice) -> u8 {
         session_id,
         start,
         settings,
+        reasoning: None,
         trust: undecided.then(|| Box::new(loaded)),
         approved: Arc::default(),
         unapplied,
@@ -390,6 +401,7 @@ fn setup(
                         writer: Box::new(writer),
                         branch: Box::new(opened.branch),
                         spent: Box::new(opened.spent),
+                        environment: opened.environment,
                     }
                 })
             }
@@ -417,7 +429,7 @@ fn model(
 ) -> Model {
     let limits = settings.limits();
     Model {
-        threshold: provider.threshold(settings),
+        threshold_setting: provider.threshold_setting(settings),
         provider,
         store,
         found: context::load(files.root(), &start.places, limits),
@@ -533,6 +545,8 @@ struct Session {
     rows: HashMap<u64, BlockId>,
     /// The row of the compaction under way.
     compacting: Option<BlockId>,
+    /// The wait before the provider sends its request again.
+    retrying: Option<Retrying>,
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
     queued: Vec<String>,
@@ -550,6 +564,8 @@ struct Session {
     start: Start,
     /// The settings that apply, to set up a session chosen with `/resume`.
     settings: Settings,
+    /// The reasoning level of the worker's provider, once it has started.
+    reasoning: Option<View>,
     /// The folder's settings while the trust question waits.
     trust: Option<Box<Loaded>>,
     /// The commands approved for this session, which the worker shares.
@@ -659,6 +675,10 @@ impl Session {
                 self.control.editor_mut().set_text(&text);
                 self.transcript.notice(Notice::Info, sessions::BUSY);
             }
+            Command::Steer(text) | Command::Queue(text) if reasoning_level(&text).is_some() => {
+                self.control.editor_mut().set_text(&text);
+                self.transcript.notice(Notice::Info, REASONING_BUSY);
+            }
             Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
@@ -763,6 +783,9 @@ impl Session {
                 self.transcript.notice(Notice::Info, NO_MODEL);
             }
             Backend::Ready(model) => {
+                if let Some(notice) = View::of(&model.provider).notice() {
+                    self.transcript.notice(Notice::Info, &notice);
+                }
                 if let Some(loaded) = context::loaded(&model.found) {
                     self.transcript.notice(Notice::Info, &loaded);
                 }
@@ -804,6 +827,11 @@ impl Session {
                 rows.push((format!("  {} = {}", entry.key, entry.value), Shade::Context));
             }
         }
+        // Short enough to show whole in an 80-column terminal.
+        rows.push((
+            "Trusting also lets Axio run Git here, with fsmonitor and filters off.".into(),
+            Shade::Note,
+        ));
         rows.push((
             "A project can choose the model, and with it the provider and API key, and add \
              ask and deny rules. The answer is kept for this folder until what its settings \
@@ -872,6 +900,7 @@ impl Session {
                 Notice::Info,
                 &format!("Trusted this folder. Applying {}.", files.join(" and ")),
             );
+            self.start.trusted = true;
             self.apply(&loaded.settings(true));
         } else if let (Ok(()), Some(trust)) = (saved, &loaded.trust) {
             self.transcript.notice(
@@ -943,6 +972,10 @@ impl Session {
             self.show_permissions();
             return;
         }
+        if let Some(level) = reasoning_level(&text) {
+            self.reason(&text, level);
+            return;
+        }
         if text.len() > crate::MAX_PROMPT {
             self.control.editor_mut().set_text(&text);
             self.transcript.notice(
@@ -980,6 +1013,55 @@ impl Session {
         }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
+    }
+
+    /// The reasoning level of the provider that runs the next request.
+    fn view(&self) -> Option<View> {
+        match &self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => {
+                Some(View::of(&model.provider))
+            }
+            Backend::Started { .. } => self.reasoning.clone(),
+            Backend::None | Backend::Broken(_) => None,
+        }
+    }
+
+    /// Shows the reasoning level for `/reasoning`, or changes it from the
+    /// next request for `/reasoning LEVEL`.
+    fn reason(&mut self, text: &str, level: &str) {
+        let Some(view) = self.view() else {
+            let problem = match &self.backend {
+                Backend::Broken(problem) => problem.clone(),
+                _ => NO_MODEL.to_owned(),
+            };
+            self.control.editor_mut().set_text(text);
+            self.transcript.notice(Notice::Info, &problem);
+            return;
+        };
+        if level.is_empty() {
+            self.transcript.notice(Notice::Info, &view.status());
+            return;
+        }
+        let Some(level) = reasoning::parse(level) else {
+            self.control.editor_mut().set_text(text);
+            self.transcript.notice(
+                Notice::Failure,
+                &format!("/reasoning takes a level: {}.", reasoning::choices()),
+            );
+            return;
+        };
+        match &mut self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => {
+                model.provider.set_reasoning(level);
+            }
+            Backend::Started { jobs, .. } => {
+                let _ = jobs.send(Job::Reasoning(level));
+            }
+            Backend::None | Backend::Broken(_) => {}
+        }
+        let next = view.with(level);
+        self.transcript.notice(Notice::Info, &next.changed());
+        self.reasoning = Some(next);
     }
 
     /// Sends a job to the worker, starting it first if need be. When it
@@ -1138,7 +1220,11 @@ impl Session {
         let opened = Store::locate()
             .map_err(|error| format!("Could not use a folder for sessions: {error}."))
             .and_then(|store| {
-                let provider = provider::choose(&self.settings)?;
+                let mut provider = provider::choose(&self.settings)?;
+                // A level chosen with /reasoning holds for the session chosen next.
+                if let Some(view) = self.view() {
+                    provider.set_reasoning(view.requested());
+                }
                 let files = Files::new(&self.start.workspace)
                     .map_err(|_| "Could not open the working directory.".to_owned())?;
                 let opened = session::open(&store, id)?;
@@ -1156,6 +1242,7 @@ impl Session {
             branch,
             writer,
             spent,
+            environment,
         } = opened;
         // A log the listing could read may since be in use or read-only.
         let writer = match writer {
@@ -1175,6 +1262,7 @@ impl Session {
             writer: Box::new(writer),
             branch: Box::new(branch),
             spent: Box::new(spent),
+            environment,
         };
         let next = Box::new(model(
             &self.start,
@@ -1212,26 +1300,42 @@ impl Session {
             found,
             rules,
             environment,
-            threshold,
+            threshold_setting,
             log,
             ..
         } = model;
         let workspace = files.root().to_string_lossy().into_owned();
-        let (store, mut session, branch, spent) = match log {
+        let runtime = Runtime::start(Config::default())
+            .map_err(|_| "Could not start the I/O thread.".to_owned())?;
+        let shell = Shell::new(files.root(), environment);
+        let (store, mut session, branch, spent, environment) = match log {
             Log::Continue {
                 store,
                 writer,
                 branch,
                 spent,
-            } => (store, *writer, *branch, *spent),
+                environment,
+            } => (store, *writer, *branch, *spent, environment),
             Log::New(id) => {
-                let created = match id {
-                    Some(id) => store.create_named(&id, &workspace),
-                    None => store.create(&workspace),
-                };
-                let writer =
-                    created.map_err(|error| format!("Could not start a session: {error}."))?;
-                (store, writer, Branch::default(), Totals::default())
+                // Gathered once, as the session starts, and recorded with it.
+                let environment = context::environment(
+                    files.root(),
+                    self.start.trusted,
+                    false,
+                    &runtime,
+                    &provider,
+                    shell.interpreter(),
+                );
+                let writer = store
+                    .create_with_environment(id.as_deref(), &workspace, &environment)
+                    .map_err(|error| format!("Could not start a session: {error}."))?;
+                (
+                    store,
+                    writer,
+                    Branch::default(),
+                    Totals::default(),
+                    Some(environment),
+                )
             }
         };
         files.restore(&branch.seen);
@@ -1243,8 +1347,7 @@ impl Session {
                 .map_err(|error| format!("Could not record the session: {error}."))?;
         }
         let provider = provider.session(session.id());
-        let runtime = Runtime::start(Config::default())
-            .map_err(|_| "Could not start the I/O thread.".to_owned())?;
+        self.reasoning = Some(View::of(&provider));
         let (jobs, receiver) = mpsc::channel();
         let worker = Worker {
             provider,
@@ -1255,15 +1358,15 @@ impl Session {
             tools: Tools {
                 rules,
                 approved: Arc::clone(&self.approved),
-                shell: Shell::new(files.root(), environment),
+                shell,
                 files,
                 running: Arc::clone(&self.running),
                 out: self.sender.clone(),
                 next: 0,
             },
-            instructions: context::instructions(&found),
+            instructions: context::instructions(&found, environment.as_deref()),
             spent,
-            threshold,
+            threshold_setting,
             context: None,
         };
         let thread = thread::Builder::new()
@@ -1274,7 +1377,10 @@ impl Session {
     }
 
     fn update(&mut self, update: Update) {
+        // Whatever else the worker reports, the wait is over.
+        self.retrying = None;
         match update {
+            Update::Retrying(retrying) => self.retrying = Some(retrying),
             Update::Text(delta) => {
                 let id = *self.text.get_or_insert_with(|| self.transcript.text());
                 self.transcript.append(id, &delta);
@@ -1618,7 +1724,17 @@ impl Session {
         } else {
             match self.control.work() {
                 Work::Idle => {}
-                Work::Responding => above.push(vec![("Working · Esc stops".into(), DIM)]),
+                Work::Responding => {
+                    let row = match &self.retrying {
+                        Some(Retrying { name, retry, until }) => {
+                            let left = until.saturating_duration_since(Instant::now());
+                            let line = crate::provider::retrying(name, retry, left, false);
+                            format!("{line} · Esc stops")
+                        }
+                        None => "Working · Esc stops".into(),
+                    };
+                    above.push(vec![(row, DIM)]);
+                }
                 Work::Tool => above.push(vec![(
                     "Esc stops the command · Ctrl+C stops the turn".into(),
                     DIM,
@@ -1656,6 +1772,12 @@ impl Session {
         while self.inline.draw(&mut self.transcript, &mut out)? == Drawn::Pending {}
         out.flush()
     }
+}
+
+/// What follows `/reasoning`, trimmed, when the text is that command.
+fn reasoning_level(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(REASONING)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// The note of a `/compact` command, empty when there is none, or `None`

@@ -4,22 +4,32 @@
 //! [`Responses::step`] encodes the turn's transcript and tool declarations,
 //! sends them with [`Runtime::fetch`] and decodes the streamed reply into
 //! Core items as the body arrives. Core's stop token cancels the request in
-//! every phase. The key travels only in the authorization header of this
-//! provider's own requests, and nothing it reports holds a key or a
-//! response body. Plain HTTP reaches only loopback: the transport checks
-//! the address it connects to, not just the name.
+//! every phase. A rate limit, an overload, a server error or a lost
+//! connection before any of the reply arrived sends the request again, as
+//! [`retry`] plans. The
+//! key travels only in the authorization header of this provider's own
+//! requests, and nothing it reports holds a key or a response body. Plain
+//! HTTP reaches only loopback: the transport checks the address it
+//! connects to, not just the name.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::net::IpAddr;
+use std::time::{Duration, SystemTime};
 
 use axio_core::{Entry, Item, Registration, Stop, StopToken, Stream};
-use axio_openai::{Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode};
+use axio_openai::{
+    Busy, Decoder, Error as Wire, Function, Input, Options, Reasoning, Usage, encode,
+};
 
+use crate::reasoning::Level;
 use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
 
 pub mod anthropic;
 pub mod chat;
+pub mod retry;
+
+pub use retry::{Policy, Reason, Retry};
 
 /// The environment variable that holds the API key. Only this provider
 /// reads it, and child processes never inherit it.
@@ -110,6 +120,9 @@ pub enum Failure {
     Incomplete,
     /// The stream reported an error, or the response failed.
     Failed,
+    /// The stream reported a rate limit or an overload, in this class,
+    /// before any of the reply arrived.
+    Busy { class: Class },
     /// The stream broke the protocol: unknown or out-of-order events,
     /// malformed frames or inconsistent snapshots.
     Protocol,
@@ -133,11 +146,12 @@ pub enum Class {
     Quota,
     /// The transcript is too long for the model.
     ContextLength,
-    /// Another 4xx status: the request or model is not accepted.
+    /// Another 4xx status, or a 5xx whose error blames the request: the
+    /// request or model is not accepted.
     Invalid,
     /// 503 or 529: the service is overloaded.
     Overloaded,
-    /// Another 5xx status.
+    /// Another 5xx status. 500, 502 and 504 are sent again.
     Server,
     /// Any other status.
     Other,
@@ -174,6 +188,10 @@ impl fmt::Display for Failure {
             Failure::Refusal => f.write_str("the model refused"),
             Failure::Incomplete => f.write_str("the reply was incomplete"),
             Failure::Failed => f.write_str("the provider reported a failure"),
+            Failure::Busy {
+                class: Class::RateLimit,
+            } => f.write_str("the stream reported a rate limit"),
+            Failure::Busy { .. } => f.write_str("the stream reported an overload"),
             Failure::Protocol => f.write_str("the reply broke the stream protocol"),
             Failure::Limit => f.write_str("the reply passed a size limit"),
             Failure::Truncated => f.write_str("the reply ended early"),
@@ -195,16 +213,22 @@ pub struct Responses {
     model: String,
     cache_key: Option<String>,
     reasoning: bool,
+    effort: Option<Level>,
     max_output_tokens: u32,
     /// Reasoning decoded in this turn, in transcript order.
     replay: Vec<Reasoning>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
+    retry: Policy,
+    /// The attempts the latest step made.
+    attempts: u32,
 }
 
 enum Outcome {
     Stopped(Stop),
     Failed(Failure),
+    /// An error status, with the wait its `Retry-After` asked for.
+    Refused(Failure, Option<Duration>),
 }
 
 impl Responses {
@@ -218,10 +242,13 @@ impl Responses {
             model: model.into(),
             cache_key: None,
             reasoning: false,
+            effort: None,
             max_output_tokens: MAX_OUTPUT_TOKENS,
             replay: Vec::new(),
             usage: Vec::new(),
             failure: None,
+            retry: Policy::DEFAULT,
+            attempts: 0,
         }
     }
 
@@ -250,6 +277,32 @@ impl Responses {
         self
     }
 
+    /// How a failed request is sent again; [`Policy::DEFAULT`] unless set.
+    pub fn retries(mut self, policy: Policy) -> Responses {
+        self.retry = policy;
+        self
+    }
+
+    /// The attempts the latest step made: 1 unless it was sent again.
+    pub fn attempts(&self) -> u32 {
+        self.attempts
+    }
+
+    /// The reasoning level of later requests, or `None` for the model's
+    /// own. Only a level the model accepts.
+    pub fn set_effort(&mut self, level: Option<Level>) {
+        self.effort = level;
+    }
+
+    pub fn set_max_output_tokens(&mut self, tokens: u32) {
+        self.max_output_tokens = tokens;
+    }
+
+    /// The most output tokens later requests ask for.
+    pub fn output_limit(&self) -> u32 {
+        self.max_output_tokens
+    }
+
     /// Usage reported by each reply of the latest turn, in order. `None`
     /// for a reply that reported none. Core has no place for usage yet.
     pub fn usage(&self) -> &[Option<Usage>] {
@@ -271,25 +324,43 @@ impl Responses {
         request: &axio_core::Request<'_>,
         stream: &mut Stream<'_>,
     ) -> Result<(), Stop> {
+        self.step_with(runtime, request, stream, &mut |_| {})
+    }
+
+    /// [`Responses::step`], telling `notice` before each wait to send the
+    /// request again.
+    pub fn step_with(
+        &mut self,
+        runtime: &Runtime,
+        request: &axio_core::Request<'_>,
+        stream: &mut Stream<'_>,
+        notice: &mut dyn FnMut(&Retry),
+    ) -> Result<(), Stop> {
         if request.step == 1 {
             self.replay.clear();
             self.usage.clear();
         }
-        let outcome = self.exchange(runtime, request, stream);
+        let outcome = self.body(request).map(Bytes::from).map_err(Outcome::Failed);
+        let (policy, mut made) = (self.retry, 0);
+        let outcome = outcome.and_then(|body| {
+            retry::retried(&policy, &mut made, stream, notice, |stream| {
+                self.exchange(runtime, &body, stream)
+            })
+        });
+        self.attempts = made;
         settle(outcome, &mut self.failure)
     }
 
     fn exchange(
         &mut self,
         runtime: &Runtime,
-        request: &axio_core::Request<'_>,
+        body: &Bytes,
         stream: &mut Stream<'_>,
     ) -> Result<(), Outcome> {
-        let body = self.body(request).map_err(Outcome::Failed)?;
         let http = post(&self.endpoint, self.loopback)?
             .header("authorization", &format!("Bearer {}", self.key.0))
             .map_err(|_| Outcome::Failed(Failure::Key))?
-            .body(body);
+            .body(body.clone());
 
         let (bridge, mut response) = open(runtime, http, stream)?;
         let mut decoder = Decoder::new();
@@ -323,9 +394,18 @@ impl Responses {
             cache_key: self.cache_key.as_deref(),
             max_output_tokens: self.max_output_tokens,
             reasoning: self.reasoning,
+            effort: self.effort.map(effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// A level as the OpenAI APIs name it.
+fn effort(level: Level) -> &'static str {
+    match level {
+        Level::Off => "none",
+        other => other.name(),
     }
 }
 
@@ -420,9 +500,17 @@ fn open(
         return Err(bridge.fail(stream, Failure::Redirect { status }));
     }
     if !(200..300).contains(&status) {
-        let code = error_code(&mut response, &bridge);
-        let class = classify(status, code.as_deref());
-        return Err(bridge.fail(stream, Failure::Status { status, class }));
+        let hint = response
+            .header("retry-after")
+            .and_then(|value| retry::retry_after(value, SystemTime::now()));
+        let (code, kind) = error_code(&mut response, &bridge);
+        let class = classify(status, code.as_deref(), kind.as_deref());
+        return Err(
+            match bridge.fail(stream, Failure::Status { status, class }) {
+                Outcome::Failed(failure) => Outcome::Refused(failure, hint),
+                outcome => outcome,
+            },
+        );
     }
     let streamed = response.header("content-type").is_some_and(|kind| {
         kind.get(..17)
@@ -471,7 +559,7 @@ fn settle(outcome: Result<(), Outcome>, failure: &mut Option<Failure>) -> Result
     match outcome {
         Ok(()) => Ok(()),
         Err(Outcome::Stopped(stop)) => Err(stop),
-        Err(Outcome::Failed(failed)) => {
+        Err(Outcome::Failed(failed) | Outcome::Refused(failed, _)) => {
             *failure = Some(failed);
             Err(Stop::Provider)
         }
@@ -530,11 +618,21 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Refusal => Failure::Refusal,
         Wire::Incomplete => Failure::Incomplete,
         Wire::Failed => Failure::Failed,
+        Wire::Busy(busy) => Failure::Busy {
+            class: busy_class(busy),
+        },
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,
     };
     settled(stream, failure)
+}
+
+fn busy_class(busy: Busy) -> Class {
+    match busy {
+        Busy::RateLimit => Class::RateLimit,
+        Busy::Overloaded => Class::Overloaded,
+    }
 }
 
 /// A stop of the turn wins over the failure it caused.
@@ -553,7 +651,7 @@ fn loopback(host: &str) -> bool {
 
 /// The error's structured code or type, from the start of the body. The
 /// body itself is dropped here.
-fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
+fn error_code(response: &mut Response, bridge: &Bridge) -> (Option<String>, Option<String>) {
     #[derive(serde::Deserialize)]
     struct Body {
         error: Detail,
@@ -568,25 +666,50 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> Option<String> {
 
     let mut body = Vec::new();
     while body.len() < ERROR_LIMIT {
-        let wake = bridge.arm().ok()?;
+        let Ok(wake) = bridge.arm() else {
+            return (None, None);
+        };
         let chunk = response.chunk();
         drop(wake);
         let Ok(Some(chunk)) = chunk else { break };
         let room = ERROR_LIMIT - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
-    let error = serde_json::from_slice::<Body>(&body).ok()?.error;
+    let Ok(Body { error }) = serde_json::from_slice::<Body>(&body) else {
+        return (None, None);
+    };
     let code = error.code.as_ref().and_then(serde_json::Value::as_str);
-    code.map(str::to_owned).or(error.kind)
+    (code.map(str::to_owned), error.kind)
 }
 
-fn classify(status: u16, code: Option<&str>) -> Class {
-    match (status, code) {
+/// Error types that blame the request itself in the formats Axio speaks:
+/// the Messages types, the Responses `type`, and the types compatible
+/// servers send. A server error that names one would fail again.
+const BLAMED: [&str; 6] = [
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "not_found_error",
+    "request_too_large",
+    "not_supported_error",
+];
+
+/// The class of an error status, from the error's structured `code`, or
+/// its `type` when it has none. A server error whose code or type blames
+/// the request is an invalid request.
+fn classify(status: u16, code: Option<&str>, kind: Option<&str>) -> Class {
+    let named = code.or(kind);
+    let blamed = [code, kind]
+        .into_iter()
+        .flatten()
+        .any(|name| BLAMED.contains(&name));
+    match (status, named) {
         (401 | 403, _) => Class::Authentication,
         (429, Some("insufficient_quota")) | (_, Some("billing_error")) => Class::Quota,
         (429, _) => Class::RateLimit,
-        (400..=499, Some("context_length_exceeded")) => Class::ContextLength,
+        (400..=599, Some("context_length_exceeded")) => Class::ContextLength,
         (400..=499, _) => Class::Invalid,
+        (500..=599, _) if blamed => Class::Invalid,
         (503 | 529, _) => Class::Overloaded,
         (500..=599, _) => Class::Server,
         _ => Class::Other,

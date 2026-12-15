@@ -25,6 +25,9 @@ pub struct Options<'a> {
     /// replay reasoning without server-side storage. Only for models that
     /// reason.
     pub reasoning: bool,
+    /// Sent as `reasoning.effort`, such as `none`, `low` or `max`. One
+    /// lowercase word, and only one the model accepts.
+    pub effort: Option<&'a str>,
     /// Standing instructions, sent before the tools and input so every
     /// request of a session shares them as a prefix. Not blank.
     pub instructions: Option<&'a str>,
@@ -76,7 +79,7 @@ pub fn encode(
         stream: bool,
         max_output_tokens: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
-        reasoning: Option<Summaries>,
+        reasoning: Option<Reasoning<'a>>,
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
         include: &'a [&'a str],
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,8 +90,11 @@ pub fn encode(
     }
 
     #[derive(Serialize)]
-    struct Summaries {
-        summary: &'static str,
+    struct Reasoning<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effort: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<&'static str>,
     }
 
     let body = Body {
@@ -97,7 +103,10 @@ pub fn encode(
         store: false,
         stream: true,
         max_output_tokens: options.max_output_tokens,
-        reasoning: options.reasoning.then_some(Summaries { summary: "auto" }),
+        reasoning: (options.reasoning || options.effort.is_some()).then_some(Reasoning {
+            effort: options.effort,
+            summary: options.reasoning.then_some("auto"),
+        }),
         include: if options.reasoning {
             &["reasoning.encrypted_content"]
         } else {
@@ -124,6 +133,7 @@ fn check(options: &Options<'_>, tools: &[Function<'_>], input: &[Input<'_>]) -> 
         && model.bytes().all(|b| b.is_ascii_graphic())
         && options.cache_key.is_none_or(valid_id)
         && options.max_output_tokens >= 16
+        && options.effort.is_none_or(word)
         && options
             .instructions
             .is_none_or(|text| !text.trim().is_empty())
@@ -277,4 +287,9 @@ impl io::Write for Bounded {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Whether `text` is one lowercase word, as reasoning efforts are.
+pub(crate) fn word(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_lowercase())
 }

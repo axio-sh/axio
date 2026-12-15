@@ -158,6 +158,10 @@ pub(crate) struct Opened {
     pub(crate) writer: Result<Writer, String>,
     /// Usage and cost over every reply the session has recorded.
     pub(crate) spent: Totals,
+    /// The environment section its header recorded, which every request
+    /// of the session sends. `None` for a session recorded without one,
+    /// which goes on without it.
+    pub(crate) environment: Option<String>,
 }
 
 /// Opens a found session to continue it. Opening repairs a torn final
@@ -175,6 +179,7 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
                 branch,
                 writer: Ok(writer),
                 spent: log.spent(),
+                environment: log.header.environment,
             });
         }
         Err(Error::ReadOnly { format }) => format!(
@@ -194,6 +199,7 @@ pub(crate) fn open(store: &Store, id: &str) -> Result<Opened, String> {
         branch: log.branch(),
         writer: Err(read_only),
         spent: log.spent(),
+        environment: log.header.environment,
     })
 }
 

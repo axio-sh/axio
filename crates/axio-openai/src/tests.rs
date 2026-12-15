@@ -391,3 +391,30 @@ fn refuses_early_completion_and_malformed_content() {
         assert_eq!(play([bad.as_bytes()]).0, Err(Error::Protocol));
     }
 }
+
+#[test]
+fn a_rate_limit_before_any_item_is_busy() {
+    let error = json!({"type":"error", "code":"rate_limit_exceeded", "message":"Synthetic.",
+                       "param":null});
+    let failed = json!({"type":"response.failed", "response":{"id":"r", "status":"failed",
+                        "output":[], "error":{"code":"rate_limit_exceeded",
+                                              "message":"Synthetic."}}});
+    let created = events()[0].clone();
+    for stream in [vec![error.clone()], vec![created.clone(), failed.clone()]] {
+        assert_eq!(
+            play([wire(&stream).as_slice()]),
+            (Err(Error::Busy(Busy::RateLimit)), String::new())
+        );
+    }
+    // Another code is a failure, and so is any once an item has begun.
+    let mut server = error.clone();
+    server["code"] = json!("server_error");
+    assert_eq!(play([wire(&[server]).as_slice()]).0, Err(Error::Failed));
+    let mut begun = events();
+    begun.truncate(4);
+    begun.push(error);
+    assert_eq!(
+        play([wire(&begun).as_slice()]),
+        (Err(Error::Failed), "雪".into())
+    );
+}

@@ -1,0 +1,10 @@
+{
+  "replies": [
+    [
+      { "tool_call": { "id": "all", "name": "find_files", "arguments": { "pattern": "**" } } },
+      { "tool_call": { "id": "inside", "name": "find_files", "arguments": { "pattern": "**", "path": "secret" } } },
+      { "tool_call": { "id": "count", "name": "find_files", "arguments": { "pattern": "**/*.txt", "count_only": true } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

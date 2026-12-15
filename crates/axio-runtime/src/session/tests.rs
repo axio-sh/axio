@@ -166,6 +166,35 @@ fn records_of_every_kind_survive_a_reopen() {
 }
 
 #[test]
+fn the_header_keeps_the_environment_the_session_started_with() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let environment = "# Environment\n- Date: 2026-12-15\n- Git: \"main\"\n";
+    let mut writer = store
+        .create_with_environment(Some("with-env"), "/w", environment)
+        .unwrap();
+    assert_eq!(writer.id(), "with-env");
+    writer.prompt("hello").unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let log = store.read("with-env").unwrap();
+    assert_eq!(log.header.environment.as_deref(), Some(environment));
+    let (opened, _writer) = store.open("with-env").unwrap();
+    assert_eq!(opened.header.environment.as_deref(), Some(environment));
+    let generated = store.create_with_environment(None, "/w", "").unwrap();
+    assert!(!generated.id().is_empty());
+
+    // A header without one, as earlier versions write, reads as none, and
+    // a session created without one writes none.
+    let id = "earlier";
+    fs::write(log_path(&store, id), header(FORMAT, id)).unwrap();
+    assert_eq!(store.read(id).unwrap().header.environment, None);
+    let writer = store.create_named("plain", "/w").unwrap();
+    let text = fs::read_to_string(log_path(&store, writer.id())).unwrap();
+    assert!(!text.contains("environment"), "{text}");
+}
+
+#[test]
 fn every_line_is_json_with_a_checksum_a_reader_can_verify() {
     let scratch = Scratch::new();
     let store = scratch.store();
@@ -1332,4 +1361,62 @@ fn usage_records_from_a_newer_axio_still_count_and_malformed_ones_are_damage() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_change_of_reasoning_level_is_recorded_and_a_branch_keeps_its_latest() {
+    use super::Reasoning;
+    use crate::reasoning::Level;
+
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/work/project").unwrap();
+    let id = writer.id().to_owned();
+    let clamped = Reasoning {
+        requested: Some(Level::Max),
+        level: Some(Level::Xhigh),
+    };
+    assert_eq!(writer.reasoning(clamped).unwrap(), 1);
+    writer.prompt("one").unwrap();
+    writer.reasoning(Reasoning::default()).unwrap();
+    writer.prompt("two").unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.records[0].body, Body::Reasoning(clamped));
+    assert_eq!(log.records[2].body, Body::Reasoning(Reasoning::default()));
+    let bytes = fs::read_to_string(log_path(&store, &id)).unwrap();
+    let record: serde_json::Value = serde_json::from_str(bytes.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(record["kind"], "reasoning");
+    assert_eq!(
+        record["body"],
+        serde_json::json!({"requested": "max", "level": "xhigh"})
+    );
+    assert_eq!(log.branch().reasoning, Reasoning::default());
+    // A branch before the second prompt keeps the level of the first.
+    assert_eq!(log.branch_from(2).reasoning, clamped);
+    assert_eq!(log.branch_from(2).unknown, 0);
+
+    // A level this version does not know came from a newer Axio.
+    fs::create_dir_all(store.dir()).unwrap();
+    let mut bytes = header(FORMAT, "newer").into_bytes();
+    bytes.extend(
+        line(
+            1,
+            Some(0),
+            "reasoning",
+            r#"{"requested":"extreme","level":"extreme"}"#,
+        )
+        .bytes(),
+    );
+    fs::write(log_path(&store, "newer"), &bytes).unwrap();
+    let log = store.read("newer").unwrap();
+    assert_eq!(
+        log.records[0].body,
+        Body::Unknown {
+            kind: "reasoning".into()
+        }
+    );
+    assert_eq!(log.branch().reasoning, Reasoning::default());
 }

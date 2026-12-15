@@ -14,6 +14,7 @@ use axio_core::{
 };
 use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
+use axio_runtime::provider::Retry;
 use axio_runtime::session::{Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
@@ -97,6 +99,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--reasoning" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => return Err("--reasoning needs a level, such as high.".into()),
+                        },
+                    };
+                    // The value is not repeated, in case it was meant as the
+                    // prompt.
+                    let level = reasoning::parse(&value).ok_or_else(|| {
+                        format!(
+                            "Invalid --reasoning: a level is one of {}.",
+                            reasoning::choices()
+                        )
+                    })?;
+                    options.flags.push(Entry::reasoning(level, Layer::Flag));
+                    continue;
+                }
                 "--allow" => Some(Decision::Allow),
                 "--ask" => Some(Decision::Ask),
                 "--deny" => Some(Decision::Deny),
@@ -178,6 +200,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
+    if let Some(notice) = View::of(&provider).notice() {
+        stdio::diagnostic(&notice);
+    }
     let store = match Store::locate() {
         Ok(store) => store,
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -215,14 +240,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let (mut session, branch, spent) = match found {
+    let runtime = match Runtime::start(Config::default()) {
+        Ok(runtime) => runtime,
+        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
+    };
+    let shell = Shell::new(files.root(), provider::environment(&applied));
+    let (mut session, branch, spent, environment) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
                 branch,
                 spent,
+                environment,
                 ..
-            }) => (writer, branch, spent),
+            }) => (writer, branch, spent, environment),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -230,12 +261,22 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             Err(message) => return abandon(turn, 1, &message),
         },
         Found::New(id) => {
-            let created = match id {
-                Some(id) => store.create_named(&id, &workspace),
-                None => store.create(&workspace),
-            };
-            match created {
-                Ok(session) => (session, Default::default(), Totals::default()),
+            // Gathered once, as the session starts, and recorded with it.
+            let environment = context::environment(
+                files.root(),
+                trusted,
+                true,
+                &runtime,
+                &provider,
+                shell.interpreter(),
+            );
+            match store.create_with_environment(id.as_deref(), &workspace, &environment) {
+                Ok(session) => (
+                    session,
+                    Default::default(),
+                    Totals::default(),
+                    Some(environment),
+                ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -269,27 +310,26 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    let seq = match session.prompt(&prompt) {
+    let mut latest = branch.reasoning;
+    let recorded = reasoning::record(&provider, &mut session, &mut latest)
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
         Ok(seq) => seq,
         Err(error) => {
             return abandon(turn, 1, &format!("Could not record the session: {error}."));
         }
     };
-    let runtime = match Runtime::start(Config::default()) {
-        Ok(runtime) => runtime,
-        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
-    };
     let run = Run {
-        threshold: provider.threshold(&applied),
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
-        shell: Shell::new(files.root(), provider::environment(&applied)),
+        shell,
         files,
         runtime,
         provider: provider.session(session.id()),
         history: branch.history,
     };
-    let instructions = context::instructions(&found);
+    let instructions = context::instructions(&found, environment.as_deref());
     let output = Output {
         json: options.json,
         listed,
@@ -407,21 +447,31 @@ impl Run {
             history: self.history.entries(),
             text: prompt,
         };
+        let name = self.provider.name().to_owned();
         let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
             |request, stream| {
+                let step = request.step;
                 automatic.check(
                     request,
                     stream,
                     &mut self.provider,
                     &session,
                     &mut |progress| host.borrow_mut().compaction(progress),
+                    &mut |retry| {
+                        host.borrow_mut()
+                            .retrying(step, usage::COMPACTION, &name, retry);
+                    },
                 )?;
-                self.provider
-                    .step(&self.runtime, &automatic.request(request), stream)?;
+                self.provider.step(
+                    &self.runtime,
+                    &automatic.request(request),
+                    stream,
+                    &mut |retry| host.borrow_mut().retrying(step, usage::TURN, &name, retry),
+                )?;
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
                 if let Some(spent) = spent {
@@ -569,14 +619,23 @@ fn answer(
         if name == shell::NAME {
             shell.answer(runtime, batch, index, scope)?;
         } else {
-            let result = match files.call(&name, call.arguments) {
+            // A search stops early when the turn is interrupted.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = match files.call(&name, call.arguments, &cancel, rules) {
                 Some(Ok(done)) => {
-                    host.borrow_mut().session.seen(&call_id, &done.seen);
+                    if let Some(seen) = &done.seen {
+                        host.borrow_mut().session.seen(&call_id, seen);
+                    }
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
+            drop(registration);
             batch.report(index, result)?;
         }
     }
@@ -610,8 +669,11 @@ pub(crate) fn gate(
                 return Ok(rules.check(name, Action::Other));
             };
             let resolved = files.locate(path).map_err(|failure| failure.to_string())?;
-            let absolute = slashes(&resolved);
-            let relative = resolved.strip_prefix(files.root()).ok().map(slashes);
+            let absolute = files::rule_path(&resolved);
+            let relative = resolved
+                .strip_prefix(files.root())
+                .ok()
+                .map(files::rule_path);
             let target = Target {
                 absolute: &absolute,
                 relative: relative.as_deref(),
@@ -621,6 +683,26 @@ pub(crate) fn gate(
             } else {
                 rules.check(name, Action::Change(target))
             }
+        }
+        // A search reads names, or lines, below one folder or of one file,
+        // so rules judge it as a read of that path; no path searches the
+        // working directory.
+        files::FIND | files::SEARCH => {
+            let path = text("path").unwrap_or("");
+            let folder = match name {
+                files::FIND => files.folder(path),
+                _ => files.searched(path),
+            }
+            .map_err(|failure| failure.to_string())?;
+            let absolute = files::rule_path(&folder);
+            let relative = folder.strip_prefix(files.root()).ok().map(files::rule_path);
+            rules.check(
+                name,
+                Action::Read(Target {
+                    absolute: &absolute,
+                    relative: relative.as_deref(),
+                }),
+            )
         }
         _ => rules.check(name, Action::Other),
     };
@@ -661,16 +743,6 @@ fn inside(root: &Path, folder: &str) -> bool {
     !searched
         && std::fs::canonicalize(root.join(folder))
             .is_ok_and(|resolved| resolved.is_dir() && resolved.starts_with(root))
-}
-
-/// A path as rules see it: `/` between folders and no Windows verbatim
-/// prefix.
-fn slashes(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    match text.strip_prefix("//?/") {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    }
 }
 
 impl Host<'_> {
@@ -813,6 +885,15 @@ impl Host<'_> {
         shown
     }
 
+    /// Reports that the step's request is sent again after a wait.
+    fn retrying(&mut self, step: u32, purpose: &str, name: &str, retry: &Retry) {
+        if self.json {
+            let _ = self.replied();
+            let _ = self.out.line(&json::step_retrying(step, purpose, retry));
+        }
+        stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
+    }
+
     /// Reports a refusal to the user and returns what the model is told.
     fn refuse(&mut self, call_id: String, tool: String, verdict: Verdict) -> String {
         let reason = &verdict.reason;
@@ -893,6 +974,7 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
+            "reasoning": View::of(provider).json(),
             "usage": json::usage(self.turn.usage),
             "cost": json::cost(self.turn.cost()),
             "session_usage": json::usage(self.spent.usage),

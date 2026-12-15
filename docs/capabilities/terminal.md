@@ -706,7 +706,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Building the index starts no child process.
   3. `@path:10-40` sends exactly lines 10 to 40.
 - **Verification.** Unit test; hosted benchmark; PTY script.
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+- **Stage.** 08 · **Status.** Planned. Groundwork on main: the walker
+  that `find_files` uses (TOOL-011) lists workspace files with ignore
+  rules and without starting a process; the index, ranking and picker
+  are not built · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
 
 ## TUI-026 · Run your own shell command from the prompt
 
@@ -1031,9 +1034,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Need.** Users need to know whether Axio is working, waiting or stuck.
 - **Behaviour.** The live region shows the current state in words, such
   as `Waiting for the model · 3 s` or
-  `Retrying in 8 s (2nd try): rate limited`. Elapsed time updates at most
-  once a second and is the only motion. A running command shows its last
-  five lines.
+  `Rate limited by openai · retrying in 8 s (attempt 2 of 4)`. Elapsed
+  time updates at most once a second and is the only motion. A running
+  command shows its last five lines.
 - **Scope.** All waits and running tools.
 - **Depends on.** TUI-035, RUN-033
 - **Acceptance.**
