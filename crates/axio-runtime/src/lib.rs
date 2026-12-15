@@ -43,6 +43,7 @@ use tokio::task::JoinSet;
 
 pub mod background;
 mod cancel;
+pub mod credentials;
 pub mod environment;
 mod error;
 mod exchange;

@@ -65,6 +65,7 @@ dependencies = [
  "libc",
  "native-tls",
  "regex-lite",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
