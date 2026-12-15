@@ -969,3 +969,191 @@ fn notices_commit_wrapped_between_words_in_a_narrow_window() {
         ]
     );
 }
+
+/// Whether the emulator shows its cursor after `bytes`.
+fn cursor_shown(bytes: &[u8], size: Size) -> bool {
+    let rows = NonZeroU16::new(size.rows).unwrap();
+    let cols = NonZeroU16::new(size.cols).unwrap();
+    let mut parser = vt100::Parser::new(rows, cols, 0);
+    parser.process(bytes);
+    !parser.screen().hide_cursor()
+}
+
+#[test]
+fn the_cursor_shows_only_at_an_edit_point_and_after_leaving() {
+    let monochrome = Capabilities {
+        colours: Colours::None,
+        ..Capabilities::default()
+    };
+    for caps in [Capabilities::default(), monochrome] {
+        let mut transcript = Transcript::new();
+        let read = transcript.activity("Reading 6 files");
+        let mut inline = Inline::new(size(40, 10), caps);
+        let editor = [Span::new("› draft", Style::PLAIN)];
+        inline.set_footer(&[&editor]);
+
+        // Without an edit point the cursor is hidden from the first frame.
+        let mut out = draw(&mut inline, &mut transcript);
+        assert!(!cursor_shown(&out, inline.size()));
+        assert!(draw(&mut inline, &mut transcript).is_empty());
+
+        // An edit point shows it there.
+        inline.set_cursor(Some(Cursor { row: 0, column: 7 }));
+        out.extend(draw(&mut inline, &mut transcript));
+        assert_eq!(screen(&out, inline.size()).1, (1, 7));
+        assert!(cursor_shown(&out, inline.size()));
+        assert!(draw(&mut inline, &mut transcript).is_empty());
+
+        // A change elsewhere keeps it shown without asking again.
+        transcript.set_title(read, "Reading 7 files");
+        let frame = draw(&mut inline, &mut transcript);
+        assert_eq!(count(&frame, b"\x1b[?25"), 0, "{frame:?}");
+        out.extend(frame);
+        assert!(cursor_shown(&out, inline.size()));
+
+        // A resize redraws with the cursor still at the edit point.
+        inline.resize(size(30, 10));
+        out.extend(draw(&mut inline, &mut transcript));
+        assert_eq!(screen(&out, inline.size()).1, (1, 7));
+        assert!(cursor_shown(&out, inline.size()));
+
+        // Clearing the edit point hides it again.
+        inline.set_cursor(None);
+        out.extend(draw(&mut inline, &mut transcript));
+        assert!(!cursor_shown(&out, inline.size()));
+
+        // Leaving hands the terminal back with the cursor shown.
+        inline.leave();
+        assert!(inline.flush(&mut out).unwrap());
+        assert!(cursor_shown(&out, inline.size()));
+        out.extend(draw(&mut inline, &mut transcript));
+        assert!(!cursor_shown(&out, inline.size()), "hidden again on return");
+    }
+}
+
+#[test]
+fn a_cursor_in_a_folded_footer_row_is_hidden() {
+    let mut transcript = Transcript::new();
+    let mut inline = Inline::new(size(30, 4), Capabilities::default());
+    let rows: Vec<[Span; 1]> = ["a", "b", "c"]
+        .iter()
+        .map(|text| [Span::new(text, Style::PLAIN)])
+        .collect();
+    let rows: Vec<&[Span]> = rows.iter().map(|row| &row[..]).collect();
+    inline.set_footer(&rows);
+    inline.set_cursor(Some(Cursor { row: 0, column: 1 }));
+    let out = draw(&mut inline, &mut transcript);
+    assert!(!cursor_shown(&out, inline.size()));
+}
+
+#[test]
+fn plain_mode_never_hides_the_cursor() {
+    let caps = Capabilities {
+        plain: true,
+        ..Capabilities::default()
+    };
+    let mut transcript = Transcript::new();
+    transcript.prompt("Fix the build");
+    let mut inline = Inline::new(size(40, 10), caps);
+    let out = draw(&mut inline, &mut transcript);
+    assert_eq!(count(&out, b"\x1b"), 0);
+}
+
+const LONG: &str = "The renderer wraps assistant prose between words at a comfortable \
+measure, so a wide window never stretches a paragraph into lines too long to read, \
+while code and tables keep the full width for whatever they need to show at once.";
+
+/// The widths of the rows `source` commits at `cols`, and those the live
+/// region showed for its unfinished last paragraph.
+fn prose_rows(source: &str, cols: u16) -> Vec<String> {
+    let mut inline = Inline::new(size(cols, 40), Capabilities::default());
+    let out = stream_text(&mut inline, source, source.len());
+    assert_styles_closed(&out);
+    emulate(&out, inline.size())
+}
+
+#[test]
+fn assistant_prose_wraps_at_a_comfortable_measure_on_wide_windows() {
+    for cols in [40u16, 80, 120, 220] {
+        let measure = usize::from(cols).min(100);
+        let source = format!("{LONG}\n- {LONG}\n> {LONG}");
+        let lines = prose_rows(&source, cols);
+        assert!(lines.len() > 3, "{cols}: {lines:?}");
+        let widest = lines.iter().map(|line| width(line)).max().unwrap();
+        assert!(widest <= measure, "{cols}: {lines:?}");
+        assert!(widest > measure - 20, "{cols} fills the measure: {lines:?}");
+        // Wrapped between words: joining the paragraph's rows gives it back.
+        let first: Vec<&str> = lines
+            .iter()
+            .take_while(|line| !line.starts_with('•'))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(first.join(" "), LONG, "{cols}");
+        assert!(
+            lines.iter().any(|line| line.starts_with("  ")),
+            "list hangs"
+        );
+    }
+}
+
+#[test]
+fn live_prose_matches_what_commits_at_every_width() {
+    for cols in [40u16, 80, 120, 220] {
+        let mut transcript = Transcript::new();
+        let text = transcript.text();
+        transcript.append(text, LONG);
+        let mut inline = Inline::new(size(cols, 40), Capabilities::default());
+        let live = draw(&mut inline, &mut transcript);
+        let (shown, _) = screen(&live, inline.size());
+        transcript.finish(text, Outcome::Done);
+        let mut out = live;
+        while !transcript.is_empty() {
+            out.extend(draw(&mut inline, &mut transcript));
+        }
+        assert_eq!(emulate(&out, inline.size()), shown, "{cols}");
+    }
+}
+
+#[test]
+fn wide_windows_keep_code_and_tables_at_full_width() {
+    let code = format!("let path = \"{}\";", "segment/".repeat(16));
+    let source = format!(
+        "```\n{code}\n```\n\
+         | Path | What it holds |\n| --- | --- |\n| {} | {} |\n\
+         {LONG}",
+        "a".repeat(70),
+        "b".repeat(70),
+    );
+    let lines = prose_rows(&source, 220);
+    assert!(lines.contains(&code), "code stays one row: {lines:?}");
+    assert!(
+        lines.iter().any(|line| width(line) > 140),
+        "the table uses the window: {lines:?}"
+    );
+    assert!(lines.last().is_some_and(|line| width(line) <= 100));
+
+    // Narrower than the code, it stays one logical line to copy.
+    let mut inline = Inline::new(size(40, 40), Capabilities::default());
+    let out = stream_text(&mut inline, &format!("```\n{code}\n```\n"), 1000);
+    assert_eq!(count(&out, code.as_bytes()), 1);
+}
+
+#[test]
+fn prose_rewraps_at_the_measure_after_a_resize() {
+    let mut transcript = Transcript::new();
+    let text = transcript.text();
+    transcript.append(text, &format!("{LONG}\n"));
+    let mut inline = Inline::new(size(220, 40), Capabilities::default());
+    let mut out = draw(&mut inline, &mut transcript);
+    transcript.append(text, LONG);
+    inline.resize(size(60, 40));
+    out.extend(draw(&mut inline, &mut transcript));
+    inline.resize(size(220, 40));
+    transcript.finish(text, Outcome::Done);
+    while !transcript.is_empty() {
+        out.extend(draw(&mut inline, &mut transcript));
+    }
+    let lines = emulate(&out, inline.size());
+    let widest = lines.iter().map(|line| width(line)).max().unwrap();
+    assert!(widest <= 100 && widest > 80, "{lines:?}");
+}

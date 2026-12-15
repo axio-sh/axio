@@ -613,8 +613,9 @@ fn allowed(bytes: &[u8], caps: Capabilities) {
         let sequence = (params, bytes[end] as char);
         index = end + 1;
         let ok = match sequence {
-            // Autowrap and synchronized output, set and reset.
-            ("?7" | "?2026", 'h' | 'l') => true,
+            // Autowrap, cursor visibility and synchronized output, set
+            // and reset.
+            ("?7" | "?25" | "?2026", 'h' | 'l') => true,
             // Erase to the end of the line and below the cursor.
             ("", 'J' | 'K') => true,
             // Cursor up or down by one, or by a count.

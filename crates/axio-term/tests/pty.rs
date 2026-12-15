@@ -185,9 +185,10 @@ impl Model {
             .map(|&(_, on)| on)
     }
 
-    /// Bracketed paste and synchronized output off, autowrap on and no
-    /// keyboard flags: as before launch.
+    /// Bracketed paste and synchronized output off, autowrap on, the
+    /// cursor shown and no keyboard flags: as before launch.
     fn assert_restored(&self) {
+        assert_ne!(self.mode(25), Some(false), "cursor shown");
         assert_eq!(self.mode(2004), Some(false), "bracketed paste");
         assert_ne!(self.mode(2026), Some(true), "synchronized output");
         assert_ne!(self.mode(7), Some(false), "autowrap");

@@ -9,7 +9,7 @@
 //! rest through one at a time, so memory stays bounded.
 //!
 //! [`lay_out`] then fits an item to the window. Prose wraps between
-//! words, and list items and quotes keep their marks to the left of every
+//! words, at no more than [`MEASURE`] columns, and list items and quotes keep their marks to the left of every
 //! row. Tables shrink their widest columns and wrap cells within them.
 //! In scrollback a code line stays one logical line, so copying it keeps
 //! it whole. The text has already been made terminal-safe, and a link
@@ -29,6 +29,10 @@ const INLINE_LIMIT: usize = 16 * 1024;
 
 /// How deeply emphasis and links may nest.
 const DEPTH: usize = 8;
+
+/// The widest row of prose, marks included, so a wide window keeps lines
+/// short enough to read. Code, rules and tables still use the window.
+pub(crate) const MEASURE: usize = 100;
 
 /// Columns between two table cells: ` │ `.
 const GAP: usize = 3;
@@ -769,7 +773,9 @@ fn spans_of(pieces: &[Piece]) -> Vec<Span<'_>> {
 pub(crate) fn lay_out(item: &Item, fit: Fit, rows: &mut Vec<Row>, pool: &mut Pool) {
     match item {
         Item::Prose { lead, hang, text } => match fit {
-            Fit::Live(cols) | Fit::Scrollback(cols) => prefixed(lead, hang, text, cols, rows, pool),
+            Fit::Live(cols) | Fit::Scrollback(cols) => {
+                prefixed(lead, hang, text, cols.min(MEASURE), rows, pool);
+            }
             Fit::Plain => {
                 let mut spans = spans_of(lead);
                 spans.extend(spans_of(text));

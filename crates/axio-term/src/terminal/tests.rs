@@ -78,19 +78,24 @@ fn the_restore_sequence_resets_every_mode_axio_sets() {
     assert_eq!(
         modes(&enter),
         Modes {
-            set: vec![7, 2004],
+            set: vec![7, 25, 2004],
             keyboard: 1
         }
     );
-    // A frame cut short leaves autowrap off and synchronized output on.
-    let cut = [&enter[..], b"\x1b[?2026h\x1b[?7l\x1b[31mpartial\x1b[1"].concat();
+    // A frame cut short leaves autowrap off, synchronized output on and
+    // the cursor hidden.
+    let cut = [
+        &enter[..],
+        b"\x1b[?25l\x1b[?2026h\x1b[?7l\x1b[31mpartial\x1b[1",
+    ]
+    .concat();
     for (restore, pushed) in [(RESTORE, ENTER), (RESTORE_KEYBOARD, &enter)] {
         assert_eq!(restore[0], 0x18, "CAN ends an interrupted sequence");
         let stream = [pushed, &cut[enter.len()..], restore].concat();
         assert_eq!(
             modes(&stream),
             Modes {
-                set: vec![7],
+                set: vec![7, 25],
                 keyboard: 0
             }
         );
@@ -99,11 +104,12 @@ fn the_restore_sequence_resets_every_mode_axio_sets() {
         parser.process(&stream);
         let screen = parser.screen();
         assert!(!screen.bracketed_paste());
+        assert!(!screen.hide_cursor());
         assert_eq!(screen.fgcolor(), vt100::Color::Default);
     }
     // The enter sequence clears what a killed run left.
     let killed = [&cut[..], ENTER].concat();
-    assert_eq!(modes(&killed).set, [7, 2004]);
+    assert_eq!(modes(&killed).set, [7, 25, 2004]);
 }
 
 #[cfg(unix)]
