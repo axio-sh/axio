@@ -479,18 +479,11 @@ One job per OS per study. Retain ranges in the job's `COST` records.
 Differences across jobs are descriptive. Repeat matched builds before
 attributing small changes to a dependency.
 
-The branches are evidence only. Do not merge them. To reproduce, verify
-the remote ref first, then use one of these manual dispatches with
-included Actions capacity. The workflow rejects a mismatched SHA.
-The first reproduces the recorded failed cells. The second isolates the
-finalists and corrected DNS probe. Only run the latter for a review.
-
-```sh
-gh workflow run ci.yml -R axio-sh/axio --ref provider-costs \
-  -f study=measure -f cost_sha=df7f5a99e13bbc5fdbbf53717bfa1a39069859ef
-gh workflow run ci.yml -R axio-sh/axio --ref provider-focus \
-  -f study=measure -f cost_sha=e222867118f0a9315217cdb8cda54374f3049068
-```
+Both experiments are [archived studies](performance.md#recover-a-historical-benchmark).
+The original workflow took `study=measure` and the full study commit
+as `cost_sha`. The initial provider costs run includes the recorded
+failed cells. Use the provider follow-up for a review of the finalists
+and corrected DNS probe. The workflow rejects a mismatched SHA.
 
 ## Appendix · measured increments
 

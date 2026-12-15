@@ -445,10 +445,40 @@ unresolved. Thread and descriptor or handle counts matched at the two
 gates. The harness reaped children, removed its scratch directories and
 reported no failed samples. Raw timings stay out of the repository.
 
-Reproduce separately on the private study branch with
-`gh workflow run ci.yml -R axio-sh/axio --ref codec-evidence -f codec_sha=d6cd22934ae3d7e01d09e94c2f4e861946e8082a`.
-The workflow checks the harness SHA and its parent before measuring.
-The evidence branch is not part of the product PR.
+The archived codec study used the `codec_sha` input with commit
+`d6cd22934ae3d7e01d09e94c2f4e861946e8082a`. Its workflow checks the
+harness revision and parent before measuring.
+
+### Recover a historical benchmark
+
+The four study branches were retired. The maintainer keeps a private
+Git bundle with their full histories. The commit IDs below identify
+the original source. Current CI has its own performance checks.
+
+| Study | Archived ref | Commit |
+| --- | --- | --- |
+| Codec | `codec-evidence` | `d6cd22934ae3d7e01d09e94c2f4e861946e8082a` |
+| Provider costs | `provider-costs` | `df7f5a99e13bbc5fdbbf53717bfa1a39069859ef` |
+| Provider follow-up | `provider-focus` | `e222867118f0a9315217cdb8cda54374f3049068` |
+| Runtime diagnostics | `runtime-diagnostics` | `793d1d9331251c37c921ffeccf86f53b1d586476` |
+
+With access to the archive, set `BUNDLE` to the absolute path of
+`benchmarks.bundle` and run these commands in a fresh directory.
+Substitute the desired archived ref for `codec-evidence`.
+
+```sh
+git init
+git bundle verify "$BUNDLE"
+git fetch "$BUNDLE" refs/heads/codec-evidence
+git rev-parse FETCH_HEAD
+```
+
+Compare the full result with the table before inspecting the historical
+workflow with `git show FETCH_HEAD:.github/workflows/ci.yml`. For an
+approved hosted rerun, review the workflow and its dependencies first.
+Use a temporary ref at the verified commit and the original inputs in
+an approved repository. Remove that ref afterwards. Runner images and
+toolchains may have changed since the recorded runs.
 
 ## Reproduce on hosted runners
 

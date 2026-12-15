@@ -47,13 +47,8 @@ using Rust 1.98.1 (48a229cea), release builds and locked inputs. Both jobs
 queued for 2 s on attempt 1. Windows ran for 165 s, macOS for 22 s.
 Ordinary checks were skipped on this manual dispatch. No sample was rejected
 and the fixture temporary directories were empty. The experimental code
-stays off main. To reproduce on the repository's hosted runners,
-verify the branch still names this commit before dispatch.
-
-```sh
-gh workflow run ci.yml --repo axio-sh/axio --ref runtime-diagnostics \
-  -f diagnostic_sha=793d1d9331251c37c921ffeccf86f53b1d586476
-```
+stays off main. For the [archived runtime diagnostic](performance.md#recover-a-historical-benchmark),
+the historical workflow took the full commit above as `diagnostic_sha`.
 
 ### Windows · Measure the exit path before changing Core
 
