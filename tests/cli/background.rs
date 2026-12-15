@@ -14,14 +14,14 @@ fn talker(workspace: &Workspace) -> (&'static str, &'static str) {
     if cfg!(windows) {
         workspace.put(
             "work/talk.cmd",
-            "@echo off\r\necho ready\r\nset /p first=\r\necho got %first%\r\n\
-             set /p second=\r\necho then %second%\r\nexit /b 3\r\n",
+            "@echo off\r\necho ready\r\nset /p first=\r\nif errorlevel 1 exit /b 3\r\necho got %first%\r\n\
+             set /p second=\r\nif errorlevel 1 exit /b 3\r\necho then %second%\r\nexit /b 3\r\n",
         );
         ("talk.cmd", "shell:talk.cmd")
     } else {
         workspace.put(
             "work/talk.sh",
-            "echo ready\nread first\necho \"got $first\"\nread second\n\
+            "echo ready\nread first || exit 3\necho \"got $first\"\nread second || exit 3\n\
              echo \"then $second\"\nexit 3\n",
         );
         ("sh talk.sh", "shell:sh talk.sh")
