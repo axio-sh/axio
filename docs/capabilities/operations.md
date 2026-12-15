@@ -828,10 +828,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   9. The past-fixes task gives Axio each past fix's bug report in a
      project made from the fix's parent with `git archive`, with no Git
      history or later commit, the fix's test files added and its tests
-     built before Axio starts. Axio may edit files and run only the
-     fix's test command. A fix passes only when its regression tests
-     pass in the check's own run, the fix's test files are unchanged,
-     every other change is to Rust source outside the tests and nothing
+     built before Axio starts. The test files are every command test
+     the fix changed, so none at the parent contradicts the report.
+     Axio may edit and create files and run only the fix's test
+     command. A fix passes only when its regression tests pass in the
+     check's own run, the fix's test files are unchanged, every other
+     change or new file is Rust source outside the tests and nothing
      outside the project has changed. Otherwise it names each reason.
   10. Each past fix shows its own worst case in tokens before anything
       starts and stops at its own allowance. The check reads the
@@ -857,7 +859,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   stopped at their token allowances after more than 100 tool calls each
   without changing a file.
   `--verify-tasks` held for all four of its fixes on macOS on
-  16 December 2026.
+  16 December 2026, and again that day once each fix's changed command
+  tests were added to its test files.
   Statements 1 to 11 hold offline, against a fake `axio` that plays
   scripted events and against the built `axio` with loopback servers as
   its development endpoints. Statements 3 and 4 hold with automatic
@@ -921,7 +924,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_a_past_fix_is_found_and_fixed`,
   `test_regression_tests_that_still_fail_fail_the_run`,
   `test_changed_tests_fail_the_run`,
-  `test_a_change_outside_the_rust_source_fails_the_run` and
+  `test_a_change_outside_the_rust_source_fails_the_run`,
+  `test_a_fix_in_a_new_source_file_passes`,
+  `test_a_new_test_or_document_fails_the_run` and
   `test_a_past_fix_that_writes_outside_its_project_fails` ·
   **Docs.** [Live checks](../../CONTRIBUTING.md#live-checks),
   [design](../architecture.md#live-checks)

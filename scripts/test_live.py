@@ -1514,6 +1514,10 @@ def edit(call_id, path, old, new):
     return call(call_id, "edit_file", path=path, old_text=old, new_text=new)
 
 
+def write(call_id, path, content):
+    return call(call_id, "write_file", path=path, content=content)
+
+
 def tests(call_id):
     return call(call_id, "shell", command=live.TEST_COMMAND)
 
@@ -2017,11 +2021,13 @@ class PastFixes(StandIn):
                          {"compaction": {"thresholds": {GO_MODEL: live.CONTEXT_LIMIT}}})
         prompt = seen["argv"][-1]
         self.assertEqual(seen["argv"][:-1], ["ask", "--json", "--model", GO_MODEL, "--allow",
-                                             "edit_file", "--allow", f"shell:{DAYS_COMMAND}"])
+                                             "edit_file", "--allow", "write_file", "--allow",
+                                             f"shell:{DAYS_COMMAND}"])
         self.assertTrue(prompt.startswith(self.entry()["report"] + "\n\n"), prompt)
         self.assertIn(f"The only command you can run is `{DAYS_COMMAND}`, from this folder.",
                       prompt)
-        self.assertIn("Change only the Rust source: no test, document or build file.", prompt)
+        self.assertIn("Change only the Rust source: no test, document or build file. You can "
+                      "edit files and add a new Rust source file.", prompt)
         self.assertNotIn(self.fix[:7], prompt)
         # The model changed nothing, so its regression test still fails.
         runs = self.runs()
@@ -2303,6 +2309,25 @@ class PastFixesBuilt(StandIn):
         self.assertEqual(run["reason"], "failed: it changed files outside the source: "
                                         "Cargo.toml, README.txt")
         self.assertEqual(run["changed"], ["Cargo.toml", "README.txt", "src/lib.rs"])
+
+    def test_a_fix_in_a_new_source_file_passes(self):
+        span = "pub fn days(start: i64, end: i64) -> i64 {\n    end - start\n}\n"
+        code, out, err, bodies = self.task(fixing(
+            write("span", "src/span.rs", span),
+            edit("mod", "src/lib.rs", "/// The day `days`", "mod span;\n\n/// The day `days`"),
+            fix="span::days(start, end)"))
+        self.assertEqual(code, 0, out + err)
+        run, _ = self.runs()
+        self.assertEqual((run["outcome"], run["tests"], run["changed"]),
+                         ("passed", {SAME_DAY: "ok"}, ["src/lib.rs", "src/span.rs"]))
+        self.assertTrue(output(bodies[3], "span").startswith("Created src/span.rs"))
+
+    def test_a_new_test_or_document_fails_the_run(self):
+        run = self.failed(write("test", "tests/extra.rs", "#[test]\nfn extra() {}\n"),
+                          write("notes", "NOTES.md", "Fixed the same day.\n"))
+        self.assertEqual(run["reason"], "failed: it changed a test: tests/extra.rs; it changed "
+                                        "a file outside the source: NOTES.md")
+        self.assertEqual(run["changed"], ["NOTES.md", "src/lib.rs", "tests/extra.rs"])
 
     def test_a_past_fix_that_writes_outside_its_project_fails(self):
         # The fixed code writes beside the project whenever the tests call it.
