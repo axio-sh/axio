@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/ask/answer.json"
 PLATFORMS = ("linux", "darwin")
 ROWS, COLS = 30, 80
-# Starting targets from docs/performance.md, in milliseconds. They guide
+# Starting targets from the performance guide, in milliseconds. They guide
 # work; they are not gates.
 TARGETS = dict(first_frame=20, echo=8)
 QUIET = 0.1
