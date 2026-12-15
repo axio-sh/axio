@@ -234,3 +234,49 @@ fn a_spaced_unicode_path_is_quoted_and_a_large_paste_survives_completion() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn the_picker_follows_files_that_tools_commands_and_undo_create_or_delete() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions": {"allow": ["write_file", "shell"]}}"#,
+    );
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    workspace.put("work/old.txt", "old-body\n");
+    workspace.put(
+        "change.json",
+        &json!({"replies": [
+            [
+                {"tool_call": {"id": "w1", "name": "write_file", "arguments": {
+                    "path": "fresh.txt", "content": "fresh-body\n"
+                }}},
+                {"tool_call": {"id": "s1", "name": "shell", "arguments": {
+                    "command": "rm old.txt"
+                }}}
+            ],
+            [{"text": "Changed.\n"}]
+        ]})
+        .to_string(),
+    );
+    let script = workspace.0.join("change.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"@old.txt", "Enter sends this file");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"Change the files\r", "Changed.");
+    session.idle();
+    assert!(!workspace.work().join("old.txt").exists());
+    // The index was built before the turn. A file the tool wrote is listed
+    // once the turn ends, and one the command removed is not.
+    session.type_until(b"@fresh.txt", "Enter sends this file");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"@old.txt", "No matching files");
+    session.type_until(b"\x03", "Ask Axio");
+    // Undo removes the file the tool created, and the picker follows.
+    session.type_until(b"/undo\r", "Restored");
+    assert!(!workspace.work().join("fresh.txt").exists());
+    session.type_until(b"@fresh.txt", "No matching files");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
