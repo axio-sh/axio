@@ -15,6 +15,7 @@ use axio_core::{Stop, Stream};
 use axio_openai::chat::{Decoder, Options, encode};
 
 use super::{Failure, Key, Outcome, decoded, functions, open, post, settle, transcript};
+use crate::reasoning::Level;
 use crate::{Request, Runtime};
 
 pub use axio_openai::Usage;
@@ -59,6 +60,7 @@ pub struct Chat {
     local: bool,
     key: Option<Key>,
     model: String,
+    effort: Option<Level>,
     usage: Vec<Option<Usage>>,
     failure: Option<Failure>,
 }
@@ -83,6 +85,7 @@ impl Chat {
             local,
             key,
             model,
+            effort: None,
             usage: Vec::new(),
             failure: None,
         })
@@ -91,6 +94,12 @@ impl Chat {
     /// The URL requests go to.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The reasoning level of later requests, sent as `reasoning_effort`,
+    /// or `None` to send none. Only a level the endpoint accepts.
+    pub fn set_effort(&mut self, level: Option<Level>) {
+        self.effort = level;
     }
 
     /// Usage reported by each reply of the latest turn, in order. `None`
@@ -130,6 +139,7 @@ impl Chat {
         let options = Options {
             model: &self.model,
             max_tokens: None,
+            reasoning_effort: self.effort.map(super::effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
         let body = encode(&options, &functions(request), &transcript(request, None))

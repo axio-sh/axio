@@ -283,6 +283,11 @@ fn a_folder_argument_must_be_a_folder_inside_the_root() {
     assert_eq!(message, "notes.txt is a file, not a folder");
     assert_eq!(class(""), None);
     assert_eq!(class("."), None);
+    // Windows resolves `..` in the text before it looks for `sub`, so the
+    // folder is the root. Elsewhere `sub` must exist for `..` to leave it.
+    #[cfg(windows)]
+    assert_eq!(class("./sub/.."), None);
+    #[cfg(not(windows))]
     assert_eq!(
         class("./sub/.."),
         Some((Class::Missing, "./sub/.. does not exist".into()))

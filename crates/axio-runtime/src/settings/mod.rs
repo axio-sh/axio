@@ -33,6 +33,7 @@ use sha2::{Digest as _, Sha256};
 use crate::instructions::Limits;
 use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
+use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
 use crate::{files, shell};
 
@@ -69,8 +70,10 @@ const CLOSE: usize = 3;
 const MODELS_LIMIT: usize = 64;
 /// The longest name of a key's environment variable.
 const VARIABLE_LIMIT: usize = 128;
+/// The largest compaction threshold, in tokens.
+const THRESHOLD_LIMIT: u64 = 100_000_000;
 /// The fields of an endpoint.
-const FIELDS: [&str; 4] = ["base_url", "models", "key_variable", "local"];
+const FIELDS: [&str; 5] = ["base_url", "models", "key_variable", "local", "reasoning"];
 /// The tools a rule may name.
 pub const TOOLS: [&str; 6] = [
     files::READ,
@@ -95,9 +98,11 @@ pub enum Layer {
 #[derive(Clone, Copy)]
 enum Kind {
     Model,
+    Level,
     Rules(Decision),
     Bytes,
     Endpoints,
+    Thresholds,
 }
 
 struct Key {
@@ -110,19 +115,30 @@ struct Key {
 }
 
 const MODEL: &str = "model";
+const REASONING: &str = "reasoning";
 const ENDPOINTS: &str = "endpoints";
 const FILE_BYTES: &str = "instructions.max_file_bytes";
 const TOTAL_BYTES: &str = "instructions.max_total_bytes";
+const THRESHOLDS: &str = "compaction.thresholds";
 
 /// Every setting there is. Approval rules that allow are the user's
 /// alone; those that ask or deny only narrow what Axio may do. Instruction
 /// limits are the user's too, since they also cut the personal
 /// instruction file and set what every request costs. Endpoints say where
-/// requests and keys go, so they are the user's alone.
-const SCHEMA: [Key; 7] = [
+/// requests and keys go, so they are the user's alone. So are compaction
+/// thresholds: a low one would compact before every request, which costs
+/// a summary request each time and loses detail. A project may choose the
+/// reasoning level, as it may choose the model: neither widens what Axio
+/// may do or where a request goes.
+const SCHEMA: [Key; 9] = [
     Key {
         name: MODEL,
         kind: Kind::Model,
+        shared: true,
+    },
+    Key {
+        name: REASONING,
+        kind: Kind::Level,
         shared: true,
     },
     Key {
@@ -153,6 +169,11 @@ const SCHEMA: [Key; 7] = [
     Key {
         name: TOTAL_BYTES,
         kind: Kind::Bytes,
+        shared: false,
+    },
+    Key {
+        name: THRESHOLDS,
+        kind: Kind::Thresholds,
         shared: false,
     },
 ];
@@ -211,6 +232,17 @@ impl Entry {
         Entry {
             key: MODEL,
             value: id.into(),
+            layer,
+            file: None,
+        }
+    }
+
+    /// A reasoning level chosen outside a file, or `None` to leave it to
+    /// the model whatever a lower layer chose.
+    pub fn reasoning(level: Option<Level>, layer: Layer) -> Entry {
+        Entry {
+            key: REASONING,
+            value: level.map_or(Value::Null, |level| level.name().into()),
             layer,
             file: None,
         }
@@ -343,6 +375,11 @@ impl File {
                 "{name} in {place}: a model id is 1 to {MODEL_LIMIT} visible ASCII characters, \
                  after an optional anthropic: or openai: prefix"
             )),
+            Kind::Level if value.as_str().and_then(Level::parse).is_some() => keep(value),
+            Kind::Level => problem(format!(
+                "{name} in {place}: it is one of {}",
+                reasoning::listed(&Level::ALL)
+            )),
             Kind::Bytes
                 if value
                     .as_u64()
@@ -372,6 +409,69 @@ impl File {
                 }
             }
             Kind::Endpoints => self.endpoints(value, &place, lines, problems),
+            Kind::Thresholds => self.thresholds(value, &place, lines, problems),
+        }
+    }
+
+    /// Checks the user's compaction thresholds: an object of model ids,
+    /// each with the context use in tokens at which that model compacts.
+    /// One with a mistake is left out with a problem naming its line.
+    fn thresholds(
+        &mut self,
+        value: Value,
+        place: &str,
+        lines: &HashMap<String, usize>,
+        problems: &mut Vec<(usize, String)>,
+    ) {
+        let Value::Object(thresholds) = value else {
+            let line = lines.get(THRESHOLDS).copied().unwrap_or(0);
+            problems.push((
+                line,
+                format!(
+                    "Ignored {THRESHOLDS} in {place}: it is an object of model ids and token \
+                     counts, such as {{\"anthropic:example-model\": 150000}}."
+                ),
+            ));
+            return;
+        };
+        for (model, tokens) in thresholds {
+            let line = lines
+                .get(&format!("{THRESHOLDS}.{model}"))
+                .copied()
+                .unwrap_or(0);
+            let place = match line {
+                0 => self.name.clone(),
+                line => format!("{}, line {line}", self.name),
+            };
+            let shown = shown(&model);
+            if !valid_model(&model) {
+                problems.push((
+                    line,
+                    format!(
+                        "Ignored the threshold for {shown} in {place}: a model id is 1 to \
+                         {MODEL_LIMIT} visible ASCII characters, as the model setting takes it."
+                    ),
+                ));
+                continue;
+            }
+            match tokens
+                .as_u64()
+                .filter(|n| (1..=THRESHOLD_LIMIT).contains(n))
+            {
+                Some(tokens) => self.entries.push(Entry {
+                    key: THRESHOLDS,
+                    value: json!({ "model": model, "tokens": tokens }),
+                    layer: self.layer,
+                    file: Some(self.name.clone()),
+                }),
+                None => problems.push((
+                    line,
+                    format!(
+                        "Ignored the threshold for {shown} in {place}: it is a whole number of \
+                         tokens from 1 to 100,000,000."
+                    ),
+                )),
+            }
         }
     }
 
@@ -438,7 +538,8 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
     };
     if let Some(field) = spec.keys().find(|field| !FIELDS.contains(&field.as_str())) {
         return Err(format!(
-            "there is no field {}; an endpoint has base_url, models, key_variable and local",
+            "there is no field {}; an endpoint has base_url, models, key_variable, local and \
+             reasoning",
             shown(field)
         ));
     }
@@ -502,13 +603,33 @@ fn endpoint(name: &str, spec: &Value, elsewhere: &[(&str, &str)]) -> Result<Valu
             ));
         }
     }
+    let levels = match spec.get("reasoning") {
+        None => None,
+        Some(levels) => Some(endpoint_levels(levels).ok_or(format!(
+            "reasoning is a list of the levels the endpoint accepts, from {}",
+            reasoning::listed(&Level::ALL)
+        ))?),
+    };
     Ok(json!({
         "name": name,
         "base_url": base,
         "models": models,
         "key_variable": variable,
         "local": local,
+        "reasoning": levels,
     }))
+}
+
+/// The level names of a list, in increasing order and each once.
+fn endpoint_levels(value: &Value) -> Option<Vec<&'static str>> {
+    let mut levels = value
+        .as_array()?
+        .iter()
+        .map(|name| Level::parse(name.as_str()?))
+        .collect::<Option<Vec<Level>>>()?;
+    levels.sort_unstable();
+    levels.dedup();
+    Some(levels.into_iter().map(Level::name).collect())
 }
 
 /// Whether `name` can name an environment variable: a letter or `_`, then
@@ -577,7 +698,7 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The line of each key of an object nested at most two deep, by its
+/// The line of each key of an object nested at most three deep, by its
 /// dotted name. The text has already parsed as JSON.
 fn lines(text: &str) -> Vec<(String, usize)> {
     // Each open container: whether it is an object, its latest key and
@@ -612,7 +733,7 @@ fn lines(text: &str) -> Vec<(String, usize)> {
                     continue;
                 };
                 top.1 = Some(text);
-                if stack.len() <= 2 && stack.iter().all(|frame| frame.0) {
+                if stack.len() <= 3 && stack.iter().all(|frame| frame.0) {
                     let names: Vec<&str> = stack
                         .iter()
                         .filter_map(|frame| frame.1.as_deref())
@@ -832,6 +953,9 @@ pub struct Endpoint {
     /// A model server on this machine, which may use plain HTTP and is
     /// reached only on loopback addresses.
     pub local: bool,
+    /// The reasoning levels its models accept, in increasing order, or
+    /// `None` when the user's settings do not say.
+    pub reasoning: Option<Vec<Level>>,
     /// The file it came from, named as people read it.
     pub file: Option<String>,
 }
@@ -854,6 +978,16 @@ impl Endpoint {
                 _ => Some(text("key_variable")?),
             },
             local: value.get("local")?.as_bool()?,
+            reasoning: match value.get("reasoning") {
+                None | Some(Value::Null) => None,
+                Some(levels) => Some(
+                    levels
+                        .as_array()?
+                        .iter()
+                        .map(|name| Level::parse(name.as_str()?))
+                        .collect::<Option<_>>()?,
+                ),
+            },
             file: entry.file.clone(),
         })
     }
@@ -906,6 +1040,12 @@ impl Settings {
         self.get(MODEL)
     }
 
+    /// The reasoning level the highest layer chose, or `None` for the
+    /// model's own.
+    pub fn reasoning(&self) -> Option<Level> {
+        Level::parse(self.get(REASONING)?.value.as_str()?)
+    }
+
     /// The endpoint the user's settings define under `name`, or the file
     /// that defined it with a mistake. Only the user's layer defines
     /// endpoints.
@@ -945,6 +1085,22 @@ impl Settings {
             .filter_map(|entry| match schema(entry.key)?.kind {
                 Kind::Rules(decision) => Rule::parse(decision, entry.value.as_str()?).ok(),
                 _ => None,
+            })
+            .collect()
+    }
+
+    /// Each model's compaction threshold the settings set, as the model's
+    /// id and a number of tokens, lowest layer first, so a later one for
+    /// the same model wins.
+    pub fn thresholds(&self) -> Vec<(&str, u64)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.key == THRESHOLDS)
+            .filter_map(|entry| {
+                Some((
+                    entry.value["model"].as_str()?,
+                    entry.value["tokens"].as_u64()?,
+                ))
             })
             .collect()
     }

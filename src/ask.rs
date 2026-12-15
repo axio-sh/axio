@@ -2,13 +2,16 @@
 //! the approval rules allow run; calls that need approval are refused,
 //! because no one can answer, and reported to the model and the user.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+use std::path::Path;
 use std::time::Duration;
 
-use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
-use axio_core::{Batch, Event, History, Item, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn};
+use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
+use axio_core::{
+    Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
+};
 use axio_runtime::files::{self, Files};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Store, Writer};
@@ -16,9 +19,12 @@ use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Config, Runtime};
+use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
+use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
@@ -92,6 +98,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--reasoning" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => return Err("--reasoning needs a level, such as high.".into()),
+                        },
+                    };
+                    // The value is not repeated, in case it was meant as the
+                    // prompt.
+                    let level = reasoning::parse(&value).ok_or_else(|| {
+                        format!(
+                            "Invalid --reasoning: a level is one of {}.",
+                            reasoning::choices()
+                        )
+                    })?;
+                    options.flags.push(Entry::reasoning(level, Layer::Flag));
+                    continue;
+                }
                 "--allow" => Some(Decision::Allow),
                 "--ask" => Some(Decision::Ask),
                 "--deny" => Some(Decision::Deny),
@@ -173,6 +199,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
+    if let Some(notice) = View::of(&provider).notice() {
+        stdio::diagnostic(&notice);
+    }
     let store = match Store::locate() {
         Ok(store) => store,
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -264,14 +293,22 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    if let Err(error) = session.prompt(&prompt) {
-        return abandon(turn, 1, &format!("Could not record the session: {error}."));
-    }
+    let mut latest = branch.reasoning;
+    let recorded = reasoning::record(&provider, &mut session, &mut latest)
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
+        Ok(seq) => seq,
+        Err(error) => {
+            return abandon(turn, 1, &format!("Could not record the session: {error}."));
+        }
+    };
     let runtime = match Runtime::start(Config::default()) {
         Ok(runtime) => runtime,
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let run = Run {
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
+        seq,
         rules: Rules::new(applied.rules()),
         shell: Shell::new(files.root(), provider::environment(&applied)),
         files,
@@ -297,6 +334,10 @@ struct Run {
     /// The conversation a continued session holds, with its compactions
     /// applied.
     history: History,
+    /// The context use over which the turn compacts first, if any.
+    threshold: Option<u64>,
+    /// The sequence number of the prompt's record.
+    seq: u64,
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
@@ -363,6 +404,8 @@ impl Run {
                 held: Vec::new(),
                 broken: false,
                 last: None,
+                terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
+                safe: String::new(),
             },
             session,
             session_error: None,
@@ -376,18 +419,39 @@ impl Run {
         });
         let tools = [Files::tools(), vec![self.shell.tool()]].concat();
         let scope = Cancel::new();
+        // A run has no count from a provider yet, so its first request is
+        // estimated whole.
+        let measure = Measure::estimated(instructions, &tools, self.history.entries(), prompt, 0);
+        let mut automatic = Automatic::new(
+            self.threshold,
+            &self.history,
+            &self.runtime,
+            measure,
+            self.seq,
+        );
         let prompt = Prompt {
             instructions,
             history: self.history.entries(),
             text: prompt,
         };
+        let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
             &tools,
             STEP_LIMIT,
             |request, stream| {
-                self.provider.step(&self.runtime, request, stream)?;
-                if let Some(spent) = self.provider.spent(usage::TURN) {
+                automatic.check(
+                    request,
+                    stream,
+                    &mut self.provider,
+                    &session,
+                    &mut |progress| host.borrow_mut().compaction(progress),
+                )?;
+                self.provider
+                    .step(&self.runtime, &automatic.request(request), stream)?;
+                let spent = self.provider.spent(usage::TURN);
+                automatic.replied(request.items, spent.as_ref());
+                if let Some(spent) = spent {
                     host.borrow_mut().spent(request.step, &spent);
                 }
                 Ok(())
@@ -452,8 +516,7 @@ impl Run {
                 &self.provider,
             );
             let mut bytes = std::mem::take(&mut host.out.held);
-            bytes.extend_from_slice(result.to_string().as_bytes());
-            bytes.push(b'\n');
+            bytes.extend_from_slice(&json::line(&result));
             match stdio::finish(&bytes, FINISH_LIMIT) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
@@ -568,12 +631,13 @@ pub(crate) fn gate(
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
     let verdict = match name {
         shell::NAME => match text("command") {
-            Some(line) => rules.check(
+            Some(line) => rules.check_with(
                 name,
                 Action::Command {
                     line,
                     syntax: SYNTAX,
                 },
+                &|folder| inside(files.root(), folder),
             ),
             None => rules.check(name, Action::Other),
         },
@@ -622,6 +686,42 @@ pub(crate) fn gate(
     Ok(verdict)
 }
 
+/// The exact rules that would let a shell call run without asking, as
+/// [`Rules::exact_rules`] finds them, or `None` for any other call.
+pub(crate) fn exact_rules(
+    rules: &Rules,
+    files: &Files,
+    name: &str,
+    arguments: &str,
+) -> Option<Vec<Rule>> {
+    if name != shell::NAME {
+        return None;
+    }
+    let arguments: Value = serde_json::from_str(arguments).ok()?;
+    let line = arguments.get("command")?.as_str()?;
+    let action = Action::Command {
+        line,
+        syntax: SYNTAX,
+    };
+    rules.exact_rules(name, action, &|folder| inside(files.root(), folder))
+}
+
+/// Whether a `cd` to `folder` at the start of a command line stays inside
+/// `root`, the canonical workspace where every command starts: the folder
+/// exists and, through any links, is `root` or inside it. A relative
+/// folder that the shell would look for in `CDPATH` first, which commands
+/// inherit, does not count. The answer can go stale if the file system
+/// changes before the command runs.
+fn inside(root: &Path, folder: &str) -> bool {
+    let searched = !Path::new(folder).is_absolute()
+        && folder != "."
+        && !folder.starts_with("./")
+        && std::env::var_os("CDPATH").is_some_and(|path| !path.is_empty());
+    !searched
+        && std::fs::canonicalize(root.join(folder))
+            .is_ok_and(|resolved| resolved.is_dir() && resolved.starts_with(root))
+}
+
 impl Host<'_> {
     /// Records one reply's usage and cost, and holds its `step.usage`
     /// event until the reply's items are written.
@@ -631,6 +731,50 @@ impl Host<'_> {
         self.spent.add(spent);
         if self.json {
             self.replies.push(json::step_usage(step, spent));
+        }
+    }
+
+    /// Reports an automatic compaction: as events, or as lines on stderr.
+    /// Its summary request counts toward the turn and the session.
+    fn compaction(&mut self, progress: Progress<'_>) {
+        let report = match progress {
+            Progress::Started {
+                step,
+                tokens,
+                threshold,
+            } => {
+                if self.json {
+                    let _ = self.replied();
+                    let _ = self.out.line(&json!({
+                        "type": "compaction.started",
+                        "step": step,
+                        "automatic": true,
+                        "tokens": tokens,
+                        "threshold": threshold,
+                    }));
+                }
+                return;
+            }
+            Progress::Ended(report) => report,
+        };
+        if let Some(used) = &report.used {
+            self.turn.add(used);
+            self.spent.add(used);
+            if self.json {
+                let _ = self.out.line(&json::step_usage(report.step, used));
+            }
+        }
+        if let Some(problem) = &report.unrecorded {
+            self.session_error.get_or_insert_with(|| problem.clone());
+        }
+        if self.json {
+            let _ = self.out.line(&json::compaction(report));
+            return;
+        }
+        let (title, body, _) = report.row();
+        stdio::diagnostic(&title);
+        if !body.is_empty() {
+            stdio::diagnostic(&body);
         }
     }
 
@@ -703,7 +847,11 @@ impl Host<'_> {
                     kind: axio_core::Kind::Message,
                     delta,
                     ..
-                } => self.out.write(delta.as_bytes()),
+                } => self.out.text(delta),
+                Event::ItemCompleted {
+                    item: Item::Message { .. },
+                    ..
+                } => self.out.end_text(),
                 _ => Ok(()),
             }
         };
@@ -794,6 +942,7 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
+            "reasoning": View::of(provider).json(),
             "usage": json::usage(self.turn.usage),
             "cost": json::cost(self.turn.cost()),
             "session_usage": json::usage(self.spent.usage),
@@ -811,13 +960,46 @@ struct Out<'t> {
     held: Vec<u8>,
     broken: bool,
     last: Option<u8>,
+    /// Set when the answer goes to a terminal, which must not receive the
+    /// model's escape sequences and controls. Redirected output keeps the
+    /// model's bytes, so `axio ask … > answer.md` saves what it wrote.
+    terminal: Option<Sanitizer>,
+    /// The safe form of the latest delta, kept for the next.
+    safe: String,
 }
 
 impl Out<'_> {
     fn line(&mut self, value: &Value) -> io::Result<()> {
-        let mut bytes = value.to_string().into_bytes();
-        bytes.push(b'\n');
-        self.write(&bytes)
+        self.write(&json::line(value))
+    }
+
+    /// Writes answer text, made safe first for a terminal even when a
+    /// sequence is split across deltas.
+    fn text(&mut self, delta: &str) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return self.write(delta.as_bytes());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        sanitizer.push(delta, &mut safe);
+        self.write_safe(safe)
+    }
+
+    /// Ends a message's text. On a terminal, a sequence it left open goes
+    /// no further and the next message starts afresh.
+    fn end_text(&mut self) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return Ok(());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        std::mem::take(sanitizer).finish(&mut safe);
+        self.write_safe(safe)
+    }
+
+    fn write_safe(&mut self, mut safe: String) -> io::Result<()> {
+        let written = self.write(safe.as_bytes());
+        safe.clear();
+        self.safe = safe;
+        written
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {

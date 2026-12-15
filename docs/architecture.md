@@ -78,13 +78,15 @@ without I/O. It has no endpoint, HTTP client or credential source; the
 and call identifiers are nonempty, at most 256 visible ASCII bytes.
 
 **Requests.** `encode` takes the model, an optional prompt cache key,
-an output token limit and whether to ask for reasoning, the tool
-declarations and the transcript: user text, assistant messages,
-reasoning to replay, function calls and their outputs. Streaming is on
-and storage is off. Tools are function definitions with their JSON
-parameters and strict mode off, because Core checks arguments itself.
-Asking for reasoning adds reasoning summaries and the encrypted
-reasoning content that later requests send back. Settings and tools
+an output token limit, whether to ask for reasoning, an optional
+reasoning effort, the tool declarations and the transcript: user text,
+assistant messages, reasoning to replay, function calls and their
+outputs. Streaming is on and storage is off. Tools are function
+definitions with their JSON parameters and strict mode off, because
+Core checks arguments itself. Asking for reasoning adds reasoning
+summaries and the encrypted reasoning content that later requests send
+back. An effort, one lowercase word, goes in `reasoning.effort`
+([reasoning levels](#reasoning-levels)). Settings and tools
 come before the input, so each request of a turn begins with the bytes
 of the one before, up to its last input item. Invalid names, ids or
 settings are refused before encoding, and the body is capped at 16 MiB
@@ -159,7 +161,8 @@ framer. Message and call identifiers are nonempty, at most 256 visible
 ASCII bytes, and tool names follow the API's rule.
 
 **Requests.** `encode` takes the model, an optional system prompt, an
-output token limit, the tool declarations and the transcript: user
+output token limit, optional thinking settings, the tool declarations
+and the transcript: user
 text, assistant text, thinking to replay, tool calls and their results.
 Consecutive user items form one user message and consecutive assistant
 items one assistant message, so each reply's thinking, text and calls
@@ -176,8 +179,11 @@ each request of a turn begins with the bytes of the one before, up to
 its last message. Two cache markers keep that prefix cached: an explicit
 one on the system prompt, or on the last tool without one, which no
 later message moves, and the top-level automatic marker, which follows
-the end of the conversation. Thinking is not requested; a model that
-thinks by default streams its thinking blocks, which are replayed. The
+the end of the conversation. Thinking settings follow the output
+limit: `thinking` disabled; adaptive, with `output_config.effort`, one
+lowercase word; or enabled with `budget_tokens`, from 1,024 to fewer
+than `max_tokens`. Without them the model's own default applies, and a
+model that thinks streams its thinking blocks, which are replayed. The
 body is capped at 16 MiB as it is written.
 
 **Decoding.** A `Decoder` takes the body one chunk at a time inside a
@@ -233,7 +239,9 @@ compatible servers share, without I/O, endpoint or credentials. It uses
 the package's SSE framer, limits, identifier rules and usage type.
 
 **Requests.** `encode` takes the model, an optional output token limit,
-the standing instructions, the tool declarations and the transcript.
+an optional `reasoning_effort`, one lowercase word that follows the
+limit, the standing instructions, the tool declarations and the
+transcript.
 The instructions become a system message, followed by user messages,
 assistant messages and tool results with their call ids. Each reply's
 text and calls form one assistant message, whose content is `null` when
@@ -385,8 +393,9 @@ cancellation and failure handling.
   left out of the transcript, as the API refuses it. The request's
   standing instructions become the system prompt, which carries the
   cache marker that ends the stable prefix; without instructions the
-  last tool carries it. The output limit defaults to 32,768 tokens. The
-  Messages API has no prompt cache key; the codec's markers do that
+  last tool carries it. The output limit defaults to 32,768 tokens. A
+  chosen [reasoning level](#reasoning-levels) adds thinking settings.
+  The Messages API has no prompt cache key; the codec's markers do that
   work.
 - **Thinking replay.** Each reply's thinking blocks are kept for the
   rest of the turn. A later request sends the n-th reasoning item of the
@@ -441,7 +450,8 @@ cancellation and failure handling.
   message, then the conversation before the turn, the prompt and the
   turn's items. Reasoning is never sent back. No output limit is sent,
   so the server's own applies, since local models differ in what they
-  accept. The API has no prompt cache key.
+  accept. A [reasoning level](#reasoning-levels) is sent only from the
+  levels the endpoint lists. The API has no prompt cache key.
 - **Failures.** The same kinds and classes, plus `NotLoopback` for a
   local endpoint that resolved elsewhere. Some servers send a numeric
   `code`; the error's `type` classifies it then.
@@ -473,10 +483,17 @@ it was `checked`. `prices` gives US dollars per million tokens for
 `input`, `output`, `cache_read` and `cache_write`, `tiers` that apply
 above a number of input tokens, the cache lifetime that `cache_write`
 buys in `cache_write_minutes`, and their own `source` and `checked`
+date. `reasoning` gives the [reasoning levels](#reasoning-levels) the
+model accepts, in increasing order and empty for a model without any,
+the `default` level it uses when a request names none, where its
+documentation says, and for an Anthropic model whether its `thinking`
+is `adaptive` or takes a `budget`, with its own `source` and `checked`
 date. Anything left out is unknown, never zero. Parsing refuses
 unknown fields, duplicate ids or aliases within a provider, zero
-limits, unsorted tiers, sources that are not HTTPS, malformed dates and
-prices with more than six decimal places.
+limits, unsorted tiers, sources that are not HTTPS, malformed dates,
+prices with more than six decimal places, unknown or unordered levels,
+a default that is not one of the levels and a way of thinking for a
+model without levels.
 
 The bundled entries come only from the providers' own pricing and model
 pages. Rates are converted to whole picodollars (10⁻¹² US dollars) per
@@ -503,6 +520,21 @@ or wrote to the cache and those rates differ from the input rate. A
 provider that reports its own cost would replace the estimate; none does
 yet, so every cost is marked as an estimate.
 
+**Threshold.** `Model::threshold` gives the context use over which a
+turn compacts before its next request
+([below](#instructions-and-compaction)): nine tenths of the model's
+input room. The room is the context window less the reply a request
+may ask for, which is the lesser of the model's `max_output` and the
+output limit the turn's requests ask for, and at most `max_input`. That
+limit is 32,768 tokens for the built-in providers, or up to 65,536 at
+the [reasoning levels](#reasoning-levels) xhigh and max, so the
+threshold is recomputed for each turn at its level. A request at the
+threshold still has room for a whole reply. The tenth
+left over absorbs the error of the measure and the step that crosses
+the threshold, so the summary request, which is no larger than the
+conversation it replaces, fits too. A model without a context window,
+or with no room left, has no threshold.
+
 **Accounting.** After each step, the host takes the reply's usage from
 its provider as a `Spent`: its purpose, `turn` or `compaction`, the
 provider, the model, the usage as reported and the estimated cost.
@@ -519,10 +551,83 @@ The [registry tests](../crates/axio-runtime/src/models/tests.rs) price a
 reply from a synthetic catalogue against costs worked out by hand,
 including cache reads and writes and a reply over a tier, keep unknown
 prices and fields unknown, find models by id and alias, refuse a newer
-format and each kind of malformed catalogue, and check that every
-bundled entry has its limits, text input, prices and an official source
-and date. The [usage tests](../crates/axio-runtime/src/usage/tests.rs)
+format and each kind of malformed catalogue, work out thresholds with
+and without an input limit, and check that every bundled entry has its
+limits, a threshold, text input, prices and an official source and
+date, and that each Anthropic model with levels says how it thinks. The
+[usage tests](../crates/axio-runtime/src/usage/tests.rs)
 sum totals and keep unreported counts and costs unknown.
+
+## Reasoning levels
+
+[Reasoning](../crates/axio-runtime/src/reasoning.rs) is one scale for
+every provider: off, minimal, low, medium, high, xhigh and max. The
+`--reasoning` flag of `axio ask`, the interactive `/reasoning` command
+and the `reasoning` [setting](#settings-and-trust) choose a level, and
+`default`, or no choice at all, leaves the model's own.
+
+**Levels a model has.** For a built-in provider's model, the
+[registry](#model-registry-and-usage) lists them. A model the registry
+lists without levels takes none, and one it has no `reasoning` for, or
+does not know, has unknown levels. An Anthropic model's levels count
+only with its way of thinking. An endpoint's models have the levels its
+`reasoning` field lists, or unknown levels when it lists none. The
+script provider has none to send.
+
+**Choosing.** A chosen level the model has is sent. One it lacks
+becomes the nearest it has, the higher of two as near, and a level
+asked of a model without levels or with unknown levels is not sent at
+all, so a request never carries a field the model might refuse. Each
+of these says so in a notice: on stderr for `axio ask` and in the
+transcript of the interactive session. With no level sent, the model
+uses its own default, which the registry may name.
+
+**Wire formats.** The level sent becomes:
+
+| Provider | Field | Off | Other levels |
+| --- | --- | --- | --- |
+| Responses | `reasoning.effort` | `none` | The level's name |
+| Chat Completions | `reasoning_effort`, after `max_tokens` | `none` | The level's name |
+| Messages, adaptive | `thinking` and `output_config.effort` | `thinking: {"type":"disabled"}` | `thinking: {"type":"adaptive"}` and the level's name as the effort |
+| Messages, budget | `thinking` | `thinking: {"type":"disabled"}` | `thinking: {"type":"enabled","budget_tokens":N}` |
+
+A budget is 1,024 tokens at minimal, 2,048 at low, 8,192 at medium,
+16,384 at high, 24,576 at xhigh and 32,000 at max, always below the
+request's output limit. Reasoning counts toward that limit, so at xhigh
+and max a Responses or Messages request raises it from 32,768 to
+65,536 tokens, or to the model's own limit when that is lower, never
+below the usual. Chat Completions requests send no limit. The
+[compaction threshold](#model-registry-and-usage) leaves room for the
+limit of the turn's level, so a higher level compacts earlier.
+
+**Summary requests.** A compaction's summary request reasons at the
+turn's level up to high: the highest level the model has at or below
+both, or the model's own when the turn's is. It keeps the usual output
+limit. A summary is bounded writing, so the two highest levels, and the
+larger limit they bring, would make every compaction dearer for little
+gain, while a lower level the user chose to save cost holds for the
+summary too.
+
+**Status.** `/reasoning` shows the level sent and the levels the model
+has, or why none is sent, and the JSON [result](#event-stream) has a
+`reasoning` field with the level asked for, the level in effect and the
+model's levels. A change applies from the next request, and the session
+records a [`reasoning` record](#record-format) before the request that
+first uses it. A changed level changes the request's settings, so the
+provider's cache of the earlier prefix no longer applies.
+
+The [level tests](../crates/axio-runtime/src/reasoning/tests.rs) check
+the names, the order and the nearest level. The codec tests check the
+exact bytes of each field, and the
+[command tests](../tests/cli/reasoning.rs) send every level of a
+synthetic catalogue to the Responses and Messages APIs from the
+loopback server, clamp a level with its notice, send nothing for
+unknown levels, an empty list or no choice, let the flag win over the
+setting, send an endpoint only the levels it lists, refuse an invalid
+level and record each change before the prompt it applies to. They also
+check that the same conversation compacts at max but not at the
+model's default, since max leaves less room for input, and that a
+summary request asks for high at most, with the usual output limit.
 
 ## File tools
 
@@ -787,6 +892,7 @@ this order:
 | `compaction` | `boundary`, `before`, `after` and `summary`, as [below](#instructions-and-compaction) |
 | `item` | One finished Core item, by `type`: `message` or `reasoning` with `text`; `tool_call` with `call_id`, `name` and `arguments` (the model's JSON text); `tool_result` with `call_id`, `status`, `output` and, for a file call, `seen` |
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
+| `reasoning` | `requested`: the level the flag, setting or command asked for, or null for the model's own, and `level`: the level the turn's requests carry, or null when they carry none; a summary request carries it up to high. Written before the prompt or `/compact` it first applies to, when it differs from the branch's latest `reasoning` record |
 | `usage` | What one reply spent: `purpose` (`turn` or `compaction`), `provider`, `model`, `usage` with the counts the [result](#event-stream) lists, or null when the reply reported none, and `cost`: `usd` and `source` (`estimate`), or null when unknown. Written after the step's items, or after its `compaction` record, before the next commit |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
 
@@ -836,7 +942,9 @@ such record as a placeholder, which changes nothing in the conversation
 it rebuilds, and an earlier writer that continues the log records no
 usage for its own replies, so the session total leaves them out. A
 malformed `usage` body is damage, like any other record a reader of
-this version cannot decode.
+this version cannot decode. `reasoning` was added within format 1 as
+well. An earlier reader keeps it as a placeholder, and a level this
+version does not know, from a later Axio, gives a placeholder too.
 
 ### Writing and opening
 
@@ -1362,11 +1470,96 @@ summaries, each marked with its record's sequence number.
   checkpoint on the branch where it was recorded, so a reader, and a
   resumed session, rebuilds the conversation the model saw.
 
+**Automatic compaction.** Before each request of a turn, both hosts
+compare the request's context use with the model's threshold, and
+[compact first](../src/compaction.rs) when it is over.
+
+- **Measure.** Core's `Measure` counts the tokens a request carries:
+  the input and output the provider reported for the latest reply,
+  which cover the request it answered and the items it wrote, plus an
+  estimate for the tool results appended since. A reply that reports
+  no usage leaves its own items to the estimate too. A turn's first
+  request has no count of its own. `axio ask` estimates it whole: the
+  instructions, the tool declarations, the conversation and the prompt.
+  The interactive session does the same for its first turn and after a
+  compaction or a branch, and otherwise starts from the count the
+  previous turn ended with, plus the estimated prompt.
+- **Estimate.** One token for every three bytes, rounded up. A token
+  covers at least one byte, so the estimate is at most three times too
+  low, for text as dense as one byte a token. Prose and code in Latin
+  scripts take three to four bytes a token, so for them it is about
+  right or at most a third too high. Reported output includes
+  reasoning, which later turns do not send back, so a count carried to
+  the next turn errs high, toward compacting early.
+- **Threshold.** The registry's, [above](#model-registry-and-usage),
+  or the user's `compaction.thresholds` for the model
+  ([below](#settings-and-trust)), which may lower or raise it. A model
+  without a registry entry, such as an endpoint's, compacts on its own
+  only when the user sets a threshold for it. Only the user's file sets
+  thresholds, because a low one compacts before every request, which
+  costs a summary request each time and loses detail.
+- **Compacting.** The conversation compacts as `/compact` does, with
+  the turn's prompt and its items so far and no note, and the summary
+  request stops when the turn does. A request is made only once every
+  call before it has its result, and the planner never cuts between a
+  call and its result, so the two stay together. When the cut falls
+  inside the turn, the next request sends the conversation before the
+  turn's prompt, the prompt and any answers kept, the summary, then
+  the items kept. Core's `Request::compacted` shapes it, and providers
+  send it as they send a summary between turns. The summary request
+  reasons at the turn's [level](#reasoning-levels) up to high, with the
+  usual output limit. Once the turn ends, the
+  next one continues the compacted conversation, as the log replays it.
+  Reasoning from before the compaction is not sent back for the rest of
+  the turn.
+- **Limits.** It compacts at most once before each request, and only
+  when something older than the newest work could go; otherwise the
+  request goes out as it is and the next one checks again. When the
+  summary would not be smaller, the summary request fails, or the
+  compaction leaves the context still over the threshold, the turn says
+  so and does not compact on its own again, so it never repeats a
+  compaction that cannot help. A failed summary request leaves the
+  conversation as it was, and the request goes ahead without
+  compacting: it may still fit, and the turn keeps its work. Ctrl+C
+  during the summary request stops the turn as it would stop a reply;
+  the log has the request's usage and no checkpoint, and the next turn
+  compacts first if it is still over. A compaction the session cannot
+  record stops the turn, as any record does.
+- **Reporting.** The interactive session shows a row,
+  `Compacting automatically: ~7,972 tokens, over the threshold of
+  6,300`, that ends as `Compacted 3 items automatically · ~7,972 →
+  ~1,087 tokens · 0.1 s · used 18 tokens · ~$0.0001` or says why
+  nothing changed, with a line below it when the turn will not compact
+  on its own again. `axio ask` writes the same lines to stderr, or with
+  `--json` the `compaction.started` and `compaction.completed` events
+  ([below](#event-stream)). The summary request's usage counts toward
+  the turn and the session in both, and toward a
+  [live check](#live-checks)'s allowance and record.
+
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
 nothing to drop, nothing older than the entries kept and replaying a
-boundary. Loader tests use synthetic
-repositories with a private home and data folder.
+boundary. They also check the estimate's bounds, the measure across
+replies with and without usage, and that a request compacted inside a
+turn sends its summary after its prompt and keeps each call with its
+result. Loader tests use synthetic
+repositories with a private home and data folder. The
+[automatic compaction tests](../tests/cli/compaction.rs) run `axio ask`
+against the loopback Responses server with the test catalogue's
+`small-window-model`, whose window is 8,000 tokens. Crossing its
+threshold compacts before the second request, with the events in
+order; the summary request has no tools and holds the turn's call and
+result; the next request carries the prompt and the summary, with the
+tools; the log has one checkpoint and the summary request's usage; and
+`--continue` sends the compacted conversation. They check that an
+override lowers and raises a model's threshold, named with or without
+its provider, that one for another model changes nothing, that a
+project cannot set one, and that an endpoint's model compacts only
+with an override. A compaction that leaves the context over the
+threshold is not repeated, a failed summary request lets the request
+go ahead whole and says why, and, on Unix, Ctrl+C during the summary
+request stops the run without a checkpoint, after which the continued
+session compacts before its first request.
 
 ## Settings and trust
 
@@ -1408,12 +1601,14 @@ came from.
 | Setting | Value | Project | Also set by |
 | --- | --- | --- | --- |
 | `model` | A model id, optionally after `anthropic:` or `openai:` | Yes | `AXIO_MODEL`, then `--model` |
+| `reasoning` | A [reasoning level](#reasoning-levels): `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | Yes | `--reasoning`, which also takes `default` |
 | `permissions.allow` | Rules, written as `--allow` takes them | No | `--allow` |
 | `permissions.ask` | Rules | Yes | `--ask` |
 | `permissions.deny` | Rules | Yes | `--deny` |
 | `instructions.max_file_bytes` | 1 to 1,048,576; 32,768 by default | No | — |
 | `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
 | `endpoints` | Named model endpoints, described below | No | — |
+| `compaction.thresholds` | Model ids and the context use in tokens, 1 to 100,000,000, over which a turn compacts first | No | — |
 
 ```json
 {
@@ -1437,6 +1632,15 @@ code 2. Keys, proxies, a permission mode and trust defaults are not
 settings. Keys stay in the environment: an endpoint names the variable
 that holds its key, never the key.
 
+**Thresholds.** `compaction.thresholds` maps model ids, written as the
+`model` setting takes them, to tokens:
+`{"compaction": {"thresholds": {"anthropic:example-model": 150000}}}`.
+`anthropic:` and `openai:` name the provider, `NAME:` an endpoint, and
+a bare id an OpenAI model; a registry model also matches by any alias.
+Each entry is checked on its own, and a mistake names its line. The
+highest layer that sets a threshold for the session's model wins, and a
+project's thresholds are ignored with a notice.
+
 **Endpoints.** Only the user's file defines model endpoints that speak
 Chat Completions, each named by its key in `endpoints`:
 
@@ -1456,7 +1660,10 @@ Chat Completions, each named by its key in `endpoints`:
 A name is 1 to 64 letters, digits, `-`, `_` or `.`; `openai` and
 `anthropic` belong to the built-in providers. `models` lists 1 to 64
 model ids the endpoint serves. `key_variable` names the environment
-variable that holds the endpoint's key; without it no key is sent. An
+variable that holds the endpoint's key; without it no key is sent.
+`reasoning` lists the [reasoning levels](#reasoning-levels) the
+endpoint accepts as `reasoning_effort`, such as `["low", "medium",
+"high"]`, for all its models; without it none is sent. An
 endpoint must use HTTPS unless `local` is true. A local endpoint may not
 take its key from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or the variable
 of an endpoint that is not local, so a cloud credential never reaches
@@ -1475,8 +1682,12 @@ never lets a call run that the user's settings would not. A trusted
 project may choose the model, which also chooses the provider and so
 which of the user's keys is sent and where the code goes. The trust
 question says so, and the model runs with the user's own keys and
-endpoints. A project chooses `NAME:ID` only among the endpoints the user
-defined and the models each lists. It can never define an endpoint or
+endpoints. A trusted project may also choose the reasoning level,
+which sets how much each request may cost, as the model does, but
+cannot widen what Axio may do, change where requests go or which key
+they carry; the model's own levels still bound it. A project chooses
+`NAME:ID` only among the endpoints the user defined and the models each
+lists. It can never define an endpoint or
 name a key variable, so it cannot send a key anywhere the user has not
 already sent it. An id whose prefix names no user endpoint stays a
 Responses model id.
@@ -1632,8 +1843,24 @@ would not be smaller than what it replaces, and then nothing is
 recorded. Sent while a turn runs, the command stays in the draft with a
 notice to send it again when the turn ends. Before a session's first
 turn there is nothing to compact, and the session says so; a resumed
-session can compact before its next prompt. Compaction does not start
-on its own yet.
+session can compact before its next prompt. A turn also compacts on its
+own before a request whose context use is over the model's threshold,
+as [below](#instructions-and-compaction) describes, and shows it as a
+row of its own.
+
+**Reasoning.** `/reasoning` sent as a prompt shows the
+[reasoning level](#reasoning-levels) requests carry and the levels the
+model has, such as `Reasoning: medium, the model's default.
+gpt-5.5 has off, low, medium, high and xhigh.`
+`/reasoning LEVEL` or `/reasoning default` changes it from the next
+request, which the worker records before that request, and a notice
+says what applies, with the nearest level for one the model lacks. A
+level that is not one of the scale stays in the editor with the
+choices. Sent while a turn runs, the command stays in the draft with a
+notice to send it again when the turn ends. Without a model it says how
+to choose one. When the session opens, a notice says when the level
+from the settings is not sent as chosen, and a level chosen with
+`/reasoning` holds for a session continued with `/resume`.
 
 **Approvals.** A call the rules allow runs. The rules are the
 `permissions` settings. A denied call is refused as in `axio ask`. A call that needs approval waits for the user: the
@@ -1651,9 +1878,36 @@ the preview and runs the call only if it is unchanged; otherwise the
 row says the file changed since the edit was proposed and nothing is
 written. A decline is recorded as a refused call whose output starts
 with `Declined`. A diff that does not fit beside the editor goes to the
-transcript whole before the approval opens. Session and project
-approval scopes, typed reasons for a decline and the full-screen review
-are not built.
+transcript whole before the approval opens. The project approval
+scope, typed reasons for a decline and the full-screen review are not
+built.
+
+**Session rules.** A command's approval also offers `Yes for this
+session`, by `s` or the arrows, when exact rules could let its line run:
+Core's `Rules::exact_rules` gives one exact allow rule for each simple
+command that no rule decides, its words joined by single spaces, and
+none when the line cannot be checked or a rule asks about or denies one
+of its commands. The approval lists those commands, under `s allows
+these for the rest of this session, exactly as written:`, before any
+choice. An exact rule matches only its text, so `cargo test` covers
+`cargo test 2>&1` and `cd sub && cargo test`, but not `cargo test --all`.
+Choosing it adds the rules to a store the interface and the worker
+share, then runs the call once; every later call is judged by the
+settings' rules and the store's together, so a deny or ask rule still
+wins. The store is only in memory. `/resume` and every launch,
+`--continue` included, start with an empty one, and nothing writes it
+to a file. An edit offers no session choice: its approval binds to the
+diff shown, so each change is approved on its own.
+
+**Listing rules.** `/permissions`, sent as a prompt or while a turn
+runs, is handled by the interface and never sent to the model. It
+lists every rule that applies, deny first, each with its source: a
+flag, the user's settings file, a trusted project's settings file or
+this session. Then it names, under each project settings file, the
+rules that do not apply and why: allow rules, which only the user's
+settings may set, and every rule while the folder is not trusted. A
+last line says that reads inside the workspace run and the rest asks
+when no rule matches.
 
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
@@ -1740,7 +1994,14 @@ pseudo-terminal, with scripted replies, a private workspace and
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
-and Ctrl+C twice. Against the loopback Messages server, Ctrl+C during a
+and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
+approve a command for the session and check that it runs again in that
+turn and the next without asking, that a chain with a denied command is
+still refused and other arguments ask, that `y` keeps no rule, that an
+edit offers no session choice, and that a resumed and a new session ask
+again. They list `/permissions` before and after a session rule, with
+the folder declined and then trusted, and check that the log holds no
+`/permissions` prompt. Against the loopback Messages server, Ctrl+C during a
 streamed reply stops the turn, closes the connection and records the
 stop, and the next prompt runs. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
@@ -1751,10 +2012,20 @@ check each turn's usage line, the compaction row's tokens and cost, the
 session total in a later turn's line and on exit, and the purposes of
 the log's `usage` records. They also check that a summary
 no smaller than what it replaces is refused, records nothing and leaves
-the next request unchanged. With scripted replies, they check that the
+the next request unchanged, and that a turn over the threshold of the
+test catalogue's `small-window-model` compacts on its own, counts the
+summary request in its usage line, and that the next turn continues the
+compacted conversation. With scripted replies, they check that the
 script's summary is recorded in its sections with its ledger, and that
 `/compact` before the first turn, during one, and when nothing is older
-than the work kept changes nothing and asks the model for nothing. After
+than the work kept changes nothing and asks the model for nothing.
+Against the loopback Responses server with a test catalogue they show
+the levels with `/reasoning`, keep an invalid level in the editor,
+change the level and check that only the next request carries it and
+that the log records it before that prompt, check that the command
+waits while a turn runs, and check that choosing max mid-session
+lowers the compaction threshold, so a read the default level would
+carry compacts first, with a summary request at high. After
 each exit they compare the terminal's settings and modes with those
 before launch, and they read the session log.
 [Resume tests](../tests/cli/interactive/resume.rs) run the printed exit
@@ -1801,7 +2072,10 @@ prints one stderr line and exits 2 before reading anything else. An
 invalid model id or endpoint, or an unusable `AXIO_DIR` or script, also
 exits 2 and names its flag or variable without repeating the value. So
 does a model that names an endpoint left out for a mistake, or one its
-endpoint does not list. Once the prompt is accepted, the
+endpoint does not list, and an invalid `--reasoning` level. A
+[reasoning level](#reasoning-levels) that is not sent as chosen gets
+one stderr line, such as `gpt-5.1 has no reasoning level xhigh, so it
+uses high, the nearest it has.` Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
 current directory with the three file tools, the shell tool and Core's
@@ -1830,8 +2104,10 @@ choice from the `model` setting and the environment.
   [registry](#model-registry-and-usage) does not know still runs, with
   its cost unknown. Requests of one run send the session id
   as their prompt cache key. Reasoning summaries are not requested,
-  because nothing records yet which models support them. The shell tool
-  keeps the key out of every command's environment.
+  because nothing records yet which models support them; a
+  [reasoning level](#reasoning-levels) is sent where the registry lists
+  the model's levels. The shell tool keeps the key out of every
+  command's environment.
 - **Messages.** A model id that starts with `anthropic:` runs the rest
   of the id on the [Messages provider](#messages-provider) with the key
   from `ANTHROPIC_API_KEY`. `openai:` names the Responses provider
@@ -1910,7 +2186,16 @@ headless run cannot ask, so it refuses those calls.
   subshells, groups, compound commands, expansions in a command name,
   here-documents and redirections other than to `/dev/null` or between
   descriptors cannot be checked, so they ask even under `--allow shell`.
-  Deny rules still judge such a line as written. The Windows command
+  Duplicating or closing a descriptor, such as `2>&1`, is not a
+  redirection to a file. Deny rules still judge such a line as written.
+  A line that starts with `cd` and one folder, then `&&`, needs no rule
+  for the `cd` when the CLI finds the folder inside the workspace, where
+  every command starts: it must exist and, through any links, be the
+  workspace or inside it. Core offers the CLI only a folder without
+  expansions or `..` that does not start with `-` or `~`, and the CLI
+  refuses a relative one while `CDPATH` is set, since the shell would
+  search it first. Rules still judge the `cd`, and the commands after
+  it are judged as usual. The Windows command
   interpreter's syntax is not parsed yet, so there a line containing
   any of `& | < > ^ % ( ) " !` or a line break asks.
 - **Refusal.** A refused call is answered as `not_run` with the reason
@@ -1927,7 +2212,16 @@ arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
 are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
-stdout ends the run quietly with exit code 1. Without `--json`, once
+stdout ends the run quietly with exit code 1. Text bound for a terminal
+on stdout, and every stderr line, first passes through the interactive
+session's [sanitiser](../crates/axio-term/src/sanitize.rs): control
+characters and escape sequences are removed, even when fragments split
+them, and bidirectional overrides are shown as escapes such as
+`<U+202E>`. Each message starts afresh, so a sequence one leaves open
+hides nothing of the next. Answer text redirected to a file or a pipe
+keeps the model's bytes, so `axio ask "…" > answer.md` saves what the
+model wrote. Stderr carries only messages for people, so it is cleaned
+wherever it goes. Without `--json`, once
 the turn ends, one stderr line before any failure sums the turn's
 [usage and cost](#model-registry-and-usage), as the interactive
 session shows them, such as `1,250 tokens in (730 cached, 490 written) ·
@@ -1973,7 +2267,10 @@ one stderr line, and none is run again.
 With `--json`, each stdout line is one JSON object with a `type`. The
 stream is experimental: fields may change until the protocol is
 declared stable, and `version` changes when they do. Decoders ignore
-fields and types they do not know. Once the run has set up its session
+fields and types they do not know. Strings keep every character, but
+DEL, C1 controls and bidirectional controls are written as `\u`
+escapes, as C0 controls are, so a line shown on a terminal cannot act
+on it or reorder it. Once the run has set up its session
 and I/O thread, the last line is always `result`, for completed, failed
 and interrupted runs alike, and the first is `turn.started` unless
 Ctrl+C came before the turn began. A run that ends earlier, at a usage
@@ -1989,7 +2286,9 @@ or input error or while setting up, writes only its stderr line.
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
-| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. Not written for the script |
+| `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, and `cost`. An automatic compaction's summary request has one too, with `purpose` `compaction`, just before its `compaction.completed`. Not written for the script |
+| `compaction.started` | After `step.started`, when the request's context use is over the model's threshold and something older than the newest work could go: `step`, `automatic` (true), `tokens`: the context use, and `threshold` |
+| `compaction.completed` | `step`, `automatic`; `outcome`: `compacted`, `unchanged`, `failed` or `interrupted`; `reason`: `larger` when unchanged because the summary would not be smaller, else null; `items`: how many it replaced; `before` and `after`: the estimated context use, `after` null unless compacted; `over`: whether the context is still over the threshold, so the turn compacts on its own no more; `error`: why it failed, or null |
 | `turn.ended` | `outcome`: `completed`, `interrupted` or `failed`; `stop` |
 | `result` | As below |
 
@@ -2018,10 +2317,11 @@ completes.
 | `session` | The session id |
 | `provider` | `openai`, `anthropic`, the name of an endpoint in the user's settings, or `script` |
 | `model` | The model id, or null for the script |
-| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` (read from the cache), `cache_write_tokens` and `reasoning_tokens`, summed over this turn's replies that reported usage. Input includes the cache reads and writes, and output the reasoning. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens` (read from the cache), `cache_write_tokens` and `reasoning_tokens`, summed over this turn's replies that reported usage, summary requests included. Input includes the cache reads and writes, and output the reasoning. A count no reply reported is null. The whole field is null when no reply reported usage, and for the script |
 | `cost` | This turn's [estimated cost](#model-registry-and-usage): `usd`, a number of US dollars, and `source`, `estimate`. Null for the script and when any reply's cost is unknown: the reply reported no usage or left out a count its price needs, or the model has no prices in the registry, as for an endpoint's model |
 | `session_usage` | As `usage`, over every reply the session has recorded, this turn's included |
 | `session_cost` | As `cost`, over the same replies |
+| `reasoning` | The [reasoning level](#reasoning-levels): `requested`, the level the flag or setting asked for, or null for the model's own; `level`, the level requests carried, or else the model's default where the registry records it, or null; and `levels`, the levels the model has, empty for a model without any, or null where they are unknown, as for the script |
 
 Events are written as they happen. Once the turn has stopped, its last
 events and the result are written together within one second, and a
@@ -2161,7 +2461,10 @@ provider's own, or `AXIO_DEV_KEY` alone for a development endpoint.
 **The bound.** Axio has no cost budget of its own yet
 ([RUN-049](capabilities/runtime.md#run-049--run-budgets-for-tokens-cost-and-time)),
 so the check enforces one from outside. Each request Axio sends asks for
-at most 32,768 output tokens, and a model accepts no more input than its
+at most 32,768 output tokens, since the check chooses no
+[reasoning level](#reasoning-levels) and its private settings choose
+none, and a summary request never asks for more. A model accepts no
+more input than its
 catalogue entry's `max_input`, or else its `context_window`. One request
 therefore costs at most W: that input at the dearest input, cache read
 or cache write rate of any price tier, plus the output limit, or the
@@ -2171,9 +2474,12 @@ bound, and the check refuses it. The check reads each `step.usage` event
 as it arrives and stops Axio once the replies' estimated costs reach the
 run's allowance A. Axio writes a reply's `step.usage` before it sends
 the next request, so when the check stops it, at most one more request
-is on its way. A run therefore costs less than A + 2W, for what it spent
-before the reply that reached A, that reply and the request after it,
-however many requests the turn sends. This holds while the check handles
+is on its way. That includes an
+[automatic compaction](#instructions-and-compaction)'s summary request,
+whose `step.usage`, with purpose `compaction`, comes before the request
+it shortens and counts like any reply. A run therefore costs less than
+A + 2W, for what it spent before the reply that reached A, that reply
+and the request after it, however many requests the turn sends. This holds while the check handles
 an event faster than a model can reply, which takes at least a network
 round trip. With the defaults, A is US$0.05 and the larger W, for
 `claude-haiku-5-5`, is about US$0.71, most of it the input bound of a
@@ -2185,7 +2491,10 @@ sum of its runs' worst cases is more than the month has left.
 run that may have been cut off mid-reply counts one more W, since a
 cut-off reply reports no usage: one the check stopped, one that ended
 without a `result` event, and one whose result stopped for a provider
-failure or an interruption. A run that never started its turn sent no
+failure or an interruption. A compaction whose summary request failed
+also counts W, toward the allowance as well: that request reports no
+usage, and the turn goes on without it, so nothing else would count it.
+An interrupted one ends the turn, which counts it as cut off. A run that never started its turn sent no
 request and costs nothing. Besides the allowance, the check stops a run
 after ten minutes and on Ctrl+C.
 
@@ -2219,7 +2528,13 @@ built `axio` then runs the task against loopback servers that replay the
 [Responses](#offline-responses-codec) and
 [Messages](#offline-messages-codec) fixtures as development endpoints,
 once to completion at the costs worked out by hand and once stopped at
-its allowance. CI runs them on all three platforms after the workspace
+its allowance. With a task file long enough to pass the compaction
+threshold of the test catalogue's model, it compacts before its second
+request and the record counts the summary request; a failed summary
+request counts at W while the task goes on; and a summary that reaches
+the allowance stops the run. The fake `axio` also checks that a
+summary's usage counts once and that an interrupted compaction counts
+once. CI runs them on all three platforms after the workspace
 tests; the test killed by a signal runs on Unix only.
 
 ## Verification

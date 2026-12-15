@@ -49,10 +49,12 @@ live is part of the open data-location decision under
   4. Help and version read no settings files.
 - **Verification.** Unit test
 - **Stage.** 04 · **Status.** Implemented for the settings that exist:
-  the model, the allow, ask and deny rules, the two instruction limits
-  and the user's model endpoints. The user file, the project file and its local overrides are
+  the model, the reasoning level, the allow, ask and deny rules, the two
+  instruction limits, the user's model endpoints and compaction
+  thresholds. The user file, the project file and its local overrides are
   JSON with working names; `AXIO_MODEL` is the environment layer, and
-  `--model`, `--allow`, `--ask` and `--deny` are the flags. The project
+  `--model`, `--reasoning`, `--allow`, `--ask` and `--deny` are the
+  flags. The project
   is the repository root or the working directory, never the home
   folder. Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `a_value_at_every_layer_gives_way_from_the_top_in_order`,
@@ -63,7 +65,8 @@ live is part of the open data-location decision under
   `the_project_is_the_repository_root_or_the_folder_but_never_home`;
   `tests/cli/settings.rs` `help_and_version_read_no_settings_files`,
   `the_model_comes_from_the_highest_layer_that_sets_it` and
-  `the_home_folder_is_never_a_project` ·
+  `the_home_folder_is_never_a_project`; `tests/cli/reasoning.rs`
+  `the_setting_chooses_a_level_and_the_flag_wins` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-002 · Project settings limited to safe keys
@@ -93,7 +96,12 @@ live is part of the open data-location decision under
   yet, so a project file that names them gets the unknown-key notice
   and they have no effect. Model endpoints, with the variables their
   keys come from, are the user's alone: a project's `endpoints` are
-  ignored with the same notice, and keys stay in the environment.
+  ignored with the same notice, and keys stay in the environment. So
+  are compaction thresholds, since a low one would compact before every
+  request at the cost of a summary request each time. A trusted project
+  may choose the reasoning level, as it may the model: it sets what
+  requests cost, within the levels the model accepts, and cannot widen
+  permissions, route requests elsewhere or move a key.
   Evidence: `crates/axio-runtime/src/settings/tests.rs`
   `a_project_cannot_set_user_only_keys_and_one_notice_names_them`,
   `a_project_cannot_set_instruction_limits`,
@@ -104,7 +112,10 @@ live is part of the open data-location decision under
   `tests/cli/interactive/trust.rs`
   `trusting_a_folder_lists_what_would_apply_and_applies_only_what_narrows`;
   `crates/axio-runtime/src/settings/tests.rs`
-  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them` ·
+  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them`
+  `only_the_user_sets_compaction_thresholds_for_each_model` and
+  `a_project_may_choose_the_reasoning_level_once_trusted`;
+  `tests/cli/compaction.rs` `a_project_cannot_set_a_threshold` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-003 · Relocatable user directory
@@ -213,11 +224,14 @@ live is part of the open data-location decision under
   `an_unknown_key_names_the_closest_setting_only_when_one_is_close`,
   `names_from_a_file_are_shown_without_control_characters`,
   `a_file_of_many_mistakes_lists_a_bounded_number_of_them`,
-  `invalid_values_are_reported_and_the_layer_below_applies` and
-  `rules_and_models_are_checked_the_same_way_everywhere`;
+  `invalid_values_are_reported_and_the_layer_below_applies`,
+  `rules_and_models_are_checked_the_same_way_everywhere`,
+  `a_reasoning_level_is_one_of_the_scale` and
+  `an_endpoint_may_list_the_reasoning_levels_it_accepts`;
   `tests/cli/settings.rs`
   `a_mistake_in_a_settings_file_is_reported_and_the_run_goes_on` and
-  `an_untrusted_project_cannot_write_control_characters_to_the_terminal` ·
+  `an_untrusted_project_cannot_write_control_characters_to_the_terminal`;
+  `tests/cli/reasoning.rs` `an_invalid_level_exits_2_without_echoing_it` ·
   **Docs.** [Settings and trust](../architecture.md#settings-and-trust)
 
 ## CFG-007 · Published settings schema

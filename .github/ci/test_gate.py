@@ -252,6 +252,23 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual(self.judge(github, sleep=sleep)[1], [])
 
+    def test_a_job_carried_into_a_rerun_is_judged_from_the_attempt_that_ran_it(self):
+        # Re-running only another platform's failed job lists this one again
+        # in the new attempt. Its record keeps the attempt it ran in, and
+        # nothing waits for the other platform.
+        github = FakeGitHub(labels={"size-approved"}, runs=[(800, saved())])
+        github.runs[0]["status"] = "in_progress"
+        github.jobs[800] = [dict(name="classify", status="completed", run_attempt=2),
+                            dict(name=JOB, status="completed", run_attempt=2),
+                            dict(name="check (windows-latest)", status="queued", run_attempt=2)]
+
+        def sleep(_):
+            raise AssertionError("waited without need")
+
+        summary, failures = self.judge(github, sleep=sleep)
+        self.assertEqual(failures, [])
+        self.assertIn("[run 800, attempt 1]", summary)
+
     def test_a_run_still_classifying_its_changes_is_awaited(self):
         # A run creates its check jobs only once the classify job finishes.
         github = FakeGitHub(labels={"size-approved"}, runs=[(800, saved())])

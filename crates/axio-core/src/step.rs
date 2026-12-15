@@ -18,15 +18,51 @@ pub struct Request<'a> {
     /// Standing instructions, such as the system prompt and instruction
     /// files. Empty when the host gives none.
     pub instructions: &'a str,
-    /// The conversation before this turn's prompt, in order.
+    /// The conversation before `prompt`, in order.
     pub history: &'a [Entry],
+    /// The user text the turn's items follow: the turn's prompt, or once
+    /// [`Request::compacted`] cut inside the turn, the summary that
+    /// replaced its older items.
     pub prompt: &'a str,
     pub tools: &'a [Tool],
-    /// Every finished item of the turn so far, in order. Each tool call
-    /// is followed by its result.
+    /// Every finished item of the turn so far, in order, or its newest
+    /// ones after a compaction. Each tool call is followed by its result.
     pub items: &'a [Item],
     /// This request's number, counting from 1.
     pub step: u32,
+}
+
+impl<'a> Request<'a> {
+    /// This request with its conversation as `conversation` holds it: the
+    /// whole conversation, this turn's prompt and items included, after a
+    /// host compacted it during the turn. The items at its end must be the
+    /// last of this request's items. The prompt or summary before them is
+    /// sent as the prompt, and everything earlier as history, so a
+    /// summary that replaced older items of the turn follows the turn's
+    /// prompt as it does in the session's history. Providers send prompts
+    /// and summaries alike, as user text.
+    pub fn compacted<'b>(&self, conversation: &'b [Entry]) -> Request<'b>
+    where
+        'a: 'b,
+    {
+        let kept = conversation
+            .iter()
+            .rev()
+            .take_while(|entry| matches!(entry, Entry::Item(_)))
+            .count();
+        let split = conversation.len() - kept;
+        let Some((Entry::Prompt(prompt) | Entry::Summary(prompt), history)) =
+            conversation[..split].split_last()
+        else {
+            return *self;
+        };
+        Request {
+            history,
+            prompt,
+            items: &self.items[self.items.len().saturating_sub(kept)..],
+            ..*self
+        }
+    }
 }
 
 /// A validated tool call for the executor. The arguments are exactly the

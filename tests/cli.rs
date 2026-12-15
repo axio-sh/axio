@@ -8,6 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/compaction.rs"]
+mod compaction;
+#[path = "cli/controls.rs"]
+mod controls;
 #[path = "cli/endpoints.rs"]
 mod endpoints;
 #[path = "cli/find.rs"]
@@ -15,6 +19,8 @@ mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/reasoning.rs"]
+mod reasoning;
 #[path = "cli/resume.rs"]
 mod resume;
 #[path = "cli/scenario.rs"]
@@ -527,6 +533,78 @@ fn deny_rules_win_and_a_chain_needs_every_command_allowed() {
     let events = events(&output);
     let reason = result(&events)["refusals"][0]["reason"].as_str().unwrap();
     assert_eq!(reason, "the rule deny shell:*rm * forbids it");
+}
+
+/// The ids of a run's refused calls and of the calls that ran.
+#[cfg(unix)]
+fn refused_and_done(output: &Output) -> (Vec<String>, Vec<String>) {
+    let events = events(output);
+    let result = result(&events);
+    let ids = |list: &Value, status: Option<&str>| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| status.is_none_or(|status| call["status"] == status))
+            .map(|call| call["call_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    (
+        ids(&result["refusals"], None),
+        ids(&result["tool_calls"], Some("done")),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_leading_cd_into_the_workspace_needs_no_rule_of_its_own() {
+    let workspace = Workspace::new();
+    fs::create_dir_all(workspace.work().join("sub")).unwrap();
+    fs::create_dir_all(workspace.0.join("elsewhere/sub")).unwrap();
+    std::os::unix::fs::symlink(workspace.0.join("elsewhere"), workspace.work().join("link"))
+        .unwrap();
+    let absolute = fs::canonicalize(workspace.work()).unwrap().join("sub");
+    let calls = [
+        ("relative", "cd sub && echo relative".to_owned()),
+        (
+            "absolute",
+            format!("cd {} && echo absolute", absolute.display()),
+        ),
+        ("dot", "cd ./sub && echo dot".to_owned()),
+        ("up", "cd .. && echo up".to_owned()),
+        ("link", "cd link && echo link".to_owned()),
+        ("missing", "cd missing && echo missing".to_owned()),
+        ("judged", "cd sub && pwd".to_owned()),
+    ];
+    let replies: Vec<Value> = calls
+        .iter()
+        .map(|(id, command)| {
+            serde_json::json!([{"tool_call": {
+                "id": id, "name": "shell", "arguments": {"command": command}
+            }}])
+        })
+        .chain([serde_json::json!([{"text": "Done.\n"}])])
+        .collect();
+    workspace.put(
+        "cd.json",
+        &serde_json::json!({ "replies": replies }).to_string(),
+    );
+    let script = workspace.0.join("cd.json");
+    let args = ["--allow", "shell:echo *", "--json", "Go"];
+    let output = ask(&workspace, Some(&script), &args);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let (refused, done) = refused_and_done(&output);
+    assert_eq!(done, ["relative", "absolute", "dot"]);
+    assert_eq!(refused, ["up", "link", "missing", "judged"]);
+
+    // The shell looks for a relative folder in CDPATH first, so with it
+    // set only a folder that starts with ./ goes without a rule.
+    let mut command = ask_command(&workspace, Some(&script), &args);
+    command.env("CDPATH", workspace.0.join("elsewhere"));
+    let output = start(&mut command).wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let (refused, done) = refused_and_done(&output);
+    assert_eq!(done, ["absolute", "dot"]);
+    assert_eq!(refused, ["relative", "up", "link", "missing", "judged"]);
 }
 
 #[test]

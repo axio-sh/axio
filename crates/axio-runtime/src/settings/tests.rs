@@ -9,6 +9,7 @@ use super::trust::{Interrupt, Stop};
 use super::{Entry, File, Found, Layer, Recorded, Settings, Trust, rule};
 use crate::instructions::Limits;
 use crate::places::Places;
+use crate::reasoning::Level;
 
 /// A private folder removed on drop, with a canonical path. `home` is the
 /// home folder, `config` and `data` the user's folders and `home/work`
@@ -447,6 +448,55 @@ fn invalid_values_are_reported_and_the_layer_below_applies() {
         assert!(file.entries.is_empty());
         assert_eq!(file.problems.len(), 1, "{text}: {:?}", file.problems);
         assert!(file.problems[0].contains(problem), "{:?}", file.problems);
+    }
+}
+
+#[test]
+fn a_project_may_choose_the_reasoning_level_once_trusted() {
+    let scratch = Scratch::new();
+    scratch.put("config/user-settings.json", r#"{"reasoning": "low"}"#);
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"reasoning": "high"}"#,
+    );
+    let found = scratch.find();
+    assert!(found.notices().is_empty(), "{:?}", found.notices());
+    // The project's level waits for trust, as its model does.
+    let waiting: Vec<&str> = found.waiting().map(|entry| entry.key).collect();
+    assert_eq!(waiting, ["reasoning"]);
+    assert_eq!(
+        found.settings(false, Vec::new()).reasoning(),
+        Some(Level::Low)
+    );
+    assert_eq!(
+        found.settings(true, Vec::new()).reasoning(),
+        Some(Level::High)
+    );
+    // A flag wins over every file.
+    let flagged = found.settings(true, [Entry::reasoning(Some(Level::Off), Layer::Flag)]);
+    assert_eq!(flagged.reasoning(), Some(Level::Off));
+    // Or leave the level to the model, whatever the files chose.
+    let unset = found.settings(true, [Entry::reasoning(None, Layer::Flag)]);
+    assert_eq!(unset.reasoning(), None);
+    assert_eq!(Settings::default().reasoning(), None);
+}
+
+#[test]
+fn a_reasoning_level_is_one_of_the_scale() {
+    for value in [r#""extreme""#, r#""High""#, "3", "null"] {
+        let file = File::parse(
+            &format!(r#"{{"reasoning": {value}}}"#),
+            "user-settings.json",
+            Layer::User,
+        );
+        assert!(file.entries.is_empty(), "{value}");
+        assert_eq!(file.problems.len(), 1, "{value}: {:?}", file.problems);
+        assert!(
+            file.problems[0]
+                .contains("it is one of off, minimal, low, medium, high, xhigh and max"),
+            "{}",
+            file.problems[0]
+        );
     }
 }
 
@@ -1070,6 +1120,42 @@ fn only_the_user_defines_endpoints_and_a_project_may_choose_among_them() {
 }
 
 #[test]
+fn an_endpoint_may_list_the_reasoning_levels_it_accepts() {
+    let file = File::parse(
+        r#"{"endpoints": {
+  "levels": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true,
+             "reasoning": ["high", "low", "medium", "low"]},
+  "none": {"base_url": "http://127.0.0.1:8081/v1", "models": ["coder"], "local": true,
+           "reasoning": []},
+  "plain": {"base_url": "http://127.0.0.1:8082/v1", "models": ["coder"], "local": true},
+  "wrong": {"base_url": "http://127.0.0.1:8083/v1", "models": ["coder"], "local": true,
+            "reasoning": ["loud"]}
+}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(
+        file.problems[0].contains(
+            "reasoning is a list of the levels the endpoint accepts, from off, minimal, low, \
+             medium, high, xhigh and max"
+        ),
+        "{}",
+        file.problems[0]
+    );
+    let settings = Settings::new(file.entries);
+    let reasoning = |name| settings.endpoint(name).unwrap().unwrap().reasoning;
+    // In increasing order, each once.
+    assert_eq!(
+        reasoning("levels"),
+        Some(vec![Level::Low, Level::Medium, Level::High])
+    );
+    assert_eq!(reasoning("none"), Some(vec![]));
+    assert_eq!(reasoning("plain"), None);
+    assert!(settings.endpoint("wrong").unwrap().is_err());
+}
+
+#[test]
 fn an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name() {
     let text = r#"{
   "endpoints": {
@@ -1168,6 +1254,76 @@ fn an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name() {
     assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
     assert!(
         file.problems[0].contains("an object of named endpoints"),
+        "{:?}",
+        file.problems
+    );
+}
+
+#[test]
+fn only_the_user_sets_compaction_thresholds_for_each_model() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{
+  "compaction": {"thresholds": {
+    "anthropic:example-model": 150000,
+    "local:coder": 24000,
+    "none": 0,
+    "fraction": 0.5,
+    "huge": 100000001,
+    "words": "many"
+  }}
+}"#,
+    );
+    // A project that would compact at every request, and one more shape.
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"model": "anthropic:example-model",
+            "compaction": {"thresholds": {"anthropic:example-model": 10}}}"#,
+    );
+    let found = scratch.find();
+    let notices = found.notices();
+    assert_eq!(notices.len(), 5, "{notices:?}");
+    // Each mistake names its model and line.
+    for (model, line) in [("none", 5), ("fraction", 6), ("huge", 7), ("words", 8)] {
+        let named = format!("Ignored the threshold for {model} in ");
+        let at = format!(", line {line}: it is a whole number of tokens from 1 to 100,000,000.");
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.starts_with(&named) && notice.ends_with(&at)),
+            "{model}: {notices:?}"
+        );
+    }
+    assert!(
+        notices.last().unwrap().starts_with(
+            "Ignored compaction.thresholds in .axio/project-settings.json: only your user \
+             settings may set this."
+        ),
+        "{notices:?}"
+    );
+    assert!(found.waiting().all(|entry| entry.key == "model"));
+    let settings = found.settings(true, Vec::new());
+    let mut thresholds = settings.thresholds();
+    thresholds.sort();
+    assert_eq!(
+        thresholds,
+        [
+            ("anthropic:example-model", 150_000),
+            ("local:coder", 24_000)
+        ]
+    );
+
+    // Anything but an object of model ids is refused whole.
+    let file = File::parse(
+        r#"{"compaction": {"thresholds": 150000}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert!(file.entries.is_empty());
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(
+        file.problems[0].contains("an object of model ids and token counts"),
         "{:?}",
         file.problems
     );
