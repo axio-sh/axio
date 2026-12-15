@@ -82,7 +82,7 @@ adds its entry under Unreleased.
   the behaviour the report calls a bug. Axio may also create files
   with `write_file`, so a fix can add a Rust source file, as two of the
   original fixes did. Only Rust source outside the tests may still
-  change ([#105](https://github.com/umbral-au/axio/pull/105)).
+  change ([#104](https://github.com/umbral-au/axio/pull/104)).
 
 - Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
   Existing clones can update their remote with
