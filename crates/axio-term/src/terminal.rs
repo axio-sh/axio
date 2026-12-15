@@ -29,20 +29,22 @@ mod sys;
 #[cfg(test)]
 mod tests;
 
-/// Written on entry: reset synchronized output, autowrap and styles that
-/// a killed run may have left, turn on bracketed paste, then ask for the
+/// Written on entry: reset synchronized output, autowrap, the cursor and
+/// styles that a killed run may have left, turn on bracketed paste, then
+/// ask for the
 /// kitty keyboard flags, fenced by a primary device attributes request
 /// that every terminal answers.
-pub(crate) const ENTER: &[u8] = b"\x1b[?2026l\x1b[?7h\x1b[0m\x1b[?2004h\x1b[?u\x1b[c";
+pub(crate) const ENTER: &[u8] = b"\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?2004h\x1b[?u\x1b[c";
 /// Pushes kitty keyboard flags that disambiguate escape codes, so Esc,
 /// Shift+Enter and Alt keys each have their own sequence.
 pub(crate) const PUSH_KEYBOARD: &[u8] = b"\x1b[>1u";
 /// Clears flags a killed run left pushed, then pushes Axio's.
 pub(crate) const RESET_KEYBOARD: &[u8] = b"\x1b[=0;1u\x1b[>1u";
 /// Written on exit. CAN first ends any sequence a signal interrupted.
-pub(crate) const RESTORE: &[u8] = b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?2004l";
+pub(crate) const RESTORE: &[u8] = b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2004l";
 /// Written on exit after the keyboard flags were pushed.
-pub(crate) const RESTORE_KEYBOARD: &[u8] = b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?2004l";
+pub(crate) const RESTORE_KEYBOARD: &[u8] =
+    b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2004l";
 /// Written when resuming after a suspend.
 #[cfg(unix)]
 pub(crate) const RESUME: &[u8] = b"\x1b[?2004h";

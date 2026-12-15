@@ -11,14 +11,15 @@
 //! most half the window, drawn with autowrap off and redrawn by
 //! changed cells only. Between frames the cursor rests at the start of
 //! the live region, so a resize, which may rewrap rows, never leaves the
-//! renderer unsure where its own rows begin. When the host sets a cursor,
-//! such as the prompt editor's edit point, it rests there instead, and
-//! each frame first moves back to the start of the region.
+//! renderer unsure where its own rows begin. The cursor is hidden there.
+//! When the host sets a cursor, such as the prompt editor's edit point,
+//! it rests there instead and is shown, and each frame first moves back
+//! to the start of the region. Leaving shows it again.
 //!
 //! The renderer only ever writes text, carriage returns, line feeds,
 //! SGR, cursor up, cursor down, cursor to a column, erase to the end of
-//! the line, erase below the cursor, autowrap (DEC mode 7) and
-//! synchronized output (DEC mode 2026). It never erases the screen or
+//! the line, erase below the cursor, autowrap (DEC mode 7), cursor
+//! visibility (DEC mode 25) and synchronized output (DEC mode 2026). It never erases the screen or
 //! scrollback, so it cannot touch a committed row or anything written
 //! before it started.
 
@@ -50,6 +51,9 @@ const OUTPUT_TAIL: usize = 5;
 /// Unchanged cells shorter than this between two changes are rewritten
 /// rather than skipped with a cursor movement.
 const GAP: usize = 4;
+
+const SHOW: &[u8] = b"\x1b[?25h";
+const HIDE: &[u8] = b"\x1b[?25l";
 
 /// Where the host wants the terminal's cursor after each frame: a row of
 /// the footer and a column, in cells.
@@ -91,6 +95,9 @@ pub struct Inline {
     /// The row and column of the live region where the cursor rests once
     /// the pending frame is sent.
     rest: (usize, usize),
+    /// Whether the terminal shows its cursor once the pending frame is
+    /// sent. Terminals start with it shown.
+    visible: bool,
     /// Draw the live region from scratch, after a resize.
     redraw: bool,
     /// The frame being sent and how much of it the writer accepted.
@@ -116,6 +123,7 @@ impl Inline {
             footer: Vec::new(),
             cursor: None,
             rest: (0, 0),
+            visible: true,
             redraw: false,
             pending: Vec::new(),
             sent: 0,
@@ -167,9 +175,9 @@ impl Inline {
 
     /// Places the terminal's cursor in the footer after each frame, at a
     /// row of [`set_footer`](Self::set_footer) and a column in cells, so
-    /// input methods open their windows at the edit point. With None, or
-    /// when that row is folded away, it rests at the start of the live
-    /// region. Plain mode ignores it.
+    /// input methods open their windows at the edit point, and shows it.
+    /// With None, or when that row is folded away, it rests hidden at the
+    /// start of the live region. Plain mode ignores it.
     ///
     /// After a resize the next frame moves up from the cursor by the rows
     /// the region had, which is exact unless the terminal rewrapped rows
@@ -180,7 +188,7 @@ impl Inline {
         self.cursor = cursor;
     }
 
-    /// Erases the live region and leaves the cursor at its start, so the
+    /// Erases the live region and leaves the cursor shown at its start, so the
     /// host can exit, suspend or let another program write below the
     /// transcript. The host sends it with [`flush`](Self::flush). The next
     /// draw starts the live region again at the cursor, which must then be
@@ -195,6 +203,10 @@ impl Inline {
         }
         travel(&mut self.pending, self.rest, (0, 0));
         self.pending.extend_from_slice(b"\r\x1b[J");
+        if !self.visible {
+            self.pending.extend_from_slice(SHOW);
+            self.visible = true;
+        }
         self.shown.clear();
         self.rest = (0, 0);
         self.redraw = true;
@@ -292,15 +304,15 @@ impl Inline {
         std::mem::swap(&mut self.shown, &mut self.next);
 
         // Then to where the cursor rests.
-        let rest = match self.cursor {
+        let (rest, visible) = match self.cursor {
             Some(cursor) if cursor.row >= footer_row.1 && cursor.row < self.footer.len() => {
                 let row = footer_row.0 + cursor.row - footer_row.1;
                 let column = cursor
                     .column
                     .min(usize::from(self.size.cols).saturating_sub(1));
-                (row, column)
+                ((row, column), true)
             }
-            _ => (0, 0),
+            _ => ((0, 0), false),
         };
         if out.len() == back {
             // Nothing else changed: move straight there.
@@ -310,6 +322,10 @@ impl Inline {
             travel(out, (0, 0), rest);
         }
         self.rest = rest;
+        if visible != self.visible {
+            out.extend_from_slice(if visible { SHOW } else { HIDE });
+            self.visible = visible;
+        }
 
         if out.len() == start {
             out.clear();
