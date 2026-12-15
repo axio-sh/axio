@@ -2247,6 +2247,7 @@ came from.
 | `instructions.max_total_bytes` | 1 to 1,048,576; 65,536 by default | No | — |
 | `endpoints` | Named model endpoints, described below | No | — |
 | `compaction.thresholds` | Model ids and the context use in tokens, 1 to 100,000,000, over which a turn compacts first | No | — |
+| `turn.max_steps` | The most requests one turn may send, 1 to 1,000; 200 by default | No | `axio ask --max-steps` |
 
 ```json
 {
@@ -2278,6 +2279,16 @@ a bare id an OpenAI model; a registry model also matches by any alias.
 Each entry is checked on its own, and a mistake names its line. The
 highest layer that sets a threshold for the session's model wins, and a
 project's thresholds are ignored with a notice.
+
+**Step limit.** `turn.max_steps`, as in `{"turn": {"max_steps": 400}}`,
+is the most requests one turn of `axio ask` or the interactive session
+may send; `axio ask --max-steps N` sets it for one run, and a value
+outside 1 to 1,000 there exits 2. The default of 200 leaves room for a
+broad change across many files. Token and cost allowances, Ctrl+C and
+compaction already bound a long turn, so the upper bound only keeps a
+mistyped value from letting a turn that loops run on for hours. Only
+the user sets it, since it bounds what one turn may cost: a project's
+value is ignored with a notice.
 
 **Endpoints.** Only the user's file defines model endpoints that speak
 Chat Completions, each named by its key in `endpoints`:
@@ -2806,7 +2817,9 @@ uses high, the nearest it has.` Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
 current directory with the file tools, the shell tool, `process`,
-`read_output` and Core's limit of 50 requests. A file that was cut or left out gets one stderr
+`read_output` and the turn's step limit: 200 requests by default,
+`turn.max_steps` from [settings](#settings-and-trust), or `--max-steps N`
+for one run. A file that was cut or left out gets one stderr
 line, such as `Skipped AGENTS.md: it links outside its folder, which an
 instruction file may not.`
 
@@ -3089,6 +3102,7 @@ completes.
 | `exit_code` | The process's exit code |
 | `text` | The assistant text of the last request |
 | `steps` | The number of requests sent |
+| `max_steps` | The step limit that applied: the most requests the turn could send |
 | `tool_calls` | Each call's `call_id`, `name`, `status` and, when not run, `reason` |
 | `refusals` | Each refusal's `call_id`, `tool`, `decision` and `reason` |
 | `session` | The session id |
@@ -3112,7 +3126,8 @@ rules that allow it, with each call's row on stderr as text and none
 with `--json`, a failed read and command with the end of their output
 below their rows, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
-the step limit, a closed stdout, a terminal on stdin, invalid variables
+the step limit with its default, setting, flag and refused values, a
+closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be
 gone afterwards, and SIGKILL during one, whose group must end within 3
 seconds. The [resume tests](../tests/cli/resume.rs) continue the
@@ -3414,11 +3429,13 @@ the usage before the first fix and after each one, and stops before the
 next when a window is rate-limited, the rolling window reaches the
 threshold or the usage cannot be read.
 
-**Past fixes on Anthropic.** `--provider anthropic` runs the same fixes
-on Anthropic, on `claude-haiku-5-5` unless `--anthropic-model` names
-another, to tell what the model cannot do from what Axio cannot. These
-runs are charged to the cap with the edit task's dollar bound, take
-only `ANTHROPIC_API_KEY` and read no OpenCode Go usage. A request's
+**Past fixes on a paid provider.** `--provider anthropic` runs the same
+fixes on Anthropic, on `claude-haiku-5-5` unless `--anthropic-model`
+names another, and `--provider openai` on OpenAI, on `gpt-5.4-nano`
+unless `--openai-model` names another, to tell what a model cannot do
+from what Axio cannot. One provider runs at a time. These runs are
+charged to the cap with the edit task's dollar bound, take only that
+provider's key and read no OpenCode Go usage. A request's
 worst case W would otherwise be the model's whole window, a million
 tokens and about US$0.71 for `claude-haiku-5-5`, so the run's settings
 give the model the same 128,000-token compaction threshold as on

@@ -793,7 +793,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   ([decision 28](../decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
 - **Scope.** OpenAI and Anthropic, each with its own key, and OpenCode
   Go with `deepseek-v4.1-flash` for the Stage 07 tasks, whose past
-  fixes also run on Anthropic, run from a
+  fixes also run on OpenAI or Anthropic, run from a
   maintainer's terminal. Never in CI and never from a workflow
   ([decision 18](../decisions.md#18--live-check-budget)). Not part of the
   shipped executable. Measuring model quality is OPS-013.
@@ -848,13 +848,14 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
       that each past fix's regression tests fail at its parent with its
       test files and pass at the fix, and that its report names no code
       the fix changed.
-  12. The past fixes can run on Anthropic instead, charged to the cap.
+  12. The past fixes can run on OpenAI or Anthropic instead, charged to
+      the cap.
       Each fix's worst case is its dollar allowance and two requests,
       each request bounded by the run's compaction threshold at the
       model's dearest rates, long-context prices included. The check
       shows each fix's bound, the total and the month's spending, and
       refuses to start over what the month has left. Each fix receives
-      only the Anthropic key, reads no subscription usage and is
+      only that provider's key, reads no subscription usage and is
       recorded at its cost.
 - **Verification.** Unit test; scripted provider fixture; live run.
 - **Stage.** 08 · **Status.** Implemented, not yet accepted

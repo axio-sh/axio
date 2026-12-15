@@ -37,6 +37,8 @@ adds its entry under Unreleased.
   when the fixes' worst cases, US$5.30 for all four by default, pass
   what the month has left
   ([#107](https://github.com/umbral-au/axio/pull/107)).
+  `--provider openai` runs them on OpenAI the same way, `gpt-5.4-nano`
+  by default ([#108](https://github.com/umbral-au/axio/pull/108)).
 
 - The manual **Alpha release** workflow builds and tests the archives
   on all three platforms exactly as the rehearsal does, checks each
@@ -83,6 +85,14 @@ adds its entry under Unreleased.
   an idle session ([#82](https://github.com/axio-sh/axio/pull/82)).
 
 ### Changed
+
+- A turn may send up to 200 requests instead of 50, so a broad change
+  across many files no longer stops partway. `turn.max_steps` in
+  `user-settings.json` changes the limit for `axio ask` and the
+  interactive session, and `axio ask --max-steps N` changes it for one
+  run, each from 1 to 1,000. The stop message names the limit that
+  applied, and the `--json` result reports it as `max_steps`
+  ([#109](https://github.com/umbral-au/axio/pull/109)).
 
 - A long turn carries on after automatic compaction instead of starting
   over. On a large window it keeps up to a quarter of the threshold

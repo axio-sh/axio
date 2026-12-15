@@ -8,8 +8,9 @@ use crate::context::{Entry, Prompt};
 use crate::tool::{Entry as Planning, Planned, plan};
 use crate::{Event, Item, ItemId, Reason, State, Status, Stop, StopToken, Stream, Tool, Turn};
 
-/// A finite default for the number of requests in one turn.
-pub const STEP_LIMIT: u32 = 50;
+/// A finite default for the number of requests in one turn. Hosts may
+/// choose another limit for each turn.
+pub const STEP_LIMIT: u32 = 200;
 
 /// What the provider receives for one step.
 #[derive(Clone, Copy, Debug)]

@@ -118,15 +118,27 @@ I/O thread carries it out. See the
 - **Stage.** 04 · **Status.** Implemented. A turn that reaches its
   limit ends with `Stop::StepLimit`, reports the number of requests
   sent, and answers the last reply's calls with a step-limit result
-  instead of running them. Core's default, `STEP_LIMIT`, is 50, and
-  `axio ask` uses it. A headless run that reaches it reports
-  `step_limit` and the step count in its JSON result and exits 1. A
-  limit from settings or for one run, and continuing with a new
-  allowance, are later work. Evidence:
+  instead of running them. Core's default, `STEP_LIMIT`, is 200
+  requests. The user's `turn.max_steps` setting changes it from 1 to
+  1,000 for `axio ask` and the interactive session, and
+  `axio ask --max-steps N` for one run; a value outside that range is
+  refused, from a file with a notice and from the flag with exit code 2.
+  The stop message names the limit that applied. A headless run that
+  reaches it reports `step_limit`, the step count and `max_steps` in
+  its JSON result and exits 1. Continuing with a new allowance is later
+  work. Evidence:
   `crates/axio-core/src/tests/steps.rs`
   `the_step_limit_ends_a_turn_that_keeps_calling_tools` and
-  `a_zero_step_limit_sends_no_request`, and `tests/cli.rs`
-  `reaching_the_step_limit_is_reported_and_fails` ·
+  `a_zero_step_limit_sends_no_request`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `the_step_limit_defaults_to_200_and_the_highest_layer_sets_it`,
+  `a_step_limit_outside_its_range_is_reported_and_the_layer_below_applies`
+  and `a_project_cannot_set_the_step_limit`; `tests/cli.rs`
+  `reaching_the_step_limit_is_reported_and_fails`,
+  `a_turn_allows_200_requests_by_default`,
+  `the_step_limit_comes_from_settings_and_the_flag_overrides_it` and
+  `an_invalid_step_limit_is_refused`; and `tests/cli/interactive.rs`
+  `the_step_limit_setting_ends_an_interactive_turn_too` ·
   **Docs.** [Execution model](../target-architecture.md#execution-model)
 
 ## RUN-003 · Streaming assistant output

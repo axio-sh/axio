@@ -24,7 +24,7 @@ prices, so these runs are bounded in tokens and by the subscription's own
 usage limits, and never charged to the cap.
 
 The past-fixes task gives Axio real bugs from its own history on OpenCode
-Go (decision 28), or on Anthropic within the cap. Each starts from the
+Go (decision 28), or on OpenAI or Anthropic within the cap. Each starts from the
 source just before a fix on main, with only the regression tests that fix
 added, and the check judges the result with those tests.
 
@@ -1517,7 +1517,7 @@ def parse(argv):
                     "while its tests run; the subscription covers it, so it is bounded in "
                     "tokens and by the subscription's usage instead of the cap. The past-fixes "
                     "task gives Axio real bugs from its own history on OpenCode Go, or on "
-                    "Anthropic within the cap with --provider anthropic, and judges each with "
+                    "OpenAI or Anthropic within the cap with --provider, and judges each with "
                     "the regression tests its fix added.",
         epilog=f"The spending record is {RECORD_VARIABLE}, or live-spending.json in Axio's "
                "folder in your data folder: $XDG_DATA_HOME/axio or ~/.local/share/axio, and "
@@ -1528,13 +1528,13 @@ def parse(argv):
                         help="edit: change one word in one file with each paid provider "
                              "(default); first-usable: find and fix a bug on OpenCode Go, "
                              "stopped while its tests run and continued; past-fixes: fix bugs "
-                             "from Axio's own history on OpenCode Go, or on Anthropic")
+                             "from Axio's own history on OpenCode Go, OpenAI or Anthropic")
     edit = parser.add_argument_group(
-        "the edit task, and the past-fixes task with --provider anthropic")
+        "the edit task, and the past-fixes task with --provider")
     edit.add_argument("--provider", action="append", choices=list(PROVIDERS),
                       help="check only this provider; repeat for more (default: all). "
-                           "past-fixes: run on anthropic, charged to the cap, instead of "
-                           "OpenCode Go")
+                           "past-fixes: run on this one provider, charged to the cap, "
+                           "instead of OpenCode Go")
     for provider in PROVIDERS.values():
         edit.add_argument(f"--{provider.name}-model", metavar="ID",
                           help=f"the {provider.name} model (default: {provider.model})")
@@ -1563,30 +1563,32 @@ def parse(argv):
     parser.add_argument("--dry-run", action="store_true",
                         help="show the estimate and the budget, and start nothing")
     args = parser.parse_args(argv)
-    # The past-fixes task runs on OpenCode Go, or on Anthropic when
+    # The past-fixes task runs on OpenCode Go, or on one paid provider when
     # --provider names it, and each takes its own provider's options.
     paid = args.task == "past-fixes" and args.provider is not None
-    mode = {"past-fixes (anthropic)" if paid else args.task}
+    if paid and (len(args.provider) != 1):
+        parser.error("the past-fixes task runs on OpenCode Go, or on one paid provider with "
+                     "--provider openai or --provider anthropic")
+    mode = {f"past-fixes ({args.provider[0]})" if paid else args.task}
     tasks = {
-        "--provider": (args.provider, {"edit", "past-fixes (anthropic)"}),
-        "--openai-model": (args.openai_model, {"edit"}),
+        "--provider": (args.provider, {"edit", "past-fixes (openai)", "past-fixes (anthropic)"}),
+        "--openai-model": (args.openai_model, {"edit", "past-fixes (openai)"}),
         "--anthropic-model": (args.anthropic_model, {"edit", "past-fixes (anthropic)"}),
-        "--allowance": (args.allowance, {"edit", "past-fixes (anthropic)"}),
+        "--allowance": (args.allowance, {"edit", "past-fixes (openai)", "past-fixes (anthropic)"}),
         "--model": (args.model, {"first-usable"}),
         "--token-allowance": (args.token_allowance, {"first-usable", "past-fixes"}),
         "--usage-threshold": (args.usage_threshold, {"first-usable", "past-fixes"}),
-        "--fix": (args.fix, {"past-fixes", "past-fixes (anthropic)"}),
+        "--fix": (args.fix, {"past-fixes", "past-fixes (openai)", "past-fixes (anthropic)"}),
         "--verify-tasks": (args.verify_tasks or None, {"past-fixes"}),
     }
-    if paid and args.provider != ["anthropic"]:
-        parser.error("the past-fixes task runs on OpenCode Go, or on Anthropic with "
-                     "--provider anthropic alone")
     for option, (value, allowed) in tasks.items():
         if value is not None and not mode & allowed:
-            if args.task == "past-fixes" and not paid and "past-fixes (anthropic)" in allowed:
-                parser.error(f"{option} is an option of the past-fixes task with --provider "
-                             "anthropic")
-            name = "past-fixes task on Anthropic" if paid else f"{args.task} task"
+            if args.task == "past-fixes" and not paid and any(
+                    each.startswith("past-fixes (") for each in allowed):
+                parser.error(f"{option} is an option of the past-fixes task with --provider")
+            titles = {"openai": "OpenAI", "anthropic": "Anthropic"}
+            name = (f"past-fixes task on {titles[args.provider[0]]}" if paid
+                    else f"{args.task} task")
             parser.error(f"{option} is not an option of the {name}")
     if args.verify_tasks and (args.token_allowance or args.usage_threshold or args.dry_run):
         parser.error("--verify-tasks runs no model, so it takes only --fix")

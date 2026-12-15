@@ -141,7 +141,8 @@ pub(crate) fn compact<'w>(
                      compacted."
                         .into(),
                 ),
-                Err(stop) => Uncompacted::Failed(ask::stopped(stop, provider)),
+                // The summary is one request.
+                Err(stop) => Uncompacted::Failed(ask::stopped(stop, provider, 1)),
             };
             let unrecorded = commit(&mut session());
             let outcome = outcome.and(Err(Stop::Provider));

@@ -318,7 +318,9 @@ what those files would apply changes. A project can choose the model
 and reasoning level and add ask and deny rules, never allow rules or
 endpoints. Your own settings can also set `compaction.thresholds`, the
 context use in tokens at which a model's turns compact on their own,
-which wins over the threshold a model's window gives.
+which wins over the threshold a model's window gives, and
+`turn.max_steps`, the most requests one turn may send: 200 by default,
+1 to 1,000, or `axio ask --max-steps N` for one run.
 `AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
 files, from the repository root to the working directory, and a short

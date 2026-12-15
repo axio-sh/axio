@@ -63,6 +63,7 @@ fn config_lists_each_setting_with_its_origin_and_the_project_trust() {
         out.contains("instructions.max_file_bytes: ") && out.contains("(default)"),
         "{out}"
     );
+    assert!(out.contains("turn.max_steps: 200 (default)"), "{out}");
     for secret in ["secret.example", "LAB_SECRET_KEY", "lab", "shell:rm"] {
         assert!(!out.contains(secret), "{secret} in {out}");
     }
