@@ -26,6 +26,7 @@ fn endpoint(name: &str, models: &[&str], key: Option<&str>, local: bool) -> Endp
         key_variable: key.map(str::to_owned),
         local,
         reasoning: local.then(|| vec![Level::Low, Level::High]),
+        context_windows: Vec::new(),
         file: None,
     }
 }

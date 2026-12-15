@@ -21,9 +21,9 @@ Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. --model ID chooses the
-model for the session, as axio ask's flag does. Otherwise it shows this
-help.
+the turn, Ctrl+O opens the details of a finished call, and Ctrl+D or
+Ctrl+C twice exits. --model ID chooses the model for the session, as
+axio ask's flag does. Otherwise it shows this help.
 
 A draft that starts with / and a command name runs the command and is
 never sent to the model; / alone lists them, and the list filters as
@@ -79,8 +79,9 @@ SESSION chooses the session to record into, for axio and axio ask:
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
 edit_file, write_file, find_files, search_files, shell, process and
-read_output; a find_files or search_files pattern matches the folder
-or file searched. Deny wins over ask, and ask over allow. By default
+read_output. A read_output rule takes no pattern. A find_files or
+search_files pattern matches the folder or file searched. Deny wins
+over ask, and ask over allow. By default
 reads and searches inside the working directory run, as do reads of
 command output the session saved and polling or stopping the
 session's background commands. Other calls, including writes to a

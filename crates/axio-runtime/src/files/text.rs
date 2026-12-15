@@ -64,16 +64,13 @@ impl Ending {
 }
 
 /// The start of every occurrence of `needle`, overlapping ones included.
-pub fn find_all(haystack: &str, needle: &str) -> Vec<usize> {
-    let mut found = Vec::new();
+pub fn find_all<'a>(haystack: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let mut from = 0;
-    while let Some(at) = haystack[from..].find(needle) {
-        let start = from + at;
-        found.push(start);
-        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
-        from = start + step;
-    }
-    found
+    std::iter::from_fn(move || {
+        let start = from + haystack[from..].find(needle)?;
+        from = start + haystack[start..].chars().next()?.len_utf8();
+        Some(start)
+    })
 }
 
 /// The 1-based line that holds byte `at`.

@@ -278,7 +278,7 @@ fn a_trusted_project_chooses_among_the_user_endpoints_but_cannot_add_one() {
     assert_eq!(
         error,
         "Ignored endpoints in .axio/project-settings.json: only your user settings may set \
-         this.\n12 tokens in · 6 out · cost unknown\n"
+         this.\n12 tokens in · 6 out · cost unknown · context 18 tokens (window unknown)\n"
     );
     let (head, _) = request_parts(&server.request());
     assert!(head.starts_with("post /v1/chat/completions"), "{head}");

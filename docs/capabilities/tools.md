@@ -14,7 +14,7 @@ the target architecture.
 | TOOL-003 | Image normalisation for models |  | 08 | Planned |
 | TOOL-004 | List directory contents |  | 13 | Deferred |
 | TOOL-005 | Write whole files | ✓ | 04 | Partially implemented |
-| TOOL-006 | Exact text replacement edit | ✓ | 04 | Partially implemented |
+| TOOL-006 | Exact text replacement edit | ✓ | 04 | Implemented |
 | TOOL-007 | Tolerant edit matching |  | 13 | Planned |
 | TOOL-008 | Line-ending and byte-order mark preservation | ✓ | 04 | Implemented |
 | TOOL-009 | Edit results with diffs | ✓ | 04 | Partially implemented |
@@ -184,7 +184,8 @@ the target architecture.
 - **Need.** Most edits change a few lines, and the model must be able to
   change exactly those lines.
 - **Behaviour.** An edit carries one or more replacements. Each old text
-  must match exactly once and must not overlap another. All apply
+  must match exactly once unless it requests all occurrences with
+  `replace_all`. Matches must not overlap. All apply
   together or none do. On a miss, the result gives the closest current
   text and its line numbers.
 - **Scope.** Exact matching is the baseline edit format. Not included:
@@ -193,17 +194,19 @@ the target architecture.
 - **Acceptance.**
   1. Three non-overlapping unique replacements apply in one atomic
      write.
-  2. If any replacement has zero or several matches, the file is
+  2. If a replacement misses or has several matches without
+     `replace_all`, the file is
      unchanged and the result names that replacement and the reason.
   3. A miss returns the closest current text with its line range.
   4. Overlapping replacements are refused before the file is read for
      writing.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 04 · **Status.** Partially implemented: statements 2 and 3
-  hold for the `edit_file` tool, which carries one replacement per call.
-  Several replacements in one edit, and so statements 1 and 4, are not
-  built. Evidence: `crates/axio-runtime/src/files/tests.rs`
-  `an_exact_unique_edit_applies_and_reports_a_diff`,
+- **Stage.** 04 · **Status.** Implemented. Evidence in
+  `tests/cli/resume.rs` covers
+  `batch_edit_applies_three_replacements_in_one_call`. See also
+  `crates/axio-runtime/src/files/tests.rs` for
+  `batch_edit_matches_original_bytes_and_previews_one_atomic_change`,
+  `batch_edit_refuses_overlap_misses_ambiguity_and_omissions_before_writing`,
   `a_missing_old_text_fails_with_the_closest_current_text` and
   `several_matches_fail_and_name_their_lines` · **Docs.**
   [Tools](../target-architecture.md#tools)
@@ -271,9 +274,9 @@ the target architecture.
   3. A binary target shows size and content hash instead of a diff.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Partially implemented: statements 1 and 2
-  hold for the results of `edit_file` and `write_file`, which show one
-  hunk around the changed lines and at most 80 changed lines. They also
-  hold for the interactive approval, which shows the proposed diff as
+  hold for previews. The result of `edit_file` gives counts and the first
+  changed line. A whole-file replacement also gives one hunk with at
+  most 80 changed lines. Interactive approval shows the proposed diff as
   numbered rows with its `+N −M` counts before anything is written, and
   applies the edit only if the file still gives the same diff when the
   user approves it. A binary file is refused instead of shown by size and

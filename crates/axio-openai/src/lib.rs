@@ -35,6 +35,9 @@ pub enum Error {
     /// The stream reported a rate limit or an overload before any item
     /// began, so nothing reached Core and the request can be sent again.
     Busy(Busy),
+    /// The stream reported, before any item began, that the request is too
+    /// long for the model, so nothing reached Core.
+    ContextLength,
     /// The response ended before it was complete, for example at the
     /// output limit.
     Incomplete,

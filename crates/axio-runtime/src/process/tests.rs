@@ -82,6 +82,25 @@ fn a_cut_never_splits_a_character() {
     assert_eq!(output.omitted_bytes(), 200 - 6);
 }
 
+#[test]
+fn the_latest_output_is_kept_across_the_start_and_the_end() {
+    let limits = Limits {
+        bytes: 8,
+        lines: 100,
+    };
+    let mut capture = Capture::new(limits);
+    let mut recent = Vec::new();
+    capture.push(b"ab");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (2, &b"ab"[..]));
+    capture.push(b"cdefgh");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (8, &b"fgh"[..]));
+    capture.push(b"0123456789");
+    capture.recent(6, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (18, &b"6789"[..]));
+}
+
 /// A keeper that records what it is given.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<u8>>>);
@@ -182,4 +201,28 @@ fn fresh_output_is_taken_once_and_cut_within_the_limits() {
     // The whole output still keeps its own start.
     assert_eq!(capture.output().head(), b"one\n");
     assert!(Capture::new(limits).take_fresh().is_empty());
+}
+
+#[test]
+fn saved_regression_cancelled_capture_freezes_inline_and_kept_bytes_together() {
+    for prefix in [&b"abc"[..], &b"abcdefghi"[..]] {
+        let recorder = Recorder::default();
+        let limits = Limits {
+            bytes: 8,
+            lines: 10,
+        };
+        let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+        capture.push(prefix);
+        let handoff = super::Handoff::new(capture);
+        let (output, keeper) = handoff.cancelled_output();
+        handoff.capture.lock().unwrap().push(b"drained later");
+        assert_eq!(output.is_cut(), keeper.is_some());
+        if let Some(keeper) = keeper {
+            keeper.finish();
+            assert_eq!(recorder.bytes(), prefix);
+        } else {
+            assert_eq!(output.head(), prefix);
+            assert!(recorder.bytes().is_empty());
+        }
+    }
 }

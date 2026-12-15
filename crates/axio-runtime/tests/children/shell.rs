@@ -10,7 +10,7 @@ use axio_core::script::{self, Step};
 use axio_core::{Effect, Ended, Item, Status, Stop, turn};
 use axio_runtime::outputs::{Budget, Outputs};
 use axio_runtime::process::Limits;
-use axio_runtime::shell::{Environment, NAME, Shell};
+use axio_runtime::shell::{Environment, LATEST_LINES, NAME, Shell};
 use axio_runtime::{Cancel, Runtime};
 use serde_json::json;
 
@@ -368,6 +368,40 @@ fn two_commands_in_one_reply_run_one_at_a_time() {
         "{outputs:?}"
     );
     assert!(outputs.iter().all(|(status, _)| *status == Status::Done));
+    finish(runtime);
+}
+
+#[test]
+fn a_watched_command_shows_its_latest_lines_and_the_model_gets_only_its_result() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let shell = shell(&scratch);
+    let arguments = command(&helper("ticker"));
+    let mut shown: Vec<String> = Vec::new();
+    let result = shell
+        .run_watched(&runtime, &arguments, &Cancel::new(), &mut |lines| {
+            shown.push(lines.to_owned());
+        })
+        .unwrap();
+    assert!(
+        shown
+            .iter()
+            .any(|lines| lines.contains("tick ") && !lines.contains("tick 10")),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .all(|lines| lines.lines().count() <= LATEST_LINES),
+        "{shown:?}"
+    );
+    let result = result.replace("\r\n", "\n");
+    assert!(result.starts_with("Exit code 0 after "), "{result}");
+    // The helper's test harness writes lines of its own around the ticks.
+    assert!(
+        result.contains("tick 1\n") && result.contains("tick 10\n"),
+        "{result}"
+    );
     finish(runtime);
 }
 
