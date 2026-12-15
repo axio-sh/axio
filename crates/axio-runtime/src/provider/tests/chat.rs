@@ -508,3 +508,152 @@ fn cancels_while_waiting_for_the_response_head() {
     assert!(server.closed().elapsed() < TAIL);
     released(runtime);
 }
+
+/// A synthetic OpenCode Go key and session id. The session id looks like a
+/// path, so the tests can show none of it leaves the machine.
+const GO_KEY: &str = "synthetic-go-key-0123456789";
+const SESSION: &str = "/synthetic/home/project/session-0001";
+
+/// An OpenCode Go provider whose requests go to the loopback server
+/// instead of the official endpoint, so no test calls the service.
+fn go(server: &Server) -> Chat {
+    Chat::opencode_go("synthetic-go-model", Key::new(GO_KEY).unwrap())
+        .unwrap()
+        .through(&server.base())
+}
+
+/// The value of the request head's only `x-opencode-session` header.
+fn session_header(head: &str) -> Option<String> {
+    let values: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("x-opencode-session: "))
+        .collect();
+    assert!(values.len() <= 1, "{head}");
+    values.first().map(|value| (*value).to_owned())
+}
+
+#[test]
+fn opencode_go_uses_only_its_official_endpoint() {
+    let provider = Chat::opencode_go("synthetic-go-model", Key::new(GO_KEY).unwrap()).unwrap();
+    assert_eq!(
+        provider.url(),
+        "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    );
+    assert!(!format!("{provider:?}").contains(GO_KEY));
+    let provider = provider.session(SESSION);
+    assert_eq!(
+        provider.url(),
+        "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    );
+    assert!(!format!("{provider:?}").contains(SESSION));
+    for id in ["", "  "] {
+        assert_eq!(
+            Chat::opencode_go(id, Key::new(GO_KEY).unwrap()).err(),
+            Some(Failure::Request)
+        );
+    }
+}
+
+#[test]
+fn opencode_go_sends_a_stable_opaque_session_and_names_axio() {
+    let server = Server::start(vec![
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+        Reply::stream(TEXT),
+    ]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut first = go(&server).session(SESSION);
+    let mut again = go(&server).session(SESSION);
+    let mut other = go(&server).session("/synthetic/home/project/session-0002");
+    let mut heads = Vec::new();
+    for provider in [&mut first, &mut again, &mut other] {
+        let ended = ask(&runtime, provider);
+        assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+        let (head, body) = split(&server.request());
+        server.closed();
+        assert!(
+            head.starts_with("post /v1/chat/completions http/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("\r\nuser-agent: axio/"), "{head}");
+        assert!(head.contains(&format!(
+            "\r\nauthorization: bearer {}",
+            GO_KEY.to_ascii_lowercase()
+        )));
+        assert!(!head.contains("synthetic/home"), "{head}");
+        assert!(!body.contains("synthetic/home"), "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["model"], "synthetic-go-model");
+        heads.push(head);
+    }
+    let sessions: Vec<_> = heads
+        .iter()
+        .map(|head| session_header(head).expect("a session header"))
+        .collect();
+    for session in &sessions {
+        assert_eq!(session.len(), 32, "{session}");
+        assert!(
+            session
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{session}"
+        );
+    }
+    assert_eq!(sessions[0], sessions[1]);
+    assert_ne!(sessions[0], sessions[2]);
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
+
+#[test]
+fn opencode_go_without_a_session_sends_no_session_header() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = go(&server);
+    let ended = ask(&runtime, &mut provider);
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (head, _) = split(&server.request());
+    server.closed();
+    assert_eq!(session_header(&head), None);
+    assert!(head.contains("\r\nuser-agent: axio/"), "{head}");
+    released(runtime);
+}
+
+#[test]
+fn other_endpoints_never_send_the_session_header() {
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = local(&server, Some(LOCAL_KEY)).session(SESSION);
+    let ended = ask(&runtime, &mut provider);
+    assert_eq!(ended.outcome, Ok(()), "{:?}", provider.failure());
+    let (head, body) = split(&server.request());
+    server.closed();
+    assert!(!head.contains("x-opencode"), "{head}");
+    assert!(!head.contains("synthetic/home"), "{head}");
+    assert!(!body.contains("synthetic/home"), "{body}");
+    let remote = Chat::remote(
+        "https://models.example.test/v1",
+        "fixture-model",
+        Some(Key::new(LOCAL_KEY).unwrap()),
+    )
+    .unwrap()
+    .session(SESSION);
+    assert!(!format!("{remote:?}").contains(SESSION));
+    released(runtime);
+}
+
+#[test]
+fn opencode_go_never_follows_a_redirect() {
+    let server = Server::start(vec![
+        Reply::status(307, "text/plain", "").header("location", "http://127.0.0.1:9/elsewhere"),
+    ]);
+    let runtime = Runtime::start(Config::default()).unwrap();
+    let mut provider = go(&server).session(SESSION);
+    let ended = ask(&runtime, &mut provider);
+    assert_eq!(ended.outcome, Err(Stop::Provider));
+    assert_eq!(provider.failure(), Some(Failure::Redirect { status: 307 }));
+    server.request();
+    server.closed();
+    assert!(server.finish().iter().all(|e| !matches!(e, Event::Extra)));
+    released(runtime);
+}
