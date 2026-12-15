@@ -373,6 +373,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         indexing: false,
         index_generation: 0,
         index_cancel: None,
+        index_stale: false,
         branching: false,
         pending_prompt: None,
         running_model: None,
@@ -741,6 +742,9 @@ struct Session {
     /// The build whose result is still wanted. A newer one cancels the last.
     index_generation: u64,
     index_cancel: Option<axio_runtime::Cancel>,
+    /// A tool call, command or `/undo` may have created or removed files
+    /// since the last walk started.
+    index_stale: bool,
     /// A prompt shown in the transcript that the session has not recorded
     /// yet. It is kept once the turn starts, or put back if the send is refused.
     pending_prompt: Option<String>,
@@ -804,6 +808,7 @@ impl Session {
                 || self.control.prompt_opening(Instant::now())
                 || self.warned.is_some()
                 || matches!(&self.picker, Some(Picker::Models(p)) if p.hidden());
+            self.refresh_index();
             if redraw {
                 self.draw()?;
             }
@@ -1636,6 +1641,21 @@ impl Session {
                 Notice::Failure,
                 "Could not index this folder's files, so @ will not list them.",
             );
+        }
+    }
+
+    /// Walks again after files may have changed, once the turn is over or
+    /// while the picker is shown, so a busy turn does not restart the walk
+    /// for every call and typing never waits for it.
+    fn refresh_index(&mut self) {
+        if !self.index_stale || self.closing {
+            return;
+        }
+        let shown =
+            self.menu().is_none() && !self.mentions.hidden && self.mention_token().is_some();
+        if self.control.work() == Work::Idle || shown {
+            self.index_stale = false;
+            self.reindex();
         }
     }
 
@@ -2506,6 +2526,7 @@ impl Session {
                 body,
                 details,
             } => {
+                self.index_stale = true;
                 self.keep_details(&title, details);
                 let id = match self.rows.remove(&key) {
                     Some(row) => {
@@ -2668,6 +2689,7 @@ impl Session {
                 command_paths,
                 command_incomplete,
             } => {
+                self.index_stale = true;
                 let (title, body, failed) = undo::summary(
                     &self.start.workspace,
                     &outcome,
