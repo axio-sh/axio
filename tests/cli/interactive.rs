@@ -585,12 +585,9 @@ fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
         .iter()
         .find(|record| record["body"]["call_id"] == "edit-1" && record["body"]["status"] == "done")
         .expect("the edit's result");
-    assert!(
-        result["body"]["output"]
-            .as_str()
-            .unwrap()
-            .contains("+a final"),
-        "{result}"
+    assert_eq!(
+        result["body"]["output"],
+        "Edited notes.txt: +1 -1, first changed line 1."
     );
 }
 
