@@ -955,6 +955,9 @@ this order:
 | `interrupted` | `stop`: why the turn stopped early, one of `cancelled`, `input`, `provider`, `output`, `step_limit` and `tool` |
 | `reasoning` | `requested`: the level the flag, setting or command asked for, or null for the model's own, and `level`: the level the turn's requests carry, or null when they carry none; a summary request carries it up to high. Written before the prompt or `/compact` it first applies to, when it differs from the branch's latest `reasoning` record |
 | `usage` | What one reply spent: `purpose` (`turn` or `compaction`), `provider`, `model`, `usage` with the counts the [result](#event-stream) lists, or null when the reply reported none, and `cost`: `usd` and `source` (`estimate`), or null when unknown. Written after the step's items, or after its `compaction` record, before the next commit |
+| `file_change` | One applied `edit_file` or `write_file` write: `call_id`, resolved `path`, `before` (SHA-256 hex of the prior bytes, or `null` when created) and `after` (SHA-256 hex of the written bytes). Exact bytes live in content-addressed files under `blobs/` beside `sessions/` |
+| `command_changes` | Workspace paths changed by one `shell` call: `call_id`, sorted canonical `paths`, and `incomplete` (whether the workspace snapshot walk hit its entry or time bound). Written only when paths changed or the walk was incomplete |
+| `undo` | One `/undo` that reverted a turn's change set: `turn` (the prompt's `seq`), `restored` (paths reverted or removed) and `kept` (paths left untouched because they changed outside Axio) |
 | `commit` | `{}`. Every earlier record was synced before anything after it was written |
 
 A tool result's `status` is `running`, `done`, `failed`, `interrupted`
@@ -1011,6 +1014,13 @@ The header's `environment` was added within
 format 1. An earlier reader ignores it and continues the session
 without the section, and a log written without it is continued without
 one, so its later requests keep the bytes of its earlier ones.
+`file_change`, `command_changes` and `undo` were added within format 1
+too. An earlier reader keeps each as a placeholder and ignores them when
+rebuilding the conversation; a newer reader on an older log sees no
+undoable changes. Prior and written file bytes are stored atomically in
+private content-addressed files under `blobs/<sha256>` (0700 directory,
+0600 files, no symlinks) beside `sessions/`. Resuming never opens blob
+files, and `/undo` verifies each blob's SHA-256 before restoring it.
 
 ### Writing and opening
 
@@ -2214,7 +2224,15 @@ its next prompt, and branch before a compaction, checking that the
 request holds the read again in full and no summary. The [first usable
 fixture](../tests/cli/interactive/scenario.rs) runs the headless
 fixture's task interactively, approving each diff with `y`, stopping
-the tests with Ctrl+C and finishing it after `axio --continue`. The
+the tests with Ctrl+C and finishing it after `axio --continue`.
+[Undo tests](../tests/cli/interactive/undo.rs) verify sequential `/undo`
+with byte-exact BOM, CRLF and permission preservation, removing created
+files, refusing to overwrite manual edits until the user chooses (`d`
+for unified diffs, `Esc` to cancel, `r` to restore only unchanged
+files), reporting files changed by shell commands as untracked without
+restoring them, keeping completed edits from interrupted turns undoable,
+and summarising intact, externally modified and command-changed files on
+resume. The
 [wording tests](../src/interactive/wording/tests.rs) cover each tool's
 running, done and approval sentences and the numbered diff rows.
 

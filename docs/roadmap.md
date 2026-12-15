@@ -360,5 +360,5 @@ The last column lists the work each change depends on.
 | 37 | `feat(tools): make several edits in one call`, [#72](https://github.com/axio-sh/axio/pull/72) | Apply multiple replacements or replace all matches. Refuse placeholders, preserve untouched bytes and return a compact result | 30 |
 | 38 | `feat(tools): run commands in the background` | Start, poll, read and stop commands by handle. Clean up process groups on exit | 36 |
 | 39 | `feat(interactive): render markdown and wrap words` | Render Markdown, wrap at word boundaries and let users expand a summary of an applied diff | 35 |
-| 40 | `feat(session): undo a turn's file changes` | Check recorded hashes before restoring edited files. Identify changes made by commands and summarise changed files on resume | 37 |
+| 40 | `feat(session): undo a turn's file changes`, [#76](https://github.com/axio-sh/axio/pull/76) | Check recorded hashes before restoring edited files. Identify changes made by commands and summarise changed files on resume | 37 |
 | 41 | `feat(interactive): mention files with @` | Pick from 100,000 indexed paths within 16 ms at p95. Attach the file as a read so stale edits are refused | 26, 34 |

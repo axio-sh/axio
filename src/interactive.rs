@@ -44,7 +44,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use axio_core::permission::{Rule, Rules};
 use axio_core::{Entry, Item, Stop};
-use axio_runtime::files::Files;
+use axio_runtime::files::{self, Files};
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
@@ -75,6 +75,7 @@ mod commands;
 mod models;
 mod permissions;
 mod sessions;
+mod undo;
 mod wording;
 mod worker;
 
@@ -82,7 +83,7 @@ use commands::{Name, Parsed, Spec};
 use permissions::Approved;
 use sessions::Sessions;
 use wording::Shade;
-use worker::{Answer, Approval, Job, Retrying, Running, Tools, Update, Worker};
+use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
@@ -232,6 +233,8 @@ enum Picker {
     Branch(usize),
     Sessions(Sessions),
     Models(models::Picker),
+    /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
+    Undo(undo::Conflict),
 }
 
 /// Who waits for the answer to a question.
@@ -405,7 +408,7 @@ fn setup(
         }
         Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
             Ok(opened) => {
-                resumed(transcript, &opened.id, &opened.branch);
+                resumed(transcript, &opened.id, &opened.branch, files.root());
                 if let Err(reason) = &opened.writer {
                     transcript.notice(Notice::Failure, reason);
                 }
@@ -472,8 +475,9 @@ fn prompt_texts(branch: &Branch) -> Vec<String> {
 }
 
 /// What a resumed session shows instead of its transcript: the last
-/// prompt, the folded answer and how the session ended.
-fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
+/// prompt, the folded answer, how the session ended and a summary of
+/// changed files.
+fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) {
     let turns = branch.prompts.len();
     let plural = if turns == 1 { "" } else { "s" };
     transcript.notice(
@@ -539,6 +543,17 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
             Notice::Info,
             &format!("{count} {records} from a newer version of Axio {are} not shown."),
         );
+    }
+    let summary = files::summarize_resume(&branch.changes);
+    let lines = session::resume_lines(root, &summary);
+    if let Some(intact) = lines.intact {
+        transcript.notice(Notice::Info, &intact);
+    }
+    if let Some(outside) = lines.outside {
+        transcript.notice(Notice::Failure, &outside);
+    }
+    if let Some(commands) = lines.commands {
+        transcript.notice(Notice::Info, &commands);
     }
 }
 
@@ -756,7 +771,12 @@ impl Session {
                 out.flush()?;
                 self.terminal.suspend()?;
             }
-            Command::ClosePicker => self.picker = None,
+            Command::ClosePicker => {
+                if matches!(self.picker.take(), Some(Picker::Undo(_))) {
+                    self.transcript
+                        .notice(Notice::Info, "Undo cancelled. Nothing was restored.");
+                }
+            }
             Command::PickerKey(key) => self.pick(key),
             Command::MenuKey(key) => self.menu_key(key.code),
             Command::Redraw => {}
@@ -1037,6 +1057,7 @@ impl Session {
             Name::Reasoning => self.reason(text, rest),
             Name::Resume => self.open_sessions(),
             Name::Branch => self.open_branches(),
+            Name::Undo => self.undo_command(),
             Name::Permissions => self.show_permissions(),
         }
     }
@@ -1564,6 +1585,34 @@ impl Session {
         self.control.open_picker();
     }
 
+    /// Reverts the latest turn's file changes after hash verification.
+    fn undo_command(&mut self) {
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, "Nothing to undo.");
+                return;
+            }
+            Backend::Broken(problem) => {
+                let problem = problem.clone();
+                self.transcript.notice(Notice::Failure, &problem);
+                return;
+            }
+            Backend::Ready(model) => match &model.log {
+                Log::New(_) => {
+                    self.transcript.notice(Notice::Info, "Nothing to undo.");
+                    return;
+                }
+                Log::Continue { branch, .. } if branch.changes.is_empty() => {
+                    self.transcript.notice(Notice::Info, "Nothing to undo.");
+                    return;
+                }
+                _ => {}
+            },
+            Backend::Started { .. } | Backend::Closing { .. } => {}
+        }
+        self.send(Job::Undo);
+    }
+
     /// Lists the rules that apply and where each comes from, in the
     /// transcript. Nothing is sent to the model.
     fn show_permissions(&mut self) {
@@ -1593,6 +1642,23 @@ impl Session {
                     self.picker = None;
                     self.control.close();
                     self.resume(&id);
+                }
+                return;
+            }
+            Some(Picker::Undo(conflict)) => {
+                let action = conflict.key(key);
+                match action {
+                    undo::Action::Stay => return,
+                    undo::Action::ShowDiff => {
+                        let plan = Box::new(conflict.plan().clone());
+                        self.send(Job::UndoChoice { plan, action });
+                    }
+                    undo::Action::RestoreClean => {
+                        let plan = Box::new(conflict.plan().clone());
+                        self.picker = None;
+                        self.control.close();
+                        self.send(Job::UndoChoice { plan, action });
+                    }
                 }
                 return;
             }
@@ -1665,7 +1731,7 @@ impl Session {
                 return;
             }
         };
-        resumed(&mut self.transcript, &id, &branch);
+        resumed(&mut self.transcript, &id, &branch, files.root());
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -1869,6 +1935,7 @@ impl Session {
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
             }
+            Update::Undo(update) => self.undo_update(update),
             Update::Ended {
                 outcome,
                 failure,
@@ -1908,6 +1975,57 @@ impl Session {
                     }
                     _ => self.closed = Some((lingering, failure, spent)),
                 }
+            }
+        }
+    }
+
+    /// Handles an `/undo` result or conflict prompt from the worker.
+    fn undo_update(&mut self, update: UndoUpdate) {
+        match update {
+            UndoUpdate::Nothing => {
+                self.transcript.notice(Notice::Info, "Nothing to undo.");
+            }
+            UndoUpdate::UntrackedOnly { paths, incomplete } => {
+                let text = undo::untracked_only(&self.start.workspace, &paths, incomplete);
+                self.transcript.notice(Notice::Info, &text);
+            }
+            UndoUpdate::Conflict(plan) => {
+                self.picker = Some(Picker::Undo(undo::Conflict::new(
+                    *plan,
+                    self.start.workspace.clone(),
+                )));
+                self.control.open_picker();
+            }
+            UndoUpdate::Diff(diff) => {
+                let id = self.transcript.output("Changes since Axio edited");
+                if !diff.is_empty() {
+                    self.transcript.append(id, &diff);
+                }
+                self.transcript.finish(id, Outcome::Done);
+            }
+            UndoUpdate::Applied {
+                outcome,
+                command_paths,
+                command_incomplete,
+            } => {
+                let (title, body, failed) = undo::summary(
+                    &self.start.workspace,
+                    &outcome,
+                    &command_paths,
+                    command_incomplete,
+                );
+                let id = self.transcript.output(&title);
+                if !body.is_empty() {
+                    self.transcript.append(id, &body);
+                }
+                self.transcript.finish(
+                    id,
+                    if failed {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Done
+                    },
+                );
             }
         }
     }
@@ -2051,6 +2169,9 @@ impl Session {
         if let Some(Picker::Models(picker)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
             above.extend(picker.lines(space));
+        } else if let Some(Picker::Undo(conflict)) = &self.picker {
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(conflict.rows(space));
         } else if let Some(Picker::Sessions(sessions)) = &self.picker {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);

@@ -16,6 +16,7 @@ use crate::usage::{self, Spent, Usage};
 mod history;
 mod listing;
 mod reads;
+mod undo;
 
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);

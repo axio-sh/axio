@@ -30,12 +30,20 @@ mod glob;
 mod ignore;
 mod ledger;
 mod search;
+mod snapshot;
 mod text;
+mod undo;
 pub mod walk;
 mod withheld;
 
+pub use ledger::digest;
 use ledger::{Ledger, fail};
+pub use snapshot::{CommandDiff, Snapshot};
 use text::Ending;
+pub use undo::{
+    ResumeSummary, UndoChoice, UndoItem, UndoOutcome, UndoPlan, UndoStatus, apply_undo,
+    conflict_diff, inspect_undo, summarize_resume,
+};
 pub use withheld::{Withheld, rule_path};
 
 /// The tool names, as the model calls them.
@@ -133,6 +141,20 @@ pub struct Seen {
     pub digest: Digest,
 }
 
+/// A file change that succeeded, carrying the exact bytes before and after
+/// the write so the host can store them durably for `/undo` and diffs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Applied {
+    pub path: PathBuf,
+    /// `None` when the file was created.
+    pub before: Option<Digest>,
+    pub after: Digest,
+    /// Exact bytes of the file before the change, or `None` when created.
+    pub prior: Option<Vec<u8>>,
+    /// Exact bytes written to the file.
+    pub written: Vec<u8>,
+}
+
 /// A file call that succeeded.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Done {
@@ -143,6 +165,8 @@ pub struct Done {
     pub seen: Option<Seen>,
     /// What a search found.
     pub found: Option<Found>,
+    /// The change applied by `edit_file` or `write_file`, if any.
+    pub change: Option<Applied>,
 }
 
 /// What a search found, for a host to summarise.
@@ -337,6 +361,17 @@ impl Files {
         self.ledger.restore(seen);
     }
 
+    /// Removes `path` from what the model last saw (e.g. after `/undo`
+    /// restores or removes the file).
+    pub fn forget(&mut self, path: &Path) {
+        self.ledger.forget(path);
+    }
+
+    /// Canonical paths currently tracked in the read/write ledger.
+    pub fn seen_paths(&self) -> Vec<PathBuf> {
+        self.ledger.seen_paths()
+    }
+
     /// The working directory, resolved.
     pub fn root(&self) -> &Path {
         &self.root
@@ -463,6 +498,7 @@ impl Files {
                 output: "[The file is empty.]".into(),
                 seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
                 found: None,
+                change: None,
             });
         }
         if offset > total {
@@ -503,16 +539,18 @@ impl Files {
             output,
             seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
             found: None,
+            change: None,
         })
     }
 
     fn edit(&mut self, shown: &str, arguments: &Arguments) -> Result<Done, Failure> {
         let plan = self.plan_edit(shown, arguments)?;
-        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        let (seen, applied) = self.ledger.replace(shown, plan.target, plan.bytes)?;
         Ok(Done {
             output: summary("Edited", shown, &plan.diff),
             seen: Some(seen),
             found: None,
+            change: Some(applied),
         })
     }
 
@@ -547,7 +585,7 @@ impl Files {
         let plan = self.plan_write(shown, content)?;
         let created = plan.target.current.is_none();
         let bytes = plan.bytes.len();
-        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        let (seen, applied) = self.ledger.replace(shown, plan.target, plan.bytes)?;
         let output = if created {
             format!(
                 "Created {shown}: {} lines, {bytes} bytes.",
@@ -566,6 +604,7 @@ impl Files {
             output,
             seen: Some(seen),
             found: None,
+            change: Some(applied),
         })
     }
 

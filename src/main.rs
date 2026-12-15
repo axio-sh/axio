@@ -33,7 +33,8 @@ models with their context windows, prices and reasoning levels, and
 the session only, unless Ctrl+S in the picker also saves it as your
 default. /new starts a new session and keeps the current one to resume.
 /resume lists this folder's other sessions to continue one. /branch
-goes back to before an earlier prompt to revise it. /compact, with an
+goes back to before an earlier prompt to revise it. /undo reverts the
+latest turn's file changes after checking their hashes. /compact, with an
 optional note on what to keep, summarises older work, and a turn near a
 known model's context limit does so on its own first. /reasoning shows
 the model's reasoning levels and the one in effect, and /reasoning

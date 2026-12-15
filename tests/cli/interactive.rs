@@ -465,6 +465,8 @@ mod scenario;
 mod search;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/undo.rs"]
+mod undo;
 #[path = "interactive/withheld.rs"]
 mod withheld;
 

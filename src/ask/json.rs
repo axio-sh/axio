@@ -3,8 +3,10 @@
 //! know.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use axio_core::{Event, Item, Kind, Reason, Status, Stop};
+use axio_runtime::files::ResumeSummary;
 use axio_runtime::instructions::Instructions;
 use axio_runtime::provider::{self, Retry};
 use axio_runtime::settings::Entry;
@@ -13,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::compaction::{Report, Uncompacted};
 use crate::context;
+use crate::session::display_path;
 
 /// The stream's version, in its first event and in the result.
 pub(super) const VERSION: u32 = 1;
@@ -135,6 +138,21 @@ pub(super) fn cost(picodollars: Option<u64>) -> Value {
         }),
         None => Value::Null,
     }
+}
+
+/// Summary of changed files when resuming an existing session.
+pub(super) fn resume_files(root: &Path, summary: &ResumeSummary) -> Value {
+    let map = |paths: &[std::path::PathBuf]| -> Vec<String> {
+        paths.iter().map(|path| display_path(root, path)).collect()
+    };
+    json!({
+        "type": "resume.files",
+        "intact": map(&summary.intact),
+        "changed_outside": map(&summary.changed_outside),
+        "removed_outside": map(&summary.removed_outside),
+        "command_paths": map(&summary.command_paths),
+        "command_incomplete": summary.command_incomplete,
+    })
 }
 
 /// One reply's usage and cost, after the items of its step.

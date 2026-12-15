@@ -35,7 +35,7 @@ in the target architecture. The user-facing behaviour is in
 | SEC-023 | Child environment control |  | 04 | Partially implemented |
 | SEC-024 | Safe web fetch against internal addresses |  | 09 | Planned |
 | SEC-025 | No telemetry |  | 03 | Planned |
-| SEC-026 | Undo file changes | ✓ | 06 | Planned |
+| SEC-026 | Undo file changes | ✓ | 06 | Implemented |
 | SEC-027 | Review a turn's file changes |  | 14 | Planned |
 | SEC-028 | Git checkpoints per turn |  | 14 | Deferred |
 | SEC-029 | Rules with checked examples |  | 09 | Planned |
@@ -446,7 +446,36 @@ in the target architecture. The user-facing behaviour is in
   2. Deleting a session with unreviewed changes asks and lists them.
   3. Declining the deletion leaves the session intact.
 - **Verification.** Unit test; PTY script
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Implemented. Statements 1 to 3 hold. Every
+  `edit_file` and `write_file` call stores its prior and written bytes
+  atomically as private content-addressed blobs beside `sessions/` and
+  records `file_change` hashes in the session log; shell commands snapshot
+  the workspace (skipping ignored files, protected folders and files
+  guarded by `read_file` rules) and record `command_changes`. `/undo`
+  collapses the latest un-undone turn's file-tool edits, checks every
+  file's current hash against Axio's recorded write hash, restores
+  atomically while preserving exact bytes and permissions when nothing
+  changed, or holds all restores on any conflict until the user chooses
+  `r` (restore only unchanged files), `d` (show the diff) or `Esc`
+  (cancel). Files changed by commands are listed separately as untracked
+  and never restored automatically. Completed edits from interrupted turns
+  and prior sessions survive resume. Evidence:
+  `crates/axio-runtime/src/session/tests/undo.rs`
+  (`blobs_are_content_addressed_private_link_safe_and_verified`,
+  `turn_changes_collapse_edits_and_undo_restores_byte_exact_and_permissions`,
+  `undo_refuses_to_overwrite_manual_edit_and_selective_restore_keeps_it`,
+  `snapshot_detects_created_modified_same_length_and_deleted_files_skipping_ignored`,
+  `undo_refuses_symlinks_hardlinks_and_corrupt_or_missing_blobs`,
+  `conflict_diff_shows_unified_diff_and_handles_removed_and_binary_files`,
+  `undo_history_survives_compaction_and_branches_keep_their_own_changes`,
+  `undo_records_forget_restored_files_from_seen_on_resume`) and
+  `tests/cli/interactive/undo.rs`
+  (`undo_restores_edited_and_created_files_byte_exact_and_sequentially`,
+  `undo_refuses_to_overwrite_a_manual_edit_and_r_restores_only_the_other_file`,
+  `undo_lists_files_changed_by_commands_as_untracked_and_never_restores_them`,
+  `undo_survives_resume_and_resume_summarises_changed_and_externally_edited_files`,
+  `undo_reverts_completed_edit_from_an_interrupted_turn`,
+  `undo_with_no_clean_files_offers_diff_and_cancel_only`) · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface), [Session log](../architecture.md#session-log)
 
 ## SEC-016 · Workspace trust for repository-supplied configuration
 
@@ -766,7 +795,36 @@ in the target architecture. The user-facing behaviour is in
   3. A file changed by a command is listed as untracked and not
      restored.
 - **Verification.** Unit test; PTY script
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Implemented. Statements 1 to 3 hold. Every
+  `edit_file` and `write_file` call stores its prior and written bytes
+  atomically as private content-addressed blobs beside `sessions/` and
+  records `file_change` hashes in the session log; shell commands snapshot
+  the workspace (skipping ignored files, protected folders and files
+  guarded by `read_file` rules) and record `command_changes`. `/undo`
+  collapses the latest un-undone turn's file-tool edits, checks every
+  file's current hash against Axio's recorded write hash, restores
+  atomically while preserving exact bytes and permissions when nothing
+  changed, or holds all restores on any conflict until the user chooses
+  `r` (restore only unchanged files), `d` (show the diff) or `Esc`
+  (cancel). Files changed by commands are listed separately as untracked
+  and never restored automatically. Completed edits from interrupted turns
+  and prior sessions survive resume. Evidence:
+  `crates/axio-runtime/src/session/tests/undo.rs`
+  (`blobs_are_content_addressed_private_link_safe_and_verified`,
+  `turn_changes_collapse_edits_and_undo_restores_byte_exact_and_permissions`,
+  `undo_refuses_to_overwrite_manual_edit_and_selective_restore_keeps_it`,
+  `snapshot_detects_created_modified_same_length_and_deleted_files_skipping_ignored`,
+  `undo_refuses_symlinks_hardlinks_and_corrupt_or_missing_blobs`,
+  `conflict_diff_shows_unified_diff_and_handles_removed_and_binary_files`,
+  `undo_history_survives_compaction_and_branches_keep_their_own_changes`,
+  `undo_records_forget_restored_files_from_seen_on_resume`) and
+  `tests/cli/interactive/undo.rs`
+  (`undo_restores_edited_and_created_files_byte_exact_and_sequentially`,
+  `undo_refuses_to_overwrite_a_manual_edit_and_r_restores_only_the_other_file`,
+  `undo_lists_files_changed_by_commands_as_untracked_and_never_restores_them`,
+  `undo_survives_resume_and_resume_summarises_changed_and_externally_edited_files`,
+  `undo_reverts_completed_edit_from_an_interrupted_turn`,
+  `undo_with_no_clean_files_offers_diff_and_cancel_only`) · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface), [Session log](../architecture.md#session-log)
 
 ## SEC-027 · Review a turn's file changes
 

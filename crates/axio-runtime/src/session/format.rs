@@ -8,7 +8,10 @@ use axio_core::{Item, Reason, Status, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Body, Checkpoint, Damage, Error, Header, Listed, Reasoning, Record, Seen};
+use super::{
+    Body, Checkpoint, CommandChanges, Damage, Error, FileChange, Header, Listed, Reasoning, Record,
+    Seen, UndoRecord,
+};
 use crate::files::Digest;
 use crate::reasoning::Level;
 use crate::usage::{Spent, Usage};
@@ -54,6 +57,9 @@ pub(super) enum Entry<'a> {
     Compaction(&'a Checkpoint),
     Reasoning(Reasoning),
     Usage(&'a Spent),
+    FileChange(&'a FileChange),
+    CommandChanges(&'a CommandChanges),
+    Undo(&'a UndoRecord),
     Commit,
 }
 
@@ -182,10 +188,9 @@ fn seen_out(seen: &Seen) -> Option<SeenOut<'_>> {
     })
 }
 
-/// A recorded file, or `None` unless it is well formed.
-fn seen_in(value: &Value) -> Option<Seen> {
-    let path = value.get("path")?.as_str()?;
-    let hex = value.get("sha256")?.as_str()?.as_bytes();
+/// Parses 64 lowercase hexadecimal ASCII digits into a SHA-256 [`Digest`].
+fn parse_digest(hex: &str) -> Option<Digest> {
+    let hex = hex.as_bytes();
     if hex.len() != 64 || !hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
@@ -193,10 +198,63 @@ fn seen_in(value: &Value) -> Option<Seen> {
     for (byte, pair) in digest.iter_mut().zip(hex.chunks(2)) {
         *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
+    Some(Digest(digest))
+}
+
+/// A recorded file, or `None` unless it is well formed.
+fn seen_in(value: &Value) -> Option<Seen> {
+    let path = value.get("path")?.as_str()?;
+    let digest = parse_digest(value.get("sha256")?.as_str()?)?;
     Some(Seen {
         path: path.into(),
-        digest: Digest(digest),
+        digest,
     })
+}
+
+#[derive(Serialize)]
+struct FileChangeOut<'a> {
+    call_id: &'a str,
+    path: &'a str,
+    before: Option<String>,
+    after: String,
+}
+
+#[derive(Deserialize)]
+struct FileChangeIn {
+    call_id: String,
+    path: String,
+    before: Option<String>,
+    after: String,
+}
+
+#[derive(Serialize)]
+struct CommandChangesOut<'a> {
+    call_id: &'a str,
+    paths: Vec<&'a str>,
+    incomplete: bool,
+}
+
+#[derive(Deserialize)]
+struct CommandChangesIn {
+    call_id: String,
+    paths: Vec<String>,
+    #[serde(default)]
+    incomplete: bool,
+}
+
+#[derive(Serialize)]
+struct UndoOut<'a> {
+    turn: u64,
+    restored: Vec<&'a str>,
+    kept: Vec<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct UndoIn {
+    turn: u64,
+    restored: Vec<String>,
+    #[serde(default)]
+    kept: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -330,6 +388,9 @@ pub(super) fn encode(
         Entry::Compaction(_) => "compaction",
         Entry::Reasoning(_) => "reasoning",
         Entry::Usage(_) => "usage",
+        Entry::FileChange(_) => "file_change",
+        Entry::CommandChanges(_) => "command_changes",
+        Entry::Undo(_) => "undo",
         Entry::Commit => "commit",
     };
     let parent = match parent {
@@ -375,6 +436,49 @@ pub(super) fn encode(
                 }),
             },
         ),
+        Entry::FileChange(change) => {
+            let path = change.path.to_str().ok_or(Error::Unsupported)?;
+            serde_json::to_writer(
+                &mut *line,
+                &FileChangeOut {
+                    call_id: &change.call_id,
+                    path,
+                    before: change.before.map(|d| d.to_string()),
+                    after: change.after.to_string(),
+                },
+            )
+        }
+        Entry::CommandChanges(changes) => {
+            let paths: Vec<&str> = changes
+                .paths
+                .iter()
+                .filter_map(|path| path.to_str())
+                .collect();
+            serde_json::to_writer(
+                &mut *line,
+                &CommandChangesOut {
+                    call_id: &changes.call_id,
+                    paths,
+                    incomplete: changes.incomplete,
+                },
+            )
+        }
+        Entry::Undo(undo) => {
+            let restored: Vec<&str> = undo
+                .restored
+                .iter()
+                .filter_map(|path| path.to_str())
+                .collect();
+            let kept: Vec<&str> = undo.kept.iter().filter_map(|path| path.to_str()).collect();
+            serde_json::to_writer(
+                &mut *line,
+                &UndoOut {
+                    turn: undo.turn,
+                    restored,
+                    kept,
+                },
+            )
+        }
         Entry::Commit => serde_json::to_writer(&mut *line, &Empty {}),
     }
     .map_err(std::io::Error::from)?;
@@ -480,6 +584,38 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
             }
         }
         "usage" => Body::Usage(spent_in(envelope.body).ok_or(malformed)?),
+        "file_change" => {
+            let parsed: FileChangeIn =
+                serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            let before = match parsed.before {
+                Some(hex) => Some(parse_digest(&hex).ok_or(malformed)?),
+                None => None,
+            };
+            let after = parse_digest(&parsed.after).ok_or(malformed)?;
+            Body::FileChange(FileChange {
+                call_id: parsed.call_id,
+                path: parsed.path.into(),
+                before,
+                after,
+            })
+        }
+        "command_changes" => {
+            let parsed: CommandChangesIn =
+                serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            Body::CommandChanges(CommandChanges {
+                call_id: parsed.call_id,
+                paths: parsed.paths.into_iter().map(Into::into).collect(),
+                incomplete: parsed.incomplete,
+            })
+        }
+        "undo" => {
+            let parsed: UndoIn = serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            Body::Undo(UndoRecord {
+                turn: parsed.turn,
+                restored: parsed.restored.into_iter().map(Into::into).collect(),
+                kept: parsed.kept.into_iter().map(Into::into).collect(),
+            })
+        }
         "commit" => Body::Commit,
         _ => Body::Unknown {
             kind: envelope.kind,

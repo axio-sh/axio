@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use axio_core::{Event, Item, ItemId, Status, Stop};
 use serde::{Deserialize, Serialize};
 
+mod blobs;
 #[cfg(test)]
 mod fault;
 mod format;
@@ -39,11 +40,11 @@ pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
-use crate::files::Seen;
+use crate::files::{Digest, Seen};
 use crate::reasoning::Level;
 use crate::usage::Spent;
 use format::Entry;
-pub use history::{Branch, Ending, Point, SETTLED};
+pub use history::{Branch, Ending, FileEdit, Point, SETTLED, TurnChanges};
 use storage::Access;
 
 /// The format version this build writes. A log whose header names a
@@ -99,11 +100,50 @@ pub enum Body {
     /// belongs to the session, not the conversation: no branch rebuilds
     /// it, and the session's totals count it on every branch.
     Usage(Spent),
+    /// A file-tool write (`edit_file` or `write_file`) applied to disk,
+    /// recording the content hashes before and after. Prior bytes live in
+    /// the session store's blob directory under `before`.
+    FileChange(FileChange),
+    /// Workspace paths changed by a shell command. Listed as untracked
+    /// and never restored automatically.
+    CommandChanges(CommandChanges),
+    /// A turn's file changes reverted by `/undo`.
+    Undo(UndoRecord),
     /// Every earlier record was synced before anything after this one was
     /// written.
     Commit,
     /// A record this build does not understand, written by a newer Axio.
     Unknown { kind: String },
+}
+
+/// One applied file-tool change recorded in the session log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileChange {
+    pub call_id: String,
+    pub path: PathBuf,
+    /// `None` when the file was created.
+    pub before: Option<Digest>,
+    pub after: Digest,
+}
+
+/// Workspace paths changed by one shell command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommandChanges {
+    pub call_id: String,
+    pub paths: Vec<PathBuf>,
+    /// `true` if the snapshot walk hit its entry or time bound.
+    pub incomplete: bool,
+}
+
+/// One `/undo` action recorded in the session log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UndoRecord {
+    /// Sequence number of the prompt (turn) whose change set was undone.
+    pub turn: u64,
+    /// Files reverted (restored or removed if created).
+    pub restored: Vec<PathBuf>,
+    /// Files skipped because they had changed since Axio wrote them.
+    pub kept: Vec<PathBuf>,
 }
 
 /// A reasoning level as a session records it. The default, with neither
@@ -283,6 +323,7 @@ impl From<Error> for io::Error {
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
+    blobs: PathBuf,
     /// Tests of process death skip real syncs, which it cannot observe.
     #[cfg(test)]
     volatile: bool,
@@ -360,8 +401,11 @@ impl fmt::Debug for Writer {
 impl Store {
     /// A store in `dir`, which is created privately with the first session.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        let blobs = blobs::dir_for(&dir);
         Self {
-            dir: dir.into(),
+            dir,
+            blobs,
             #[cfg(test)]
             volatile: false,
         }
@@ -396,15 +440,32 @@ impl Store {
 
     pub(crate) fn located(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
         let dir = storage::locate(var)?;
+        let blobs = blobs::dir_for(&dir);
         if let Some(data) = dir.parent() {
             storage::private_if_present(data)?;
         }
         storage::private_if_present(&dir)?;
+        storage::private_if_present(&blobs)?;
         Ok(Self::new(dir))
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Directory holding content-addressed prior file blobs.
+    pub fn blobs_dir(&self) -> &Path {
+        &self.blobs
+    }
+
+    /// Stores `bytes` durably under their SHA-256 `digest`.
+    pub fn put_blob(&self, digest: Digest, bytes: &[u8]) -> Result<(), Error> {
+        blobs::put(&self.blobs, digest, bytes, self.durable()).map_err(Error::from)
+    }
+
+    /// Loads and verifies the bytes for `digest`, or returns `Ok(None)` if absent.
+    pub fn get_blob(&self, digest: Digest) -> Result<Option<Vec<u8>>, Error> {
+        blobs::get(&self.blobs, digest).map_err(Error::from)
     }
 
     fn path(&self, id: &str, extension: &str) -> Result<PathBuf, Error> {
@@ -871,6 +932,21 @@ impl Writer {
     /// Records that the turn stopped early.
     pub fn interrupted(&mut self, stop: Stop) -> Result<u64, Error> {
         self.append(&Entry::Interrupted(stop))
+    }
+
+    /// Records a file-tool change (`edit_file` or `write_file`).
+    pub fn file_change(&mut self, change: &FileChange) -> Result<u64, Error> {
+        self.append(&Entry::FileChange(change))
+    }
+
+    /// Records workspace files changed by a shell command.
+    pub fn command_changes(&mut self, changes: &CommandChanges) -> Result<u64, Error> {
+        self.append(&Entry::CommandChanges(changes))
+    }
+
+    /// Records a `/undo` action that reverted a turn's change set.
+    pub fn undo(&mut self, undo: &UndoRecord) -> Result<u64, Error> {
+        self.append(&Entry::Undo(undo))
     }
 
     /// Makes every record written so far durable. It appends a commit

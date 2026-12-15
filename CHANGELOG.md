@@ -25,6 +25,21 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- `/undo` reverts the latest turn's `edit_file` and `write_file` changes
+  using byte-exact prior data stored privately beside `sessions/`,
+  preserving line endings, byte-order marks and file permissions, and
+  removing files created in that turn. Every file is hash-checked before
+  an atomic restore; if any file changed outside Axio, nothing is
+  restored until you choose `r` to restore only the unchanged files, `d`
+  to inspect the difference, or `Esc` to cancel. Files changed by shell
+  commands are detected separately, listed as untracked and never
+  restored automatically. Resuming a session (`--continue`, `--session`
+  or `/resume`) summarises files changed in the session, files edited or
+  removed outside Axio and untracked command changes, and `axio ask
+  --continue` reports externally changed files on stderr and emits a
+  `resume.files` JSON event
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
+
 - `edit_file` can apply several replacements to one file in a single
   approval and write. Set `replace_all` on a replacement to change every
   occurrence. The model receives counts and the first changed line,

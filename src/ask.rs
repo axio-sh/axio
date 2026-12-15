@@ -12,10 +12,10 @@ use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdi
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
-use axio_runtime::files::{self, Files};
+use axio_runtime::files::{self, Files, Snapshot};
 use axio_runtime::places::Places;
 use axio_runtime::provider::Retry;
-use axio_runtime::session::{Store, Writer};
+use axio_runtime::session::{CommandChanges, Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
@@ -245,7 +245,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
-    let (mut session, branch, spent, environment) = match found {
+    let (store, mut session, branch, spent, environment, resumed) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
@@ -253,7 +253,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 spent,
                 environment,
                 ..
-            }) => (writer, branch, spent, environment),
+            }) => (store, writer, branch, spent, environment, true),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -272,10 +272,12 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             );
             match store.create_with_environment(id.as_deref(), &workspace, &environment) {
                 Ok(session) => (
+                    store,
                     session,
                     Default::default(),
                     Totals::default(),
                     Some(environment),
+                    false,
                 ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
@@ -291,6 +293,12 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
              run again."
         ));
     }
+    let resume_summary = resumed.then(|| files::summarize_resume(&branch.changes));
+    if let Some(summary) = &resume_summary
+        && let Some(outside) = session::resume_lines(files.root(), summary).outside
+    {
+        stdio::diagnostic(&outside);
+    }
     let limits = applied.limits();
     let found = context::load(files.root(), &places, limits);
     for warning in context::warnings(&found, limits) {
@@ -298,6 +306,11 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     }
     // Written after `turn.started`.
     let mut listed = Vec::new();
+    if let Some(summary) = &resume_summary
+        && !summary.is_empty()
+    {
+        listed.push(json::resume_files(files.root(), summary));
+    }
     if !notices.is_empty() || loaded.found.waiting().next().is_some() {
         listed.push(json::settings(&notices, trusted, loaded.found.waiting()));
     }
@@ -323,6 +336,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
+        store,
         shell,
         files,
         runtime,
@@ -340,6 +354,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
 
 struct Run {
     rules: Rules,
+    store: Store,
     files: Files,
     shell: Shell,
     runtime: Runtime,
@@ -383,6 +398,7 @@ struct Host<'t> {
     /// `turn.started`.
     listed: Vec<Value>,
     out: Out<'t>,
+    store: Store,
     session: Writer,
     session_error: Option<String>,
     ended: bool,
@@ -420,6 +436,7 @@ impl Run {
                 terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
                 safe: String::new(),
             },
+            store: self.store,
             session,
             session_error: None,
             ended: false,
@@ -617,7 +634,26 @@ fn answer(
             continue;
         }
         if name == shell::NAME {
-            shell.answer(runtime, batch, index, scope)?;
+            let ledger_paths = files.seen_paths();
+            let before = Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new());
+            let ran = shell.answer(runtime, batch, index, scope);
+            let after = if batch.check().is_err() {
+                Snapshot::capture_ledger_only(&ledger_paths)
+            } else {
+                Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new())
+            };
+            let diff = before.diff(&after, files.root(), rules);
+            if !diff.paths.is_empty() || diff.incomplete {
+                let mut host = host.borrow_mut();
+                if let Err(error) = host.session.command_changes(&CommandChanges {
+                    call_id,
+                    paths: diff.paths,
+                    incomplete: diff.incomplete,
+                }) {
+                    host.session_error.get_or_insert_with(|| error.to_string());
+                }
+            }
+            ran?;
         } else {
             // A search stops early when the turn is interrupted.
             let cancel = Cancel::new();
@@ -627,8 +663,17 @@ fn answer(
             })?;
             let result = match files.call(&name, call.arguments, &cancel, rules) {
                 Some(Ok(done)) => {
+                    let mut host = host.borrow_mut();
                     if let Some(seen) = &done.seen {
-                        host.borrow_mut().session.seen(&call_id, seen);
+                        host.session.seen(&call_id, seen);
+                    }
+                    if let Some(applied) = &done.change {
+                        let Host { store, session, .. } = &mut *host;
+                        if let Err(error) =
+                            session::record_file_change(store, session, &call_id, applied)
+                        {
+                            host.session_error.get_or_insert_with(|| error.to_string());
+                        }
                     }
                     Ok(done.output)
                 }

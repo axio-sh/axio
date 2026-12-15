@@ -2,10 +2,11 @@
 //! `axio` and `axio ask` share the flags and the rules for finding and
 //! opening a session.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axio_core::Item;
-use axio_runtime::session::{Branch, Error, Store, Writer};
+use axio_runtime::files::{Applied, ResumeSummary};
+use axio_runtime::session::{Branch, Error, FileChange, Store, Writer};
 use axio_runtime::usage::Totals;
 
 /// The session flags given, at most one.
@@ -228,4 +229,117 @@ pub(crate) fn uncertain(branch: &Branch) -> Vec<(&str, &str, &str)> {
             _ => None,
         })
         .collect()
+}
+
+/// Persists a file-tool change's prior and written bytes in `store` and
+/// appends its `file_change` record to `writer`.
+pub(crate) fn record_file_change(
+    store: &Store,
+    writer: &mut Writer,
+    call_id: &str,
+    applied: &Applied,
+) -> Result<(), Error> {
+    if let (Some(before), Some(prior)) = (applied.before, &applied.prior) {
+        store.put_blob(before, prior)?;
+    }
+    store.put_blob(applied.after, &applied.written)?;
+    writer.file_change(&FileChange {
+        call_id: call_id.to_owned(),
+        path: applied.path.clone(),
+        before: applied.before,
+        after: applied.after,
+    })?;
+    Ok(())
+}
+
+/// Formats `path` relative to `root` with `/` separators when inside the
+/// workspace, or as its full display path otherwise.
+pub(crate) fn display_path(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
+        _ => path.display().to_string(),
+    }
+}
+
+/// Joins up to `limit` paths for user-facing notices.
+pub(crate) fn join_paths(root: &Path, paths: &[PathBuf], limit: usize) -> String {
+    let shown: Vec<String> = paths
+        .iter()
+        .take(limit)
+        .map(|path| display_path(root, path))
+        .collect();
+    let mut text = shown.join(", ");
+    if paths.len() > limit {
+        text.push_str(&format!(" and {} more", paths.len() - limit));
+    }
+    text
+}
+
+/// Human-readable lines for the resume file summary.
+pub(crate) struct ResumeLines {
+    pub(crate) intact: Option<String>,
+    pub(crate) outside: Option<String>,
+    pub(crate) commands: Option<String>,
+}
+
+const RESUME_LIST_LIMIT: usize = 10;
+
+pub(crate) fn resume_lines(root: &Path, summary: &ResumeSummary) -> ResumeLines {
+    let intact = (!summary.intact.is_empty()).then(|| {
+        format!(
+            "Changed in this session: {}.",
+            join_paths(root, &summary.intact, RESUME_LIST_LIMIT)
+        )
+    });
+    let mut outside_items: Vec<String> = summary
+        .changed_outside
+        .iter()
+        .map(|path| display_path(root, path))
+        .collect();
+    outside_items.extend(
+        summary
+            .removed_outside
+            .iter()
+            .map(|path| format!("{} (removed)", display_path(root, path))),
+    );
+    let outside = (!outside_items.is_empty()).then(|| {
+        let shown: Vec<&str> = outside_items
+            .iter()
+            .take(RESUME_LIST_LIMIT)
+            .map(String::as_str)
+            .collect();
+        let mut text = format!("Changed outside Axio: {}", shown.join(", "));
+        if outside_items.len() > RESUME_LIST_LIMIT {
+            text.push_str(&format!(
+                " and {} more",
+                outside_items.len() - RESUME_LIST_LIMIT
+            ));
+        }
+        text.push('.');
+        text
+    });
+    let commands = if !summary.command_paths.is_empty() {
+        let mut line = format!(
+            "Changed by commands (untracked): {}",
+            join_paths(root, &summary.command_paths, RESUME_LIST_LIMIT)
+        );
+        if summary.command_incomplete {
+            line.push_str(" (workspace scan hit its limit)");
+        }
+        line.push('.');
+        Some(line)
+    } else if summary.command_incomplete {
+        Some(
+            "Commands ran while the workspace scan hit its limit; some command changes may be \
+             unlisted."
+                .into(),
+        )
+    } else {
+        None
+    };
+    ResumeLines {
+        intact,
+        outside,
+        commands,
+    }
 }
