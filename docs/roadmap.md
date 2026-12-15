@@ -13,6 +13,9 @@
 
 ## Plan
 
+The [daily use checks](#daily-use-checks) set the order for work after
+provider setup and model selection.
+
 **Status · Proposal.** The stages below replace the earlier outline from
 Stage 03 onwards. They build toward the [vision](vision.md) along the
 [target architecture](target-architecture.md). Each stage names the
@@ -365,3 +368,111 @@ The last column lists the work each change depends on.
 | 42 | Stage 07 · Public guides, offline setup and terminal guidance ([#77](https://github.com/axio-sh/axio/pull/77), [#78](https://github.com/axio-sh/axio/pull/78), [#80](https://github.com/axio-sh/axio/pull/80)) | Verify the [public content contract](public-docs.md), first task, provider setup, model discovery, command help and diagnostics alongside changes | 34, 41 |
 | 43 | Stage 12 · Release documentation | Review the source snapshot, migration notes and actual verified assets against [publication gates](alpha.md) before distribution | 42 |
 | 44 | Stages 08 and 10 · Derived references and examples | Generate settings schema and command references from runtime definitions, then export sanitised synthetic scenarios. Review each new source before adding it to the allowlist | 42 |
+| 45 | Correctness across interactive and headless sessions | Protect workspace, model, draft and tool intent. Start with the [daily use checks](#daily-use-checks) | 42 |
+| 46 | Terminal layout and interaction | Exercise the composer, menus, reviews and recovery as one workflow | 45 |
+| 47 | First run and daily work | Make configuration, model selection, history and task control discoverable | 46 |
+| 48 | Responsiveness and internal structure | Measure the shipping binary, then remove blocking work and duplicate host logic | 45 |
+| 49 | Distribution and recovery | Rehearse installation, coexistence, upgrade, rollback and removal before public distribution | 43, 47, 48 |
+| 50 | Extended workflows | Add deeper inspection, integrations and orchestration using the same permission and session rules | 45, 47 |
+
+## Daily use checks
+
+These are planned outcomes for the stages above. The
+[capability records](capabilities/README.md) remain the source of
+implementation status. A private rehearsal can proceed while work
+remains open. It never establishes readiness for public distribution.
+
+### 45 · Preserve intent
+
+- Bind resume to the recorded workspace (SES-015). Check before repair,
+  settlement or execution. Exercise two projects with identical file
+  names, a moved folder, explicit IDs, prefixes and log paths. Provide
+  recovery in a terminal and a clear usage error in automation.
+- Use the same provider resolution for launch, settings, commands and
+  diagnostics. Reject unknown qualified names before a request. Show
+  how to keep using a model ID that contains a colon.
+- Preserve large pastes and exact attachment paths and ranges through
+  completion, rejection, interruption, editing, branching and resume.
+  Test the actual request with spaces, Unicode and colliding filenames.
+  Refresh indexed files after changes. Keep original records while
+  allowing compaction to summarise old attachment bodies.
+- Make cancellation effective throughout command preparation. Hold a
+  command before launch in a test and verify that Esc prevents it from
+  running. Confirm branch changes only after the worker commits them.
+  Keep the draft and current branch on failure. Scope details to the
+  active session.
+- Give a usable resume command for the actual launcher, model and data
+  folder. Separate completion of a model turn from the outcome of its
+  tools. Cover refusals, recovery, partial edits and unfinished cleanup
+  in text, structured results and an opt-in strict automation policy.
+
+### 46 · One terminal experience
+
+Keep normal scrollback, copyable code and readable diffs. Maintain the
+composer and workspace indicator through menus when space permits.
+Distinguish keyboard focus from the active model. Give filtering a real
+cursor and hide it when nothing accepts text. Keep essential actions
+legible without colour. Bound prose width on wide screens. Show unknown
+cost once, never as zero. Make detailed usage, permissions, workspace,
+model and recovery available on demand.
+
+Replay idle, streaming, tool review, cancellation, error and resumed
+states at 40, 80, 120 and 220 columns, including short windows, resize,
+light and dark palettes and monochrome. Check cursor restoration, input
+latency and the result of each visible shortcut. Verify completion and
+refusal with a real terminal fixture as well as rendering snapshots.
+
+### 47 · From first launch to a second day
+
+Guide a new user through provider selection, hidden key entry, model,
+session or saved default, review of a first task and later continuation.
+Keep setup dismissible. Recover missing credentials without discarding
+a draft. Distinguish configured keys from verified access. Explain
+workspace scope at home or root. Keep local diagnostics offline.
+
+Use shared definitions for help, completion, settings validation and
+the [public references](public-docs.md). Expose effective configuration,
+paths, precedence and overrides without revealing credentials. Check
+provider metadata, limits and pricing against the selected transport.
+Verify model changes in the next request. Keep absent metadata explicit.
+
+Plan status, usage, exit, configuration, permission mode, copy and export
+commands alongside bounded workspace history, reverse search, external
+editing and separate steering and queued follow-ups. Test approval
+boundaries and ensure a read-only mode cannot perform writes. Keep
+plain output and the machine interface predictable.
+
+### 48 · Measure the experience
+
+Use the [performance targets](performance.md) on hosted shipping builds.
+Record editable launch and resume, first-submit feedback, streaming key
+echo, cancellation, idle wakeups, memory, executable and archive sizes
+and linked libraries. Include slow output, a delayed credential store,
+large projects, repeated commands and 1,000-turn sessions.
+
+Prioritise work on the input path. Measure deferred discovery, bounded
+message processing, output backpressure, deadline-driven wakeups,
+incremental indexing and command snapshots. Compare connection reuse
+and independent parallel reads with ordered replies, cancellation and
+resource cleanup. Retain only demonstrated improvements.
+
+Keep the engine independent of terminal and provider code. Share
+resolution, session transitions, tool execution and outcome reporting
+where both hosts agree in scripted tests. Separate event handling,
+layout and actions. Evaluate shared stream framing before adding crates.
+
+### 49–50 · Distribution and extension
+
+Start with the [three rehearsal targets](alpha.md). Keep prereleases
+opt-in. Test launcher identity, settings and credential isolation,
+installation beside older versions, interrupted updates, downgrade,
+rollback and removal on clean hosts. Never replace an existing shortcut
+silently. Verify Windows terminal restoration and storage permissions.
+Require explicit approval for additional dependencies, signing and
+publication. Consider additional architectures and package managers
+after native verification. Keep Web updates separately reviewed.
+
+Evaluate platform command containment, richer activity and diff views,
+syntax highlighting, images, extensions, tool servers, protocol clients
+and coordinated agents against the same permission, interruption,
+performance and recovery checks. Record evidence before claiming support.
