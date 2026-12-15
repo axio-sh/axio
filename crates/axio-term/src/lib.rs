@@ -38,5 +38,5 @@ pub use input::{Decoder, ESCAPE_TIMEOUT, Event, Key, KeyCode, Modifiers, PASTE_T
 pub use sanitize::{Sanitizer, is_bidi_control, sanitize};
 pub use style::{Capabilities, Colour, Colours, Style};
 pub use terminal::Terminal;
-pub use text::{Span, cluster_width, width};
+pub use text::{Span, cluster_width, split_at_width, width};
 pub use transcript::{BlockId, Notice, Outcome, Transcript};

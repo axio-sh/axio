@@ -38,6 +38,18 @@ pub fn width(text: &str) -> usize {
     text.graphemes(true).map(cluster_width).sum()
 }
 
+/// Split a line without tabs or controls at the last whole cluster that fits.
+pub fn split_at_width(text: &str, width: usize) -> (&str, &str) {
+    let mut cells = 0;
+    for (index, cluster) in text.grapheme_indices(true) {
+        cells += cell_width(cluster);
+        if cells > width {
+            return text.split_at(index);
+        }
+    }
+    (text, "")
+}
+
 /// Appends a count with thousands separated by commas, such as `1,240`.
 pub(crate) fn push_grouped(text: &mut String, count: usize) {
     let digits = count.to_string();
@@ -370,6 +382,16 @@ mod tests {
             assert!(row.width() <= width, "{row:?} is wider than {width}");
         }
         rows.iter().map(|row| row.text().to_owned()).collect()
+    }
+
+    #[test]
+    fn splitting_to_fit_keeps_clusters_and_path_spaces() {
+        let text = "a  👩‍💻 café";
+        assert_eq!(split_at_width(text, 4), ("a  ", "👩‍💻 café"));
+        assert_eq!(split_at_width(text, 5), ("a  👩‍💻", " café"));
+        assert_eq!(split_at_width("e\u{301}b", 1), ("e\u{301}", "b"));
+        assert_eq!(split_at_width(text, 0), ("", text));
+        assert_eq!(split_at_width(text, 50), (text, ""));
     }
 
     #[test]

@@ -111,3 +111,31 @@ fn read_only_calls_do_not_trigger_a_workspace_walk() {
         );
     }
 }
+
+#[test]
+fn earlier_undo_refuses_later_file_or_command_overlap_and_incomplete_scans() {
+    use super::{FileEdit, TurnChanges, earlier_change, files};
+    let root = std::path::Path::new(".");
+    let edit = FileEdit {
+        path: "a.txt".into(),
+        before: None,
+        after: files::digest(b"new"),
+    };
+    let first = TurnChanges {
+        turn: 1,
+        files: vec![edit.clone()],
+        command_paths: vec![],
+        command_incomplete: false,
+    };
+    let mut changes = [first.clone(), TurnChanges { turn: 2, ..first }];
+    assert!(earlier_change(&changes, 2, root).is_err());
+    changes[1].files.clear();
+    changes[1].command_paths.push("a.txt".into());
+    assert!(earlier_change(&changes, 2, root).is_err());
+    changes[1].command_paths[0] = "b.txt".into();
+    assert_eq!(earlier_change(&changes, 2, root).unwrap().turn, 1);
+    changes[1].command_incomplete = true;
+    assert!(earlier_change(&changes, 2, root).is_err());
+    assert!(earlier_change(&changes, 3, root).is_err());
+    assert!(earlier_change(&changes, 0, root).is_err());
+}

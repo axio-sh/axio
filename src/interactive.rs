@@ -259,6 +259,7 @@ enum Picker {
     Models(Box<models::Picker>),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
     Undo(undo::Conflict),
+    Changes(undo::List),
     /// Ctrl+R: a search of earlier prompts.
     Search(history::Search),
 }
@@ -374,7 +375,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         index_generation: 0,
         index_cancel: None,
         index_stale: false,
-        branching: false,
+        pending_change: None,
         pending_prompt: None,
         running_model: None,
         status: status::Status::default(),
@@ -739,7 +740,7 @@ struct Session {
     /// A prompt shown in the transcript that the session has not recorded
     /// yet. It is kept once the turn starts, or put back if the send is refused.
     pending_prompt: Option<String>,
-    branching: bool,
+    pending_change: Option<&'static str>,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
     status: status::Status,
@@ -859,7 +860,7 @@ impl Session {
                 redraw = false;
                 continue;
             }
-            self.inline.resize(size);
+            self.resize(size);
 
             let now = Instant::now();
             if self
@@ -876,7 +877,7 @@ impl Session {
             for event in events.drain(..) {
                 if let Event::Key(key) = &event
                     && self.control.work() == Work::Idle
-                    && !self.branching
+                    && self.pending_change.is_none()
                     && self.approval.is_none()
                     && self.picker.is_none()
                     && (*key == axio_term::Key::ctrl('g')
@@ -887,9 +888,10 @@ impl Session {
                     self.model_command("", "", true);
                     continue;
                 }
-                // Allow typing while the log is read, but never submit to an
-                // uncertain branch. Enter must follow the acknowledgement.
-                if self.branching && matches!(&event, Event::Key(key) if key.code == KeyCode::Enter)
+                // Keep drafts editable while the worker checks files or changes
+                // branches. Wait for its reply before submitting anything.
+                if self.pending_change.is_some()
+                    && matches!(&event, Event::Key(key) if key.code == KeyCode::Enter)
                 {
                     continue;
                 }
@@ -904,7 +906,7 @@ impl Session {
                 }
                 match event {
                     Event::Reply(reply) => self.terminal.reply(reply)?,
-                    Event::Resize(size) => self.inline.resize(size),
+                    Event::Resize(size) => self.resize(size),
                     Event::Paste(ref text) if matches!(self.picker, Some(Picker::Models(_))) => {
                         if let Some(Picker::Models(picker)) = &mut self.picker {
                             picker.paste_search(text);
@@ -992,7 +994,7 @@ impl Session {
             Command::Newer => {
                 self.history.newer(&self.prompts, self.control.editor_mut());
             }
-            Command::Search if self.branching => {}
+            Command::Search if self.pending_change.is_some() => {}
             Command::Search => {
                 self.picker = Some(Picker::Search(history::Search::new(self.prompts.len())));
                 self.control.open_picker();
@@ -1005,7 +1007,10 @@ impl Session {
                 self.terminal.suspend()?;
             }
             Command::ClosePicker => {
-                if matches!(self.picker.take(), Some(Picker::Undo(_))) {
+                if matches!(
+                    self.picker.take(),
+                    Some(Picker::Undo(_) | Picker::Changes(_))
+                ) {
                     self.transcript
                         .notice(Notice::Info, "Undo cancelled. Nothing was restored.");
                 }
@@ -1398,7 +1403,23 @@ impl Session {
             Name::Reasoning => self.reason(text, rest),
             Name::Resume => self.open_sessions(),
             Name::Branch => self.open_branches(),
-            Name::Undo => self.undo_command(),
+            Name::Undo => {
+                if rest.is_empty() {
+                    self.undo_command(undo::Request::Latest);
+                } else if rest == "list" {
+                    self.undo_command(undo::Request::List);
+                } else if let Ok(n) = rest.parse::<usize>()
+                    && n > 0
+                {
+                    self.undo_command(undo::Request::Review(n));
+                } else {
+                    self.refuse(
+                        text,
+                        Notice::Failure,
+                        "Use /undo, /undo list or /undo N with a positive number. 1 is the latest change set.",
+                    );
+                }
+            }
             Name::Permissions => self.show_permissions(),
             Name::Config => {
                 let id = self.transcript.output("Configuration");
@@ -1550,8 +1571,13 @@ impl Session {
                 self.control.editor_mut().set_text(&completed);
             }
             KeyCode::Enter => {
-                self.control.editor_mut().take();
-                let text = spec.word.to_owned();
+                let typed = self.control.editor_mut().take();
+                // Only a deliberately typed /undo can restore files immediately.
+                let text = if spec.name == Name::Undo && typed != spec.word {
+                    "/undo list".to_owned()
+                } else {
+                    spec.word.to_owned()
+                };
                 if self.control.work() == Work::Idle {
                     self.submit(text);
                 } else {
@@ -2124,8 +2150,8 @@ impl Session {
         self.control.open_picker();
     }
 
-    /// Reverts the latest turn's file changes after hash verification.
-    fn undo_command(&mut self) {
+    /// Reverts the latest changes or opens a numbered review.
+    fn undo_command(&mut self, request: undo::Request) {
         match &self.backend {
             Backend::None => {
                 self.transcript.notice(Notice::Info, "Nothing to undo.");
@@ -2149,7 +2175,7 @@ impl Session {
             },
             Backend::Started { .. } | Backend::Closing { .. } => {}
         }
-        self.send(Job::Undo);
+        self.pending_change = self.send(Job::Undo(request)).then_some("Checking files…");
     }
 
     /// Lists the rules that apply and where each comes from, in the
@@ -2183,7 +2209,7 @@ impl Session {
 
     /// Opens the list of finished activity rows, newest first.
     fn open_details(&mut self) {
-        if self.branching || self.picker.is_some() || self.approval.is_some() {
+        if self.pending_change.is_some() || self.picker.is_some() || self.approval.is_some() {
             return;
         }
         if self.details.is_empty() {
@@ -2270,6 +2296,14 @@ impl Session {
                 }
                 return;
             }
+            Some(Picker::Changes(list)) => {
+                if let Some(number) = list.key(key) {
+                    self.picker = None;
+                    self.control.close();
+                    self.undo_command(undo::Request::Review(number));
+                }
+                return;
+            }
             Some(Picker::Undo(conflict)) => {
                 let action = conflict.key(key);
                 match action {
@@ -2282,7 +2316,9 @@ impl Session {
                         let plan = Box::new(conflict.plan().clone());
                         self.picker = None;
                         self.control.close();
-                        self.send(Job::UndoChoice { plan, action });
+                        self.pending_change = self
+                            .send(Job::UndoChoice { plan, action })
+                            .then_some("Restoring files…");
                     }
                 }
                 return;
@@ -2299,7 +2335,7 @@ impl Session {
                 self.picker = None;
                 self.control.close();
                 let index = count - 1 - row;
-                self.branching = self.send(Job::Branch(index));
+                self.pending_change = self.send(Job::Branch(index)).then_some("Opening branch…");
             }
             _ => {}
         }
@@ -2576,7 +2612,7 @@ impl Session {
                 self.transcript.finish(id, outcome);
             }
             Update::Branch(result) => {
-                self.branching = false;
+                self.pending_change = None;
                 match result {
                     Ok(index) => {
                         self.status.context = None;
@@ -2641,6 +2677,7 @@ impl Session {
                         self.backend = Backend::Ready(next);
                         for job in waiting {
                             if !self.send(job) {
+                                self.pending_change = None;
                                 // The worker could not start, and has said why.
                                 self.ended(Ok(()), None, None);
                                 break;
@@ -2655,18 +2692,36 @@ impl Session {
 
     /// Handles an `/undo` result or conflict prompt from the worker.
     fn undo_update(&mut self, update: UndoUpdate) {
+        if !matches!(update, UndoUpdate::Diff(_)) {
+            self.pending_change = None;
+        }
         match update {
+            UndoUpdate::List(list) => {
+                self.picker = Some(Picker::Changes(list));
+                self.control.open_picker();
+            }
             UndoUpdate::Nothing => {
                 self.transcript.notice(Notice::Info, "Nothing to undo.");
             }
-            UndoUpdate::UntrackedOnly { paths, incomplete } => {
-                let text = undo::untracked_only(&self.start.workspace, &paths, incomplete);
+            UndoUpdate::UntrackedOnly {
+                earlier,
+                paths,
+                incomplete,
+            } => {
+                let mut text = undo::untracked_only(&self.start.workspace, &paths, incomplete);
+                if earlier {
+                    text.push_str(" Use /undo 2 to review the previous set.");
+                }
                 self.transcript.notice(Notice::Info, &text);
             }
-            UndoUpdate::Conflict(plan) => {
+            UndoUpdate::Unavailable(reason) => {
+                self.transcript.notice(Notice::Info, &reason);
+            }
+            UndoUpdate::Review(plan, number) => {
                 self.picker = Some(Picker::Undo(undo::Conflict::new(
                     *plan,
                     self.start.workspace.clone(),
+                    number,
                 )));
                 self.control.open_picker();
             }
@@ -2804,6 +2859,15 @@ impl Session {
             // A stopped turn sends nothing more: the drafts come back.
             self.restore_drafts(None);
         }
+    }
+
+    fn resize(&mut self, size: Size) {
+        if size != self.inline.size()
+            && let Some(Picker::Undo(conflict)) = &mut self.picker
+        {
+            conflict.resized();
+        }
+        self.inline.resize(size);
     }
 
     /// Half the window, which the live region keeps to.

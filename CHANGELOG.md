@@ -17,6 +17,12 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Browse this branch's changes with `/undo list`, or use `/undo 1`
+  to preview the latest set. The review lists files to restore or
+  remove. Press `r` to confirm or Esc to cancel. An earlier set can
+  be undone while newer, unrelated changes stay in place
+  ([#87](https://github.com/axio-sh/axio/pull/87)).
+
 - Open provider setup with Ctrl+G while keeping a draft. Recall prompts
   with ↑ and ↓ or search this branch with Ctrl+R. Inspect settings and
   their sources with `axio config`, `axio config get NAME` or `/config`
@@ -27,6 +33,12 @@ adds its entry under Unreleased.
   an idle session ([#82](https://github.com/axio-sh/axio/pull/82)).
 
 ### Changed
+
+- Choosing undo from a partial slash command opens the list. Typing
+  `/undo` in full still restores the latest set when every file matches.
+  Shell changes stay in the list after undoing file edits from the
+  same turn, including after resume
+  ([#87](https://github.com/axio-sh/axio/pull/87)).
 
 - The private alpha rehearsal checks session recovery after renaming
   and reinstalling the executable. Each job records the executable

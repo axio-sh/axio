@@ -94,6 +94,17 @@ proposal check the entire command and its working directory. Declining
 a call leaves that operation unperformed. `/undo` covers file tools and
 cannot reverse a shell command.
 
+To find a change, type `/undo list`. Use ↑ and ↓ to choose a set,
+then press Enter to review it. To go straight to the latest review,
+type `/undo 1`. Check which files will be restored
+and which newly created files will be removed. Scroll with ↑ and ↓.
+If the list cannot fit, enlarge the terminal. Esc cancels. Press
+`r` to confirm. If a conflict blocks the latest changes, `/undo 2`
+can review the previous independent change set. Numbers count remaining
+change sets from newest to oldest. Shell changes stay in the list
+even after you undo the file edits from the same turn. You can
+review those paths, but Axio leaves them untouched.
+
 Use Ctrl+R to find a prompt on the current branch. Enter copies it
 into the editor for changes. Esc leaves your original draft alone.
 Check `/status` for the current workspace, model and resume command.

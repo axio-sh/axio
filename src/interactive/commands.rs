@@ -103,8 +103,8 @@ pub(super) const COMMANDS: [Spec; 14] = [
     Spec {
         name: Name::Undo,
         word: "/undo",
-        args: "",
-        summary: "Revert the latest turn's file changes",
+        args: "[list|N]",
+        summary: "Undo the latest changes, browse with list or review set N",
         busy: Some("Undo waits for the turn to end. Send /undo again when it has."),
     },
     Spec {
