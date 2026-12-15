@@ -636,23 +636,15 @@ impl Picker {
                 )]);
                 section = Some(g.section);
             }
-            let marker = if i == self.at {
+            if i == self.at {
                 selected = lines.len();
-                "› "
-            } else {
-                "  "
-            };
-            let name = match g.name.as_str() {
-                "opencode-go" => "OpenCode Go",
-                "openai" => "OpenAI",
-                "anthropic" => "Anthropic",
-                _ => &g.name,
-            };
+            }
+            let name = friendly(&g.name);
             let count = g.indices.len().to_string();
             let padding = width.saturating_sub(cells(name) + 2 + count.len()).max(1);
             lines.push(vec![
                 (
-                    format!("{marker}{name}"),
+                    format!("{}{name}", self.marker(i == self.at, false)),
                     self.highlight(i == self.at, false),
                 ),
                 (format!("{count:>pad$}", pad = padding + count.len()), DIM),
@@ -667,22 +659,78 @@ impl Picker {
             .collect()
     }
 
+    // Only the focused pane's choice is marked and reversed, so focus
+    // reads without colour; the other pane's choice stays bold.
     fn highlight(&self, selected: bool, models: bool) -> Style {
         if !selected {
             Style::PLAIN
         } else if self.models == models {
             CHOSEN
         } else {
-            ACCENT
+            BOLD
         }
     }
 
+    fn marker(&self, selected: bool, models: bool) -> &'static str {
+        if selected && self.models == models {
+            "› "
+        } else {
+            "  "
+        }
+    }
+
+    /// The filter line: its text and the cell the cursor sits in.
+    fn filter_line(&self, width: usize) -> (Line, usize) {
+        let prefix = if width >= 16 { "Filter › " } else { "› " };
+        let room = width.saturating_sub(cells(prefix) + 1);
+        let mut shown = Vec::new();
+        let mut used = 0;
+        for c in self.query.chars().rev() {
+            let n = cells(c.encode_utf8(&mut [0; 4]));
+            if used + n > room {
+                break;
+            }
+            used += n;
+            shown.push(c);
+        }
+        let shown: String = shown.into_iter().rev().collect();
+        let column = (cells(prefix) + used).min(width.saturating_sub(1));
+        let mut line = vec![(prefix.to_owned(), DIM), (shown, Style::PLAIN)];
+        if self.query.is_empty() {
+            line.push(("type to filter".into(), DIM));
+        } else {
+            let clear = "Ctrl+U clear";
+            let free = width.saturating_sub(column + 1);
+            if free >= cells(clear) + 2 {
+                line.push((format!("{clear:>free$}"), DIM));
+            }
+        }
+        (fit(line, width), column)
+    }
+
+    /// The zero-based row and cell of the filter's cursor within
+    /// [`Self::lines_within`] for the same `space` and `width`, or `None`
+    /// when no filter line shows, as during hidden key entry.
+    pub(super) fn cursor_within(&self, space: usize, width: usize) -> Option<(usize, usize)> {
+        self.render(space, width).1
+    }
+
     pub(super) fn lines_within(&self, space: usize, width: usize) -> Vec<Line> {
+        self.render(space, width).0
+    }
+
+    fn render(&self, space: usize, width: usize) -> (Vec<Line>, Option<(usize, usize)>) {
         if space == 0 || width == 0 {
-            return vec![];
+            return (vec![], None);
         }
         let mut out = Vec::new();
+        let mut cursor = None;
         let Some(g) = self.groups.get(self.at) else {
+            if space >= 3 {
+                let (line, column) = self.filter_line(width);
+                cursor = Some((0, column));
+                out.push(line);
+            }
             if space > 1 {
                 out.push(fit(
                     vec![(format!("No model matches {}", self.query), DIM)],
@@ -690,7 +738,7 @@ impl Picker {
                 ));
             }
             out.push(fit(vec![("Ctrl+U clear · Esc close".into(), DIM)], width));
-            return out;
+            return (out, cursor);
         };
         if self.hidden() {
             let lines = if let Some(message) = self.blocked {
@@ -700,16 +748,17 @@ impl Picker {
                 ]
             } else {
                 vec![
-                    (format!("{} · API key", g.name), ACCENT),
+                    (format!("{} · API key", friendly(&g.name)), ACCENT),
                     ("Type or paste a key · input hidden".into(), BOLD),
                     ("Enter save key · Ctrl+U clear · Esc cancel".into(), DIM),
                 ]
             };
-            return lines
+            let lines = lines
                 .into_iter()
                 .take(space)
                 .map(|s| fit(vec![s], width))
                 .collect();
+            return (lines, None);
         }
         let wide = width >= TWO_PANES;
         let left = if wide {
@@ -717,21 +766,30 @@ impl Picker {
         } else {
             width
         };
-        let heading = if self.query.is_empty() {
-            "Choose a model · type to filter".to_owned()
-        } else {
-            format!("Choose a model · {}", self.query)
-        };
-        if space >= 3 {
-            out.push(vec![(heading, BOLD)]);
-        }
-        let labels = space >= 7;
+        let hint = space >= 2;
+        let filter = space >= 3;
         let details = space >= 5;
-        let height = space
-            - out.len()
-            - usize::from(labels)
-            - usize::from(details)
-            - usize::from(space >= 2);
+        let heading = space >= 6;
+        let labels = space >= 8;
+        if heading {
+            let shown: usize = self.groups.iter().map(|g| g.indices.len()).sum();
+            let count = if self.query.is_empty() {
+                format!("{shown} models")
+            } else {
+                format!("{shown} of {} models", self.rows.len())
+            };
+            out.push(vec![
+                ("Choose a model".into(), BOLD),
+                (format!(" · {count}"), DIM),
+            ]);
+        }
+        if filter {
+            let (line, column) = self.filter_line(width);
+            cursor = Some((out.len(), column));
+            out.push(line);
+        }
+        let height =
+            space - out.len() - usize::from(labels) - usize::from(details) - usize::from(hint);
         let row = &self.rows[g.indices[g.picked]];
         let mut providers = self.provider_lines(height, left).into_iter();
         let first = g
@@ -740,15 +798,15 @@ impl Picker {
             .min(g.indices.len().saturating_sub(height));
         if labels {
             let label = format!(
-                "Models · {}  ·  {} of {}",
-                g.name,
+                "{} models · {} of {}",
+                friendly(&g.name),
                 g.picked + 1,
                 g.indices.len()
             );
             let mut line = Vec::new();
             if wide || !self.models {
                 line.push((
-                    format!("{:<left$}", "Providers"),
+                    format!("{:<left$}", format!("Providers · {}", self.groups.len())),
                     if self.models { DIM } else { ACCENT },
                 ));
             }
@@ -777,10 +835,14 @@ impl Picker {
             if let Some(&index) = model {
                 let r = &self.rows[index];
                 let selected = n + first == g.picked;
-                let marker = if selected { "› " } else { "  " };
                 let current = self.current.as_ref() == Some(&r.spec);
-                let name = if wide { &r.id } else { &r.spec };
-                line.push((format!("{marker}{name}"), self.highlight(selected, true)));
+                // Without the label naming the provider, a narrow row
+                // names it itself.
+                let name = if wide || labels { &r.id } else { &r.spec };
+                line.push((
+                    format!("{}{name}", self.marker(selected, true)),
+                    self.highlight(selected, true),
+                ));
                 if current {
                     line.push((
                         if !wide && cells(name) + 11 > width {
@@ -816,7 +878,7 @@ impl Picker {
             };
             out.push(vec![(detail, DIM)]);
         }
-        if space >= 2 {
+        if hint {
             let hint = if !row.key_set
                 && BUILT_IN.contains(&g.name.as_str())
                 && row.key.as_deref() != Some(crate::provider::DEV_KEY_VARIABLE)
@@ -827,7 +889,15 @@ impl Picker {
                     "Enter add key · Tab switch · Esc close"
                 }
             } else if !self.models {
-                "↑↓ provider · → models · Esc close"
+                if !row.key_set {
+                    "↑↓ provider · → models · Esc close"
+                } else if width >= 44 {
+                    "↑↓ provider · Enter models · Esc close"
+                } else {
+                    "Enter models · Esc close"
+                }
+            } else if !row.key_set {
+                "← providers · Esc close"
             } else if width >= 72 {
                 "← providers · Enter use · Ctrl+S save as default · Esc close"
             } else if width >= 40 {
@@ -837,6 +907,17 @@ impl Picker {
             };
             out.push(vec![(hint.into(), DIM)]);
         }
-        out.into_iter().map(|l| fit(l, width)).collect()
+        let lines = out.into_iter().map(|l| fit(l, width)).collect();
+        (lines, cursor)
+    }
+}
+
+/// A provider's name as people write it.
+fn friendly(name: &str) -> &str {
+    match name {
+        "opencode-go" => "OpenCode Go",
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        _ => name,
     }
 }
