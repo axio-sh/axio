@@ -1896,8 +1896,12 @@ works on the conversation as a `History` of prompts, items and
 summaries, each marked with its record's sequence number.
 
 - **Cut.** Compaction keeps the newest entries within a budget verbatim:
-  20,000 estimated tokens, at four bytes a token, or a quarter of the
-  conversation when that is less. It prefers to keep whole turns. When
+  20,000 estimated tokens, at four bytes a token, or for automatic
+  compaction a quarter of the threshold when that is more, and never
+  more than a quarter of the conversation. A step's calls all come
+  before its results, so a step of several large reads is kept whole or
+  not at all; on a large window the larger budget keeps it, so the
+  model goes on with what it just read. It prefers to keep whole turns. When
   the latest turn alone is over the budget, it cuts inside that turn,
   so its older part is summarised. No cut separates a tool call from its
   result. Before the cut, every prompt and each turn's final answer stay
@@ -1906,7 +1910,18 @@ summaries, each marked with its record's sequence number.
   replaced, there is nothing older to compact, and nothing happens.
 - **Summary.** [The request](../crates/axio-core/src/summary.rs) sends
   the replaced entries as a bounded transcript, with the user's note,
-  under its own instructions and with no tools. Axio keeps the reply as
+  under its own instructions and with no tools. Prompts, messages and
+  earlier summaries are shortened to 8,000 bytes each and tool calls
+  and results to 2,000, keeping their start and end. A model's findings
+  and plan are mostly in its reasoning, which the Chat Completions
+  format never sends back, so the summary may be the only place they
+  survive: the newest reasoning is sent whole, up to 64 KiB, and only
+  older reasoning past that is shortened. That includes the reasoning
+  among the entries kept after the cut, sent after the transcript. The
+  instructions ask for each file read with the code facts that matter,
+  such as functions and lines to change, then the planned edits by file
+  and the next step, and the summary's first line tells the model to
+  carry on from its next steps. Axio keeps the reply as
   a summary with the sections `Goal`, `Constraints`, `Progress`, `Next
   steps` and `Ledger`, filling a missing section with `None recorded.`
   The ledger lists rules, facts and decisions one per line. Axio
@@ -2048,7 +2063,8 @@ compare the request's context use with the model's threshold, and
 The [planner tests](../crates/axio-core/src/tests/context.rs) cover the
 budget, cuts inside one long turn, calls and results kept together,
 nothing to drop, nothing older than the entries kept and replaying a
-boundary. They also check the estimate's bounds, the measure across
+boundary, and that the summary request keeps the newest reasoning
+whole, that kept after the cut included. They also check the estimate's bounds, the measure across
 replies with and without usage, and that a request compacted inside a
 turn sends its summary after its prompt and keeps each call with its
 result. Loader tests use synthetic
@@ -2060,7 +2076,11 @@ threshold compacts before the second request, with the events in
 order; the summary request has no tools and holds the turn's call and
 result; the next request carries the prompt and the summary, with the
 tools; the log has one checkpoint and the summary request's usage; and
-`--continue` sends the compacted conversation. They check that an
+`--continue` sends the compacted conversation. A long turn on a Chat
+Completions endpoint, shaped like a live run's, keeps its latest step
+of three large reads verbatim across compaction, and its summary
+request carries the plan from that step's reasoning whole. They check
+that an
 override lowers and raises a model's threshold, named with or without
 its provider, that one for another model changes nothing, that a
 project cannot set one, and that an endpoint's model compacts only

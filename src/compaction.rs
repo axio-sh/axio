@@ -22,8 +22,11 @@ use crate::context::grouped;
 use crate::provider::Provider;
 
 /// The most estimated tokens compaction keeps verbatim at the end of the
-/// conversation. It keeps at most a quarter of it, so a short
-/// conversation still has older entries to replace.
+/// conversation, or for automatic compaction a quarter of the threshold
+/// when that is more, so one step of large reads on a large window does
+/// not leave nothing kept. It keeps at most a quarter of the
+/// conversation, so a short conversation still has older entries to
+/// replace.
 const KEEP: u64 = 20_000;
 
 /// A compaction that happened. The session has recorded its checkpoint.
@@ -63,13 +66,16 @@ pub(crate) struct Compaction {
 
 /// Replaces older entries of `history` with a summary the model writes,
 /// with the user's `note` on what to keep, and records the checkpoint and
-/// what the summary request used. `turn` runs the request, and is rejected
-/// when there is nothing to compact. `session` reaches the writer only to
-/// record, so `notice`, told before each wait to send the request again,
-/// may reach what holds it.
+/// what the summary request used. An automatic compaction passes its
+/// `threshold`, which sets how much it keeps. `turn` runs the request, and
+/// is rejected when there is nothing to compact. `session` reaches the
+/// writer only to record, so `notice`, told before each wait to send the
+/// request again, may reach what holds it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compact<'w>(
     history: &History,
     note: &str,
+    threshold: Option<u64>,
     turn: Turn,
     provider: &mut Provider,
     runtime: &Runtime,
@@ -85,7 +91,7 @@ pub(crate) fn compact<'w>(
         unrecorded,
     };
     let before = history.tokens();
-    let Some(cut) = plan(history) else {
+    let Some(cut) = plan(history, threshold) else {
         let _ = turn.reject();
         return finish(Err(Uncompacted::Nothing), Ok(()), None, None);
     };
@@ -94,7 +100,7 @@ pub(crate) fn compact<'w>(
         Entry::Summary(text) => Some(text.as_str()),
         _ => None,
     });
-    let request = summary::request(entries, note);
+    let request = summary::request(entries, &history.entries()[cut..], note);
     let mut used = None;
     provider.summarising(true);
     let ended = turn.run_steps(
@@ -187,10 +193,11 @@ pub(crate) fn compact<'w>(
     finish(Ok(done), Ok(()), used, None)
 }
 
-/// Where compaction cuts `history`, or `None` when nothing older than
-/// what it keeps could go.
-fn plan(history: &History) -> Option<usize> {
-    history.plan(KEEP.min(history.tokens() / 4))
+/// Where compaction cuts `history`, for an automatic compaction at
+/// `threshold`, or `None` when nothing older than what it keeps could go.
+fn plan(history: &History, threshold: Option<u64>) -> Option<usize> {
+    let keep = threshold.map_or(KEEP, |threshold| KEEP.max(threshold / 4));
+    history.plan(keep.min(history.tokens() / 4))
 }
 
 /// Commits a compaction's usage when no checkpoint does, and returns why
@@ -493,7 +500,7 @@ impl<'t> Automatic<'t> {
             request.items,
             session().turn_items(),
         );
-        if plan(&conversation).is_none() {
+        if plan(&conversation, self.threshold).is_none() {
             if again {
                 self.compacted = Some((conversation, synced));
             }
@@ -511,6 +518,7 @@ impl<'t> Automatic<'t> {
         let compaction = compact(
             &conversation,
             "",
+            self.threshold,
             summary,
             provider,
             self.runtime,

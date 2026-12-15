@@ -771,7 +771,10 @@ Compaction content and the model's view of history are shared with
 - **Behaviour.** Compaction keeps user messages and final answers
   verbatim and replaces other older items with a structured summary of
   goal, constraints, progress and next steps. An append-only ledger of
-  rules, facts and decisions carries forward across compactions.
+  rules, facts and decisions carries forward across compactions. The
+  summary records the files read with the code facts found, the plan
+  and the next step, so a long turn carries on instead of starting
+  over.
 - **Scope.** Automatic and requested compaction.
 - **Depends on.** RUN-039
 - **Acceptance.**
@@ -780,19 +783,25 @@ Compaction content and the model's view of history are shared with
   2. Every ledger entry from a previous compaction is present after the
      next one.
   3. The summary has the documented sections.
+  4. The summary request carries the newest reasoning whole, within a
+     bound, including reasoning kept after the cut.
 - **Verification.** Unit test of the projection; scripted provider
   fixture.
-- **Stage.** 07 · **Status.** Implemented: statements 1 to 3 hold for
+- **Stage.** 07 · **Status.** Implemented: statements 1 to 4 hold for
   compaction on request and for automatic compaction, which shares its
-  planner and summary. Evidence: `crates/axio-core/src/tests/context.rs`
+  planner and summary. Whether a model carries on from the summary
+  rather than exploring again is judged only by live runs. Evidence:
+  `crates/axio-core/src/tests/context.rs`
   `compaction_keeps_every_prompt_and_final_answer_verbatim`,
-  `ledger_entries_carry_forward_across_compactions` and
-  `a_summary_has_the_documented_sections`; `tests/cli/interactive.rs`
+  `ledger_entries_carry_forward_across_compactions`,
+  `a_summary_has_the_documented_sections` and
+  `the_summary_request_keeps_the_newest_reasoning_whole`; `tests/cli/interactive.rs`
   `compaction_keeps_prompts_and_answers_and_the_next_request_carries_it`,
   `a_scripted_summary_replaces_the_older_items_with_its_ledger` and
   `a_turn_over_the_threshold_compacts_automatically_and_the_session_goes_on`;
   `tests/cli/compaction.rs`
-  `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`.
+  `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`
+  and `a_long_turn_keeps_its_latest_reads_and_its_plan_across_compaction`.
   Statement 1 also holds after the session is resumed
   (`tests/cli/interactive/resume.rs`
   `a_compacted_session_continues_from_its_summary`) ·
@@ -831,7 +840,9 @@ Compaction content and the model's view of history are shared with
   meaningless without its result.
 - **Behaviour.** Compaction keeps the newest turns verbatim within a
   budget and never separates a tool call from its result. A single long
-  turn is summarised in parts.
+  turn is summarised in parts. Automatic compaction's budget grows with
+  its threshold, to a quarter of it, so a step of several large reads
+  on a large window stays whole.
 - **Scope.** All compaction.
 - **Depends on.** SES-032
 - **Acceptance.**
@@ -839,13 +850,18 @@ Compaction content and the model's view of history are shared with
      result without its call.
   2. The newest turns within the budget are unchanged.
   3. A single turn larger than the budget is compacted in parts.
-- **Verification.** Unit test of the cut planner.
+  4. On a large window, automatic compaction keeps the latest step of
+     several large reads verbatim.
+- **Verification.** Unit test of the cut planner; scripted provider
+  fixture.
 - **Stage.** 07 · **Status.** Implemented. Evidence:
   `crates/axio-core/src/tests/context.rs`
   `no_cut_separates_a_call_from_its_result`,
   `the_newest_turns_within_the_budget_stay_unchanged`,
   `nothing_older_than_the_kept_window_means_nothing_to_compact` and
-  `a_turn_larger_than_the_budget_is_compacted_in_parts` ·
+  `a_turn_larger_than_the_budget_is_compacted_in_parts`;
+  `tests/cli/compaction.rs`
+  `a_long_turn_keeps_its_latest_reads_and_its_plan_across_compaction` ·
   **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## SES-035 · Compaction that keeps history

@@ -657,3 +657,125 @@ fn interrupting_a_compaction_ends_the_run_and_the_session_continues() {
     assert!(next[1].1.starts_with("Summary of earlier work"), "{next:?}");
     assert_eq!(next.last().unwrap(), &("user".into(), "Again".into()));
 }
+
+/// One Chat Completions reply that reasons, then reads each of `paths` in
+/// parallel, and reports `prompt` input tokens.
+fn chat_reads(reasoning: &str, paths: &[&str], prompt: u64) -> Vec<u8> {
+    let chunk = |delta: Value, finish: Value| {
+        json!({
+            "id": "chatcmpl-reads",
+            "object": "chat.completion.chunk",
+            "model": "fixture-model",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        })
+    };
+    let mut events = vec![chunk(
+        json!({"role": "assistant", "content": null, "reasoning_content": reasoning}),
+        Value::Null,
+    )];
+    for (index, path) in paths.iter().enumerate() {
+        events.push(chunk(
+            json!({"tool_calls": [{
+                "index": index,
+                "id": format!("call_{index}_{}", path.replace('.', "_")),
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "arguments": json!({"path": path}).to_string(),
+                },
+            }]}),
+            Value::Null,
+        ));
+    }
+    events.push(chunk(json!({}), json!("tool_calls")));
+    events.push(json!({
+        "id": "chatcmpl-reads",
+        "object": "chat.completion.chunk",
+        "model": "fixture-model",
+        "choices": [],
+        "usage": {"prompt_tokens": prompt, "completion_tokens": 400, "total_tokens": prompt + 400},
+    }));
+    let mut bytes = Vec::new();
+    for event in events {
+        bytes.extend_from_slice(format!("data: {event}\n\n").as_bytes());
+    }
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    bytes
+}
+
+#[test]
+fn a_long_turn_keeps_its_latest_reads_and_its_plan_across_compaction() {
+    // A long turn on a large window, as live runs make them: a step of
+    // large reads, then a step that plans in its reasoning and reads three
+    // files at once. Together those three reads are over 20,000 estimated
+    // tokens, and Chat Completions never sends reasoning back.
+    let workspace = Workspace::new();
+    let file = |name: &str, lines: usize| {
+        let mut text = String::new();
+        for line in 0..lines {
+            text.push_str(&format!("{name} line {line:04} {}\n", "x".repeat(36)));
+        }
+        text.push_str(&format!("end of {name}\n"));
+        workspace.put(&format!("work/{name}"), &text);
+    };
+    let old: Vec<String> = (0..6).map(|n| format!("old{n}.txt")).collect();
+    let new: Vec<String> = (0..3).map(|n| format!("new{n}.txt")).collect();
+    for name in &old {
+        file(name, 900);
+    }
+    for name in &new {
+        file(name, 450);
+    }
+    let plan = format!(
+        "{}PLAN: change fn restore in src/ledger.rs to keep each digest, then edit new1.txt.{}",
+        "I weigh the design. ".repeat(200),
+        " Still weighing.".repeat(250),
+    );
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    let server = Server::start(vec![
+        Reply::stream(&chat_reads("Read the old files.", &old, 400)),
+        Reply::stream(&chat_reads(&plan, &new, 110_000)),
+        Reply::stream(CHAT_TEXT),
+        Reply::stream(CHAT_ANSWER),
+    ]);
+    user_settings(
+        &workspace,
+        json!({
+            "endpoints": {"local": {"base_url": server.base(), "models": ["fixture-model"], "local": true}},
+            "compaction": {"thresholds": {"local:fixture-model": 130_000}},
+        }),
+    );
+    let output = run(&mut ask_command(
+        &workspace,
+        None,
+        &["--json", "--model", "local:fixture-model", "Go"],
+    ));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let events = events(&output);
+    let completed = of_type(&events, "compaction.completed");
+    assert_eq!(completed.len(), 1, "{events:?}");
+    assert_eq!(completed[0]["step"], 3);
+    assert_eq!(completed[0]["outcome"], "compacted", "{}", completed[0]);
+    // Only the first step went: its reasoning, six calls and six results.
+    assert_eq!(completed[0]["items"], 13, "{}", completed[0]);
+    assert_eq!(completed[0]["over"], false);
+
+    let sent = requests(server, 4);
+    // The summary request carries the plan whole, although the reasoning
+    // that holds it stays after the cut.
+    let asked = sent[2]["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.contains(&plan), "{asked}");
+    // The next request keeps the latest step's reads as they were.
+    let tools: Vec<&str> = sent[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools.len(), 3, "{}", sent[3]);
+    for (output, name) in tools.iter().zip(&new) {
+        assert!(output.contains(&format!("end of {name}")), "{output}");
+    }
+}
