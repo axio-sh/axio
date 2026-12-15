@@ -1,6 +1,7 @@
 # Wide and combining characters at 40 columns (interaction scenario 18).
 # Rows in the live region never exceed 40 cells or split a cluster.
-# Committed lines are wrapped by the terminal itself.
+# Committed answer text wraps between words; the activity row is
+# wrapped by the terminal itself.
 size 40 12
 shell "$ axio\n"
 prompt p "東京の天気と café のメモをまとめて"

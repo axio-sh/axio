@@ -1,0 +1,133 @@
+//! Background commands in the interactive session: sending input waits
+//! for approval like any command, polling runs without asking, and Esc
+//! ends a poll's wait without ending the command.
+
+use serde_json::{Value, json};
+
+use super::super::Workspace;
+use super::{AFTER_GUARD, Session, session_log};
+
+fn call(id: &str, name: &str, arguments: Value) -> Value {
+    json!({"tool_call": {"id": id, "name": name, "arguments": arguments}})
+}
+
+fn script(workspace: &Workspace, name: &str, replies: Value) -> std::path::PathBuf {
+    workspace.put(name, &json!({ "replies": replies }).to_string());
+    workspace.0.join(name)
+}
+
+/// Each call's result in the session log: its status and output.
+fn result(records: &[Value], call_id: &str) -> (String, String) {
+    let record = records
+        .iter()
+        .find(|record| {
+            record["body"]["call_id"] == call_id && record["body"]["type"] == "tool_result"
+        })
+        .unwrap_or_else(|| panic!("no result for {call_id}"));
+    let field = |name: &str| record["body"][name].as_str().unwrap().to_owned();
+    (field("status"), field("output"))
+}
+
+#[test]
+fn input_for_a_background_command_waits_for_approval() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/talk.sh",
+        "echo ready\nread first\necho \"got $first\"\nread second\nexit 3\n",
+    );
+    let replies = script(
+        &workspace,
+        "talk.json",
+        json!([
+            [call("start", "shell", json!({"command": "sh talk.sh", "background": true}))],
+            [call("feed", "process", json!({"handle": "bg-1", "action": "write", "input": "first answer\n"}))],
+            [call("refused", "process", json!({"handle": "bg-1", "action": "write", "input": "second\n"}))],
+            [call("poll", "process", json!({"handle": "bg-1", "action": "poll", "wait": 15}))],
+            [call("stop", "process", json!({"handle": "bg-1", "action": "stop"}))],
+            [{"text": "Talked.\n"}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&replies));
+    session.type_until(b"Talk\r", "Run sh talk.sh in the background");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    // The input is shown with its approval, and nothing reaches the
+    // command until the user answers.
+    session.shows("Send input to bg-1");
+    session.shows("first answer");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    session.shows("Send input to bg-1");
+    std::thread::sleep(AFTER_GUARD);
+    // Declined input is never sent; the poll and stop then run without
+    // asking, and the turn ends.
+    session.type_until(b"n", "Talked.");
+    session.shows("Declined: send input to bg-1");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    assert_eq!(
+        result(&records, "feed"),
+        ("done".into(), "Sent 13 bytes to the input of bg-1.".into())
+    );
+    let (status, refused) = result(&records, "refused");
+    assert_eq!(status, "not_run", "{refused}");
+    let (status, polled) = result(&records, "poll");
+    assert_eq!(status, "done", "{polled}");
+    assert!(polled.contains("got first answer"), "{polled}");
+    // The second read never got a line, so the command was still waiting.
+    let (status, stopped) = result(&records, "stop");
+    assert_eq!(status, "done", "{stopped}");
+    assert!(stopped.starts_with("bg-1 was stopped after "), "{stopped}");
+}
+
+#[test]
+fn escape_ends_a_poll_wait_but_not_the_command() {
+    let workspace = Workspace::new();
+    workspace.put("work/serve.sh", "echo ready\nsleep 30\n");
+    let replies = script(
+        &workspace,
+        "serve.json",
+        json!([
+            [call("start", "shell", json!({"command": "sh serve.sh", "background": true}))],
+            [call("ready", "process", json!({"handle": "bg-1", "action": "poll", "wait": 15}))],
+            [call("wait", "process", json!({"handle": "bg-1", "action": "poll", "wait": 60}))],
+            [call("again", "process", json!({"handle": "bg-1", "action": "poll"}))],
+            [call("stop", "process", json!({"handle": "bg-1", "action": "stop"}))],
+            [{"text": "Carried on.\n"}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&replies));
+    session.type_until(b"Serve\r", "Run sh serve.sh in the background");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    // A wait returns with new output, so the second poll, with none left,
+    // waits for the command.
+    session.shows("Polled bg-1");
+    session.shows("Polling bg-1");
+    // The wait would outlast the test's watchdog; Esc ends it at once.
+    session.send(b"\x1b");
+    session.shows("Carried on.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let records = session_log(&workspace);
+    let (_, ready) = result(&records, "ready");
+    assert!(ready.ends_with("\n\nready\n"), "{ready}");
+    let (status, waited) = result(&records, "wait");
+    assert_eq!(status, "done", "{waited}");
+    assert!(
+        waited.starts_with("bg-1 is running after ") && waited.ends_with(" No new output."),
+        "{waited}"
+    );
+    // The command outlived the stopped wait until the model stopped it.
+    let (status, again) = result(&records, "again");
+    assert_eq!(status, "done", "{again}");
+    assert!(again.starts_with("bg-1 is running after "), "{again}");
+    let (status, stopped) = result(&records, "stop");
+    assert_eq!(status, "done", "{stopped}");
+    assert!(stopped.starts_with("bg-1 was stopped after "), "{stopped}");
+}

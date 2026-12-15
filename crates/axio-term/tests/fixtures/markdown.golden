@@ -1,0 +1,62 @@
+== snapshot 1
+screen 40x12, cursor 11,0
+|shows `code`, docs
+|(https://example.org/docs) and
+|https://example.org.
+|
+|• [✓] parse each line once as it arrives
+|• keep tables until they end
+|  1. nested items keep their indent
+|
+|│ A quote that is long enough to wrap
+|│ keeps its bar.
+|
+|
+== snapshot 2
+screen 40x12, cursor 11,0
+|src/markdown.rs │   new module   │  +700
+|                │  that renders  │
+|                │    replies     │
+|src/inline.rs   │  commits rows  │   +60
+|
+|```rust
+|let width = usize::from(size.cols); // a
+| long code line stays whole
+|```
+|
+|────────────────────────────────────────
+|Done.
+== final
+scrollback 19
+|$ axio
+|› Summarise the change
+|Summary
+|
+|The renderer now wraps between words and
+|shows `code`, docs
+|(https://example.org/docs) and
+|https://example.org.
+|
+|• [✓] parse each line once as it arrives
+|• keep tables until they end
+|  1. nested items keep their indent
+|
+|│ A quote that is long enough to wrap
+|│ keeps its bar.
+|
+|File            │     Change     │ Lines
+|────────────────┼────────────────┼──────
+|src/markdown.rs │   new module   │  +700
+screen 40x12, cursor 11,0
+|                │  that renders  │
+|                │    replies     │
+|src/inline.rs   │  commits rows  │   +60
+|
+|```rust
+|let width = usize::from(size.cols); // a
+| long code line stays whole
+|```
+|
+|────────────────────────────────────────
+|Done.
+|

@@ -33,7 +33,8 @@ models with their context windows, prices and reasoning levels, and
 the session only, unless Ctrl+S in the picker also saves it as your
 default. /new starts a new session and keeps the current one to resume.
 /resume lists this folder's other sessions to continue one. /branch
-goes back to before an earlier prompt to revise it. /compact, with an
+goes back to before an earlier prompt to revise it. /undo reverts the
+latest turn's file changes after checking their hashes. /compact, with an
 optional note on what to keep, summarises older work, and a turn near a
 known model's context limit does so on its own first. /reasoning shows
 the model's reasoning levels and the one in effect, and /reasoning
@@ -80,13 +81,15 @@ SESSION chooses the session to record into, for axio and axio ask:
 
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
-edit_file, write_file, find_files, search_files, shell and
+edit_file, write_file, find_files, search_files, shell, process and
 read_output. A read_output rule takes no pattern. A find_files or
 search_files pattern matches the folder or file searched. Deny wins
 over ask, and ask over allow. By default
 reads and searches inside the working directory run, as do reads of
-command output the session saved, and other calls need approval,
-which a headless run cannot give, so it refuses them. A
+command output the session saved and polling or stopping the
+session's background commands. Other calls, including writes to a
+background command's input, need approval, which a headless run
+cannot give, so it refuses them. A
 search never lists a path that a read_file deny rule or a deny rule
 for that search tool matches, and search_files never reads a file
 that a read_file ask rule matches.

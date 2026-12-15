@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+#[path = "cli/background.rs"]
+mod background;
 #[path = "cli/compaction.rs"]
 mod compaction;
 #[path = "cli/context_use.rs"]
@@ -311,6 +313,23 @@ fn ask_answers_a_prompt_from_the_argument_or_stdin() {
         assert_eq!(text(&output.stdout), "Hello from the script.\n");
         assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     }
+}
+
+#[test]
+fn ask_prints_markdown_as_the_model_wrote_it() {
+    let workspace = Workspace::new();
+    let answer = "# Plan\n- **first** `step`\n| a | b |\n| - | - |\n";
+    workspace.put(
+        "markdown.json",
+        &serde_json::json!({"replies": [[{"text": answer}]]}).to_string(),
+    );
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("markdown.json")),
+        &["sample-prompt"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stdout), answer);
 }
 
 #[test]

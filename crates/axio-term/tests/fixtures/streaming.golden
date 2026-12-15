@@ -2,13 +2,13 @@
 screen 80x24, cursor 14,0
 |$ axio
 |› Explain how the build works
-|# How the build works
+|How the build works
 |
 |The workspace has three steps:
 |
-|- resolve the dependency graph from the lockfile;
-|- compile each crate once, in dependency order;
-|- link the executable with the ship profile.
+|• resolve the dependency graph from the lockfile;
+|• compile each crate once, in dependency order;
+|• link the executable with the ship profile.
 |
 |```sh
 |cargo build --locked --profile ship
@@ -54,13 +54,13 @@ screen 80x24, cursor 23,0
 scrollback 112
 |$ axio
 |› Explain how the build works
-|# How the build works
+|How the build works
 |
 |The workspace has three steps:
 |
-|- resolve the dependency graph from the lockfile;
-|- compile each crate once, in dependency order;
-|- link the executable with the ship profile.
+|• resolve the dependency graph from the lockfile;
+|• compile each crate once, in dependency order;
+|• link the executable with the ship profile.
 |
 |```sh
 |cargo build --locked --profile ship

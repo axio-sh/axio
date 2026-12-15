@@ -449,12 +449,18 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/background.rs"]
+mod background;
 #[path = "interactive/commands.rs"]
 mod commands;
 #[path = "interactive/environment.rs"]
 mod environment;
 #[path = "interactive/find.rs"]
 mod find;
+#[path = "interactive/markdown.rs"]
+mod markdown;
+#[path = "interactive/mentions.rs"]
+mod mentions;
 #[path = "interactive/outputs.rs"]
 mod outputs;
 #[path = "interactive/permissions.rs"]
@@ -467,6 +473,8 @@ mod scenario;
 mod search;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/undo.rs"]
+mod undo;
 #[path = "interactive/withheld.rs"]
 mod withheld;
 

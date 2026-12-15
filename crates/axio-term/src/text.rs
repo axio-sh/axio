@@ -115,6 +115,44 @@ struct Cell {
     style: Style,
 }
 
+/// Rows laid out earlier, kept for their buffers so later layouts reuse
+/// them instead of allocating.
+#[derive(Debug, Default)]
+pub(crate) struct Pool(Vec<Row>);
+
+impl Pool {
+    /// Rows kept at most.
+    const KEEP: usize = 64;
+
+    /// A pool with room for every row it keeps, so it never grows.
+    pub(crate) fn new() -> Pool {
+        Pool(Vec::with_capacity(Self::KEEP))
+    }
+
+    /// An empty row with room for about `bytes` of text in `cells` cells.
+    fn take(&mut self, bytes: usize, cells: usize) -> Row {
+        match self.0.pop() {
+            Some(mut row) => {
+                row.text.clear();
+                row.cells.clear();
+                row
+            }
+            None => Row {
+                text: String::with_capacity(bytes),
+                cells: Vec::with_capacity(cells),
+            },
+        }
+    }
+
+    /// Keeps rows that are no longer shown, leaving `rows` empty. They
+    /// come back in the same order, so a layout like the last one gets
+    /// each row back with the room it needed before.
+    pub(crate) fn give(&mut self, rows: &mut Vec<Row>) {
+        rows.truncate(Self::KEEP.saturating_sub(self.0.len()));
+        self.0.extend(rows.drain(..).rev());
+    }
+}
+
 impl Row {
     /// The cells the row takes up.
     pub fn width(&self) -> usize {
@@ -144,6 +182,24 @@ impl Row {
                 width: 0,
                 style,
             });
+        }
+    }
+
+    /// Adds the clusters of `spans`, laid out as [`clusters`] does.
+    pub(crate) fn push_spans(&mut self, spans: &[Span]) {
+        clusters(spans, |cluster, width, style| {
+            self.push(cluster, width, style);
+            true
+        });
+    }
+
+    /// Adds the cells of another row.
+    pub(crate) fn append(&mut self, other: &Row) {
+        for column in 0..other.width() {
+            let (text, width, style) = other.cell(column);
+            if width > 0 {
+                self.push(text, width, style);
+            }
         }
     }
 
@@ -186,13 +242,24 @@ impl Row {
 /// Lays out a line as rows at most `width` cells wide. It breaks after
 /// spaces where it can and between clusters where it must, and drops the
 /// spaces at a break. Rows after the first start with `indent` spaces.
-pub(crate) fn wrap(spans: &[Span], width: usize, indent: usize, rows: &mut Vec<Row>) {
+/// New rows come from `pool` where it has any.
+pub(crate) fn wrap(
+    spans: &[Span],
+    width: usize,
+    indent: usize,
+    rows: &mut Vec<Row>,
+    pool: &mut Pool,
+) {
     let width = width.max(1);
     let indent = if indent < width { indent } else { 0 };
-    let mut row = Row::default();
+    // Each row is sized for what is left of the text, up to a row of
+    // two-byte clusters, so most rows never grow.
+    let mut left: usize = spans.iter().map(|span| span.text.len()).sum();
+    let mut fresh = |left: usize| pool.take(left.min(width.saturating_mul(2)), left.min(width));
+    let mut row = fresh(left);
     // The cell where the current word starts, if a space precedes it on
     // this row, so the row can break there.
-    let mut word = None;
+    let mut word: Option<usize> = None;
     // Spaces at the start of a row after a break are dropped.
     let mut skip_spaces = false;
     let mut first = true;
@@ -203,7 +270,12 @@ pub(crate) fn wrap(spans: &[Span], width: usize, indent: usize, rows: &mut Vec<R
         }
         skip_spaces = false;
         if row.width() + cells > width {
-            let mut next = Row::default();
+            // The word that moves down is already counted out of `left`.
+            let moved = match word {
+                Some(start) if !space => row.text.len() - row.cells[start].start as usize,
+                _ => 0,
+            };
+            let mut next = fresh(left + indent + moved);
             next.push_spaces(indent);
             if space {
                 skip_spaces = true;
@@ -237,6 +309,7 @@ pub(crate) fn wrap(spans: &[Span], width: usize, indent: usize, rows: &mut Vec<R
             }
         }
         row.push(cluster, cells, style);
+        left = left.saturating_sub(cluster.len());
         true
     });
     rows.push(row);
@@ -244,8 +317,9 @@ pub(crate) fn wrap(spans: &[Span], width: usize, indent: usize, rows: &mut Vec<R
 
 /// Lays out a line as one row at most `width` cells wide, ending in `…`
 /// when it does not fit.
-pub(crate) fn truncate(spans: &[Span], width: usize) -> Row {
-    let mut row = Row::default();
+pub(crate) fn truncate(spans: &[Span], width: usize, pool: &mut Pool) -> Row {
+    let bytes: usize = spans.iter().map(|span| span.text.len()).sum();
+    let mut row = pool.take(bytes.min(width.saturating_mul(2)), bytes.min(width));
     let mut over = false;
     clusters(spans, |cluster, cells, style| {
         if row.width() + cells > width {
@@ -283,7 +357,7 @@ mod tests {
 
     fn wrapped(text: &str, width: usize, indent: usize) -> Vec<String> {
         let mut rows = Vec::new();
-        wrap(&plain(text), width, indent, &mut rows);
+        wrap(&plain(text), width, indent, &mut rows, &mut Pool::default());
         for row in &rows {
             assert!(row.width() <= width, "{row:?} is wider than {width}");
         }
@@ -381,16 +455,16 @@ mod tests {
 
     #[test]
     fn truncation_ends_in_an_ellipsis_on_a_cluster_boundary() {
-        let row = truncate(&plain("Reading 6 files"), 40);
+        let row = truncate(&plain("Reading 6 files"), 40, &mut Pool::default());
         assert_eq!(row.text(), "Reading 6 files");
-        let row = truncate(&plain("Reading 6 files"), 10);
+        let row = truncate(&plain("Reading 6 files"), 10, &mut Pool::default());
         assert_eq!(row.text(), "Reading 6…");
         assert_eq!(row.width(), 10);
         // A wide cluster that would cross the limit is dropped whole.
-        let row = truncate(&plain("ab漢字"), 4);
+        let row = truncate(&plain("ab漢字"), 4, &mut Pool::default());
         assert_eq!(row.text(), "ab…");
         assert_eq!(row.width(), 3);
-        assert_eq!(truncate(&plain("abc"), 0).width(), 0);
+        assert_eq!(truncate(&plain("abc"), 0, &mut Pool::default()).width(), 0);
     }
 
     #[test]
@@ -399,7 +473,7 @@ mod tests {
             Span::new("ok ", Style::PLAIN),
             Span::new("failure", Style::PLAIN.bold()),
         ];
-        let row = truncate(&spans, 6);
+        let row = truncate(&spans, 6, &mut Pool::default());
         assert_eq!(row.text(), "ok fa…");
         assert_eq!(row.cell(5), ("…", 1, Style::PLAIN.bold()));
     }

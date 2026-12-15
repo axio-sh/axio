@@ -35,7 +35,7 @@ use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
 use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
-use crate::{files, outputs, shell};
+use crate::{background, files, outputs, shell};
 
 mod save;
 #[cfg(test)]
@@ -84,13 +84,14 @@ const FIELDS: [&str; 6] = [
     "context_windows",
 ];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 7] = [
+pub const TOOLS: [&str; 8] = [
     files::READ,
     files::EDIT,
     files::WRITE,
     files::FIND,
     files::SEARCH,
     shell::NAME,
+    background::NAME,
     outputs::NAME,
 ];
 
@@ -207,12 +208,15 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     if !TOOLS.contains(&rule.tool()) {
         return Err(
             "the tool must be read_file, edit_file, write_file, find_files, search_files, \
-             shell or read_output"
+             shell, process or read_output"
                 .into(),
         );
     }
-    if rule.tool() == outputs::NAME && rule.pattern().is_some() {
-        return Err("read_output does not take a pattern, use read_output alone".into());
+    // Rules judge these tools' calls by name alone, so a pattern would
+    // never match and a rule with one would restrict nothing.
+    let tool = rule.tool();
+    if [outputs::NAME, background::NAME].contains(&tool) && rule.pattern().is_some() {
+        return Err(format!("{tool} does not take a pattern, use {tool} alone"));
     }
     Ok(rule)
 }

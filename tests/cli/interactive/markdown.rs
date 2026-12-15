@@ -1,0 +1,120 @@
+//! Markdown in the interactive session's answers, and applied diffs that
+//! fold with a pointer to their details.
+
+use serde_json::json;
+
+use super::super::Workspace;
+use super::{AFTER_GUARD, Session, session_log};
+
+/// An answer that uses each kind of block, with a clipboard sequence
+/// hidden in it.
+const ANSWER: &str = "# Plan\n\n\
+The **first** step uses `cargo` and [the guide](https://example.org/guide).\n\n\
+- [x] read the notes\n\
+- write the \u{1b}]52;c;c2VjcmV0\u{7}summary\n\n\
+| Step | Time |\n\
+| --- | ---: |\n\
+| read | 2 s |\n\n\
+```sh\n\
+cargo test\n\
+```\n\
+Done.\n";
+
+#[test]
+fn an_answer_renders_its_markdown_as_it_streams_and_the_log_keeps_the_source() {
+    let workspace = Workspace::new();
+    // The answer arrives in pieces that split lines and marks.
+    let steps: Vec<_> = ANSWER
+        .as_bytes()
+        .chunks(13)
+        .map(|piece| json!({"text": String::from_utf8_lossy(piece)}))
+        .collect();
+    assert!(ANSWER.is_ascii());
+    workspace.put("markdown.json", &json!({"replies": [steps]}).to_string());
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("markdown.json")));
+    session.type_until(b"Plan it\r", "Done.");
+    session.idle();
+    let contents = session.contents();
+    let answer = &contents[contents.find("› Plan it").unwrap()..];
+    let rows: Vec<&str> = answer.lines().map(str::trim_end).collect();
+    for row in [
+        "Plan",
+        "The first step uses `cargo` and the guide (https://example.org/guide).",
+        "• [✓] read the notes",
+        "• write the summary",
+        "Step │ Time",
+        "─────┼─────",
+        "read │  2 s",
+        "```sh",
+        "cargo test",
+        "```",
+        "Done.",
+    ] {
+        assert!(rows.contains(&row), "{row:?} in\n{answer}");
+    }
+    for source in ["# Plan", "**first**", "](", "| ---", "c2VjcmV0"] {
+        assert!(!answer.contains(source), "{source:?} in\n{answer}");
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    // The session records the answer as the model wrote it.
+    let records = session_log(&workspace);
+    let item = records
+        .iter()
+        .find(|record| record["kind"] == "item")
+        .expect("the answer");
+    let text = item["body"]["text"].as_str().unwrap();
+    assert!(text.contains("The **first** step uses `cargo`"), "{text}");
+    assert!(text.contains("| --- | ---: |"), "{text}");
+}
+
+#[test]
+fn an_applied_diff_folds_after_twenty_rows_and_its_details_hold_the_rest() {
+    let workspace = Workspace::new();
+    let before: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+    let after: String = (1..=60)
+        .map(|n| match n {
+            20..=34 => format!("late {n}\n"),
+            n => format!("line {n}\n"),
+        })
+        .collect();
+    workspace.put("work/big.txt", &before);
+    let script = json!({"replies": [
+        [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "big.txt"}}}],
+        [{"tool_call": {"id": "write-1", "name": "write_file",
+            "arguments": {"path": "big.txt", "content": after}}}],
+        [{"text": "Rewrote it.\n"}]
+    ]});
+    workspace.put("write.json", &script.to_string());
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("write.json")));
+    session.type_until(b"Rewrite big.txt\r", "Write big.txt");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Rewrote it.");
+    session.idle();
+    assert_eq!(workspace.get("work/big.txt"), after);
+
+    // The row shows 20 rows of the diff, then says what the details hold.
+    let contents = session.contents();
+    let row = contents
+        .find("Wrote big.txt +15 −15")
+        .unwrap_or_else(|| panic!("no row in\n{contents}"));
+    let shown = &contents[row..contents.rfind("Rewrote it.").unwrap()];
+    assert!(shown.contains("21 + late 21"), "{shown}");
+    assert!(
+        shown.contains("… 16 more lines · Ctrl+O shows the whole diff"),
+        "{shown}"
+    );
+    assert!(!shown.contains("late 22"), "{shown}");
+
+    // Ctrl+O lists the row, and Enter shows the whole diff.
+    session.type_until(b"\x0f", "Enter shows its details");
+    session.send(b"\r");
+    session.until("the whole diff", |contents| {
+        contents
+            .rfind("Details: Wrote big.txt")
+            .is_some_and(|at| contents[at..].contains("34 + late 34"))
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

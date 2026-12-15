@@ -670,6 +670,7 @@ impl Search<'_> {
                 lines: (mode != Mode::Files).then_some(lines),
                 stopped,
             }),
+            change: None,
         }
     }
 }

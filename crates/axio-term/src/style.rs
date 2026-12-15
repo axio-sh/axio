@@ -23,6 +23,8 @@ const BOLD: u8 = 1;
 const DIM: u8 = 2;
 const UNDERLINE: u8 = 4;
 const REVERSE: u8 = 8;
+const ITALIC: u8 = 16;
+const STRIKE: u8 = 32;
 
 /// A foreground colour and attributes. The background is always the
 /// terminal's own.
@@ -59,6 +61,15 @@ impl Style {
         self.with(REVERSE)
     }
 
+    pub const fn italic(self) -> Style {
+        self.with(ITALIC)
+    }
+
+    /// Crossed out.
+    pub const fn strike(self) -> Style {
+        self.with(STRIKE)
+    }
+
     const fn with(self, attr: u8) -> Style {
         Style {
             attrs: self.attrs | attr,
@@ -81,8 +92,10 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
     for (attr, code) in [
         (BOLD, b'1'),
         (DIM, b'2'),
+        (ITALIC, b'3'),
         (UNDERLINE, b'4'),
         (REVERSE, b'7'),
+        (STRIKE, b'9'),
     ] {
         if style.attrs & attr != 0 {
             out.extend_from_slice(&[b';', code]);
@@ -97,7 +110,8 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
 /// Which colours the terminal may be sent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Colours {
-    /// Only bold, dim, underline and reverse.
+    /// Only attributes: bold, dim, italic, underline, reverse and
+    /// crossed out.
     None,
     /// The eight base palette colours as well.
     Palette,
@@ -161,6 +175,13 @@ pub(crate) mod theme {
     pub const FOLD: Style = Style::PLAIN.dim();
     pub const HINT: Style = Style::PLAIN.dim();
     pub const PLACEHOLDER: Style = Style::PLAIN.dim();
+    /// A level-one heading in assistant text.
+    pub const TITLE: Style = Style::PLAIN.bold().underline();
+    pub const HEADING: Style = Style::PLAIN.bold();
+    pub const CODE: Style = Style::PLAIN.fg(Colour::Cyan);
+    /// A link's target, which is always shown.
+    pub const LINK: Style = Style::PLAIN.underline();
+    pub const TABLE_HEADER: Style = Style::PLAIN.bold();
 }
 
 #[cfg(test)]
@@ -182,7 +203,8 @@ mod tests {
         sgr(&mut out, Style::PLAIN);
         sgr(&mut out, Style::PLAIN.bold().dim().underline().reverse());
         sgr(&mut out, Style::PLAIN.fg(Colour::Red).bold());
-        assert_eq!(out, b"\x1b[0m\x1b[0;1;2;4;7m\x1b[0;1;31m");
+        sgr(&mut out, Style::PLAIN.strike().italic());
+        assert_eq!(out, b"\x1b[0m\x1b[0;1;2;4;7m\x1b[0;1;31m\x1b[0;3;9m");
     }
 
     #[test]

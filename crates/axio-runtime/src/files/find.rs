@@ -180,6 +180,7 @@ pub(super) fn find(
             lines: None,
             stopped,
         }),
+        change: None,
     })
 }
 

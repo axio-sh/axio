@@ -2,7 +2,8 @@
 //!
 //! A host translates its events into a [`Transcript`]: the user's
 //! prompt, assistant text as it streams, activity rows and tool results.
-//! [`Inline`] draws that transcript in the terminal's normal screen.
+//! [`Inline`] draws that transcript in the terminal's normal screen, and
+//! renders assistant text as Markdown as it streams.
 //! Finished lines go into scrollback once, in order, and only a live
 //! region at the bottom is redrawn, by changed cells. Text from models and
 //! tools is made terminal-safe when it enters the transcript.
@@ -23,6 +24,7 @@ mod control;
 mod editor;
 mod inline;
 mod input;
+mod markdown;
 mod sanitize;
 mod style;
 mod terminal;

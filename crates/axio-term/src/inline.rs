@@ -1,8 +1,11 @@
 //! Inline, scrollback-first rendering.
 //!
-//! Finished lines are written once, below the shell's own output, as
-//! logical lines with autowrap on, so the terminal keeps them in its
-//! scrollback and can reflow them. Below them sits a live region of at
+//! Finished lines are written once, below the shell's own output, with
+//! autowrap on, so the terminal keeps them in its scrollback. Assistant
+//! text is rendered as Markdown and committed as rows wrapped between
+//! words at the width of the moment, except code lines, which stay whole
+//! for the terminal to wrap. Other lines are committed as logical lines
+//! the terminal can reflow. Below them sits a live region of at
 //! most half the window, drawn with autowrap off and redrawn by
 //! changed cells only. Between frames the cursor rests at the start of
 //! the live region, so a resize, which may rewrap rows, never leaves the
@@ -19,9 +22,10 @@
 
 use std::io::{self, Write};
 
+use crate::markdown::{Fit, Item, lay_out};
 use crate::sanitize::sanitize;
 use crate::style::{Capabilities, Style, sgr, theme};
-use crate::text::{Row, Span, clusters, push_grouped, truncate, wrap};
+use crate::text::{Pool, Row, Span, clusters, push_grouped, truncate, wrap};
 use crate::transcript::{Block, Kind, Notice, Outcome, Transcript};
 
 #[cfg(test)]
@@ -75,6 +79,10 @@ pub struct Inline {
     /// is sent.
     shown: Vec<Row>,
     next: Vec<Row>,
+    /// Rendered Markdown of the live region, kept for its capacity.
+    items: Vec<Item>,
+    /// Rows no longer shown, kept for their buffers.
+    pool: Pool,
     footer: Vec<Vec<(String, Style)>>,
     /// Where the host wants the cursor, in the footer.
     cursor: Option<Cursor>,
@@ -98,6 +106,8 @@ impl Inline {
             caps,
             shown: Vec::new(),
             next: Vec::new(),
+            items: Vec::new(),
+            pool: Pool::new(),
             footer: Vec::new(),
             cursor: None,
             rest: (0, 0),
@@ -240,7 +250,9 @@ impl Inline {
         travel(out, self.rest, (0, 0));
         let back = out.len();
         out.extend_from_slice(b"\r\x1b[J");
-        let committed = commit(transcript, out, |out, spans| line(out, spans, caps));
+        let cols = usize::from(self.size.cols);
+        let writer = Writer::Styled(caps);
+        let committed = commit(transcript, out, writer, cols, &mut self.pool);
         if committed || self.redraw {
             self.shown.clear();
             self.redraw = false;
@@ -248,7 +260,14 @@ impl Inline {
             out.truncate(back);
         }
 
-        let footer_row = layout(transcript, &self.footer, self.size, &mut self.next);
+        let footer_row = layout(
+            transcript,
+            &self.footer,
+            self.size,
+            &mut self.next,
+            &mut self.items,
+            &mut self.pool,
+        );
         let before = out.len();
         out.extend_from_slice(b"\x1b[?7l");
         if paint(out, &self.shown, &self.next, self.size, caps) {
@@ -288,7 +307,8 @@ impl Inline {
     /// Prints committed lines, and each running row once, as plain lines.
     fn plain(&mut self, transcript: &mut Transcript) {
         let out = &mut self.pending;
-        commit(transcript, out, plain_line);
+        let cols = usize::from(self.size.cols);
+        commit(transcript, out, Writer::Plain, cols, &mut self.pool);
         for block in transcript.blocks_mut() {
             if block.outcome.is_some() {
                 continue;
@@ -323,6 +343,27 @@ fn line(out: &mut Vec<u8>, spans: &[Span], caps: Capabilities) {
     out.extend_from_slice(b"\r\n");
 }
 
+/// Writes one committed row with its styles, closing them at the end.
+fn row_line(out: &mut Vec<u8>, row: &Row, caps: Capabilities) {
+    let mut current = Style::PLAIN;
+    for column in 0..row.width() {
+        let (text, width, style) = row.cell(column);
+        if width == 0 {
+            continue;
+        }
+        let style = style.limit(caps.colours);
+        if style != current {
+            sgr(out, style);
+            current = style;
+        }
+        out.extend_from_slice(text.as_bytes());
+    }
+    if current != Style::PLAIN {
+        sgr(out, Style::PLAIN);
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
 /// Writes one line with no escape sequence at all.
 fn plain_line(out: &mut Vec<u8>, spans: &[Span]) {
     clusters(spans, |cluster, _, _| {
@@ -330,6 +371,53 @@ fn plain_line(out: &mut Vec<u8>, spans: &[Span]) {
         true
     });
     out.push(b'\n');
+}
+
+/// How committed lines are written.
+#[derive(Clone, Copy)]
+enum Writer {
+    Styled(Capabilities),
+    /// Plain mode: no escape sequence and no wrapping.
+    Plain,
+}
+
+impl Writer {
+    fn spans(self, out: &mut Vec<u8>, spans: &[Span]) {
+        match self {
+            Writer::Styled(caps) => line(out, spans, caps),
+            Writer::Plain => plain_line(out, spans),
+        }
+    }
+
+    /// Lays out rendered Markdown at `cols` and writes it.
+    fn items(
+        self,
+        out: &mut Vec<u8>,
+        items: &mut Vec<Item>,
+        rows: &mut Vec<Row>,
+        cols: usize,
+        pool: &mut Pool,
+    ) {
+        let fit = match self {
+            Writer::Styled(_) => Fit::Scrollback(cols),
+            Writer::Plain => Fit::Plain,
+        };
+        for item in items.drain(..) {
+            lay_out(&item, fit, rows, pool);
+            for row in rows.iter() {
+                match self {
+                    Writer::Styled(caps) => row_line(out, row, caps),
+                    Writer::Plain => {
+                        for column in 0..row.width() {
+                            out.extend_from_slice(row.cell(column).0.as_bytes());
+                        }
+                        out.push(b'\n');
+                    }
+                }
+            }
+            pool.give(rows);
+        }
+    }
 }
 
 /// The row of an activity or tool result.
@@ -381,28 +469,59 @@ fn indent(kind: Kind) -> usize {
 
 /// Writes every line that can no longer change, in transcript order,
 /// and drops what it wrote from the transcript. A block's lines wait
-/// until every earlier block is committed. Running text commits each
-/// finished line; other blocks commit when they end. Returns whether it
-/// wrote anything.
+/// until every earlier block is committed. Running text commits what
+/// each finished line completes, laid out at `cols`; other blocks commit
+/// when they end. Returns whether it wrote anything.
 fn commit(
     transcript: &mut Transcript,
     out: &mut Vec<u8>,
-    line: impl Fn(&mut Vec<u8>, &[Span]),
+    writer: Writer,
+    cols: usize,
+    pool: &mut Pool,
 ) -> bool {
     let limit = out.len() + COMMIT_BUDGET;
     let mut any = false;
+    let mut items = Vec::new();
+    let mut rows = Vec::new();
     while let Some(block) = transcript.front_mut() {
         let finished = block.outcome.is_some();
         if block.has_header() && !block.header_committed {
             if !finished {
                 break;
             }
-            line(out, &header(block));
+            writer.spans(out, &header(block));
             block.header_committed = true;
             any = true;
         }
         if !finished && !block.streams() {
             break;
+        }
+        if block.kind == Kind::Text {
+            let mut used = 0;
+            while out.len() < limit {
+                let Some(end) = block.body[used..].find('\n') else {
+                    break;
+                };
+                block
+                    .markdown
+                    .line(&block.body[used..used + end], &mut items);
+                used += end + 1;
+                any |= !items.is_empty();
+                writer.items(out, &mut items, &mut rows, cols, pool);
+            }
+            block.body.drain(..used);
+            if !finished || out.len() >= limit {
+                break;
+            }
+            if !block.body.is_empty() {
+                block.markdown.line(&block.body, &mut items);
+                block.body.clear();
+            }
+            block.markdown.finish(&mut items);
+            any |= !items.is_empty();
+            writer.items(out, &mut items, &mut rows, cols, pool);
+            transcript.pop_front();
+            continue;
         }
         let mut used = 0;
         while out.len() < limit {
@@ -410,7 +529,7 @@ fn commit(
             let Some(end) = rest.find('\n') else {
                 break;
             };
-            line(out, &body(block.kind, block.committed_lines, &rest[..end]));
+            writer.spans(out, &body(block.kind, block.committed_lines, &rest[..end]));
             block.committed_lines += 1;
             used += end + 1;
             any = true;
@@ -420,7 +539,7 @@ fn commit(
             break;
         }
         if !block.body.is_empty() {
-            line(out, &body(block.kind, block.committed_lines, &block.body));
+            writer.spans(out, &body(block.kind, block.committed_lines, &block.body));
             any = true;
         }
         transcript.pop_front();
@@ -436,23 +555,35 @@ fn layout(
     footer: &[Vec<(String, Style)>],
     size: Size,
     rows: &mut Vec<Row>,
+    items: &mut Vec<Item>,
+    pool: &mut Pool,
 ) -> (usize, usize) {
-    rows.clear();
+    pool.give(rows);
     let width = usize::from(size.cols);
     let max = (usize::from(size.rows) / 2).max(1);
     // Lines left out before laying out, counted in the fold.
     let mut hidden = 0;
     for block in transcript.blocks() {
         if block.has_header() && !block.header_committed {
-            rows.push(truncate(&header(block), width));
+            rows.push(truncate(&header(block), width, pool));
         }
         match block.kind {
             Kind::Activity => {}
+            Kind::Text => {
+                items.clear();
+                block.markdown.preview(&block.body, items);
+                let skip = items.len().saturating_sub(max);
+                hidden += skip;
+                for item in &items[skip..] {
+                    lay_out(item, Fit::Live(width), rows, pool);
+                }
+                items.clear();
+            }
             Kind::Output => {
                 let (skip, lines) = tail(&block.body, OUTPUT_TAIL);
                 for (index, text) in lines.enumerate() {
                     let index = block.committed_lines + skip + index;
-                    rows.push(truncate(&body(block.kind, index, text), width));
+                    rows.push(truncate(&body(block.kind, index, text), width, pool));
                 }
             }
             kind => {
@@ -460,7 +591,7 @@ fn layout(
                 hidden += skip;
                 for (index, text) in lines.enumerate() {
                     let index = block.committed_lines + skip + index;
-                    wrap(&body(kind, index, text), width, indent(kind), rows);
+                    wrap(&body(kind, index, text), width, indent(kind), rows, pool);
                 }
             }
         }
@@ -474,7 +605,7 @@ fn layout(
         rows.drain(..rows.len() - keep);
         if room > 0 {
             let text = fold(folded);
-            rows.insert(0, truncate(&[Span::new(&text, theme::FOLD)], width));
+            rows.insert(0, truncate(&[Span::new(&text, theme::FOLD)], width, pool));
         }
     }
     let footer_row = rows.len();
@@ -483,7 +614,7 @@ fn layout(
             .iter()
             .map(|(text, style)| Span::new(text, *style))
             .collect();
-        rows.push(truncate(&spans, width));
+        rows.push(truncate(&spans, width, pool));
     }
     (footer_row, footer_start)
 }
@@ -620,6 +751,8 @@ impl Pen<'_> {
     fn move_to_row(&mut self, row: usize) {
         if row >= self.existing {
             self.move_to_row(self.existing - 1);
+            // No style stays set across a line end.
+            self.set_style(Style::PLAIN);
             while self.existing <= row {
                 // A new row below the region, scrolling if at the bottom.
                 self.out.extend_from_slice(b"\r\n");

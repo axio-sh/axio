@@ -6,6 +6,10 @@
 //! `cmd.exe` that `ComSpec` names, as `cmd /d /s /c "<command>"`: `/d`
 //! skips AutoRun commands from the registry and `/s` passes the command
 //! line through unchanged. Neither reads startup files.
+//!
+//! A call with `background` starts the command through the door's
+//! background start instead and returns its [handle](crate::background)
+//! at once.
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -15,6 +19,7 @@ use std::time::Duration;
 use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Value, json};
 
+use crate::background::{self, Processes};
 use crate::cancel::Wake;
 use crate::outputs::{self, Outputs};
 use crate::process::{self, Cleanup, End, Kept, Limits, Outcome, Progress, Spec};
@@ -88,6 +93,7 @@ pub struct Shell {
     limits: Limits,
     grace: Duration,
     outputs: Option<Outputs>,
+    processes: Processes,
 }
 
 impl Shell {
@@ -103,7 +109,14 @@ impl Shell {
             limits: Limits::default(),
             grace: process::GRACE,
             outputs: None,
+            processes: Processes::new(),
         }
+    }
+
+    /// The commands this shell started in the background, which the
+    /// `process` tool works with. Clones of the shell share them.
+    pub fn processes(&self) -> &Processes {
+        &self.processes
     }
 
     /// Saves the whole output of each command whose result is cut in
@@ -149,8 +162,13 @@ impl Shell {
              session can save it, the result names a handle to read the whole output with \
              read_output. The command and \
              every process it started are stopped when it exits, when it runs past its \
-             timeout and when the turn is cancelled, so nothing keeps running afterwards.",
-            program.display()
+             timeout and when the turn is cancelled, so nothing keeps running afterwards. \
+             With background, the command starts and the result names a handle such as bg-1 \
+             at once, for servers, watchers and other commands that keep running or wait \
+             for input; {} polls its output, writes to its input and stops it. A background \
+             command has no timeout and stops when the session ends.",
+            program.display(),
+            background::NAME
         );
         let parameters = json!({
             "type": "object",
@@ -166,6 +184,10 @@ impl Shell {
                         self.max_timeout.as_secs(),
                         self.timeout.as_secs()
                     )
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Start the command in the background and return its handle at once."
                 }
             },
             "required": ["command"],
@@ -175,16 +197,19 @@ impl Shell {
             .expect("the declaration uses only what Core checks")
     }
 
-    /// Runs one call's arguments to the end and describes the result for
-    /// the model. A command that exits with 0 is `Ok`; any other end,
-    /// including arguments it cannot use, is `Err`.
+    /// Runs one call's arguments to the end, or starts the command in the
+    /// background, and describes the result for the model, with notes on
+    /// background commands that ended. A command that exits with 0 or
+    /// starts in the background is `Ok`; any other end, including
+    /// arguments it cannot use, is `Err`.
     pub fn run(
         &self,
         runtime: &Runtime,
         arguments: &str,
         cancel: &Cancel,
     ) -> Result<String, String> {
-        self.execute(runtime, arguments, cancel, None)
+        self.processes
+            .noted(self.execute(runtime, arguments, cancel, None))
     }
 
     /// Runs a call as [`run`](Self::run) does, and shows `watch` the
@@ -198,7 +223,8 @@ impl Shell {
         cancel: &Cancel,
         watch: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
-        self.execute(runtime, arguments, cancel, Some(watch))
+        self.processes
+            .noted(self.execute(runtime, arguments, cancel, Some(watch)))
     }
 
     fn execute(
@@ -208,16 +234,31 @@ impl Shell {
         cancel: &Cancel,
         watch: Option<&mut dyn FnMut(&str)>,
     ) -> Result<String, String> {
-        let (command, timeout) = self.arguments(arguments)?;
+        let Arguments {
+            command,
+            timeout,
+            background,
+        } = self.arguments(arguments)?;
         let spec = Spec::new(&self.program, &self.dir)
             .envs(self.env.iter().cloned())
             .limits(self.limits)
             .timeout(timeout)
             .grace(self.grace);
         #[cfg(unix)]
-        let spec = spec.arg("-c").arg(command);
+        let spec = spec.arg("-c").arg(&command);
         #[cfg(windows)]
         let spec = spec.raw_arg(format!("/d /s /c \"{command}\""));
+        if background {
+            self.processes.has_room()?;
+            if cancel.is_cancelled() {
+                return Err("The command was cancelled before it started.".into());
+            }
+            let keep = self.outputs.as_ref().map(Outputs::keeper);
+            let started = runtime
+                .start_process(spec, keep)
+                .map_err(|error| format!("The command could not start: {error}."))?;
+            return Ok(self.processes.add(started, &command, self.grace));
+        }
         let keep = self.outputs.as_ref().map(Outputs::keeper);
         let outcome = match watch {
             None => runtime.run_child(spec, keep, cancel, None),
@@ -237,13 +278,25 @@ impl Shell {
         }
     }
 
-    fn arguments(&self, arguments: &str) -> Result<(String, Duration), String> {
+    fn arguments(&self, arguments: &str) -> Result<Arguments, String> {
         let arguments: Value = serde_json::from_str(arguments)
             .map_err(|error| format!("The arguments are not valid JSON: {error}."))?;
         let command = match arguments.get("command") {
             Some(Value::String(command)) if !command.trim().is_empty() => command.clone(),
             _ => return Err("The arguments need a nonblank \"command\" string.".into()),
         };
+        let background = match arguments.get("background") {
+            None => false,
+            Some(Value::Bool(background)) => *background,
+            Some(_) => return Err("\"background\" must be true or false.".into()),
+        };
+        if background && arguments.get("timeout").is_some() {
+            return Err(
+                "A background command has no timeout; leave out \"timeout\", and stop it \
+                 with process when it is no longer needed."
+                    .into(),
+            );
+        }
         let max = self.max_timeout.as_secs();
         let timeout = match arguments.get("timeout") {
             None => self.timeout,
@@ -256,7 +309,11 @@ impl Shell {
                 }
             },
         };
-        Ok((command, timeout))
+        Ok(Arguments {
+            command,
+            timeout,
+            background,
+        })
     }
 
     /// Answers the shell call at `index` of the batch. Cancelling the turn
@@ -305,6 +362,13 @@ impl Shell {
         seen(&result, batch.check().is_err());
         batch.report(index, result)
     }
+}
+
+/// A shell call's arguments.
+struct Arguments {
+    command: String,
+    timeout: Duration,
+    background: bool,
 }
 
 /// The result for the model: how the command ended, then its output.
