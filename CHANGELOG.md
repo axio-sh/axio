@@ -41,6 +41,14 @@ names, such as `AXIO_DIR`, may change before the first release.
   tree ([#19](https://github.com/axio-sh/axio/pull/19),
   [#22](https://github.com/axio-sh/axio/pull/22),
   [#24](https://github.com/axio-sh/axio/pull/24)).
+- `find_files` finds files by glob without running a command. It skips
+  what `.gitignore` files and `.git/info/exclude` ignore, keeps hidden
+  files, stays inside the working directory, lists at most 500 paths and
+  says how many matched. It runs without approval, as a read does, and
+  `find_files:PATTERN` rules match the folder it searches. It never
+  names or counts a path that a `read_file` or `find_files` deny rule
+  matches, and skips a folder such a rule covers whole
+  ([#63](https://github.com/axio-sh/axio/pull/63)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),
@@ -110,6 +118,18 @@ names, such as `AXIO_DIR`, may change before the first release.
   evaluation build apart from development checkouts, with its own
   `AXIO_DIR`, to use Axio on real work
   ([#57](https://github.com/axio-sh/axio/pull/57)).
+- `s` on a command's approval approves it for the rest of the
+  interactive session: each command of the line that no rule decides,
+  exactly as written, listed before you choose. Session rules stay in
+  memory, never beat a deny or ask rule, and a new or resumed session
+  starts with none. Edits are still approved one at a time. `/permissions`
+  lists every rule that applies and where it comes from, and the
+  project rules left off and why, without sending anything to the
+  model ([#61](https://github.com/axio-sh/axio/pull/61)).
+- A command line that starts with `cd` into a folder inside the
+  workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
+  the commands after it are judged as usual
+  ([#61](https://github.com/axio-sh/axio/pull/61)).
 - Reasoning levels from off to max, chosen with `axio ask --reasoning
   LEVEL`, the `reasoning` setting, which a trusted project may set, or
   `/reasoning LEVEL` in a session, where `/reasoning` shows the
@@ -122,7 +142,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   the output limit, and automatic compaction starts earlier to leave
   room for it, while a summary request reasons at high at most. The
   JSON result gains `reasoning`, and session logs record each change
-  ([#59](https://github.com/axio-sh/axio/pull/59)).
+  ([#64](https://github.com/axio-sh/axio/pull/64)).
 
 ### Removed
 
@@ -157,3 +177,12 @@ names, such as `AXIO_DIR`, may change before the first release.
   running 3 seconds later. While a command runs, the watcher shows as a
   second `axio` process (`axio-watcher` on Linux). Windows already
   ended them ([#47](https://github.com/axio-sh/axio/pull/47)).
+- `axio ask` wrote model text to a terminal unchanged, so a model could
+  set the clipboard or the window title, or clear the screen, through
+  escape sequences in its answer. Answer text bound for a terminal and
+  every stderr line now lose control characters and escape sequences,
+  and show bidirectional overrides as escapes, as the interactive
+  session does. An answer redirected to a file or a pipe keeps the
+  model's bytes. `--json` now also escapes C1 and bidirectional control
+  characters, which changes no decoded value
+  ([#60](https://github.com/axio-sh/axio/pull/60)).

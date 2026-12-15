@@ -81,8 +81,9 @@ permission modes keep working names until the first terminal release.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 04 · **Status.** Implemented for `axio ask` with the
   development-only scripted provider and with the OpenAI Responses
-  provider, tested against a loopback server; output does not yet adapt
-  to a terminal on stdout. Evidence: `tests/cli.rs`
+  provider, tested against a loopback server. On a terminal, output
+  adapts only by losing escape sequences and controls (SEC-018).
+  Evidence: `tests/cli.rs`
   `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
   `ask_edits_a_file_through_the_responses_provider_under_its_rules`
   (statements 1 and 2),

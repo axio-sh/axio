@@ -8,7 +8,9 @@
 //! everything else needs approval.
 //!
 //! The host resolves what a call would touch, a path or a command line,
-//! and passes it in as an [`Action`]. Nothing here reads the file system.
+//! and passes it in as an [`Action`]. Nothing here reads the file system:
+//! where a command line starts by changing folder, the host says whether
+//! that folder is inside the workspace ([`Rules::check_with`]).
 
 use std::fmt;
 
@@ -45,11 +47,15 @@ impl Decision {
 /// words joined by single spaces. `*` matches any characters, and a
 /// pattern ending in ` *` also matches the command without arguments, so
 /// `cargo test *` matches `cargo test` and `cargo test --all`.
+///
+/// An exact rule ([`Rule::exact`]) has no pattern characters: it matches
+/// only its own text, as the approvals of a session do.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rule {
     decision: Decision,
     tool: String,
     pattern: Option<String>,
+    exact: bool,
 }
 
 impl Rule {
@@ -69,7 +75,21 @@ impl Rule {
             decision,
             tool: tool.into(),
             pattern: pattern.map(str::to_owned),
+            exact: false,
         })
+    }
+
+    /// A rule for `tool` that matches only `text`, each character as
+    /// written. For commands `text` is one simple command, its words
+    /// joined by single spaces; for files it is a path as a pattern
+    /// would name it.
+    pub fn exact(decision: Decision, tool: &str, text: &str) -> Rule {
+        Rule {
+            decision,
+            tool: tool.into(),
+            pattern: Some(text.into()),
+            exact: true,
+        }
     }
 
     pub fn decision(&self) -> Decision {
@@ -78,6 +98,15 @@ impl Rule {
 
     pub fn tool(&self) -> &str {
         &self.tool
+    }
+
+    /// The pattern, or an exact rule's text.
+    pub fn pattern(&self) -> Option<&str> {
+        self.pattern.as_deref()
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.exact
     }
 
     fn verdict(&self) -> Verdict {
@@ -95,6 +124,8 @@ impl Rule {
     fn matches_path(&self, target: Target<'_>) -> bool {
         match &self.pattern {
             None => self.decision != Decision::Allow || target.relative.is_some(),
+            Some(pattern) if self.exact && absolute(pattern) => *pattern == target.absolute,
+            Some(pattern) if self.exact => target.relative == Some(pattern.as_str()),
             Some(pattern) if absolute(pattern) => glob(pattern, target.absolute, Some('/')),
             Some(pattern) => target
                 .relative
@@ -102,9 +133,43 @@ impl Rule {
         }
     }
 
+    /// Whether the rule matches every path below the folder `folder`: it
+    /// has no pattern, or its pattern ends in `**` after a part that
+    /// matches the start of the folder's path and a `/`. Other patterns
+    /// that cover a whole folder, such as `secret/**/*`, are not found.
+    fn covers_below(&self, folder: Target<'_>) -> bool {
+        let Some(pattern) = &self.pattern else {
+            return true;
+        };
+        let Some(head) = pattern.strip_suffix("**") else {
+            return false;
+        };
+        if head.ends_with('*') {
+            return false;
+        }
+        let path = if absolute(pattern) {
+            Some(folder.absolute)
+        } else {
+            folder.relative
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        let below = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", path.trim_end_matches('/'))
+        };
+        // The final `**` matches the rest of the path, whatever it is.
+        reach(head, &below, Some('/'))
+            .into_iter()
+            .any(|matched| matched)
+    }
+
     fn matches_command(&self, command: &str) -> bool {
         match &self.pattern {
             None => true,
+            Some(pattern) if self.exact => pattern == command,
             Some(pattern) => {
                 glob(pattern, command, None)
                     || pattern
@@ -118,10 +183,13 @@ impl Rule {
 impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.decision.as_str(), self.tool)?;
-        match &self.pattern {
-            Some(pattern) => write!(f, ":{pattern}"),
-            None => Ok(()),
+        if let Some(pattern) = &self.pattern {
+            write!(f, ":{pattern}")?;
         }
+        if self.exact {
+            write!(f, " (exactly)")?;
+        }
+        Ok(())
     }
 }
 
@@ -180,8 +248,45 @@ impl Rules {
         &self.0
     }
 
-    /// Decides one call to `tool`.
+    /// Whether a deny rule for `tool` matches the path `target`, so the
+    /// host keeps it from the model even in a listing.
+    pub fn denies(&self, tool: &str, target: Target<'_>) -> bool {
+        self.denying(tool).any(|rule| rule.matches_path(target))
+    }
+
+    /// Whether a deny rule for `tool` matches every path below the folder
+    /// `folder`, so a listing can skip the folder without reading it. It
+    /// may miss a rule that covers a folder in an unusual way; a listing
+    /// still checks each path it reads with [`Rules::denies`].
+    pub fn denies_below(&self, tool: &str, folder: Target<'_>) -> bool {
+        self.denying(tool).any(|rule| rule.covers_below(folder))
+    }
+
+    fn denying<'r>(&'r self, tool: &'r str) -> impl Iterator<Item = &'r Rule> {
+        self.0
+            .iter()
+            .filter(move |rule| rule.tool == tool && rule.decision == Decision::Deny)
+    }
+
+    /// Decides one call to `tool`, as [`Rules::check_with`] does for a
+    /// host that resolves no folder.
     pub fn check(&self, tool: &str, action: Action<'_>) -> Verdict {
+        self.check_with(tool, action, &|_| false)
+    }
+
+    /// Decides one call to `tool`. A POSIX command line that starts with
+    /// `cd` and one folder, then `&&`, needs no approval for the `cd` when
+    /// `inside` says the folder resolves inside the workspace, where the
+    /// line starts. `inside` gets the folder unquoted, and only a folder
+    /// without expansions or `..` that does not start with `-` or `~`.
+    /// The commands after it are judged as usual, and rules still judge
+    /// the `cd`.
+    pub fn check_with(
+        &self,
+        tool: &str,
+        action: Action<'_>,
+        inside: &dyn Fn(&str) -> bool,
+    ) -> Verdict {
         let rules = || self.0.iter().filter(move |rule| rule.tool == tool);
         let default = |decision, reason: &str| Verdict {
             decision,
@@ -205,7 +310,7 @@ impl Rules {
                 }),
             Action::Command { line, syntax } => {
                 let rules: Vec<&Rule> = rules().collect();
-                command(&rules, line, syntax)
+                command(&rules, line, syntax, inside)
             }
             Action::Other => strongest(rules().filter(|rule| rule.pattern.is_none()))
                 .unwrap_or_else(|| Verdict {
@@ -213,6 +318,39 @@ impl Rules {
                     reason: format!("calls to {tool} need approval by default"),
                 }),
         }
+    }
+
+    /// The exact allow rules that would let a command line run without
+    /// asking: one for each of its commands that no rule decides, as
+    /// [`Rules::check_with`] judges them, in order and without repeats.
+    /// `None` when there is nothing to add, or when no exact rule could
+    /// let it run: the call is not a command, its line cannot be checked,
+    /// or a rule asks for or denies one of its commands.
+    pub fn exact_rules(
+        &self,
+        tool: &str,
+        action: Action<'_>,
+        inside: &dyn Fn(&str) -> bool,
+    ) -> Option<Vec<Rule>> {
+        let Action::Command { line, syntax } = action else {
+            return None;
+        };
+        let parts = split(line, syntax).ok()?;
+        let mut found: Vec<Rule> = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let matching = self
+                .0
+                .iter()
+                .filter(|rule| rule.tool == tool && rule.matches_command(&part.text));
+            match strongest(matching) {
+                Some(verdict) if verdict.decision == Decision::Allow => {}
+                Some(_) => return None,
+                None if leading_cd(&parts, index, inside) => {}
+                None if found.iter().any(|rule| rule.pattern() == Some(&part.text)) => {}
+                None => found.push(Rule::exact(Decision::Allow, tool, &part.text)),
+            }
+        }
+        (!found.is_empty()).then_some(found)
     }
 }
 
@@ -227,12 +365,8 @@ fn strongest<'r>(matching: impl Iterator<Item = &'r Rule>) -> Option<Verdict> {
     best.map(Rule::verdict)
 }
 
-fn command(rules: &[&Rule], line: &str, syntax: Syntax) -> Verdict {
-    let split = match syntax {
-        Syntax::Posix => split_posix(line),
-        Syntax::Cmd => split_cmd(line),
-    };
-    let parts = match split {
+fn command(rules: &[&Rule], line: &str, syntax: Syntax, inside: &dyn Fn(&str) -> bool) -> Verdict {
+    let parts = match split(line, syntax) {
         Ok(parts) if !parts.is_empty() => parts,
         unchecked => {
             // Deny rules still judge the whole line as written.
@@ -256,20 +390,28 @@ fn command(rules: &[&Rule], line: &str, syntax: Syntax) -> Verdict {
     };
     let any_allow = rules.iter().any(|rule| rule.decision == Decision::Allow);
     let mut worst: Option<Verdict> = None;
-    for part in &parts {
-        let verdict = strongest(
-            rules
-                .iter()
-                .copied()
-                .filter(|rule| rule.matches_command(part)),
-        )
-        .unwrap_or_else(|| Verdict {
-            decision: Decision::Ask,
-            reason: if any_allow {
-                format!("\"{part}\" matches no allow rule, so it needs approval")
+    for (index, part) in parts.iter().enumerate() {
+        let text = &part.text;
+        let matching = rules
+            .iter()
+            .copied()
+            .filter(|rule| rule.matches_command(text));
+        let verdict = strongest(matching).unwrap_or_else(|| {
+            if leading_cd(&parts, index, inside) {
+                Verdict {
+                    decision: Decision::Allow,
+                    reason: "changing to a folder inside the workspace needs no approval".into(),
+                }
             } else {
-                "running commands needs approval by default".into()
-            },
+                Verdict {
+                    decision: Decision::Ask,
+                    reason: if any_allow {
+                        format!("\"{text}\" matches no allow rule, so it needs approval")
+                    } else {
+                        "running commands needs approval by default".into()
+                    },
+                }
+            }
         });
         if worst
             .as_ref()
@@ -281,6 +423,31 @@ fn command(rules: &[&Rule], line: &str, syntax: Syntax) -> Verdict {
     worst.expect("at least one command")
 }
 
+/// Whether the part at `index` is a leading `cd` into the workspace: the
+/// first simple command, a `cd` with one plain folder, followed by `&&`
+/// and another command, where `inside` says the folder resolves inside.
+fn leading_cd(parts: &[Part], index: usize, inside: &dyn Fn(&str) -> bool) -> bool {
+    index == 0 && parts.len() > 1 && parts[0].and_then && parts[0].cd.as_deref().is_some_and(inside)
+}
+
+/// One simple command of a line.
+struct Part {
+    /// Its words joined by single spaces, as rules match it.
+    text: String,
+    /// The folder, unquoted, when the command is `cd` with one folder that
+    /// has no expansions or `..` and does not start with `-` or `~`.
+    cd: Option<String>,
+    /// Whether `&&` follows it.
+    and_then: bool,
+}
+
+fn split(line: &str, syntax: Syntax) -> Result<Vec<Part>, &'static str> {
+    match syntax {
+        Syntax::Posix => split_posix(line),
+        Syntax::Cmd => split_cmd(line),
+    }
+}
+
 /// Words that start a compound command or negate one. A quoted one is
 /// treated the same, which only ever asks more often.
 const RESERVED: [&str; 21] = [
@@ -288,30 +455,31 @@ const RESERVED: [&str; 21] = [
     "function", "if", "select", "then", "time", "until", "while",
 ];
 
-/// Splits a POSIX command line into its simple commands, each as its
+/// Splits a POSIX command line into its simple commands, each with its
 /// words joined by single spaces. Anything that could run a command the
 /// split does not show, or write a file, is refused with a description:
 /// substitutions, subshells, groups, compound commands, expansions in a
 /// command name and redirections other than to `/dev/null` or between
 /// descriptors. The split may see more commands than a shell would, never
 /// fewer.
-fn split_posix(line: &str) -> Result<Vec<String>, &'static str> {
+fn split_posix(line: &str) -> Result<Vec<Part>, &'static str> {
     let mut split = Splitter::default();
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' => split.end_word()?,
-            '\n' | ';' => split.end_part()?,
+            '\n' | ';' => split.end_part(false)?,
             '&' if chars.peek() == Some(&'>') => {
                 chars.next();
                 split.end_word()?;
                 redirect(&mut chars, ">")?;
             }
             '&' | '|' => {
+                let and_then = c == '&' && chars.peek() == Some(&'&');
                 if matches!(chars.peek(), Some('&' | '|')) {
                     chars.next();
                 }
-                split.end_part()?;
+                split.end_part(and_then)?;
             }
             '<' | '>' => {
                 // Digits written right before the operator name a descriptor.
@@ -390,14 +558,16 @@ fn split_posix(line: &str) -> Result<Vec<String>, &'static str> {
             c => split.push(c),
         }
     }
-    split.end_part()?;
+    split.end_part(false)?;
     Ok(split.parts)
 }
 
 #[derive(Default)]
 struct Splitter {
-    parts: Vec<String>,
-    words: Vec<String>,
+    parts: Vec<Part>,
+    /// The words of the current command, each with whether it holds an
+    /// unquoted expansion or pattern character.
+    words: Vec<(String, bool)>,
     word: Option<String>,
     /// The current word has quoted or escaped characters.
     quoted: bool,
@@ -428,18 +598,38 @@ impl Splitter {
                 }
                 self.named = true;
             }
-            self.words.push(word);
+            self.words.push((word, self.expands));
         }
         self.quoted = false;
         self.expands = false;
         Ok(())
     }
 
-    fn end_part(&mut self) -> Result<(), &'static str> {
+    /// Ends the current command, if it has words; `and_then` says that
+    /// `&&` ended it.
+    fn end_part(&mut self, and_then: bool) -> Result<(), &'static str> {
         self.end_word()?;
         if !self.words.is_empty() {
-            self.parts.push(self.words.join(" "));
-            self.words.clear();
+            let words = std::mem::take(&mut self.words);
+            // The shell resolves `..` before links and the host after them,
+            // so a folder with `..` is never offered.
+            let plain = |folder: &String| {
+                !folder.is_empty()
+                    && !folder.starts_with(['-', '~'])
+                    && !folder.split('/').any(|step| step == "..")
+            };
+            let cd = match &words[..] {
+                [(name, _), (folder, false)] if name == "cd" && plain(folder) => {
+                    Some(folder.clone())
+                }
+                _ => None,
+            };
+            let text: Vec<String> = words.into_iter().map(|(word, _)| word).collect();
+            self.parts.push(Part {
+                text: text.join(" "),
+                cd,
+                and_then,
+            });
         }
         self.named = false;
         Ok(())
@@ -486,7 +676,7 @@ fn redirect(
 /// Characters the Windows command interpreter treats specially.
 const CMD_SPECIAL: &str = "&|<>^%()\"!\r\n";
 
-fn split_cmd(line: &str) -> Result<Vec<String>, &'static str> {
+fn split_cmd(line: &str) -> Result<Vec<Part>, &'static str> {
     if line.contains(|c| CMD_SPECIAL.contains(c)) {
         return Err("characters the command interpreter treats specially");
     }
@@ -494,7 +684,11 @@ fn split_cmd(line: &str) -> Result<Vec<String>, &'static str> {
     if words.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(vec![words.join(" ")])
+    Ok(vec![Part {
+        text: words.join(" "),
+        cd: None,
+        and_then: false,
+    }])
 }
 
 fn absolute(pattern: &str) -> bool {
@@ -509,6 +703,13 @@ fn absolute(pattern: &str) -> bool {
 /// `**` matches any run including it and `**/` also matches nothing.
 /// Runs in time proportional to the product of the two lengths.
 fn glob(pattern: &str, text: &str, separator: Option<char>) -> bool {
+    *reach(pattern, text, separator)
+        .last()
+        .expect("one entry per prefix")
+}
+
+/// For each prefix of `text`, shortest first, whether `pattern` matches it.
+fn reach(pattern: &str, text: &str, separator: Option<char>) -> Vec<bool> {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let n = text.len();
@@ -561,5 +762,5 @@ fn glob(pattern: &str, text: &str, separator: Option<char>) -> bool {
         }
         reach = next;
     }
-    reach[n]
+    reach
 }

@@ -28,7 +28,9 @@
 //! what to keep, replaces older entries with a summary between turns; the
 //! log keeps every record. A draft sent while Axio works waits as a
 //! follow-up and is sent when the turn ends, since a turn cannot take
-//! steering yet.
+//! steering yet. `/permissions` lists the rules that apply, at any time,
+//! and `s` on a command's approval approves it for the rest of the
+//! session ([`permissions`]).
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -38,7 +40,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use axio_core::permission::Rules;
+use axio_core::permission::{Rule, Rules};
 use axio_core::{Entry, Item, Stop};
 use axio_runtime::files::Files;
 use axio_runtime::instructions::{Instructions, Limits};
@@ -59,10 +61,12 @@ use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
+mod permissions;
 mod sessions;
 mod wording;
 mod worker;
 
+use permissions::{Approved, PERMISSIONS};
 use sessions::{RESUME, Sessions};
 use wording::Shade;
 use worker::{Answer, Approval, Job, Running, Tools, Update, Worker};
@@ -170,10 +174,44 @@ struct Pending {
     title: String,
     rows: Vec<(String, Shade)>,
     reply: Reply,
-    /// Whether `Yes` is highlighted rather than `No`.
-    yes: bool,
+    /// The rules `s` approves for the session, when it is offered.
+    session: Option<Vec<Rule>>,
+    /// The highlighted choice.
+    picked: Pick,
     /// Whether the whole diff went to the transcript, as it did not fit.
     printed: bool,
+}
+
+/// A choice of an approval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pick {
+    Yes,
+    /// Yes, and approve the command for the rest of the session.
+    Session,
+    No,
+}
+
+impl Pending {
+    /// The choices, in the order they are shown.
+    fn picks(&self) -> &'static [Pick] {
+        if self.session.is_some() {
+            &[Pick::Yes, Pick::Session, Pick::No]
+        } else {
+            &[Pick::Yes, Pick::No]
+        }
+    }
+
+    /// Highlights the choice `step` places after the current one,
+    /// wrapping around.
+    fn step(&mut self, step: isize) {
+        let picks = self.picks();
+        let at = picks
+            .iter()
+            .position(|pick| *pick == self.picked)
+            .unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(picks.len() as isize) as usize;
+        self.picked = picks[next];
+    }
 }
 
 /// The picker open over the editor.
@@ -216,6 +254,8 @@ pub(crate) fn main(choice: Choice) -> u8 {
     if !undecided && let Some(line) = loaded.untrusted() {
         transcript.notice(Notice::Info, &line);
     }
+    let unapplied =
+        permissions::unapplied(&loaded.found.project, permissions::waiting(loaded.standing));
     let start = Start {
         choice,
         places,
@@ -267,6 +307,8 @@ pub(crate) fn main(choice: Choice) -> u8 {
         settings,
         reasoning: None,
         trust: undecided.then(|| Box::new(loaded)),
+        approved: Arc::default(),
+        unapplied,
     };
     let result = session.run();
     let Session {
@@ -517,6 +559,10 @@ struct Session {
     reasoning: Option<View>,
     /// The folder's settings while the trust question waits.
     trust: Option<Box<Loaded>>,
+    /// The commands approved for this session, which the worker shares.
+    approved: Arc<Approved>,
+    /// What `/permissions` says about the project rules that do not apply.
+    unapplied: Vec<String>,
 }
 
 impl Session {
@@ -612,6 +658,10 @@ impl Session {
                 self.control.editor_mut().set_text(&text);
                 self.transcript.notice(Notice::Info, BUSY);
             }
+            // Listing the rules waits for nothing.
+            Command::Steer(text) | Command::Queue(text) if text.trim() == PERMISSIONS => {
+                self.show_permissions();
+            }
             Command::Steer(text) | Command::Queue(text) if text.trim() == RESUME => {
                 self.control.editor_mut().set_text(&text);
                 self.transcript.notice(Notice::Info, sessions::BUSY);
@@ -641,18 +691,21 @@ impl Session {
             }
             Command::Answer(key) => {
                 let plain = key.mods.without(Modifiers::SHIFT).is_empty();
-                let yes = self.approval.as_ref().is_some_and(|pending| pending.yes);
+                let Some(pending) = &mut self.approval else {
+                    return Ok(false);
+                };
                 match key.code {
-                    KeyCode::Char('y' | 'Y') if plain => self.answer(Some(Answer::Yes)),
-                    KeyCode::Char('n' | 'N') if plain => self.answer(Some(Answer::No)),
+                    KeyCode::Char('y' | 'Y') if plain => self.choose(Pick::Yes),
+                    KeyCode::Char('s' | 'S') if plain && pending.session.is_some() => {
+                        self.choose(Pick::Session);
+                    }
+                    KeyCode::Char('n' | 'N') if plain => self.choose(Pick::No),
                     KeyCode::Enter if plain => {
-                        self.answer(Some(if yes { Answer::Yes } else { Answer::No }));
+                        let picked = pending.picked;
+                        self.choose(picked);
                     }
-                    KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Tab => {
-                        if let Some(pending) = &mut self.approval {
-                            pending.yes = !pending.yes;
-                        }
-                    }
+                    KeyCode::Left | KeyCode::Up => pending.step(-1),
+                    KeyCode::Right | KeyCode::Down | KeyCode::Tab => pending.step(1),
                     _ => {}
                 }
             }
@@ -675,6 +728,26 @@ impl Session {
             Command::Redraw => {}
         }
         Ok(false)
+    }
+
+    /// Answers the open question with a choice. The session choice first
+    /// adds the rules the approval showed, so they hold for every later
+    /// call, then answers yes.
+    fn choose(&mut self, pick: Pick) {
+        match pick {
+            Pick::Yes => self.answer(Some(Answer::Yes)),
+            Pick::No => self.answer(Some(Answer::No)),
+            Pick::Session => {
+                let rules = self
+                    .approval
+                    .as_ref()
+                    .and_then(|pending| pending.session.as_deref());
+                if let Some(rules) = rules {
+                    self.approved.add(rules);
+                    self.answer(Some(Answer::Yes));
+                }
+            }
+        }
     }
 
     /// Answers the open question; `None` withdraws an approval as the
@@ -755,6 +828,7 @@ impl Session {
         self.open(
             "Trust the settings in this folder?".into(),
             rows,
+            None,
             Reply::Trust,
         );
     }
@@ -794,6 +868,12 @@ impl Session {
                 &format!("{problem}. It holds for this session only."),
             );
         }
+        let waiting = permissions::waiting(if trusted {
+            Standing::Trusted
+        } else {
+            Standing::Declined
+        });
+        self.unapplied = permissions::unapplied(&loaded.found.project, waiting);
         if trusted {
             let files: Vec<&str> = loaded
                 .found
@@ -871,6 +951,10 @@ impl Session {
         }
         if text.trim() == RESUME {
             self.open_sessions();
+            return;
+        }
+        if text.trim() == PERMISSIONS {
+            self.show_permissions();
             return;
         }
         if let Some(level) = reasoning_level(&text) {
@@ -1063,6 +1147,16 @@ impl Session {
         self.control.open_picker();
     }
 
+    /// Lists the rules that apply and where each comes from, in the
+    /// transcript. Nothing is sent to the model.
+    fn show_permissions(&mut self) {
+        let session = self.approved.rules();
+        let text = permissions::listing(&self.settings, &session, &self.unapplied);
+        let id = self.transcript.output("Permissions");
+        self.transcript.append(id, &text);
+        self.transcript.finish(id, Outcome::Done);
+    }
+
     fn pick(&mut self, key: KeyCode) {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
@@ -1145,6 +1239,8 @@ impl Session {
         resumed(&mut self.transcript, &id, &branch);
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
+        // The chosen session starts with no session rules.
+        self.approved = Arc::default();
         let log = Log::Continue {
             store: store.clone(),
             writer: Box::new(writer),
@@ -1230,6 +1326,7 @@ impl Session {
             runtime,
             tools: Tools {
                 rules,
+                approved: Arc::clone(&self.approved),
                 shell: Shell::new(files.root(), environment),
                 files,
                 running: Arc::clone(&self.running),
@@ -1290,8 +1387,13 @@ impl Session {
                     self.control.set_work(Work::Responding);
                 }
             }
-            Update::Approval(Approval { title, rows, reply }) => {
-                self.open(title, rows, Reply::Call(reply));
+            Update::Approval(Approval {
+                title,
+                rows,
+                session,
+                reply,
+            }) => {
+                self.open(title, rows, session, Reply::Call(reply));
             }
             Update::Compacting(title) => {
                 self.compacting = Some(self.transcript.output(&title));
@@ -1362,7 +1464,13 @@ impl Session {
         }
     }
 
-    fn open(&mut self, title: String, rows: Vec<(String, Shade)>, reply: Reply) {
+    fn open(
+        &mut self,
+        title: String,
+        rows: Vec<(String, Shade)>,
+        session: Option<Vec<Rule>>,
+        reply: Reply,
+    ) {
         // A diff that does not fit beside the editor goes to the
         // transcript whole, so all of it can be read before answering.
         let room = self.half().saturating_sub(5);
@@ -1376,7 +1484,11 @@ impl Session {
         self.approval = Some(Pending {
             title,
             rows,
-            yes: matches!(reply, Reply::Call(_)),
+            picked: match reply {
+                Reply::Call(_) => Pick::Yes,
+                Reply::Trust => Pick::No,
+            },
+            session,
             reply,
             printed,
         });
@@ -1536,26 +1648,38 @@ impl Session {
                 };
                 above.push(vec![(note, DIM)]);
             }
-            let (yes, no) = if pending.yes {
-                (CHOSEN, Style::PLAIN)
-            } else {
-                (Style::PLAIN, CHOSEN)
-            };
-            let (label, hint) = match pending.reply {
-                Reply::Call(_) => (
+            let (yes, hint) = match (&pending.reply, &pending.session) {
+                (Reply::Call(_), Some(_)) => (
+                    "Yes, once",
+                    "y once · s session · n no · arrows and Enter choose · Esc declines",
+                ),
+                (Reply::Call(_), None) => (
                     "Yes, once",
                     "y yes · n no · arrows and Enter choose · Esc declines",
                 ),
-                Reply::Trust => (
+                (Reply::Trust, _) => (
                     "Yes, trust",
                     "y trusts · n keeps them off · Esc asks next time",
                 ),
             };
-            above.push(vec![
-                (label.into(), yes),
-                ("   ".into(), Style::PLAIN),
-                ("No".into(), no),
-            ]);
+            let mut choices = Vec::new();
+            for pick in pending.picks() {
+                let label = match pick {
+                    Pick::Yes => yes,
+                    Pick::Session => "Yes for this session",
+                    Pick::No => "No",
+                };
+                if !choices.is_empty() {
+                    choices.push(("   ".into(), Style::PLAIN));
+                }
+                let style = if *pick == pending.picked {
+                    CHOSEN
+                } else {
+                    Style::PLAIN
+                };
+                choices.push((label.into(), style));
+            }
+            above.push(choices);
             if guarded {
                 above.push(vec![(
                     "Keys typed as this opened went to the draft.".into(),

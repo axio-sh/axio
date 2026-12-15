@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import json
 import os
@@ -75,6 +76,10 @@ def outcome(name, platform, mode):
     return "skipped" if skip else "success"
 
 
+def moment(seconds):
+    return f"2026-12-14T{seconds // 3600 % 24:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}Z"
+
+
 def job(job_id, platform, mode="full"):
     names = [*FRAME[:2], *check_steps(), *FRAME[2:]]
     failed = mode == "failed" and platform == "macos-latest"
@@ -82,8 +87,9 @@ def job(job_id, platform, mode="full"):
         id=job_id, name=f"check ({platform})", status="completed",
         conclusion="failure" if failed else "success",
         labels=[platform if mode in ("full", "failed", "light") else "ubuntu-latest"],
-        runner_name=f"GitHub Actions {job_id}", runner_group_name="GitHub Actions",
-        run_attempt=1, steps=[
+        runner_id=job_id, runner_name=f"GitHub Actions {job_id}",
+        runner_group_name="GitHub Actions", run_attempt=1,
+        started_at=moment(job_id), completed_at=moment(job_id + 180), steps=[
             dict(number=number, name=name, status="completed",
                  conclusion=outcome(name, platform, "failed" if failed else
                                     "full" if mode == "failed" else mode))
@@ -96,7 +102,7 @@ class FakeGitHub:
     """Answers the REST calls the search makes from in-memory runs."""
 
     def __init__(self):
-        self.runs, self.jobs, self.artifacts = [], {}, {}
+        self.runs, self.jobs, self.attempts, self.artifacts = [], {}, {}, {}
         self.records, self.logs, self.commits, self.pulls = {}, {}, {}, {}
         self.calls = []
         self.broken = False
@@ -119,6 +125,9 @@ class FakeGitHub:
                 assert params.get("filter") == "latest", params
                 return dict(jobs=self.jobs[int(match[1])])
             return dict(artifacts=self.artifacts[int(match[1])])
+        match = re.fullmatch(r"actions/runs/(\d+)/attempts/(\d+)/jobs", path)
+        if match and int(match[2]) in self.attempts.get(int(match[1]), {}):
+            return dict(jobs=self.attempts[int(match[1])][int(match[2])])
         match = re.fullmatch(r"git/commits/(\w+)", path)
         if match and match[1] in self.commits:
             return self.commits[match[1]]
@@ -207,6 +216,7 @@ class Actions:
         self.repo = repo
         self.github = FakeGitHub()
         self.count = 0
+        self.saved = {}
 
     def run(self, commit, mode="full", event="push", head=None, status="completed"):
         """Add a run that checked out `commit`'s tree. Returns the run."""
@@ -235,7 +245,8 @@ class Actions:
         self.github.runs.append(run)
         jobs = [dict(id=run_id * 10, name="classify", status="completed",
                      conclusion="success", labels=["ubuntu-latest"], run_attempt=1, steps=[])]
-        artifacts = []
+        self.github.jobs[run_id], self.github.attempts[run_id] = jobs, {1: jobs}
+        self.github.artifacts[run_id] = []
         for index, platform in enumerate(PLATFORMS, 1):
             job_id = run_id * 10 + index
             jobs.append(job(job_id, platform, mode))
@@ -243,7 +254,7 @@ class Actions:
             if mode not in ("full", "failed"):
                 continue
             linux = "success" if platform == "ubuntu-latest" else "skipped"
-            self.github.records[job_id] = dict(
+            self.saved[run_id, platform] = dict(
                 version=1, os=platform, event=event, pull_request=None, head=head,
                 tested=tested, run_id=run_id, run_attempt=1,
                 steps=dict(privacy=linux, formatting=linux, lint="success", tests="success",
@@ -252,13 +263,58 @@ class Actions:
                 tree=tree, workflow=self.repo.git("rev-parse", f"{commit}:.github"),
                 image=dict(IMAGES[platform]), toolchain=dict(TOOLCHAIN),
             )
-            artifacts.append(dict(
-                id=job_id, name=f"gate-{platform}", expired=False, size_in_bytes=900,
-                created_at=run["created_at"], workflow_run=dict(id=run_id, head_sha=head),
-            ))
-        self.github.jobs[run_id] = jobs
-        self.github.artifacts[run_id] = artifacts
+            self.upload(run, platform, job_id)
         return run
+
+    def upload(self, run, platform, job_id):
+        """Save the job's `gate-<os>` artifact. A rerun of the job replaces the earlier one."""
+        record = copy.deepcopy(self.saved[run["id"], platform])
+        self.github.records[job_id] = dict(record, run_attempt=run["run_attempt"])
+        artifacts = [artifact for artifact in self.github.artifacts[run["id"]]
+                     if artifact["name"] != f"gate-{platform}"]
+        artifacts.append(dict(
+            id=job_id, name=f"gate-{platform}", expired=False, size_in_bytes=900,
+            created_at=run["created_at"], workflow_run=dict(id=run["id"], head_sha=run["head_sha"]),
+        ))
+        self.github.artifacts[run["id"]] = artifacts
+
+    def cancel(self, run, platform):
+        """Cancel the platform's job in the latest attempt before it gets a runner."""
+        found = self.job(run, platform)
+        found.update(conclusion="cancelled", runner_id=0, runner_name="",
+                     runner_group_name=None, steps=[])
+        self.github.artifacts[run["id"]] = [
+            artifact for artifact in self.github.artifacts[run["id"]]
+            if artifact["name"] != f"gate-{platform}"]
+        run["conclusion"] = "cancelled"
+
+    def rerun(self, run, platform, conclusion="success"):
+        """Re-run the platform's job in a new attempt, as re-running failed jobs does.
+
+        As the API reports it, the new attempt lists every other job again
+        under a new id and the new attempt's number, with the runner, start,
+        end, steps and log of the execution it carries over.
+        """
+        attempt = run["run_attempt"] = run["run_attempt"] + 1
+        jobs = []
+        for old in self.github.jobs[run["id"]]:
+            job_id = old["id"] + 100_000
+            if old["name"] == f"check ({platform})":
+                new = job(job_id, platform)
+                self.github.logs[job_id] = log(IMAGES[platform]["version"])
+                if conclusion == "success":
+                    self.upload(run, platform, job_id)
+                else:
+                    new.update(conclusion=conclusion, runner_id=0, runner_name="",
+                               runner_group_name=None, steps=[])
+            else:
+                new = dict(old, id=job_id)
+                if old["id"] in self.github.logs:
+                    self.github.logs[job_id] = self.github.logs[old["id"]]
+            new["run_attempt"] = attempt
+            jobs.append(new)
+        self.github.jobs[run["id"]] = self.github.attempts[run["id"]][attempt] = jobs
+        run["conclusion"] = conclusion
 
     def pull_request(self, commit, *modes, number=60, tree_of=None):
         """Merge pull request `number` as `commit`, after runs that checked out `tree_of`."""
@@ -270,10 +326,16 @@ class Actions:
         return [self.run(tree_of or commit, mode, "pull_request", head) for mode in modes]
 
     def record(self, run, platform):
-        return self.github.records[run["id"] * 10 + PLATFORMS.index(platform) + 1]
+        """The record in the run's `gate-<os>` artifact."""
+        [artifact] = [artifact for artifact in self.github.artifacts[run["id"]]
+                      if artifact["name"] == f"gate-{platform}"]
+        return self.github.records[artifact["id"]]
 
-    def job(self, run, platform):
-        return self.github.jobs[run["id"]][PLATFORMS.index(platform) + 1]
+    def job(self, run, platform, attempt=None):
+        """The platform's job in the latest attempt, or in the given one."""
+        jobs = self.github.attempts[run["id"]][attempt] if attempt else self.github.jobs[run["id"]]
+        [found] = [found for found in jobs if found["name"] == f"check ({platform})"]
+        return found
 
 
 def read(path):
@@ -684,6 +746,92 @@ class DocumentationTests(DecideCase):
         with patch.object(evidence, "DOCUMENTATION_ONLY", False):
             summary, _ = self.full_ci(env)
         self.assertIn("switched off", summary)
+
+
+class RerunTests(DecideCase):
+    """Re-running failed jobs starts an attempt that carries the passed jobs over."""
+
+    def shortage(self):
+        """macOS cancelled twice for want of a runner, then re-run alone and passed."""
+        commit, env = self.push({"src/lib.rs": "pub fn two() {}\n"})
+        [run] = self.actions.pull_request(commit, "full")
+        self.actions.cancel(run, "macos-latest")
+        self.actions.rerun(run, "macos-latest", "cancelled")
+        self.actions.rerun(run, "macos-latest")
+        return commit, env, run
+
+    def test_jobs_carried_over_from_an_earlier_attempt_are_evidence(self):
+        commit, env, run = self.shortage()
+        latest = {platform: self.actions.job(run, platform) for platform in PLATFORMS}
+        first = self.actions.job(run, "ubuntu-latest", 1)
+        # As the API reports it: every latest job is in attempt 3, and the
+        # carried-over ones have new ids but their first execution's runner.
+        self.assertEqual({found["run_attempt"] for found in latest.values()}, {3})
+        self.assertNotEqual(latest["ubuntu-latest"]["id"], first["id"])
+        self.assertEqual(latest["ubuntu-latest"]["runner_id"], first["runner_id"])
+        self.assertEqual([self.actions.record(run, platform)["run_attempt"]
+                          for platform in PLATFORMS], [1, 3, 1])
+        found, _, summary, _ = self.decide(env)
+        self.assertEqual((found["case"], found["run"], found["attempt"], found["commit"]),
+                         ("A", run["id"], 3, commit))
+        self.assertEqual(found["images"], IMAGES)
+        self.assertIn(f"### Same tree as run {run['id']}", summary)
+
+    def test_a_job_that_ran_again_must_record_the_attempt_it_ran_in(self):
+        commit, _, run = self.shortage()
+        self.actions.rerun(run, "ubuntu-latest")
+        self.assertEqual(self.search().verify(run, commit).attempt, 4)
+        self.actions.record(run, "ubuntu-latest")["run_attempt"] = 1
+        reason = self.refused(run, commit)
+        self.assertIn("`check (ubuntu-latest)`", reason)
+        self.assertIn("attempt 1 ran it on `GitHub Actions", reason)
+
+    def test_the_earlier_attempt_must_show_the_same_execution(self):
+        changes = dict(runner_id=7, runner_name="GitHub Actions 7",
+                       started_at="2026-12-14T09:00:00Z", completed_at="2026-12-14T09:03:00Z",
+                       conclusion="failure", status="in_progress")
+        for key, value in changes.items():
+            with self.subTest(key=key):
+                commit, _, run = self.shortage()
+                self.actions.job(run, "windows-latest", 1)[key] = value
+                self.assertIn("`check (windows-latest)`: ", self.refused(run, commit))
+
+    def test_an_execution_without_a_runner_or_times_never_matches(self):
+        for key in ("runner_id", "runner_name", "started_at", "completed_at"):
+            with self.subTest(key=key):
+                commit, _, run = self.shortage()
+                for attempt in (1, 2, 3):
+                    self.actions.job(run, "windows-latest", attempt)[key] = None
+                self.refused(run, commit)
+
+    def test_the_earlier_attempt_must_list_one_job_of_that_name(self):
+        for change in ("missing", "renamed", "twice"):
+            with self.subTest(change=change):
+                commit, _, run = self.shortage()
+                jobs = self.github.attempts[run["id"]][1]
+                earlier = self.actions.job(run, "ubuntu-latest", 1)
+                if change == "missing":
+                    jobs.remove(earlier)
+                elif change == "renamed":
+                    earlier["name"] = "check (ubuntu-24.04)"
+                else:
+                    jobs.append(dict(earlier))
+                self.assertIn("attempt 1 lists", self.refused(run, commit))
+
+    def test_a_record_attempt_that_is_not_one_the_job_went_through_is_refused(self):
+        for attempt in (4, 0, -1, None, "1", True, 1.0):
+            with self.subTest(attempt=attempt):
+                commit, _, run = self.shortage()
+                self.actions.record(run, "ubuntu-latest")["run_attempt"] = attempt
+                reason = self.refused(run, commit)
+                self.assertIn(f"run_attempt `{attempt}`", reason)
+
+    def test_an_attempt_the_api_cannot_list_runs_full_ci(self):
+        _, env, run = self.shortage()
+        del self.github.attempts[run["id"]][1]
+        summary, printed = self.full_ci(env)
+        self.assertIn(f"actions/runs/{run['id']}/attempts/1/jobs", summary)
+        self.assertIn("::warning::", printed)
 
 
 class CompareTests(unittest.TestCase):

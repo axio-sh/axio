@@ -193,12 +193,14 @@ pub(super) fn send_all<T>(
     Ok(())
 }
 
+/// Writes one line to stderr. A diagnostic can quote a model's call or
+/// command, so it loses escape sequences and controls whether or not
+/// stderr is a terminal: it is a message for people, and a log that keeps
+/// one would replay it when shown.
 pub(crate) fn diagnostic(message: &str) {
-    let _ = bounded(
-        Destination::Diagnostic,
-        &format!("{message}\n"),
-        DIAGNOSTIC_LIMIT,
-    );
+    let mut line = axio_term::sanitize(message);
+    line.push('\n');
+    let _ = bounded(Destination::Diagnostic, &line, DIAGNOSTIC_LIMIT);
 }
 
 /// Writes to standard output after the turn has ended, when the turn's

@@ -107,7 +107,7 @@ impl Model {
 /// A new pseudo-terminal with the system's default settings. Its
 /// descriptors close on exec, and are made so under the spawn lock, so
 /// no other test's child keeps a copy.
-fn open() -> (File, OwnedFd) {
+pub(super) fn open() -> (File, OwnedFd) {
     let _spawning = spawning();
     let mut size = libc::winsize {
         ws_row: ROWS,
@@ -449,12 +449,18 @@ const PROPOSAL: &str = "Edit notes.txt · +1 −1";
 
 // ---- Tests ----------------------------------------------------------------
 
+#[path = "interactive/find.rs"]
+mod find;
+#[path = "interactive/permissions.rs"]
+mod permissions;
 #[path = "interactive/resume.rs"]
 mod resume;
 #[path = "interactive/scenario.rs"]
 mod scenario;
 #[path = "interactive/trust.rs"]
 mod trust;
+#[path = "interactive/withheld.rs"]
+mod withheld;
 
 #[test]
 fn no_arguments_open_a_session_only_when_stdin_and_stdout_are_terminals() {

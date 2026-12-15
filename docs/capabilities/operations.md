@@ -90,7 +90,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   starts reading Markdown. Statement 6: the `classify` and `check` jobs
   run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
   cover what counts as full platform evidence, its cross-checks against
-  the API and runner logs, the image comparison, documentation on top
+  the API and runner logs, jobs carried over from an earlier attempt
+  when failed jobs are re-run, the image comparison, documentation on top
   of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration

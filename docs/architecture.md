@@ -632,10 +632,10 @@ summary request asks for high at most, with the usual output limit.
 ## File tools
 
 [`Files`](../crates/axio-runtime/src/files/mod.rs) in the runtime holds a
-working directory and the change ledger. It declares three tools for
-`Turn::run_steps` and is the executor for their calls. `read_file` is
-read-only. `edit_file` and `write_file` are mutating, so Core runs them
-one at a time in reply order. Relative paths resolve against the
+working directory and the change ledger. It declares four tools for
+`Turn::run_steps` and is the executor for their calls. `read_file` and
+`find_files` are read-only. `edit_file` and `write_file` are mutating,
+so Core runs them one at a time in reply order. Relative paths resolve against the
 working directory and absolute paths are taken as they are. `locate`
 names the file a call would reach, following a final symbolic link, so
 a host can check the call before it runs. `preview` works out the change
@@ -660,6 +660,21 @@ first; the [interactive session](#interactive-session) also asks.
   replaces. A byte-order mark is kept.
 - **Write.** Creates a file and missing folders, or replaces a whole file
   with the old file's line endings and byte-order mark.
+- **Find.** Files below a folder of the working directory whose paths
+  match a glob, listed from the working directory, by the
+  [walker](#file-walker) below, without what the host's deny rules
+  [withhold](#headless-tasks). `path` names the folder, the working
+  directory by default, and the pattern matches paths relative to it:
+  `*` and `?` stay within a name, `**` as a whole segment crosses
+  folders, `[...]` takes sets, ranges, POSIX classes and `!` or `^`,
+  `{a,b}` chooses, and `\` makes the next character literal. The
+  result lists at most `limit` paths, 500 by default and at most, and
+  64 KiB, then says how many matched, how many it did not list and how
+  to narrow the search. `count_only` returns only the count. A search
+  that finds nothing says that ignored paths were skipped and, for a
+  pattern without `/`, that it searched only the folder itself. A
+  pattern that is absolute, leaves the folder or ends in `/` fails with
+  what to send instead.
 - **Results.** A change returns `+N -M`, the first changed line and one
   unified hunk around the changed lines, with three lines of context and
   at most 80 changed lines. A failure starts with its class, such as
@@ -692,7 +707,70 @@ standard library does not expose it there. A killed process can leave a temporar
 `.axio-<process>-<n>.tmp`. The [tests](../crates/axio-runtime/src/files/tests.rs)
 use a private temporary folder per test, inject a change between the
 temporary write and the rename, and run scripted turns that read and
-edit a file, including one where the file changes between the two.
+edit a file, including one where the file changes between the two, and
+one that finds a file and reads it by the path it was given.
+
+### File walker
+
+[`walk`](../crates/axio-runtime/src/files/walk.rs) lists the files
+below one folder of the working directory, for `find_files` now and for
+content search and file mentions later. `Walk::new` resolves and checks
+the folder and loads the ignore rules above it once. `run` calls a
+visitor with each file and lets the caller skip a folder before it is
+read, which is how a search prunes folders its pattern cannot reach;
+`paths` collects every path for a quick candidate list. Both return how
+the walk ended. The walker knows nothing of approval rules:
+[`Withheld`](../crates/axio-runtime/src/files/withheld.rs) turns the
+host's rules into a check for each folder and file, which a search
+applies through `run`'s callbacks and other listings can too.
+
+- **Confinement.** The folder must be inside the working directory and
+  outside version-control internals. Folder links are never followed. A
+  file link is listed only when its target is a regular file inside the
+  working directory and outside those internals, so every listed path is
+  one `read_file` reads without approval.
+- **Ignore rules.** `.gitignore` files apply at every level with Git's
+  semantics: comments, escapes, trailing spaces, negation, anchoring by
+  a leading or middle `/`, folder-only rules, `**`, brackets, the last
+  matching rule winning, a deeper file winning over a shallower one and
+  no re-inclusion below an ignored folder. The repository is the
+  nearest folder above or at the working directory holding `.git`; its
+  `.git/info/exclude`, reached through `gitdir:` and `commondir` for a
+  linked worktree or submodule, applies below every `.gitignore`.
+  Outside a repository the working directory's own `.gitignore` files
+  still apply, and a nested repository starts its own rules, as Git
+  does inside it. `.git`, `.hg`, `.jj` and `.svn` are always skipped.
+  Hidden files are listed, since the project keeps configuration there.
+  The user's global excludes file and `core.excludesFile` are not read,
+  so a search gives the same answer on every machine and for every
+  user, and an ignore file over 1 MiB is not read. Matching is
+  case-sensitive on every platform, where Git follows
+  `core.ignorecase`, and `?` and sets take one character rather than
+  one byte. A folder named in `path` is searched even when a rule
+  ignores it, so a search can still reach generated or vendored files
+  when asked to.
+- **Bounds.** A walk stops after 200,000 entries or 10 s, and at the
+  next entry once its `Cancel` is cancelled, which the hosts tie to the
+  turn's stop token. It returns why it stopped, the entries it read and
+  the folders it could not read, which it skips.
+- **Order and names.** Each folder's entries are sorted by their bytes
+  and walked depth first, so the order is the same on every platform.
+  Paths use `/` on every platform and start from the working directory.
+  A name that is not valid UTF-8 is shown with replacement characters
+  and marked inexact, since a tool cannot name it back.
+
+The [glob](../crates/axio-runtime/src/files/glob.rs) and
+[ignore](../crates/axio-runtime/src/files/ignore.rs) matchers are Axio's
+own and use no dependency. A pattern is at most 4,096 bytes and 127
+folder levels, and braces expand to at most 64 patterns. The
+[ignore cases](../crates/axio-runtime/tests/fixtures/gitignore.txt)
+were each checked against `git check-ignore` by the
+[checker script](../crates/axio-runtime/tests/fixtures/gitignore.py),
+and the [walker tests](../crates/axio-runtime/src/files/walk/tests.rs)
+run them without Git. They also cover order, separators, links,
+version-control internals, nested repositories, linked worktrees, both
+limits, cancellation, unreadable folders and names that are not valid
+UTF-8.
 
 ## Session log
 
@@ -1737,13 +1815,43 @@ the preview and runs the call only if it is unchanged; otherwise the
 row says the file changed since the edit was proposed and nothing is
 written. A decline is recorded as a refused call whose output starts
 with `Declined`. A diff that does not fit beside the editor goes to the
-transcript whole before the approval opens. Session and project
-approval scopes, typed reasons for a decline and the full-screen review
-are not built.
+transcript whole before the approval opens. The project approval
+scope, typed reasons for a decline and the full-screen review are not
+built.
+
+**Session rules.** A command's approval also offers `Yes for this
+session`, by `s` or the arrows, when exact rules could let its line run:
+Core's `Rules::exact_rules` gives one exact allow rule for each simple
+command that no rule decides, its words joined by single spaces, and
+none when the line cannot be checked or a rule asks about or denies one
+of its commands. The approval lists those commands, under `s allows
+these for the rest of this session, exactly as written:`, before any
+choice. An exact rule matches only its text, so `cargo test` covers
+`cargo test 2>&1` and `cd sub && cargo test`, but not `cargo test --all`.
+Choosing it adds the rules to a store the interface and the worker
+share, then runs the call once; every later call is judged by the
+settings' rules and the store's together, so a deny or ask rule still
+wins. The store is only in memory. `/resume` and every launch,
+`--continue` included, start with an empty one, and nothing writes it
+to a file. An edit offers no session choice: its approval binds to the
+diff shown, so each change is approved on its own.
+
+**Listing rules.** `/permissions`, sent as a prompt or while a turn
+runs, is handled by the interface and never sent to the model. It
+lists every rule that applies, deny first, each with its source: a
+flag, the user's settings file, a trusted project's settings file or
+this session. Then it names, under each project settings file, the
+rules that do not apply and why: allow rules, which only the user's
+settings may set, and every rule while the folder is not trusted. A
+last line says that reads inside the workspace run and the rest asks
+when no rule matches.
 
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
 `Stopped by the user`, and the row says `stopped by you after 1.2 s`.
+Esc stops a running search the same way, and the model receives what
+it found so far. A search's row says what it looked for and found, such
+as `Found 12 files matching **/*.rs in src · listed 500`.
 Ctrl+C stops the turn, which cancels the running command through the
 turn's stop token. Ctrl+D on an empty draft or Ctrl+C twice exits:
 the turn stops, the worker stops its commands with the same 2 s grace
@@ -1822,7 +1930,14 @@ pseudo-terminal, with scripted replies, a private workspace and
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
 command with Esc and check that its child is gone, and exit with Ctrl+D
-and Ctrl+C twice. Against the loopback Messages server, Ctrl+C during a
+and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
+approve a command for the session and check that it runs again in that
+turn and the next without asking, that a chain with a denied command is
+still refused and other arguments ask, that `y` keeps no rule, that an
+edit offers no session choice, and that a resumed and a new session ask
+again. They list `/permissions` before and after a session rule, with
+the folder declined and then trusted, and check that the log holds no
+`/permissions` prompt. Against the loopback Messages server, Ctrl+C during a
 streamed reply stops the turn, closes the connection and records the
 stop, and the next prompt runs. Against the loopback Responses server they check that
 an `AGENTS.md` reaches every request, that `/compact` sends its note
@@ -1976,6 +2091,18 @@ headless run cannot ask, so it refuses those calls.
   `**` crosses folders. An allow rule without a pattern covers only the
   workspace. The file system can change between the check and the call;
   containment closes that gap later.
+- **Searches.** A `find_files` call is judged as a read of the folder
+  it searches, resolved through links, or of the workspace when it names
+  none, so it runs by default and `find_files:vendor` matches a search
+  of `vendor`. A folder outside the workspace or inside
+  version-control internals fails without asking. A search then leaves
+  out every path that a `read_file` or `find_files` deny rule matches,
+  name and count included, and a link whose target such a rule
+  matches. It does not read a folder when such a rule matches every
+  path below it, which `Rules::denies_below` finds for a pattern that
+  ends in `**`, such as `secret/**`, or a rule without a pattern. The
+  result says how many matching files and folders were withheld. Ask
+  rules withhold nothing, since listing a name is not reading the file.
 - **Commands.** A POSIX command line is split at `;`, `&&`, `||`, `|`,
   `&` and line breaks, respecting quotes and escapes, and each simple
   command is judged by its words joined with single spaces. A pattern
@@ -1985,7 +2112,16 @@ headless run cannot ask, so it refuses those calls.
   subshells, groups, compound commands, expansions in a command name,
   here-documents and redirections other than to `/dev/null` or between
   descriptors cannot be checked, so they ask even under `--allow shell`.
-  Deny rules still judge such a line as written. The Windows command
+  Duplicating or closing a descriptor, such as `2>&1`, is not a
+  redirection to a file. Deny rules still judge such a line as written.
+  A line that starts with `cd` and one folder, then `&&`, needs no rule
+  for the `cd` when the CLI finds the folder inside the workspace, where
+  every command starts: it must exist and, through any links, be the
+  workspace or inside it. Core offers the CLI only a folder without
+  expansions or `..` that does not start with `-` or `~`, and the CLI
+  refuses a relative one while `CDPATH` is set, since the shell would
+  search it first. Rules still judge the `cd`, and the commands after
+  it are judged as usual. The Windows command
   interpreter's syntax is not parsed yet, so there a line containing
   any of `& | < > ^ % ( ) " !` or a line break asks.
 - **Refusal.** A refused call is answered as `not_run` with the reason
@@ -2002,7 +2138,16 @@ arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
 are not shown. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
-stdout ends the run quietly with exit code 1. Without `--json`, once
+stdout ends the run quietly with exit code 1. Text bound for a terminal
+on stdout, and every stderr line, first passes through the interactive
+session's [sanitiser](../crates/axio-term/src/sanitize.rs): control
+characters and escape sequences are removed, even when fragments split
+them, and bidirectional overrides are shown as escapes such as
+`<U+202E>`. Each message starts afresh, so a sequence one leaves open
+hides nothing of the next. Answer text redirected to a file or a pipe
+keeps the model's bytes, so `axio ask "…" > answer.md` saves what the
+model wrote. Stderr carries only messages for people, so it is cleaned
+wherever it goes. Without `--json`, once
 the turn ends, one stderr line before any failure sums the turn's
 [usage and cost](#model-registry-and-usage), as the interactive
 session shows them, such as `1,250 tokens in (730 cached, 490 written) ·
@@ -2048,7 +2193,10 @@ one stderr line, and none is run again.
 With `--json`, each stdout line is one JSON object with a `type`. The
 stream is experimental: fields may change until the protocol is
 declared stable, and `version` changes when they do. Decoders ignore
-fields and types they do not know. Once the run has set up its session
+fields and types they do not know. Strings keep every character, but
+DEL, C1 controls and bidirectional controls are written as `\u`
+escapes, as C0 controls are, so a line shown on a terminal cannot act
+on it or reorder it. Once the run has set up its session
 and I/O thread, the last line is always `result`, for completed, failed
 and interrupted runs alike, and the first is `turn.started` unless
 Ctrl+C came before the turn began. A run that ends earlier, at a usage
