@@ -38,7 +38,10 @@ const LIMIT: usize = 50;
 /// The most characters of a call's main argument an export shows.
 const ARGUMENT_CHARS: usize = 100;
 
-const UNSUPPORTED: &str = "Unsupported arguments. Run axio --help for usage.";
+const UNSUPPORTED: &str =
+    "Unsupported arguments for axio sessions. Run axio sessions --help for its options.";
+const EXPORT_UNSUPPORTED: &str = "Unsupported arguments for axio sessions export. Run axio \
+                                  sessions export --help for its options.";
 
 pub(crate) fn main(mut args: impl Iterator<Item = OsString>) -> u8 {
     let mut args = std::iter::from_fn(|| args.next().map(OsString::into_string));
@@ -50,6 +53,9 @@ pub(crate) fn main(mut args: impl Iterator<Item = OsString>) -> u8 {
     let parsed = Flags::parse(first.into_iter().chain(args));
     let flags = match parsed {
         Ok(flags) => flags,
+        Err(message) if exporting && message == UNSUPPORTED => {
+            return report(2, EXPORT_UNSUPPORTED);
+        }
         Err(message) => return report(2, &message),
     };
     let store = match Store::locate() {
@@ -281,7 +287,7 @@ fn table(rows: &[Summary]) -> String {
 
 fn export(store: &Store, workspace: &str, flags: Flags) -> u8 {
     if flags.search.is_some() || flags.limit.is_some() || flags.json {
-        return report(2, UNSUPPORTED);
+        return report(2, EXPORT_UNSUPPORTED);
     }
     let choice = match (flags.id, flags.latest) {
         (Some(_), true) => {

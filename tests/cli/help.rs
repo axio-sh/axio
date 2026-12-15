@@ -124,3 +124,95 @@ fn doctor_suggests_saving_a_missing_key() {
     assert!(report.contains("OPENAI_API_KEY"), "{report}");
     assert!(report.contains("axio auth set openai"), "{report}");
 }
+
+#[test]
+fn help_command_shows_the_help_of_a_command_or_subcommand() {
+    assert_eq!(shown(&["help"]), shown(&["--help"]));
+    for (topic, flag) in [
+        (&["ask"][..], &["ask", "--help"][..]),
+        (&["auth"], &["auth", "--help"]),
+        (&["models"], &["models", "--help"]),
+        (&["providers"], &["providers", "--help"]),
+        (&["doctor"], &["doctor", "--help"]),
+        (&["sessions"], &["sessions", "--help"]),
+        (&["sessions", "export"], &["sessions", "export", "--help"]),
+        (&["auth", "set"], &["auth", "set", "--help"]),
+        (&["auth", "list"], &["auth", "list", "-h"]),
+        (&["auth", "remove"], &["auth", "remove", "--help"]),
+    ] {
+        let args: Vec<&str> = std::iter::once("help")
+            .chain(topic.iter().copied())
+            .collect();
+        let help = shown(&args);
+        assert_eq!(help, shown(flag), "{topic:?}");
+        assert!(help.starts_with("Usage: axio "), "{topic:?}: {help}");
+        assert!(help.contains("Example"), "{topic:?}: {help}");
+    }
+    assert!(shown(&["auth", "set", "--help"]).contains("--stdin"));
+    assert_eq!(
+        shown(&["auth", "set", "openai", "--help"]),
+        shown(&["help", "auth", "set"])
+    );
+    assert_eq!(
+        shown(&["sessions", "--json", "-h"]),
+        shown(&["sessions", "--help"])
+    );
+    assert!(shown(&["providers", "--help"]).contains("needs key"));
+    let models = shown(&["models", "--help"]);
+    assert!(
+        models.contains("--provider NAME") && models.contains("--ready"),
+        "{models}"
+    );
+
+    for args in [
+        &["help", "sample-topic"][..],
+        &["help", "sessions", "sample-topic"],
+        &["help", "auth", "set", "sample-topic"],
+    ] {
+        let output = axio(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(error.contains("axio help"), "{error}");
+        assert!(!error.contains("sample"), "{error}");
+    }
+}
+
+#[test]
+fn the_first_screen_explains_session_controls_and_commands() {
+    let help = shown(&["--help"]);
+    for detail in [
+        "axio help [COMMAND [SUBCOMMAND]]",
+        "axio providers",
+        "axio models --ready",
+        "/model [ID]",
+        "/provider [NAME]",
+        "Enter",
+        "Ctrl+S",
+    ] {
+        assert!(help.contains(detail), "{detail} missing from\n{help}");
+    }
+}
+
+#[test]
+fn unknown_options_name_the_command_help_without_echoing_them() {
+    for (args, pointer) in [
+        (&["sample-word"][..], "axio help"),
+        (&["ask", "--sample-option", "x"], "axio ask --help"),
+        (&["models", "--sample-option"], "axio models --help"),
+        (&["providers", "--sample-option"], "axio providers --help"),
+        (&["doctor", "--sample-option"], "axio doctor --help"),
+        (&["sessions", "--sample-option"], "axio sessions --help"),
+        (
+            &["sessions", "export", "--sample-option"],
+            "axio sessions export --help",
+        ),
+    ] {
+        let output = axio(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = text(&output.stderr);
+        assert!(error.contains(pointer), "{args:?}: {error}");
+        assert!(!error.contains("sample"), "{args:?}: {error}");
+    }
+}

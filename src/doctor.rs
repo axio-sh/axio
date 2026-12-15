@@ -79,7 +79,7 @@ const CHOOSE: &str = "Choose one with axio --model ID or /model in a session, wh
                       models lists the models Axio knows.";
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
-    let options = match crate::models::parse(args, false) {
+    let options = match crate::models::parse(args, "doctor") {
         Ok(options) if options.help => return crate::print(crate::help::DOCTOR),
         Ok(options) => options,
         Err(message) => return report(2, &message),

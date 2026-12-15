@@ -86,9 +86,46 @@ Examples:
                    whether it comes from its variable or was saved,
                    never the key itself
   remove PROVIDER  Delete the saved key for PROVIDER
-  -h, --help       Show this help";
+  -h, --help       Show this help
 
-pub(crate) const MODELS: &str = "Usage: axio models [--json] [WORD...]
+Run axio help auth SUBCOMMAND for one subcommand.";
+
+pub(crate) const AUTH_SET: &str = "Usage: axio auth set PROVIDER [--stdin]
+
+Save PROVIDER's key: openai, anthropic or opencode-go. Type it at the
+hidden prompt, which waits 5 minutes; a key is never an argument. A set
+variable, such as OPENAI_API_KEY, comes before the saved key.
+
+Examples:
+  axio auth set anthropic            Type the key at a hidden prompt
+  axio auth set openai --stdin < key.txt
+
+  --stdin      Read the key from a pipe instead, up to 4096 bytes
+  -h, --help   Show this help";
+
+pub(crate) const AUTH_LIST: &str = "Usage: axio auth list
+
+Show whether each provider's key is available, and whether it comes
+from its variable or was saved, never the key itself.
+
+Examples:
+  axio auth list               See where each key comes from
+  axio providers               See which providers are ready
+
+  -h, --help   Show this help";
+
+pub(crate) const AUTH_REMOVE: &str = "Usage: axio auth remove PROVIDER
+
+Delete the saved key for PROVIDER: openai, anthropic or opencode-go. A
+key set in its variable stays in use.
+
+Examples:
+  axio auth remove openai
+  axio auth list               Check that it is gone
+
+  -h, --help   Show this help";
+
+pub(crate) const MODELS: &str = "Usage: axio models [--provider NAME] [--ready] [--json] [WORD...]
 
 List the models /model offers, with each one's window, prices and
 reasoning levels where known, and the variable its key needs when that
@@ -96,15 +133,42 @@ is unset. WORDs keep the models whose provider:id holds every one.
 
 Examples:
   axio models                  Every model Axio knows
-  axio models anthropic        Only Anthropic's models
+  axio models --ready          Only the models you can use now
+  axio models --provider anthropic window
+                               Anthropic's models with a known window
   axio ask --model openai:ID \"...\"
                                Use one for a task
 
-  --json       One JSON object per line
-  -h, --help   Show this help
+  --provider NAME  Only NAME's models; axio providers lists the names.
+                   Also --provider=NAME
+  --ready          Only models whose key is available or that need none
+  --json           One JSON object per line
+  -h, --help       Show this help
 
 To choose a default, use /model in a session, where Ctrl+S saves it, or
 set AXIO_MODEL or model in user-settings.json.";
+
+pub(crate) const PROVIDERS: &str = "Usage: axio providers [--json]
+
+List each provider once: the built-in openai, anthropic and opencode-go,
+then your endpoints. Each shows whether it is ready, how many models it
+lists and the default model when it is that model's provider. Reads only
+whether keys are set, never their values, and opens no connection.
+
+Examples:
+  axio providers               See which providers are ready
+  axio auth set anthropic      Save the key one needs
+  axio models --provider anthropic
+                               List one provider's models
+
+  authenticated  Its key is set in its variable or saved with axio auth
+  needs key      Set the named variable, or run axio auth set PROVIDER
+  local          An endpoint on this machine
+  no key         An endpoint that takes no key
+
+  --json       One JSON object per line: provider, kind, availability,
+               key_variable, models and default
+  -h, --help   Show this help";
 
 pub(crate) const DOCTOR: &str = "Usage: axio doctor [--json]
 
@@ -159,3 +223,34 @@ Examples:
   -o, --output FILE
                  Write a new file instead; an existing one is kept
   -h, --help     Show this help";
+
+/// The help `axio help WORDS` shows: the first screen, or a command's or
+/// subcommand's own.
+pub(crate) fn topic(words: &[&str]) -> Option<&'static str> {
+    Some(match words {
+        [] | ["help" | "-h" | "--help"] => crate::HELP,
+        ["ask" | "-p" | "--print"] => ASK,
+        ["auth"] => AUTH,
+        ["auth", "set"] => AUTH_SET,
+        ["auth", "list"] => AUTH_LIST,
+        ["auth", "remove"] => AUTH_REMOVE,
+        ["models"] => MODELS,
+        ["providers"] => PROVIDERS,
+        ["doctor"] => DOCTOR,
+        ["sessions"] => SESSIONS,
+        ["sessions", "export"] => EXPORT,
+        _ => return None,
+    })
+}
+
+/// The help for `command`, given its arguments, when they ask for help
+/// with `-h` or `--help`: a subcommand's when the first one names it.
+pub(crate) fn asked(command: &str, args: &[Option<&str>]) -> Option<&'static str> {
+    if !args.iter().any(|arg| matches!(arg, Some("-h" | "--help"))) {
+        return None;
+    }
+    match args.first() {
+        Some(Some(sub)) if topic(&[command, sub]).is_some() => topic(&[command, sub]),
+        _ => topic(&[command]),
+    }
+}

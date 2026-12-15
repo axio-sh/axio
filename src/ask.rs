@@ -56,7 +56,8 @@ struct Options {
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
-    let unsupported = || "Unsupported arguments. Run axio --help for usage.".to_string();
+    let unsupported =
+        || "Unsupported arguments for axio ask. Run axio ask --help for its options.".to_string();
     let mut options = Options {
         help: false,
         json: false,
