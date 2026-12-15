@@ -149,7 +149,8 @@ fn an_attached_file_is_stale_after_it_changes() {
     );
     let script = workspace.0.join("edit.json");
     let mut session = Session::start(&workspace, Some(&script));
-    session.type_until(b"@notes/a.txt\r", "Noted.");
+    session.type_until(b"@notes/a.txt", "Enter sends this file");
+    session.type_until(b"\r", "Noted.");
     session.idle();
     fs::write(workspace.work().join("notes/a.txt"), "rewritten\n").unwrap();
     session.type_until(b"Change the second line\r", "Tried.");
@@ -168,7 +169,9 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     workspace.put("work/a.txt", "original-body\n");
     let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
     let mut first = Session::responses(&workspace, &server, &[]);
-    first.type_until(b"look at @a.txt\r", "Hello, world.");
+    // The editor can accept input before the workspace index is ready.
+    first.type_until(b"look at @a.txt", "Enter sends this file");
+    first.type_until(b"\r", "Hello, world.");
     first.idle();
     first.send(b"\x04");
     assert!(first.exit().success());
@@ -182,6 +185,7 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     let restored = session.contents();
     session.type_until(b"/branch\r", "Branch before which prompt?");
     session.type_until(b"\r", "Branched before");
+    session.shows("Enter sends this file");
     session.send(b"\r");
     session.until("the new answer", |contents| {
         contents.matches("Hello, world.").count() == 2
