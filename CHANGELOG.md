@@ -90,7 +90,7 @@ adds its entry under Unreleased.
   interactive session, and `axio ask --max-steps N` changes it for one
   run, each from 1 to 1,000. The stop message names the limit that
   applied, and the `--json` result reports it as `max_steps`
-  ([#108](https://github.com/umbral-au/axio/pull/108)).
+  ([#109](https://github.com/umbral-au/axio/pull/109)).
 
 - A long turn carries on after automatic compaction instead of starting
   over. On a large window it keeps up to a quarter of the threshold
