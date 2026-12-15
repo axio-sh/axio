@@ -14,6 +14,8 @@ mod auth;
 mod background;
 #[path = "cli/compaction.rs"]
 mod compaction;
+#[path = "cli/config.rs"]
+mod config;
 #[path = "cli/context_use.rs"]
 mod context_use;
 #[path = "cli/controls.rs"]
