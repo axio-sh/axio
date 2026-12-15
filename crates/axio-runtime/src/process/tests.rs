@@ -163,3 +163,27 @@ fn output_cut_by_the_line_cap_alone_is_kept_too() {
     assert!(capture.take_keep().is_some());
     assert_eq!(recorder.bytes(), lines);
 }
+
+#[test]
+fn saved_regression_cancelled_capture_freezes_inline_and_kept_bytes_together() {
+    for prefix in [&b"abc"[..], &b"abcdefghi"[..]] {
+        let recorder = Recorder::default();
+        let limits = Limits {
+            bytes: 8,
+            lines: 10,
+        };
+        let mut capture = Capture::keeping(limits, Box::new(recorder.clone()));
+        capture.push(prefix);
+        let handoff = super::Handoff::new(capture);
+        let (output, keeper) = handoff.cancelled_output();
+        handoff.capture.lock().unwrap().push(b"drained later");
+        assert_eq!(output.is_cut(), keeper.is_some());
+        if let Some(keeper) = keeper {
+            keeper.finish();
+            assert_eq!(recorder.bytes(), prefix);
+        } else {
+            assert_eq!(output.head(), prefix);
+            assert!(recorder.bytes().is_empty());
+        }
+    }
+}

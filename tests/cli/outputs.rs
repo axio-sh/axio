@@ -154,14 +154,62 @@ fn cut_output_is_read_back_by_range_and_search_and_after_a_resume() {
     assert_eq!(results[2].1, "failed");
     assert!(results[2].2.starts_with("invalid: "), "{results:?}");
 
-    // A deny rule refuses the tool like any other.
-    let output = ask(
-        &workspace,
-        Some(&second),
-        &["--json", "--continue", "--deny", "read_output", "Again"],
-    );
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    let events = events(&output);
-    let refusals = &result(&events)["refusals"];
-    assert_eq!(refusals.as_array().unwrap().len(), 3, "{refusals}");
+    // Neither a denial nor a request for approval may disclose output headlessly.
+    for flag in ["--ask", "--deny"] {
+        let output = ask(
+            &workspace,
+            Some(&second),
+            &["--json", "--continue", flag, "read_output", "Again"],
+        );
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let events = events(&output);
+        let refusals = &result(&events)["refusals"];
+        assert_eq!(refusals.as_array().unwrap().len(), 3, "{refusals}");
+    }
+}
+
+#[test]
+fn saved_regression_patterned_rules_stop_before_running_a_prompt() {
+    let workspace = Workspace::new();
+    for flag in ["--deny", "--ask"] {
+        let output = ask(&workspace, None, &[flag, "read_output:*", "hello"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            text(&output.stderr).contains("does not take a pattern"),
+            "{}",
+            text(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn saved_regression_settings_never_drop_a_patterned_restriction() {
+    for kind in ["deny", "ask"] {
+        let workspace = Workspace::new();
+        workspace.put(
+            "data/user-settings.json",
+            &json!({"permissions":{(kind):["read_output:*"]}}).to_string(),
+        );
+        let reply = script(
+            &workspace,
+            "read.json",
+            json!([
+                [call("read", "read_output", json!({"handle":"out-1"}))],
+                [{"text":"Done."}]
+            ]),
+        );
+        let output = ask(&workspace, Some(&reply), &["--json", "Read"]);
+        assert!(
+            text(&output.stderr).contains("read_output"),
+            "{}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            result(&events(&output))["refusals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }

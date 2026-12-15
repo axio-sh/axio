@@ -1361,7 +1361,11 @@ running the command again.
 - **Approval.** A call is judged as `Action::SavedOutput`: rules
   without a pattern decide it, and by default it runs, since the
   command that saved the output was allowed and the model saw its start
-  and end. A `read_output` rule can ask for or deny it.
+  and end. A `read_output` rule can ask for or deny it. Command-line flags
+  reject patterns on this rule. In settings, a pattern produces a
+  warning. An ask or deny rule then covers all saved output, and an
+  allow rule with a pattern is ignored. The tool's search pattern
+  selects lines and has no bearing on approval.
 
 The [saved output tests](../crates/axio-runtime/src/outputs/tests.rs)
 save through a keeper and read back by range and search, check the

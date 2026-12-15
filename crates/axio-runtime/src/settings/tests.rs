@@ -1540,3 +1540,17 @@ fn saving_the_model_cannot_make_the_settings_too_large_to_read() {
         text
     );
 }
+
+#[test]
+fn saved_regression_output_rules_do_not_accept_unused_patterns() {
+    for decision in [Decision::Allow, Decision::Ask, Decision::Deny] {
+        assert!(rule(decision, "read_output").is_ok());
+        for spec in ["read_output:*", "read_output:out-1"] {
+            assert!(
+                rule(decision, spec)
+                    .unwrap_err()
+                    .contains("does not take a pattern")
+            );
+        }
+    }
+}

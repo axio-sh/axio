@@ -59,3 +59,27 @@ fn a_cut_command_result_is_read_back_without_asking() {
         .join(format!("sessions/{id}.outputs/out-1"));
     assert!(fs::read_to_string(saved).unwrap().ends_with("line 3000\n"));
 }
+
+#[test]
+fn saved_regression_an_ask_rule_requires_approval_before_opening_output() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"ask":["read_output"]}}"#,
+    );
+    workspace.put("saved.json",r#"{"replies":[[{"tool_call":{"id":"read","name":"read_output","arguments":{"handle":"out-1"}}}],[{"text":"Finished.\n"}]]}"#);
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("saved.json")));
+    session.type_until(b"Read\r", "Read saved output out-1");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"n", "Finished.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(session_log(&workspace).iter().any(|r| {
+        r["body"]["call_id"] == "read"
+            && r["body"]["status"] == "not_run"
+            && r["body"]["output"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Declined"))
+    }));
+}
