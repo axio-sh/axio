@@ -17,6 +17,11 @@ use axio_term::{Decoder, Event, KeyCode, Modifiers, Terminal};
 use crate::saved::Store;
 use crate::{print, report};
 
+mod entry;
+
+#[expect(unused_imports, reason = "the provider picker uses the entry next")]
+pub(crate) use entry::{Entry, Progress};
+
 /// Longer than any provider's key, short enough to refuse a stray file.
 const MAX_KEY: usize = 4096;
 /// How long the terminal prompt waits for the key.
@@ -69,28 +74,25 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     }
 }
 
+const UNKNOWN: &str = "Unknown provider. Choose openai, anthropic or opencode-go.";
+const NO_DATA: &str = "Could not find the data folder. Set HOME, or AXIO_DIR to an absolute path.";
+const NOT_SAVED: &str = "Could not save the key.";
+const TIMED_OUT: &str = "No key was entered in time. Nothing was saved.";
+
+/// The built-in provider named `id`. Custom endpoints have no saved key.
+fn find(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|provider| provider.id == id)
+}
+
 /// The provider named `id`. An unknown name is not repeated, since it
 /// may be a key typed in the wrong place.
 fn provider(id: &str) -> Result<&'static Provider, u8> {
-    PROVIDERS
-        .iter()
-        .find(|provider| provider.id == id)
-        .ok_or_else(|| {
-            report(
-                2,
-                "Unknown provider. Choose openai, anthropic or opencode-go.",
-            )
-        })
+    find(id).ok_or_else(|| report(2, UNKNOWN))
 }
 
 fn store() -> Result<Store, u8> {
     let places = Places::from_env().map_err(|error| report(2, &format!("{error}.")))?;
-    let data = places.data.ok_or_else(|| {
-        report(
-            1,
-            "Could not find the data folder. Set HOME, or AXIO_DIR to an absolute path.",
-        )
-    })?;
+    let data = places.data.ok_or_else(|| report(1, NO_DATA))?;
     Ok(Store::new(&data))
 }
 
@@ -129,7 +131,7 @@ fn set(id: &str, from_stdin: bool) -> u8 {
     };
     match store.set(provider.id, &key) {
         Ok(()) => print(&format!("Saved the {} key.", provider.name)),
-        Err(_) => report(1, "Could not save the key."),
+        Err(_) => report(1, NOT_SAVED),
     }
 }
 
@@ -275,7 +277,7 @@ fn entry(
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err((1, "No key was entered in time. Nothing was saved."));
+            return Err((1, TIMED_OUT));
         }
         let mut wait = deadline - now;
         if let (Some(pending), Some(since)) = (decoder.wait_for(), waiting_since) {
@@ -298,37 +300,64 @@ fn entry(
             waiting_since = decoder.wait_for().map(|_| Instant::now());
         }
         for event in events.drain(..) {
-            match event {
-                Event::Reply(reply) => {
-                    let _ = terminal.reply(reply);
-                }
-                Event::Paste(text) => key.push_str(&text),
-                Event::Key(pressed) => {
-                    let ctrl = pressed.mods.contains(Modifiers::CTRL);
-                    match pressed.code {
-                        KeyCode::Escape => return Err(CANCELLED),
-                        KeyCode::Char('c') if ctrl => return Err(CANCELLED),
-                        KeyCode::Char('d') if ctrl && key.is_empty() => return Err(CANCELLED),
-                        KeyCode::Char('u') if ctrl => key.clear(),
-                        KeyCode::Enter => return checked(std::mem::take(&mut key).into_bytes()),
-                        KeyCode::Backspace => {
-                            key.pop();
-                        }
-                        KeyCode::Char(c) if pressed.mods.without(Modifiers::SHIFT).is_empty() => {
-                            key.push(c);
-                        }
-                        _ => {}
-                    }
-                }
-                Event::Resize(_) => {}
+            if let Event::Reply(reply) = event {
+                let _ = terminal.reply(reply);
+                continue;
             }
-            // Whitespace around a pasted key is trimmed later, so allow
-            // for a line ending before refusing.
-            if key.len() > MAX_KEY + 2 {
-                return Err(too_long());
+            match edit(&mut key, event) {
+                Edited::Pending => {}
+                Edited::Cancelled => return Err(CANCELLED),
+                Edited::Entered(entered) => return entered,
             }
         }
     }
+}
+
+/// What one event did to a key being entered.
+enum Edited {
+    Pending,
+    Cancelled,
+    /// Enter was pressed or the key grew too long. The key is taken.
+    Entered(Result<String, Failure>),
+}
+
+/// Applies a key press or paste to `key`. Enter checks the key; Esc,
+/// Ctrl+C and Ctrl+D on an empty key cancel; Ctrl+U clears it.
+fn edit(key: &mut String, event: Event) -> Edited {
+    match event {
+        // Whitespace around a pasted key is trimmed later, so allow for
+        // a line ending before refusing.
+        Event::Paste(text) if key.len() + text.len() > MAX_KEY + 2 => {
+            key.clear();
+            return Edited::Entered(Err(too_long()));
+        }
+        Event::Paste(text) => key.push_str(&text),
+        Event::Key(pressed) => {
+            let ctrl = pressed.mods.contains(Modifiers::CTRL);
+            match pressed.code {
+                KeyCode::Escape => return Edited::Cancelled,
+                KeyCode::Char('c') if ctrl => return Edited::Cancelled,
+                KeyCode::Char('d') if ctrl && key.is_empty() => return Edited::Cancelled,
+                KeyCode::Char('u') if ctrl => key.clear(),
+                KeyCode::Enter => {
+                    return Edited::Entered(checked(std::mem::take(key).into_bytes()));
+                }
+                KeyCode::Backspace => {
+                    key.pop();
+                }
+                KeyCode::Char(c) if pressed.mods.without(Modifiers::SHIFT).is_empty() => {
+                    key.push(c);
+                }
+                _ => {}
+            }
+        }
+        Event::Resize(_) | Event::Reply(_) => {}
+    }
+    if key.len() > MAX_KEY + 2 {
+        key.clear();
+        return Edited::Entered(Err(too_long()));
+    }
+    Edited::Pending
 }
 
 /// Passes standard input on until it ends. The thread stays blocked in a
