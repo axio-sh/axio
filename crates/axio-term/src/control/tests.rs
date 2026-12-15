@@ -282,3 +282,51 @@ fn a_picker_takes_keys_until_it_closes() {
         [Command::ClosePicker, Command::StopTurn]
     );
 }
+
+#[test]
+fn a_menu_beside_the_draft_takes_only_its_keys() {
+    let time = clock();
+    let mut control = Control::new();
+    typed(&mut control, "/he", time.at(0));
+    control.set_menu(true);
+    for menu_key in [
+        Key::plain(KeyCode::Up),
+        Key::plain(KeyCode::Down),
+        Key::plain(KeyCode::Tab),
+        ENTER,
+        ESC,
+    ] {
+        assert_eq!(
+            key(&mut control, menu_key, time.at(0)),
+            [Command::MenuKey(menu_key)]
+        );
+    }
+    // Other keys edit the draft, and Ctrl+C still clears it.
+    assert_eq!(
+        key(&mut control, Key::char('l'), time.at(0)),
+        [Command::Redraw]
+    );
+    assert_eq!(control.editor().text(), "/hel");
+    assert_eq!(key(&mut control, CTRL_C, time.at(0)), [Command::Redraw]);
+    assert!(control.editor().is_empty());
+    // Busy, Esc is the menu's too rather than a stop.
+    typed(&mut control, "/", time.at(0));
+    control.set_work(Work::Responding);
+    assert_eq!(key(&mut control, ESC, time.at(0)), [Command::MenuKey(ESC)]);
+    // Closed, the keys mean what they always do.
+    control.set_menu(false);
+    assert_eq!(key(&mut control, ESC, time.at(0)), [Command::StopTurn]);
+    control.set_work(Work::Idle);
+    assert_eq!(
+        key(&mut control, ENTER, time.at(0)),
+        [Command::Submit("/".into())]
+    );
+    // A picker or prompt over the editor takes the keys before the menu.
+    typed(&mut control, "/", time.at(0));
+    control.set_menu(true);
+    control.open_picker();
+    assert_eq!(
+        key(&mut control, ENTER, time.at(0)),
+        [Command::PickerKey(ENTER)]
+    );
+}

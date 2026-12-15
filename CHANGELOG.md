@@ -175,6 +175,19 @@ names, such as `AXIO_DIR`, may change before the first release.
   key and rejected-request errors, including a server error that blames
   the request, still end the turn at once
   ([#67](https://github.com/axio-sh/axio/pull/67)).
+- Type `/` at the start of a draft to filter local commands. Use ↑
+  and ↓ to choose, Tab to complete, Enter to run and Esc to hide the
+  menu. `/help` lists the commands. Unknown commands stay in the
+  editor with a suggested correction. Paths such as `/usr/bin/env`
+  still start ordinary prompts. `/new` starts fresh and leaves the
+  previous session available through `/resume`.
+  `/model` lists models from the catalogue and configured endpoints,
+  with prices, windows and reasoning levels where known. Enter
+  switches models for the session and keeps the conversation.
+  Ctrl+S also saves the default in `user-settings.json`, preserving
+  other settings but rewriting the formatting. Use `/model ID` to
+  switch directly or `axio --model ID` to choose at launch
+  ([#70](https://github.com/axio-sh/axio/pull/70)).
 - A request the provider refuses as too long for the model, before any
   of its reply, compacts the conversation and goes once more, in every
   wire format and in both the interactive session and `axio ask`. A
@@ -185,7 +198,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   server's message only when nothing structured says more. Compaction
   events gain `trigger`, `threshold` or `overflow`, and `step.retrying`
   gains the reason `context_length`
-  ([#70](https://github.com/axio-sh/axio/pull/70)).
+  ([#71](https://github.com/axio-sh/axio/pull/71)).
 - Each turn's usage line ends with how much of the model's context
   window the conversation fills, from the latest reply's count, such as
   `context 529 of 2,000 tokens (26%)`, marked `~` and `estimated` when
@@ -194,7 +207,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   `step.usage` and in the result. An endpoint's `context_windows` gives
   its models a window, and with it an automatic compaction threshold;
   `compaction.thresholds` still wins
-  ([#70](https://github.com/axio-sh/axio/pull/70)).
+  ([#71](https://github.com/axio-sh/axio/pull/71)).
 
 ### Removed
 

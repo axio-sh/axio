@@ -32,7 +32,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Partially implemented |
 | TUI-022 | Compose in an external editor |  | 07 | Planned |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
-| TUI-024 | Command list | ✓ | 05 | Planned |
+| TUI-024 | Command list | ✓ | 05 | Partially implemented |
 | TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Planned |
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
 | TUI-027 | Attach images to prompts |  | 08 | Planned |
@@ -689,7 +689,22 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A test fails if the command list, `/keys`, help and generated
      reference differ.
 - **Verification.** Unit test of the registry; PTY script.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: one registry of the
+  built-in commands drives the menu that `/` opens, which filters as you
+  type, completes with Tab and runs with Enter, and `/help`, and decides
+  what a sent draft is. Statement 2 holds: an unknown command stays in
+  the editor, is never sent and names the closest known one
+  (`src/interactive/commands/tests.rs`
+  `an_unknown_command_names_the_closest_known_one`;
+  `tests/cli/interactive/commands.rs`
+  `unknown_commands_stay_local_and_name_the_closest` and
+  `slash_opens_a_menu_that_filters_completes_and_runs_the_choice`).
+  Statement 3 holds for help, the usage text and the
+  [command reference](../commands.txt), checked against the registry
+  (`the_usage_and_the_documentation_name_every_command`); `/keys` and a
+  generated reference are not built. Statement 1 is not measured. The
+  list shows a description but no key or source, and user and project
+  commands are not built · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
 
 ## TUI-025 · File mentions with a fuzzy picker
 

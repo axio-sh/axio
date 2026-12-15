@@ -1,0 +1,8 @@
+/help               List the commands
+/model [ID]         Choose the model for the next requests
+/new                Start a new session; the current one stays resumable
+/compact [NOTE]     Summarise older work, keeping what the note asks
+/reasoning [LEVEL]  Show or change the reasoning level
+/resume             Continue another session from this folder
+/branch             Go back to before an earlier prompt
+/permissions        List the approval rules that apply
