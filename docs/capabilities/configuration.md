@@ -272,17 +272,19 @@ live is part of the open data-location decision under
   the folder with its layer and file, the order of the layers, the
   settings files found and whether the project's files apply, and
   `axio config get NAME [--json]` shows one setting. Both read what a run
-  loads, write nothing, read no key and open no connection. Endpoints and
-  approval rules are shown as counts with their layers, never their URLs,
-  key variables or patterns. An unknown name is refused with the closest
-  setting and is not echoed. Setting and unsetting values (acceptance 2)
-  and the launch benchmark (acceptance 4) remain. Evidence:
-  `tests/cli/config.rs`
+  loads, write nothing, read no key and open no connection. The settings
+  listed, and the names `get` accepts, come from the same definition
+  that settings files are checked against, so they cannot drift apart.
+  Endpoints and approval rules, like compaction thresholds, are shown as
+  counts with their layers, never their URLs, key variables or patterns.
+  An unknown name is refused with the closest setting and is not echoed.
+  Setting and unsetting values (acceptance 2) and the launch benchmark
+  (acceptance 4) remain. Evidence: `tests/cli/config.rs`
   `config_lists_each_setting_with_its_origin_and_the_project_trust`,
-  `config_json_and_get_report_the_same_settings` and
+  `config_json_and_get_report_the_same_settings`,
+  `config_and_get_report_every_supported_setting_in_its_shape` and
   `config_refuses_unknown_settings_and_arguments_without_echoing_them`;
-  `src/config.rs` `the_listed_settings_are_every_setting_a_file_accepts`
-  and `a_misspelt_setting_names_the_closest`.
+  `src/config.rs` `a_misspelt_setting_names_the_closest`.
   The session view includes model changes. See
   `setup_config_shows_the_current_session_override_without_a_request`. ·
   **Docs.** [Configuration](../target-architecture.md#configuration)
