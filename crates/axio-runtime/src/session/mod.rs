@@ -86,6 +86,7 @@ pub enum Body {
     /// The user's prompt for a turn.
     Prompt {
         text: String,
+        model: Option<String>,
         attachments: String,
         reads: Vec<Seen>,
     },
@@ -900,7 +901,19 @@ impl Writer {
         attachments: &str,
         reads: &[Seen],
     ) -> Result<u64, Error> {
-        let seq = self.append(&Entry::Prompt(text, attachments, reads))?;
+        self.prompt_with_model(text, attachments, reads, None)
+    }
+
+    /// Keep the model choice and the exact prompt suffix in the same
+    /// record, so an interrupted write cannot leave a change on its own.
+    pub fn prompt_with_model(
+        &mut self,
+        text: &str,
+        attachments: &str,
+        reads: &[Seen],
+        model: Option<&str>,
+    ) -> Result<u64, Error> {
+        let seq = self.append(&Entry::Prompt(text, attachments, reads, model))?;
         self.items.clear();
         Ok(seq)
     }

@@ -242,7 +242,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         None if print_mode => crate::read_print_prompt(stdio::input(&token)),
         None => crate::read_prompt(stdio::input(&token)),
     };
-    let prompt = match prompt {
+    let mut prompt = match prompt {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
@@ -251,7 +251,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
-    let (store, mut session, branch, spent, environment, resumed) = match found {
+    let (store, mut session, mut branch, spent, environment, resumed) = match found {
         Found::Existing { store, id } => match session::open(&store, &id, Some(&workspace)) {
             Ok(session::Opened {
                 writer: Ok(writer),
@@ -280,7 +280,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
                 Ok(session) => (
                     store,
                     session,
-                    Default::default(),
+                    context::initial_branch(&provider),
                     Totals::default(),
                     Some(environment),
                     false,
@@ -331,9 +331,18 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
+    let draft_bytes = prompt.len();
     let mut latest = branch.reasoning;
-    let recorded = reasoning::record(&provider, &mut session, &mut latest)
-        .and_then(|()| session.prompt(&prompt));
+    let recorded = reasoning::record(&provider, &mut session, &mut latest).and_then(|()| {
+        context::record_prompt(
+            &provider,
+            &mut session,
+            &mut branch,
+            &mut prompt,
+            draft_bytes,
+            &[],
+        )
+    });
     let seq = match recorded {
         Ok(seq) => seq,
         Err(error) => {

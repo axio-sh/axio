@@ -890,3 +890,26 @@ fn open_session_ages_advance_without_a_key() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn branching_before_an_old_logs_first_prompt_supplies_the_current_model() {
+    let workspace = Workspace::new();
+    past_session(&workspace, "older", &["Original"], Duration::ZERO);
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &["--continue"]);
+    session.shows("Resumed session");
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.type_until(b" revised\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(
+        body["input"]
+            .to_string()
+            .contains("Current model: openai:fixture-model")
+    );
+    assert!(server.finish().is_empty());
+}

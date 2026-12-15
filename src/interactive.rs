@@ -2437,7 +2437,7 @@ impl Session {
                 (
                     store,
                     writer,
-                    Branch::default(),
+                    context::initial_branch(&provider),
                     Totals::default(),
                     Some(environment),
                 )

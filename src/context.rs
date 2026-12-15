@@ -7,10 +7,49 @@ use std::time::Duration;
 
 use axio_runtime::Runtime;
 use axio_runtime::environment::{self, Git, Head, Snapshot, Status, Unread};
+use axio_runtime::files::Seen;
 use axio_runtime::instructions::{self, Instructions, Limits, Places, Skip, Source};
-use axio_runtime::session::Listed;
+use axio_runtime::session::{self, Branch, Listed, Writer};
 
 use crate::provider::Provider;
+
+/// A fresh session already tells the model its identity in the environment.
+/// An older log without model metadata needs an explicit note instead.
+pub(crate) fn initial_branch(provider: &Provider) -> Branch {
+    let mut branch = Branch::default();
+    branch.model = provider.spec();
+    branch
+}
+
+/// Record a model change with the first prompt that actually uses it.
+/// The note belongs to the model-facing suffix, never the editable draft.
+pub(crate) fn record_prompt(
+    provider: &Provider,
+    session: &mut Writer,
+    branch: &mut Branch,
+    prompt: &mut String,
+    draft_bytes: usize,
+    reads: &[Seen],
+) -> Result<u64, session::Error> {
+    let choice = provider
+        .spec()
+        .filter(|spec| branch.prompts.is_empty() || Some(spec) != branch.model.as_ref());
+    if let Some(spec) = &choice
+        && Some(spec) != branch.model.as_ref()
+    {
+        let name = escaped(spec);
+        prompt.insert_str(
+            draft_bytes,
+            &format!("\n\n[Axio context update] Current model: {name}"),
+        );
+    }
+    let (draft, suffix) = prompt.split_at(draft_bytes);
+    let seq = session.prompt_with_model(draft, suffix, reads, choice.as_deref())?;
+    if choice.is_some() {
+        branch.model = choice;
+    }
+    Ok(seq)
+}
 
 /// The built-in system prompt. Every request pays for it, so it says only
 /// what changes behaviour. Its size is held to [`BUILT_IN_BUDGET`].

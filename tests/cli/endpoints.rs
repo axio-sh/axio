@@ -417,3 +417,36 @@ fn a_development_endpoint_gets_the_development_key_and_never_a_cloud_key() {
         assert!(error.contains(DEV_KEY), "{error}");
     }
 }
+
+#[test]
+fn switching_providers_with_the_same_model_id_updates_the_conversation() {
+    let workspace = Workspace::new();
+    let mut prefix = None;
+    for name in ["first", "second"] {
+        let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+        user_settings(&workspace, json!({(name): local_endpoint(&server)}));
+        let spec = format!("{name}:fixture-model");
+        let mut args = vec!["--model", spec.as_str()];
+        if name == "second" {
+            args.push("--continue");
+        }
+        args.push("hello");
+        let output = run(&mut command(&workspace, &args));
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let (_, body) = request_parts(&server.request());
+        server.closed();
+        let messages = &body["messages"];
+        assert_eq!(
+            messages[0],
+            *prefix.get_or_insert_with(|| messages[0].clone())
+        );
+        assert_eq!(
+            messages
+                .to_string()
+                .matches("Current model: second:fixture-model")
+                .count(),
+            usize::from(name == "second")
+        );
+        assert!(server.finish().is_empty());
+    }
+}

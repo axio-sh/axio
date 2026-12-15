@@ -280,3 +280,48 @@ fn automatic_compaction_keeps_the_environment_once_in_the_instructions() {
     let held: usize = records.iter().map(sections_in).sum();
     assert_eq!(held, 1, "{log}");
 }
+
+#[test]
+fn model_changes_are_replayed_once_without_rewriting_the_environment() {
+    let workspace = Workspace::new();
+    let mut instructions = None;
+    let mut id = String::new();
+    for (i, model) in [
+        "fixture-model",
+        "other-model",
+        "other-model",
+        "fixture-model",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let server = Server::start(vec![Reply::stream(TEXT)]);
+        let mut args = vec!["--json", "--model", model];
+        if i > 0 {
+            args.push("--continue");
+        }
+        args.push("Hello");
+        let output = run(&workspace, &server, &args);
+        let body = &bodies(server, 1)[0];
+        let prefix = instructions.get_or_insert_with(|| body["instructions"].clone());
+        assert_eq!(body["instructions"], *prefix);
+        let input = body["input"].to_string();
+        assert_eq!(
+            input.matches("Current model: openai:other-model").count(),
+            usize::from(i > 0)
+        );
+        assert_eq!(
+            input.matches("Current model: openai:fixture-model").count(),
+            usize::from(i == 3)
+        );
+        id = result(&events(&output))["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    }
+    let log = super::resume::records(&workspace, &id);
+    let prompts: Vec<_> = log.iter().filter(|r| r["kind"] == "prompt").collect();
+    assert_eq!(prompts.len(), 4);
+    assert!(prompts.iter().all(|r| r["body"]["text"] == "Hello"));
+    assert_eq!(prompts[1]["body"]["model"], "openai:other-model");
+}

@@ -196,6 +196,10 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     assert!(!sent.contains("original-body"), "{sent}");
     assert_eq!(sent.matches("replacement-body").count(), 1, "{sent}");
     assert!(!restored.contains("original-body"), "{restored}");
+    assert!(!sent.contains("Current model:"), "{sent}");
+    let log = session_log(&workspace);
+    let revised = log.iter().rev().find(|r| r["kind"] == "prompt").unwrap();
+    assert_eq!(revised["body"]["model"], "openai:fixture-model");
     server.closed();
     session.send(b"\x04");
     assert!(session.exit().success());

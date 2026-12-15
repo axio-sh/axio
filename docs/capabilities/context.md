@@ -24,7 +24,7 @@ and the session records behind the model input are in
 | CTX-011 | Rules folders |  | 13 | Deferred |
 | CTX-012 | Draft a project instruction file |  | 13 | Planned |
 | CTX-013 | Byte-stable prompt prefix | ✓ | 04 | Planned |
-| CTX-014 | Context changes appended as notes |  | 07 | Planned |
+| CTX-014 | Context changes appended as notes |  | 07 | Partially implemented |
 | CTX-015 | Provider prompt-cache controls | ✓ | 08 | Planned |
 | CTX-016 | Prompt cache warming |  | 13 | Planned |
 | CTX-017 | Server-side conversation continuation |  | 13 | Deferred |
@@ -88,8 +88,8 @@ and the session records behind the model input are in
   section of the instructions, including after resume, automatic
   compaction and `/compact`, which replace only the conversation. The
   summary request has its own instructions, so the section never enters
-  a summary. Values that change during the session are not sent yet; that waits for CTX-014's
-  update notes. The branch comes from reading `HEAD` without running
+  a summary. The model here is the starting model. CTX-014 records later
+  model choices with the prompts they affect. The branch comes from reading `HEAD` without running
   Git. Git reads the working tree only in a project whose settings the
   user trusted, with its configured fsmonitor hook and filters switched
   off, and elsewhere the section says it was not read. The fsmonitor,
@@ -335,7 +335,7 @@ and the session records behind the model input are in
 
 - **Need.** Changes during a session must reach the model without
   breaking the cache.
-- **Behaviour.** Changes to working directory, git state, permission
+- **Behaviour.** Changes to model or provider, working directory, git state, permission
   mode, prompt sections, tools or reasoning effort are appended as update
   notes and recorded in the session, instead of rewriting the prefix.
 - **Scope.** All mid-session changes Axio knows about.
@@ -344,8 +344,17 @@ and the session records behind the model input are in
   1. Changing the permission mode mid-session adds one note and leaves
      the prefix byte-identical.
   2. Each note is recorded so replay reproduces it.
+  3. Switching models or resuming with a different provider or model adds
+     one note to the next prompt and leaves the original instructions intact.
 - **Verification.** Scripted provider fixture.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 07 · **Status.** Partially implemented. Model changes meet
+  statements 2 and 3. Other context updates remain planned. See
+  `model_changes_are_replayed_once_without_rewriting_the_environment`
+  and `the_model_picker_changes_the_next_request_and_keeps_the_conversation`.
+  `switching_providers_with_the_same_model_id_updates_the_conversation`
+  covers changing only the provider. An old log without model metadata
+  gets one note even if the model may be unchanged. See
+  `branching_before_an_old_logs_first_prompt_supplies_the_current_model`. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## CTX-015 · Provider prompt-cache controls
 

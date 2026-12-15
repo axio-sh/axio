@@ -33,6 +33,8 @@ pub struct Branch {
     /// Compaction keeps every prompt, so the n-th names the n-th prompt
     /// of `history`.
     pub prompts: Vec<Point>,
+    /// The last recorded provider and model on this branch.
+    pub model: Option<String>,
     /// How the latest turn ended.
     pub ending: Ending,
     /// Records on the branch this version cannot interpret, written by a
@@ -159,6 +161,17 @@ impl Log {
         }
         chain.reverse();
         let mut branch = project(&chain);
+        // Branching before the first prompt keeps the original environment.
+        // Only the first prompt can identify that starting model.
+        if branch.prompts.is_empty()
+            && let Some(Body::Prompt { model, .. }) = self
+                .records
+                .iter()
+                .map(|r| &r.body)
+                .find(|body| matches!(body, Body::Prompt { .. }))
+        {
+            branch.model.clone_from(model);
+        }
         branch.background = self.background();
         branch
     }
@@ -198,7 +211,11 @@ fn project(chain: &[&Record]) -> Branch {
                 text,
                 attachments,
                 reads: attached,
+                model,
             } => {
+                if let Some(spec) = model {
+                    branch.model = Some(spec.clone());
+                }
                 for read in attached {
                     reads.seen.insert(&read.path, read.digest);
                 }

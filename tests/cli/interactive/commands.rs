@@ -120,6 +120,7 @@ fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
     session.idle();
     let (_, body) = request_parts(&server.request());
     assert_eq!(body["model"], "fixture-model");
+    let original = body["instructions"].clone();
     server.closed();
 
     session.send(b"/model\r");
@@ -147,6 +148,14 @@ fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
     session.idle();
     let (_, body) = request_parts(&server.request());
     assert_eq!(body["model"], "small-window-model");
+    assert_eq!(body["instructions"], original);
+    assert_eq!(
+        body["input"]
+            .to_string()
+            .matches("Current model: openai:small-window-model")
+            .count(),
+        1
+    );
     // The conversation goes on: the earlier prompt is in the request.
     assert!(body["input"].to_string().contains("Say hello"), "{body}");
     server.closed();

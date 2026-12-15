@@ -1565,7 +1565,7 @@ fn reasoning_shows_the_levels_and_a_change_applies_from_the_next_request() {
     assert_eq!(
         shown,
         [
-            r#""prompt" {"text":"Say hello"}"#,
+            r#""prompt" {"model":"openai:effort-model","text":"Say hello"}"#,
             r#""reasoning" {"level":"xhigh","requested":"max"}"#,
             r#""prompt" {"text":"Again"}"#,
         ]

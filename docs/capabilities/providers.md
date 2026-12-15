@@ -186,8 +186,8 @@ router is set out in
   conversation, and requests and usage records name the new model
   (`tests/cli/interactive/commands.rs`
   `the_model_picker_changes_the_next_request_and_keeps_the_conversation`;
-  `src/interactive/models/tests.rs`). No separate model-change record is
-  written. Statement 3 holds for built-in providers with `/provider`
+  `src/interactive/models/tests.rs`). The next prompt records the choice and
+  carries a model update note without changing the original instructions. Statement 3 holds for built-in providers with `/provider`
   and `/model`. Custom endpoints use environment variables. See
   `browse_providers_add_a_hidden_key_and_select_a_model_without_sending`
   in the same CLI tests. Statement 1 is not measured

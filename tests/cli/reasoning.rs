@@ -426,8 +426,12 @@ fn the_session_records_each_change_of_level_before_the_prompt_it_applies_to() {
         )
     };
     responses(&workspace, &["--model", "effort-model", "One"]);
-    // No choice, as before: nothing to record.
-    assert_eq!(recorded(&workspace), [prompt("One")]);
+    // The first prompt records its model, with no reasoning override.
+    let first = (
+        "prompt".to_owned(),
+        json!({"text": "One", "model": "openai:effort-model"}),
+    );
+    assert_eq!(recorded(&workspace), std::slice::from_ref(&first));
     for args in [
         &[
             "--continue",
@@ -452,7 +456,7 @@ fn the_session_records_each_change_of_level_before_the_prompt_it_applies_to() {
     assert_eq!(
         recorded(&workspace),
         [
-            prompt("One"),
+            first,
             change(json!("max"), json!("xhigh")),
             prompt("Two"),
             // The same level again changes nothing.
