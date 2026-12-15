@@ -354,3 +354,14 @@ fn a_sent_draft_comes_back_with_its_pastes_as_placeholders() {
     editor.set_text("[Pasted text 1 · 40 lines]");
     assert_eq!(editor.take(), "[Pasted text 1 · 40 lines]");
 }
+
+#[test]
+fn a_saved_draft_comes_back_with_its_placeholders() {
+    let mut editor = Editor::new();
+    editor.paste(&"x\n".repeat(30));
+    let draft = editor.draft();
+    editor.set_text("other");
+    editor.set_draft(draft);
+    assert!(editor.text().starts_with("[Pasted text 1"));
+    assert_eq!(editor.take(), "x\n".repeat(30));
+}

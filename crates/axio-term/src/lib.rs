@@ -32,7 +32,7 @@ mod text;
 mod transcript;
 
 pub use control::{Command, Control, Work};
-pub use editor::{Editor, View};
+pub use editor::{Draft, Editor, View};
 pub use inline::{Cursor, Drawn, Inline, Size};
 pub use input::{Decoder, ESCAPE_TIMEOUT, Event, Key, KeyCode, Modifiers, PASTE_TIMEOUT, Reply};
 pub use sanitize::{Sanitizer, is_bidi_control, sanitize};

@@ -28,7 +28,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-017 | Type-ahead is never lost | ✓ | 05 | Partially implemented |
 | TUI-018 | Multiline prompt editor | ✓ | 05 | Partially implemented |
 | TUI-019 | Kill ring and undo |  | 05 | Partially implemented |
-| TUI-020 | Prompt history and search | ✓ | 05 | Planned |
+| TUI-020 | Prompt history and search | ✓ | 05 | Partially implemented |
 | TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Partially implemented |
 | TUI-022 | Compose in an external editor |  | 07 | Planned |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
@@ -613,7 +613,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Ctrl+R finds an earlier prompt by substring.
   3. Deleting history removes it from disk and from the next session.
 - **Verification.** Unit test; PTY script.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Stage.** 05 · **Status.** Partially implemented: Up past the
+  draft's first row recalls the previous prompt of the active session's
+  branch, resumed ones included, and Down returns to newer prompts and
+  then to the draft, whose placeholders are kept. Ctrl+R finds an earlier
+  prompt by substring, ignoring case; Esc cancels and leaves the draft.
+  A recalled prompt only fills the draft. Menus, pickers and prompts keep
+  their keys. History is not yet kept per repository or deletable, so
+  statements 1 and 3 do not hold. Evidence: `src/interactive/history`
+  tests and the `axio-term` control and editor tests. · **Docs.**
+  [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-021 · Bracketed paste with large-paste placeholders
 

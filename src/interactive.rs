@@ -78,6 +78,7 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod commands;
+mod history;
 mod mentions;
 pub(crate) mod models;
 mod permissions;
@@ -258,6 +259,8 @@ enum Picker {
     Models(Box<models::Picker>),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
     Undo(undo::Conflict),
+    /// Ctrl+R: a search of earlier prompts.
+    Search(history::Search),
 }
 
 /// Who waits for the answer to a question.
@@ -353,6 +356,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         closing: false,
         closed: None,
         prompts,
+        history: history::History::default(),
         picker: None,
         session_id,
         elsewhere,
@@ -704,6 +708,8 @@ struct Session {
     closed: Option<(bool, Option<String>, Option<String>)>,
     /// The prompts of the session's active branch, oldest first.
     prompts: Vec<String>,
+    /// Up and Down through `prompts`.
+    history: history::History,
     picker: Option<Picker>,
     /// The session the exit line resumes.
     session_id: Option<String>,
@@ -902,8 +908,14 @@ impl Session {
 
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
-            Command::Submit(text) => self.submit(text),
-            Command::Steer(text) | Command::Queue(text) => self.busy(text),
+            Command::Submit(text) => {
+                self.history.reset();
+                self.submit(text)
+            }
+            Command::Steer(text) | Command::Queue(text) => {
+                self.history.reset();
+                self.busy(text)
+            }
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
                 if let Some(turn) = &self.turn {
@@ -948,9 +960,20 @@ impl Session {
             Command::Warn => self.warned = Some(Instant::now()),
             Command::Exit => return Ok(true),
             Command::Recall => {
-                if let Some(text) = self.queued.pop() {
-                    self.control.editor_mut().set_text(&text);
+                let editor = self.control.editor_mut();
+                if !self.history.browsing() && editor.is_empty() && !self.queued.is_empty() {
+                    let text = self.queued.pop().unwrap_or_default();
+                    editor.set_text(&text);
+                } else {
+                    self.history.older(&self.prompts, editor);
                 }
+            }
+            Command::Newer => {
+                self.history.newer(&self.prompts, self.control.editor_mut());
+            }
+            Command::Search => {
+                self.picker = Some(Picker::Search(history::Search::default()));
+                self.control.open_picker();
             }
             Command::Suspend => {
                 self.inline.leave();
@@ -2107,6 +2130,34 @@ impl Session {
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
+            Some(Picker::Search(search)) => {
+                let count = search.matches(&self.prompts).len();
+                match (key.code, key.mods) {
+                    (KeyCode::Char('r'), Modifiers::CTRL) | (KeyCode::Up, _) => {
+                        search.picked = (search.picked + 1).min(count.saturating_sub(1));
+                    }
+                    (KeyCode::Down, _) => search.picked = search.picked.saturating_sub(1),
+                    (KeyCode::Backspace, _) => {
+                        search.query.pop();
+                        search.picked = 0;
+                    }
+                    (KeyCode::Char(c), Modifiers::NONE | Modifiers::SHIFT) => {
+                        search.query.push(c);
+                        search.picked = 0;
+                    }
+                    (KeyCode::Enter, _) => {
+                        let found = search.matches(&self.prompts).get(search.picked).copied();
+                        self.picker = None;
+                        self.control.close();
+                        if let Some(at) = found {
+                            self.history.reset();
+                            self.control.editor_mut().set_text(&self.prompts[at]);
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
             Some(Picker::Details(row)) => {
                 let row = *row;
                 self.pick_details(row, key.code);
@@ -2766,6 +2817,31 @@ impl Session {
             }
             above.push(vec![(
                 "↑ ↓ choose · Enter shows its details · Esc closes".into(),
+                DIM,
+            )]);
+        } else if let Some(Picker::Search(search)) = &self.picker {
+            above.push(vec![
+                ("Search prompts: ".into(), BOLD),
+                (search.query.clone(), Style::PLAIN),
+            ]);
+            let matches = search.matches(&self.prompts);
+            if matches.is_empty() {
+                above.push(vec![("  No prompt matches.".into(), DIM)]);
+            }
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = search.picked.saturating_sub(room - 1);
+            for (row, &at) in matches.iter().enumerate().skip(start).take(room) {
+                let first = self.prompts[at].lines().next().unwrap_or("");
+                let style = if row == search.picked {
+                    CHOSEN
+                } else {
+                    Style::PLAIN
+                };
+                above.push(vec![(format!("  {first}"), style)]);
+            }
+            above.push(vec![(
+                "Type to search · ↑ ↓ or Ctrl+R choose · Enter puts it in the draft · Esc cancels"
+                    .into(),
                 DIM,
             )]);
         } else if let Some(Picker::Branch(picked)) = self.picker {

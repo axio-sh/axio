@@ -353,3 +353,27 @@ fn ctrl_o_asks_for_details_unless_a_picker_or_prompt_is_open() {
         [Command::Answer(ctrl_o)]
     );
 }
+
+#[test]
+fn up_and_down_past_the_draft_rows_and_ctrl_r_ask_for_history() {
+    let time = clock();
+    let mut control = Control::new();
+    typed(&mut control, "one line", time.at(0));
+    assert_eq!(
+        key(&mut control, Key::plain(KeyCode::Up), time.at(1)),
+        [Command::Recall]
+    );
+    assert_eq!(
+        key(&mut control, Key::plain(KeyCode::Down), time.at(2)),
+        [Command::Newer]
+    );
+    assert_eq!(
+        key(&mut control, Key::ctrl('r'), time.at(3)),
+        [Command::Search]
+    );
+    control.open_picker();
+    assert_eq!(
+        key(&mut control, Key::plain(KeyCode::Down), time.at(4)),
+        [Command::PickerKey(Key::plain(KeyCode::Down))]
+    );
+}
