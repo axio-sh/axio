@@ -193,6 +193,35 @@ fn schema(name: &str) -> Option<&'static Key> {
     SCHEMA.iter().find(|key| key.name == name)
 }
 
+/// How a setting's values combine across layers, which says how a report
+/// shows it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shape {
+    /// One value: the highest layer's applies.
+    Value,
+    /// Approval rules: every layer's entries apply together.
+    Rules,
+    /// Endpoints by name: a later one replaces an earlier one of the same
+    /// name.
+    Endpoints,
+    /// Compaction thresholds: one entry per model, a later one winning.
+    Thresholds,
+}
+
+/// Every supported setting, in the order the schema lists them, with how
+/// its values combine. Files accept exactly these names.
+pub fn supported() -> impl Iterator<Item = (&'static str, Shape)> {
+    SCHEMA.iter().map(|key| {
+        let shape = match key.kind {
+            Kind::Model | Kind::Level | Kind::Bytes => Shape::Value,
+            Kind::Rules(_) => Shape::Rules,
+            Kind::Endpoints => Shape::Endpoints,
+            Kind::Thresholds => Shape::Thresholds,
+        };
+        (key.name, shape)
+    })
+}
+
 /// The first setting inside `name` when it names an object of settings.
 fn group(name: &str) -> Option<&'static str> {
     SCHEMA.iter().map(|key| key.name).find(|key| {
